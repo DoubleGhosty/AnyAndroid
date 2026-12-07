@@ -279,10 +279,12 @@ if(AA_LIBCORE_DIR)
       # SQLite database (the two default alarms, 8:30 and 9:00). Probes: the tab indicator under
       # ALARM and no longer under CLOCK, a stroke of the "8" of 8:30, the separators under each
       # alarm, the background below the list, and the first alarm's switch (off): the grey thumb,
-      # the translucent track, the background right of it (9-patches in the device's byte order).
+      # the translucent track, the background right of it (9-patches in the device's byte order),
+      # and the "+" of the floating button (a grey 1-bit PNG with tRNS) on its red disc.
       aa_e2e(process-deskclock-alarms CODE 0
         FRAME 1080x1920 "120,186,#FFFFFF" "365,186,#1A237E" "60,300,#B6B9D6" "300,547,#3D4592" "540,903,#3D4592"
               "540,1000,#1A237E" "950,322,#B9B9B9" "990,322,#5F65A5" "1030,322,#1A237E"
+              "525,1805,#FFFFFF" "540,1790,#FFFFFF" "540,1820,#FFFFFF" "530,1795,#DA4336" "515,1805,#DA4336"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nsettle 2000\ntap 120 100\nsettle 3000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)

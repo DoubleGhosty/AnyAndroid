@@ -307,8 +307,9 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `framework_sqlite_vfs.cpp`, e2e `host-sqlite`) : `ClockProvider` crée `alarms.db` avec ses deux
    alarmes par défaut. **Usage** : un toucher sur ALARM affiche la liste des alarmes lue dans
    la base (e2e `process-deskclock-alarms` ; `VelocityTracker` porté de libinput). Les interrupteurs
-   s'affichent (9-patch remis dans l'ordre d'octets de l'appareil). Restent : l'icône « + » du bouton flottant
-   de l'onglet ALARM, le réglage d'une alarme puis sa livraison.
+   s'affichent (9-patch remis dans l'ordre d'octets de l'appareil), ainsi que l'icône « + » du bouton
+   flottant (PNG en gris sur 1 bit avec tRNS : le décodeur lit toutes les profondeurs et l'Adam7).
+   Restent : le réglage d'une alarme puis sa livraison.
    Restent ensuite la livraison des alarmes (`PendingIntent` côté
    `ActivityService`, diffusions) et `registerReceiverWithFeature` (non implémenté). Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir

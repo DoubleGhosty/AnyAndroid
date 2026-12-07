@@ -2,7 +2,8 @@
 // each signature checked against the framework.jar of Android 17.
 //
 // - PNG decoder: IHDR, PLTE, tRNS, IDAT (inflated via miniz), unfiltering
-//   (None, Sub, Up, Average, Paeth) into 32-bit ARGB_8888 pixels.
+//   (None, Sub, Up, Average, Paeth), every colour type and bit depth (1 to 16)
+//   and Adam7 interlacing, into 32-bit ARGB_8888 pixels.
 // - 9-patch chunks: npTc (Res_png_9patch layout, padding, stretch divs, colors),
 //   npLb (optical insets / layout bounds) and npOl (outlines).
 // - Native handles live in bounded handle tables (handles.h):
@@ -127,7 +128,7 @@ bool decode_png(const uint8_t* data, size_t size, PngDecoded& out) {
 
   size_t off = 8;
   uint32_t width = 0, height = 0;
-  uint8_t bit_depth = 0, color_type = 0;
+  uint8_t bit_depth = 0, color_type = 0, interlace = 0;
   std::vector<uint8_t> idat;
   std::vector<uint8_t> plte;
   std::vector<uint8_t> trns;
@@ -148,6 +149,7 @@ bool decode_png(const uint8_t* data, size_t size, PngDecoded& out) {
                (uint32_t(chunk_data[6]) << 8) | uint32_t(chunk_data[7]);
       bit_depth = chunk_data[8];
       color_type = chunk_data[9];
+      interlace = chunk_data[12];
     } else if (std::memcmp(type, "PLTE", 4) == 0) {
       plte.assign(chunk_data, chunk_data + len);
     } else if (std::memcmp(type, "tRNS", 4) == 0) {
@@ -195,85 +197,134 @@ bool decode_png(const uint8_t* data, size_t size, PngDecoded& out) {
   }
 
   if (width == 0 || height == 0 || idat.empty()) return false;
-  if (bit_depth != 8) return false;
+  // PNG specification, table 11.1: the allowed bit depths for each colour type.
+  int channels = 0;
+  bool depth_ok = false;
+  switch (color_type) {
+    case 0: channels = 1; depth_ok = bit_depth == 1 || bit_depth == 2 || bit_depth == 4 || bit_depth == 8 || bit_depth == 16; break;
+    case 2: channels = 3; depth_ok = bit_depth == 8 || bit_depth == 16; break;
+    case 3: channels = 1; depth_ok = bit_depth == 1 || bit_depth == 2 || bit_depth == 4 || bit_depth == 8; break;
+    case 4: channels = 2; depth_ok = bit_depth == 8 || bit_depth == 16; break;
+    case 6: channels = 4; depth_ok = bit_depth == 8 || bit_depth == 16; break;
+    default: return false;
+  }
+  if (!depth_ok || interlace > 1) return false;
+  if (width > 0x4000 || height > 0x4000) return false;
 
-  int bpp = 0;
-  if (color_type == 0) bpp = 1;       // Grayscale
-  else if (color_type == 2) bpp = 3;  // RGB
-  else if (color_type == 3) bpp = 1;  // Indexed
-  else if (color_type == 4) bpp = 2;  // Gray + Alpha
-  else if (color_type == 6) bpp = 4;  // RGBA
-  else return false;
+  const size_t bits_per_pixel = size_t(channels) * bit_depth;
+  const size_t bpp = std::max<size_t>(1, bits_per_pixel / 8);  // filter distance in bytes
+  auto row_bytes_of = [&](uint32_t w) { return (size_t(w) * bits_per_pixel + 7) / 8; };
 
-  size_t row_bytes = width * size_t(bpp);
-  size_t decompressed_size = height * (1 + row_bytes);
+  // Adam7 (interlace method 1): x0, y0, dx, dy of the seven passes; method 0 is one pass.
+  struct Pass { uint32_t x0, y0, dx, dy; };
+  static const Pass kAdam7[7] = {{0, 0, 8, 8}, {4, 0, 8, 8}, {0, 4, 4, 8}, {2, 0, 4, 4},
+                                 {0, 2, 2, 4}, {1, 0, 2, 2}, {0, 1, 1, 2}};
+  static const Pass kSingle[1] = {{0, 0, 1, 1}};
+  const Pass* passes = interlace ? kAdam7 : kSingle;
+  const int pass_count = interlace ? 7 : 1;
+  auto pass_size = [&](const Pass& p, uint32_t& pw, uint32_t& ph) {
+    pw = width > p.x0 ? (width - p.x0 + p.dx - 1) / p.dx : 0;
+    ph = height > p.y0 ? (height - p.y0 + p.dy - 1) / p.dy : 0;
+  };
+
+  size_t decompressed_size = 0;
+  for (int k = 0; k < pass_count; ++k) {
+    uint32_t pw, ph;
+    pass_size(passes[k], pw, ph);
+    if (pw && ph) decompressed_size += size_t(ph) * (1 + row_bytes_of(pw));
+  }
   std::vector<uint8_t> raw(decompressed_size);
   mz_ulong dest_len = (mz_ulong)decompressed_size;
-
   int status = mz_uncompress(raw.data(), &dest_len, idat.data(), (mz_ulong)idat.size());
   if (status != MZ_OK || dest_len != decompressed_size) return false;
 
   out.width = width;
   out.height = height;
-  out.pixels.resize(width * height);
+  out.pixels.assign(size_t(width) * height, 0);
 
-  std::vector<uint8_t> prev_row(row_bytes, 0);
-  std::vector<uint8_t> cur_row(row_bytes, 0);
-
-  for (uint32_t y = 0; y < height; ++y) {
-    const uint8_t* scanline = raw.data() + y * (1 + row_bytes);
-    uint8_t filter = scanline[0];
-    const uint8_t* src = scanline + 1;
-
-    for (size_t x = 0; x < row_bytes; ++x) {
-      uint8_t a = (x >= size_t(bpp)) ? cur_row[x - bpp] : 0;
-      uint8_t b = prev_row[x];
-      uint8_t c = (x >= size_t(bpp)) ? prev_row[x - bpp] : 0;
-      uint8_t val = src[x];
-
-      switch (filter) {
-        case 0: cur_row[x] = val; break;
-        case 1: cur_row[x] = uint8_t(val + a); break;
-        case 2: cur_row[x] = uint8_t(val + b); break;
-        case 3: cur_row[x] = uint8_t(val + ((a + b) / 2)); break;
-        case 4: cur_row[x] = uint8_t(val + paeth(a, b, c)); break;
-        default: return false;
-      }
+  // A sample of a row at bit depth bit_depth, as stored (not scaled).
+  auto sample = [&](const uint8_t* row, size_t index) -> uint32_t {
+    if (bit_depth == 8) return row[index];
+    if (bit_depth == 16) return (uint32_t(row[2 * index]) << 8) | row[2 * index + 1];
+    size_t bit = index * bit_depth;
+    uint32_t mask = (1u << bit_depth) - 1;
+    return (uint32_t(row[bit / 8]) >> (8 - bit_depth - bit % 8)) & mask;
+  };
+  // Scales a grey or colour sample to 8 bits (libpng: bit replication; 16 bits: high byte).
+  auto to8 = [&](uint32_t v) -> uint32_t {
+    switch (bit_depth) {
+      case 1: return v * 0xFF;
+      case 2: return v * 0x55;
+      case 4: return v * 0x11;
+      case 16: return v >> 8;
+      default: return v;
     }
+  };
+  // tRNS for grey (one 2-byte sample) and RGB (three): that exact colour is transparent.
+  const bool key_grey = color_type == 0 && trns.size() >= 2;
+  const bool key_rgb = color_type == 2 && trns.size() >= 6;
+  auto trns_at = [&](size_t i) { return (uint32_t(trns[2 * i]) << 8) | trns[2 * i + 1]; };
 
-    for (uint32_t x = 0; x < width; ++x) {
-      uint32_t pixel = 0;
-      if (color_type == 6) {  // RGBA
-        uint8_t r = cur_row[x * 4];
-        uint8_t g = cur_row[x * 4 + 1];
-        uint8_t b = cur_row[x * 4 + 2];
-        uint8_t a = cur_row[x * 4 + 3];
-        pixel = (uint32_t(a) << 24) | (uint32_t(r) << 16) | (uint32_t(g) << 8) | uint32_t(b);
-      } else if (color_type == 2) {  // RGB
-        uint8_t r = cur_row[x * 3];
-        uint8_t g = cur_row[x * 3 + 1];
-        uint8_t b = cur_row[x * 3 + 2];
-        pixel = 0xFF000000 | (uint32_t(r) << 16) | (uint32_t(g) << 8) | uint32_t(b);
-      } else if (color_type == 0) {  // Gray
-        uint8_t v = cur_row[x];
-        pixel = 0xFF000000 | (uint32_t(v) << 16) | (uint32_t(v) << 8) | uint32_t(v);
-      } else if (color_type == 4) {  // Gray + Alpha
-        uint8_t v = cur_row[x * 2];
-        uint8_t a = cur_row[x * 2 + 1];
-        pixel = (uint32_t(a) << 24) | (uint32_t(v) << 16) | (uint32_t(v) << 8) | uint32_t(v);
-      } else if (color_type == 3) {  // Indexed
-        uint8_t idx = cur_row[x];
-        if (size_t(idx) * 3 + 2 < plte.size()) {
-          uint8_t r = plte[idx * 3];
-          uint8_t g = plte[idx * 3 + 1];
-          uint8_t b = plte[idx * 3 + 2];
-          uint8_t a = (size_t(idx) < trns.size()) ? trns[idx] : 0xFF;
-          pixel = (uint32_t(a) << 24) | (uint32_t(r) << 16) | (uint32_t(g) << 8) | uint32_t(b);
+  size_t at = 0;
+  for (int k = 0; k < pass_count; ++k) {
+    const Pass& p = passes[k];
+    uint32_t pw, ph;
+    pass_size(p, pw, ph);
+    if (!pw || !ph) continue;
+    const size_t row_bytes = row_bytes_of(pw);
+    std::vector<uint8_t> prev_row(row_bytes, 0);
+    std::vector<uint8_t> cur_row(row_bytes, 0);
+    for (uint32_t py = 0; py < ph; ++py) {
+      const uint8_t* scanline = raw.data() + at;
+      at += 1 + row_bytes;
+      uint8_t filter = scanline[0];
+      const uint8_t* src = scanline + 1;
+      for (size_t x = 0; x < row_bytes; ++x) {
+        uint8_t a = x >= bpp ? cur_row[x - bpp] : 0;
+        uint8_t b = prev_row[x];
+        uint8_t c = x >= bpp ? prev_row[x - bpp] : 0;
+        uint8_t val = src[x];
+        switch (filter) {
+          case 0: cur_row[x] = val; break;
+          case 1: cur_row[x] = uint8_t(val + a); break;
+          case 2: cur_row[x] = uint8_t(val + b); break;
+          case 3: cur_row[x] = uint8_t(val + ((a + b) / 2)); break;
+          case 4: cur_row[x] = uint8_t(val + paeth(a, b, c)); break;
+          default: return false;
         }
       }
-      out.pixels[y * width + x] = pixel;
+      const uint8_t* row = cur_row.data();
+      const uint32_t y = p.y0 + py * p.dy;
+      for (uint32_t px = 0; px < pw; ++px) {
+        const size_t s = size_t(px) * size_t(channels);
+        uint32_t pixel = 0;
+        if (color_type == 6) {  // RGBA
+          pixel = (to8(sample(row, s + 3)) << 24) | (to8(sample(row, s)) << 16) |
+                  (to8(sample(row, s + 1)) << 8) | to8(sample(row, s + 2));
+        } else if (color_type == 2) {  // RGB
+          uint32_t r = sample(row, s), g = sample(row, s + 1), bl = sample(row, s + 2);
+          bool clear = key_rgb && r == trns_at(0) && g == trns_at(1) && bl == trns_at(2);
+          pixel = (clear ? 0u : 0xFF000000u) | (to8(r) << 16) | (to8(g) << 8) | to8(bl);
+        } else if (color_type == 0) {  // Grey
+          uint32_t raw_v = sample(row, s);
+          uint32_t v = to8(raw_v);
+          bool clear = key_grey && raw_v == trns_at(0);
+          pixel = (clear ? 0u : 0xFF000000u) | (v << 16) | (v << 8) | v;
+        } else if (color_type == 4) {  // Grey + alpha
+          uint32_t v = to8(sample(row, s));
+          pixel = (to8(sample(row, s + 1)) << 24) | (v << 16) | (v << 8) | v;
+        } else {  // Indexed
+          uint32_t idx = sample(row, s);
+          if (size_t(idx) * 3 + 2 < plte.size()) {
+            uint32_t a = size_t(idx) < trns.size() ? trns[idx] : 0xFF;
+            pixel = (a << 24) | (uint32_t(plte[idx * 3]) << 16) | (uint32_t(plte[idx * 3 + 1]) << 8) |
+                    uint32_t(plte[idx * 3 + 2]);
+          }
+        }
+        out.pixels[size_t(y) * width + p.x0 + px * p.dx] = pixel;
+      }
+      prev_row.swap(cur_row);
     }
-    prev_row = cur_row;
   }
   return true;
 }

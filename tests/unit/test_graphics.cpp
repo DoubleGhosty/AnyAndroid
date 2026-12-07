@@ -1408,6 +1408,111 @@ TEST(graphics_decode_png_pixels_reads_frames) {
   CHECK(!bridge::decode_png_pixels(bytes.data(), bytes.size() / 2, refused));
 }
 
+// PNGs as aapt2 writes them for small icons (ic_add_white_24dp: grey, 1 bit, tRNS) and the
+// other forms of the specification: sub-byte depths, palettes, 16 bits, Adam7.
+namespace {
+std::vector<uint8_t> make_png(uint32_t w, uint32_t h, uint8_t depth, uint8_t type, uint8_t interlace,
+                              const std::vector<uint8_t>& raw, const std::vector<uint8_t>& plte = {},
+                              const std::vector<uint8_t>& trns = {}) {
+  std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+  auto chunk = [&](const char* type_name, const std::vector<uint8_t>& data) {
+    uint32_t n = uint32_t(data.size());
+    for (int s = 24; s >= 0; s -= 8) png.push_back(uint8_t(n >> s));
+    size_t start = png.size();
+    png.insert(png.end(), type_name, type_name + 4);
+    png.insert(png.end(), data.begin(), data.end());
+    uint32_t crc = uint32_t(mz_crc32(MZ_CRC32_INIT, png.data() + start, png.size() - start));
+    for (int s = 24; s >= 0; s -= 8) png.push_back(uint8_t(crc >> s));
+  };
+  std::vector<uint8_t> ihdr = {uint8_t(w >> 24), uint8_t(w >> 16), uint8_t(w >> 8), uint8_t(w),
+                               uint8_t(h >> 24), uint8_t(h >> 16), uint8_t(h >> 8), uint8_t(h),
+                               depth, type, 0, 0, interlace};
+  chunk("IHDR", ihdr);
+  if (!plte.empty()) chunk("PLTE", plte);
+  if (!trns.empty()) chunk("tRNS", trns);
+  mz_ulong len = mz_compressBound(mz_ulong(raw.size()));
+  std::vector<uint8_t> z(len);
+  CHECK(mz_compress(z.data(), &len, raw.data(), mz_ulong(raw.size())) == MZ_OK);
+  z.resize(len);
+  chunk("IDAT", z);
+  chunk("IEND", {});
+  return png;
+}
+}  // namespace
+
+TEST(graphics_decode_png_every_depth_and_interlace) {
+  // Grey, 1 bit, tRNS 0: the black samples are transparent, the others white.
+  {
+    std::vector<uint8_t> raw = {0, 0xAA, 0x80, 0, 0xFF, 0xC0};  // filter byte + 10 bits per row
+    auto png = make_png(10, 2, 1, 0, 0, raw, {}, {0, 0});
+    bridge::DecodedPng d;
+    CHECK(bridge::decode_png_pixels(png.data(), png.size(), d));
+    CHECK_EQ(d.width, uint32_t(10));
+    for (int x = 0; x < 10; ++x) {
+      CHECK_EQ(d.pixels[size_t(x)], x % 2 == 0 ? uint32_t(0xFFFFFFFF) : uint32_t(0));
+      CHECK_EQ(d.pixels[size_t(10 + x)], uint32_t(0xFFFFFFFF));
+    }
+  }
+  // Grey, 2 and 4 bits: bit replication (1 -> 0x55, 0xA -> 0xAA).
+  {
+    auto png2 = make_png(4, 1, 2, 0, 0, {0, 0x1B});  // 0, 1, 2, 3
+    auto png4 = make_png(2, 1, 4, 0, 0, {0, 0xA5});
+    bridge::DecodedPng d2, d4;
+    CHECK(bridge::decode_png_pixels(png2.data(), png2.size(), d2));
+    CHECK(bridge::decode_png_pixels(png4.data(), png4.size(), d4));
+    CHECK_EQ(d2.pixels[0], uint32_t(0xFF000000));
+    CHECK_EQ(d2.pixels[1], uint32_t(0xFF555555));
+    CHECK_EQ(d2.pixels[2], uint32_t(0xFFAAAAAA));
+    CHECK_EQ(d2.pixels[3], uint32_t(0xFFFFFFFF));
+    CHECK_EQ(d4.pixels[0], uint32_t(0xFFAAAAAA));
+    CHECK_EQ(d4.pixels[1], uint32_t(0xFF555555));
+  }
+  // Palette, 2 bits, tRNS shorter than the palette: the other entries are opaque.
+  {
+    std::vector<uint8_t> plte = {0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xA0, 0xB0, 0xC0};
+    auto png = make_png(4, 1, 2, 3, 0, {0, 0x1B}, plte, {0x00, 0x80});
+    bridge::DecodedPng d;
+    CHECK(bridge::decode_png_pixels(png.data(), png.size(), d));
+    CHECK_EQ(d.pixels[0], uint32_t(0x00102030));
+    CHECK_EQ(d.pixels[1], uint32_t(0x80405060));
+    CHECK_EQ(d.pixels[2], uint32_t(0xFF708090));
+    CHECK_EQ(d.pixels[3], uint32_t(0xFFA0B0C0));
+  }
+  // RGB, 16 bits, tRNS: the key colour is transparent, the high bytes are kept.
+  {
+    std::vector<uint8_t> raw = {0, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xFF, 0x00, 0x80, 0x00, 0x01, 0x00};
+    auto png = make_png(2, 1, 16, 2, 0, raw, {}, {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC});
+    bridge::DecodedPng d;
+    CHECK(bridge::decode_png_pixels(png.data(), png.size(), d));
+    CHECK_EQ(d.pixels[0], uint32_t(0x0012569A));
+    CHECK_EQ(d.pixels[1], uint32_t(0xFFFF8001));
+  }
+  // Grey, 8 bits, Adam7, 3x3: passes 1 (0,0), 4 (2,0), 5 (0,2)(2,2), 6 (1,0)(1,2), 7 row 1.
+  {
+    auto v = [](int x, int y) { return uint8_t(10 * y + x + 1); };
+    std::vector<uint8_t> raw = {0, v(0, 0),                 // pass 1
+                                0, v(2, 0),                 // pass 4
+                                0, v(0, 2), v(2, 2),        // pass 5
+                                0, v(1, 0), 0, v(1, 2),     // pass 6
+                                0, v(0, 1), v(1, 1), v(2, 1)};  // pass 7
+    auto png = make_png(3, 3, 8, 0, 1, raw);
+    bridge::DecodedPng d;
+    CHECK(bridge::decode_png_pixels(png.data(), png.size(), d));
+    for (int y = 0; y < 3; ++y) {
+      for (int x = 0; x < 3; ++x) {
+        uint32_t g = v(x, y);
+        CHECK_EQ(d.pixels[size_t(y) * 3 + x], 0xFF000000u | (g << 16) | (g << 8) | g);
+      }
+    }
+  }
+  // Depths the specification forbids for a colour type are refused.
+  {
+    auto bad = make_png(1, 1, 4, 2, 0, {0, 0, 0});  // RGB at 4 bits
+    bridge::DecodedPng d;
+    CHECK(!bridge::decode_png_pixels(bad.data(), bad.size(), d));
+  }
+}
+
 TEST(graphics_rendernode_3d_transform) {
   Vm vm;
   rt::Runtime& rt = *vm.rt;
