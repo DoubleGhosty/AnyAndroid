@@ -11,6 +11,8 @@ service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions
@@ -41,4 +43,6 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 80 méthodes dans 15 classes, toutes reconnues
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+surcharges : 80 méthodes dans 17 classes, toutes reconnues

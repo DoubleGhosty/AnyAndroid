@@ -12,6 +12,8 @@ import aa.host.services.InputService;
 import aa.host.services.NotificationService;
 import aa.host.services.PackageService;
 import aa.host.services.PermissionService;
+import aa.host.services.ShortcutService;
+import aa.host.services.UserService;
 import aa.host.services.SystemFeatures;
 import aa.host.services.WindowService;
 import android.content.pm.SystemFeaturesCache;
@@ -52,5 +54,7 @@ public final class SystemServer {
     ServiceManager.addService("notification", new NotificationService());
     ServiceManager.addService("activity", new ActivityService(packages));
     ServiceManager.addService("activity_task", new ActivityTaskService());
+    ServiceManager.addService("shortcut", new ShortcutService());
+    ServiceManager.addService("user", new UserService());
   }
 }
