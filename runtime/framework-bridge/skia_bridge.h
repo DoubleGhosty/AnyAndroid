@@ -4,11 +4,13 @@
 // that draw: HWUI's Paint (an SkPaint, an SkFont and the rest drawing reads),
 // paths, regions, colour spaces and the typefaces of the text engine's faces.
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 
 #include "framework-bridge/internal.h"
 #include "include/core/SkBlendMode.h"
+#include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
 #include "include/core/SkColorFilter.h"
 #include "include/core/SkColorSpace.h"
@@ -78,6 +80,10 @@ sk_sp<SkPathEffect> skia_path_effect(rt::Runtime& rt, int64_t effect);
 sk_sp<SkImage> skia_bitmap_image(rt::Runtime& rt, int64_t bitmap);
 // A Path handle's SkPath (IllegalStateException if invalid).
 SkPath skia_path_of(rt::Runtime& rt, int64_t path);
+SkPath skia_path_of(const PathSnapshot& snapshot);
+// Runs fn on the SkCanvas of a Canvas handle, under the canvas's lock
+// (framework_canvas.cpp; IllegalStateException if invalid). fn must not run Java code.
+void with_skia_canvas(rt::Runtime& rt, int64_t canvas, const std::function<void(SkCanvas*)>& fn);
 // A Region handle's SkRegion (IllegalStateException if invalid).
 SkRegion skia_region_of(rt::Runtime& rt, int64_t region);
 // The FreeType SkTypeface of a text engine face, as HWUI's MinikinFontSkia

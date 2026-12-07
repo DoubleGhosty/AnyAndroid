@@ -6,7 +6,12 @@
 // joins, path data parsed as PathParser does) and clip paths, with HWUI's
 // defaults and its property layouts (getFullPathProperties: the 48 bytes of
 // FullPathProperties::PrimitiveFields; getGroupProperties: 7 floats).
-// Drawing (nDraw) waits for the software renderer (J7).
+// Drawing (nDraw) is Tree::draw and Tree::drawStaging of HWUI's
+// VectorDrawable.cpp: the tree is drawn into a bitmap of the exact pixel size
+// (at most 2048 a side), then that bitmap is drawn into the bounds with the
+// root alpha and the colour filter. HWUI keeps the bitmap between draws and
+// repaints it when a property changed; here it is repainted at every draw,
+// which gives the same pixels.
 //
 // Also the natives of AnimatedVectorDrawable's VectorDrawableAnimatorRT
 // (libs/hwui/jni/android_graphics_drawable_AnimatedVectorDrawable.cpp,
@@ -20,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -32,6 +38,10 @@
 
 #include "common/text.h"
 #include "framework-bridge/handles.h"
+#include "framework-bridge/skia_bridge.h"
+#include "include/core/SkBitmap.h"
+#include "include/core/SkPathBuilder.h"
+#include "include/core/SkPathMeasure.h"
 
 namespace aa::bridge {
 
@@ -177,6 +187,92 @@ void path_property(rt::NativeRegistry& r, const char* vd, const char* get, const
     }
     return 0;
   });
+}
+
+// --- Drawing (VectorDrawable.cpp of HWUI) ---------------------------------
+
+// applyTrim: the part [start, end) of the path's length, offset, wrapping around.
+SkPath apply_trim(const SkPath& in, float trim_start, float trim_end, float trim_offset) {
+  if (trim_start == 0.0f && trim_end == 1.0f) return in;
+  if (trim_start == trim_end) return SkPath();
+  SkPathMeasure measure(in, false);
+  float len = SkScalarToFloat(measure.getLength());
+  float start = len * std::fmod(trim_start + trim_offset, 1.0f);
+  float end = len * std::fmod(trim_end + trim_offset, 1.0f);
+  SkPathBuilder builder;
+  if (start > end) {
+    measure.getSegment(start, len, &builder, true);
+    if (end > 0) measure.getSegment(0, end, &builder, true);
+  } else {
+    measure.getSegment(start, end, &builder, true);
+  }
+  return builder.detach();
+}
+
+SkColor apply_alpha(uint32_t color, float alpha) {
+  int alpha_byte = int(SkColorGetA(color));
+  return SkColorSetA(color, U8CPU(alpha_byte * alpha));
+}
+
+// Node::draw for a group, a full path or a clip path. Called with vd_lock held.
+void draw_node(Runtime& rt, SkCanvas* out, const Node& n, bool anti_alias) {
+  if (n.kind == Kind::kGroup) {
+    SkAutoCanvasRestore saver(out, true);
+    // Group::getLocalMatrix.
+    const auto& g = n.group;
+    SkMatrix m;
+    m.postTranslate(-g[kPivotX], -g[kPivotY]);
+    m.postScale(g[kScaleX], g[kScaleY]);
+    m.postRotate(g[kRotate], 0, 0);
+    m.postTranslate(g[kTranslateX] + g[kPivotX], g[kTranslateY] + g[kPivotY]);
+    out->concat(m);
+    for (const auto& child : n.children) draw_node(rt, out, *child, anti_alias);
+    return;
+  }
+  SkPath path = skia_path_of(svg_path_snapshot(n.data));
+  if (n.kind == Kind::kClipPath) {
+    out->clipPath(path, true);
+    return;
+  }
+  // FullPath::getUpdatedPath then FullPath::draw.
+  const PathFields& p = n.fields;
+  path = apply_trim(path, p.trim_start, p.trim_end, p.trim_offset);
+  sk_sp<SkShader> fill = skia_shader(rt, n.fill_gradient);
+  sk_sp<SkShader> stroke = skia_shader(rt, n.stroke_gradient);
+  if (fill || p.fill_color != SK_ColorTRANSPARENT) path.setFillType(static_cast<SkPathFillType>(p.fill_type));
+  SkPaint paint;
+  bool needs_fill = false;
+  if (fill) {
+    paint.setColor(apply_alpha(SK_ColorBLACK, p.fill_alpha));
+    paint.setShader(fill);
+    needs_fill = true;
+  } else if (p.fill_color != SK_ColorTRANSPARENT) {
+    paint.setColor(apply_alpha(p.fill_color, p.fill_alpha));
+    needs_fill = true;
+  }
+  if (needs_fill) {
+    paint.setStyle(SkPaint::kFill_Style);
+    paint.setAntiAlias(anti_alias);
+    out->drawPath(path, paint);
+  }
+  bool needs_stroke = false;
+  if (stroke) {
+    paint.setColor(apply_alpha(SK_ColorBLACK, p.stroke_alpha));
+    paint.setShader(stroke);
+    needs_stroke = true;
+  } else if (p.stroke_color != SK_ColorTRANSPARENT) {
+    paint.setColor(apply_alpha(p.stroke_color, p.stroke_alpha));
+    needs_stroke = true;
+  }
+  if (needs_stroke) {
+    paint.setStyle(SkPaint::kStroke_Style);
+    paint.setAntiAlias(anti_alias);
+    paint.setStrokeJoin(SkPaint::Join(p.line_join));
+    paint.setStrokeCap(SkPaint::Cap(p.line_cap));
+    paint.setStrokeMiter(p.miter_limit);
+    paint.setStrokeWidth(p.stroke_width);
+    out->drawPath(path, paint);
+  }
 }
 
 // PropertyValuesHolder subclasses of HWUI, one struct with a type.
@@ -486,6 +582,70 @@ void register_framework_vector_drawable(rt::NativeRegistry& r) {
   path_property(r, vd, "nGetTrimPathStart", "nSetTrimPathStart", &PathFields::trim_start);
   path_property(r, vd, "nGetTrimPathEnd", "nSetTrimPathEnd", &PathFields::trim_end);
   path_property(r, vd, "nGetTrimPathOffset", "nSetTrimPathOffset", &PathFields::trim_offset);
+
+  // Tree::draw: the pixel size the canvas scale gives the bounds, the tree
+  // drawn at that size (updateBitmapCache), then drawn into the bounds
+  // (drawStaging), mirrored for right-to-left layouts. Returns the pixel count.
+  r.bind(vd, "nDraw", "(JJJLandroid/graphics/Rect;ZZ)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    Handle jrect = a.h(6);
+    if (jrect == kNull) rt.throw_npe("VectorDrawable.nDraw : Rect null");
+    rt::Object& ro = rt.nonnull(jrect, "Rect");
+    int32_t ltrb[4];
+    const char* names[4] = {"left", "top", "right", "bottom"};
+    for (int i = 0; i < 4; ++i) {
+      rt::Field* f = find_field(ro.klass, names[i], "I");
+      if (!f) rt.throw_new("Ljava/lang/InternalError;", "Rect incomplet");
+      ltrb[i] = int32_t(ro.fields.at(f->slot));
+    }
+    SkRect bounds = SkRect::MakeLTRB(float(ltrb[0]), float(ltrb[1]), float(ltrb[2]), float(ltrb[3]));
+    sk_sp<SkColorFilter> color_filter = skia_color_filter(rt, a.i64(4));
+    bool mirror = a.i32(7) != 0;
+    constexpr int kMaxCachedBitmapSize = 2048;  // Tree::MAX_CACHED_BITMAP_SIZE
+
+    SkMatrix matrix;
+    with_skia_canvas(rt, a.i64(2), [&](SkCanvas* c) { matrix = c->getTotalMatrix(); });
+    float scale_x = 1.0f, scale_y = 1.0f;
+    if (matrix.getSkewX() == 0 && matrix.getSkewY() == 0) {
+      scale_x = std::fabs(matrix.getScaleX());
+      scale_y = std::fabs(matrix.getScaleY());
+    }
+    int width = std::min(kMaxCachedBitmapSize, int(bounds.width() * scale_x));
+    int height = std::min(kMaxCachedBitmapSize, int(bounds.height() * scale_y));
+    if (width <= 0 || height <= 0) return rt::ret_int(0);
+
+    // updateBitmapCache, on the staging properties.
+    SkBitmap cache;
+    cache.allocPixels(SkImageInfo::MakeN32(width, height, kPremul_SkAlphaType));
+    cache.eraseColor(SK_ColorTRANSPARENT);
+    float root_alpha = 1;
+    {
+      std::lock_guard<std::mutex> guard(vd_lock());
+      auto tree = node(rt, a.i64(0), {Kind::kTree});
+      root_alpha = tree->root_alpha;
+      SkCanvas out(cache);
+      out.scale(float(width) / tree->viewport_width, float(height) / tree->viewport_height);
+      if (tree->root) draw_node(rt, &out, *tree->root, tree->anti_alias);
+    }
+    sk_sp<SkImage> image = cache.asImage();
+
+    // Tree::getPaintFor: filtered, the colour filter, the root alpha.
+    SkPaint paint;
+    paint.setColorFilter(color_filter);
+    paint.setAlpha(U8CPU(root_alpha * 255));
+    with_skia_canvas(rt, a.i64(2), [&](SkCanvas* c) {
+      int save_count = c->save();
+      c->translate(bounds.fLeft, bounds.fTop);
+      if (mirror) {
+        c->translate(bounds.width(), 0);
+        c->scale(-1.0f, 1.0f);
+      }
+      SkRect dst = SkRect::MakeWH(bounds.width(), bounds.height());
+      c->drawImageRect(image, SkRect::MakeWH(float(width), float(height)), dst,
+                       SkSamplingOptions(SkFilterMode::kLinear), &paint, SkCanvas::kFast_SrcRectConstraint);
+      c->restoreToCount(save_count);
+    });
+    return rt::ret_int(width * height);
+  });
 
   const char* avd = "Landroid/graphics/drawable/AnimatedVectorDrawable;";
   r.bind(avd, "nCreateAnimatorSet", "()J", [](Runtime&, NativeArgs&) -> uint64_t {

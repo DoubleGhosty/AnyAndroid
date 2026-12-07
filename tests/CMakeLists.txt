@@ -251,6 +251,20 @@ if(AA_LIBCORE_DIR)
              --trace-input
              --input "after-frames 1\nsettle 1500\ntap 540 332\nsettle 1000\ntap 540 332\nsettle 1000\ntap 540 332\nsettle 4000\nquit"
              ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic)
+      # J10: an application of the GSI, AOSP's DeskClock, extracted from the system image when
+      # the tests run (never kept in the repository), started by the real ActivityThread up to
+      # the activity in the foreground. Probes: the window's background (indigo 900), the red
+      # floating button, the selected tab's indicator, the stem and the inside of the "C" of
+      # CLOCK. The time and the date change, they are not probed.
+      add_test(NAME e2e-gsi-apps COMMAND ${CLI} image cat ${AA_SYSTEM_IMAGE}
+               /system/product/app/DeskClock/DeskClock.apk --output ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk)
+      set_tests_properties(e2e-gsi-apps PROPERTIES FIXTURES_SETUP gsi-apps)
+      file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/gsi)
+      aa_e2e(process-deskclock CODE 0 MATCH "activité au premier plan"
+        FRAME 1080x1920 "540,1000,#1A237E" "540,1805,#DA4336" "365,186,#FFFFFF" "319,139,#FFFFFF" "330,139,#1A237E"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock --until-resumed)
+      set_tests_properties(e2e-process-deskclock PROPERTIES FIXTURES_REQUIRED gsi-apps)
     endif()
     # G3 entry point: utility classes of the real framework.jar.
     aa_e2e(framework-demo CODE 0 GOLDEN framework-demo.txt
@@ -299,6 +313,9 @@ if(CMAKE_CROSSCOMPILING_EMULATOR)
     set_tests_properties(wineserver PROPERTIES FIXTURES_SETUP wineserver)
     get_property(aa_tests DIRECTORY PROPERTY TESTS)
     list(REMOVE_ITEM aa_tests wineserver)
-    set_tests_properties(${aa_tests} PROPERTIES FIXTURES_REQUIRED wineserver)
+    foreach(t ${aa_tests})
+      # Added to the fixtures a test already requires (e2e-process-deskclock: gsi-apps).
+      set_property(TEST ${t} APPEND PROPERTY FIXTURES_REQUIRED wineserver)
+    endforeach()
   endif()
 endif()

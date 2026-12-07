@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -1238,6 +1239,10 @@ void canvas_target_surface(Runtime& rt, Handle canvas_object, const PixelTarget&
 void register_framework_canvas(rt::NativeRegistry& r) {
   register_canvas_state(r);
   register_canvas_draw(r);
+}
+
+void with_skia_canvas(Runtime& rt, int64_t handle, const std::function<void(SkCanvas*)>& fn) {
+  draw(rt, handle, [&](CanvasState& c) { fn(c.canvas.get()); });
 }
 
 }  // namespace aa::bridge

@@ -1372,6 +1372,25 @@ void path_contents(Runtime& rt, int64_t handle, std::vector<uint8_t>& verbs, std
   weights = p->d.weights;
 }
 
+PathSnapshot svg_path_snapshot(const SvgPathData& data) {
+  PathData d;
+  try {
+    path_from_data(d, data);
+  } catch (const TooBig&) {
+    return {};  // HWUI would run out of memory; nothing is drawn
+  }
+  PathSnapshot s;
+  s.verbs = std::move(d.verbs);
+  s.coords.reserve(d.points.size() * 2);
+  for (const Pt& pt : d.points) {
+    s.coords.push_back(pt.x);
+    s.coords.push_back(pt.y);
+  }
+  s.weights = std::move(d.weights);
+  s.fill_type = d.fill_type;
+  return s;
+}
+
 PathSnapshot path_snapshot(Runtime& rt, int64_t handle) {
   PathSnapshot s;
   {

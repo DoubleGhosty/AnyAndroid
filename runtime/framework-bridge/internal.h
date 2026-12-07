@@ -77,6 +77,8 @@ struct SvgPathData {
 bool parse_svg_path(const std::string& s, size_t length, SvgPathData& out, std::string& error);
 // The contents of a PathParser.PathData handle (IllegalStateException if invalid).
 SvgPathData svg_path_data(rt::Runtime& rt, int64_t handle);
+// VectorDrawableUtils::verbsToPath: the path an SVG path data draws (empty if too big).
+PathSnapshot svg_path_snapshot(const SvgPathData& data);
 // Matrix (framework_matrix.cpp), registered by register_framework_graphics.
 void register_framework_matrix(rt::NativeRegistry& r);
 // SkMatrix (framework_matrix.cpp), shared with Canvas's current matrix.

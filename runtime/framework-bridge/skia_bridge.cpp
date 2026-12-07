@@ -64,8 +64,9 @@ sk_sp<SkColorSpace> skia_color_space(rt::Runtime& rt, int64_t handle) {
   return SkColorSpace::MakeRGB(fn, xyz);
 }
 
-SkPath skia_path_of(rt::Runtime& rt, int64_t path) {
-  PathSnapshot s = path_snapshot(rt, path);
+SkPath skia_path_of(rt::Runtime& rt, int64_t path) { return skia_path_of(path_snapshot(rt, path)); }
+
+SkPath skia_path_of(const PathSnapshot& s) {
   static_assert(sizeof(SkPoint) == 2 * sizeof(float));
   return SkPath::Raw({reinterpret_cast<const SkPoint*>(s.coords.data()), s.coords.size() / 2},
                      {reinterpret_cast<const SkPathVerb*>(s.verbs.data()), s.verbs.size()}, s.weights,

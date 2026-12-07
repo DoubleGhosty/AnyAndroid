@@ -295,10 +295,13 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    gonfle ses icônes animées (natives de construction d'`AnimatedVectorDrawable` et
    `NativeInterpolatorFactory`) ; `onStart` passe (canaux de notification, `NotificationChannels`
    d'après `PreferencesHelper`, caches invalidés par `SystemCaches` comme `system_server`) ;
-   `onResume` passe (vues d'octets des `VarHandle`, pour `UUID.toString`) et la première image est
-   publiée (fond et indicateur d'onglet), puis le dessin s'arrête sur `VectorDrawable.nDraw`
-   (rendu des icônes vectorielles à écrire d'après `VectorDrawable.cpp` de HWUI) ; le
-   `ReferenceQueueDaemon` bute aussi sur `Process.readProcLines`. Restent ensuite la livraison des alarmes (`PendingIntent` côté
+   `onResume` passe (vues d'octets des `VarHandle`, pour `UUID.toString`), les `VectorDrawable`
+   sont dessinés (`VectorDrawable.nDraw`, d'après `VectorDrawable.cpp`) : **DeskClock s'affiche**
+   (onglets, heure, date, bouton flottant ; e2e `process-deskclock`, APK extrait de l'image par
+   la fixture `e2e-gsi-apps`). Manquent encore : les icônes des onglets et du bouton (un
+   fragment seulement de l'icône d'horloge apparaît), `Process.readProcLines` (le
+   `ReferenceQueueDaemon` s'y arrête), puis l'usage (clics sur les onglets, réglage d'une alarme).
+   Restent ensuite la livraison des alarmes (`PendingIntent` côté
    `ActivityService`, diffusions) et `registerReceiverWithFeature` (non implémenté). Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).
