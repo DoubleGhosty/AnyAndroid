@@ -578,6 +578,8 @@ std::shared_ptr<MotionEvent> motion_event_of(Runtime& rt, Handle event) {
   return events().get(get_long(rt, rt.nonnull(event, "MotionEvent"), "mNativePtr"));
 }
 
+std::shared_ptr<const MotionEvent> motion_event_of(int64_t handle) { return events().get(handle); }
+
 void register_framework_motion_event(rt::NativeRegistry& r) {
   register_lifecycle(r);
   register_parcel(r);

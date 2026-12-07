@@ -280,8 +280,8 @@ Fait et vérifié (voir STATUS.md pour le détail) :
 0x112A Interpolator, 0x112B NativeBN (BIGNUM de BigInteger), 0x112C TextStream (fopen0 de
 UnixNativeDispatcher), 0x112D interpolateurs natifs de HWUI (`NativeInterpolatorFactory`), 0x112E
 ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`, 0x1130 connexions SQLite, 0x1131 instructions SQLite, 0x1132
-`CursorWindow`. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
-(condensés), 0x0e01 DexSet (DexFile). **Suivante : 0x1133.**
+`CursorWindow`, 0x1133 `VelocityTracker`. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
+(condensés), 0x0e01 DexSet (DexFile). **Suivante : 0x1134.**
 
 ## 9. Prochaines étapes, dans l'ordre
 
@@ -305,8 +305,10 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    démarrage (`queryContentProviders`, comme `generateApplicationProvidersLocked`) et l'utilisateur
    0 est démarré et déverrouillé (`UserService`). SQLite est en place (`framework_sqlite.cpp`,
    `framework_sqlite_vfs.cpp`, e2e `host-sqlite`) : `ClockProvider` crée `alarms.db` avec ses deux
-   alarmes par défaut. Reste l'usage (clics sur les onglets, liste des alarmes, réglage d'une
-   alarme, puis sa livraison).
+   alarmes par défaut. **Usage** : un toucher sur ALARM affiche la liste des alarmes lue dans
+   la base (e2e `process-deskclock-alarms` ; `VelocityTracker` porté de libinput). Restent : les
+   interrupteurs (`SwitchCompat`) dessinés en rectangles gris, l'icône « + » du bouton flottant
+   de l'onglet ALARM, le réglage d'une alarme puis sa livraison.
    Restent ensuite la livraison des alarmes (`PendingIntent` côté
    `ActivityService`, diffusions) et `registerReceiverWithFeature` (non implémenté). Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir

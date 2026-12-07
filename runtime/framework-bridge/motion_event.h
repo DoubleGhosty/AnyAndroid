@@ -4,11 +4,14 @@
 #include <bitset>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "dex-engine/native_registry.h"
 
 // libinput's MotionEvent (frameworks/native/libs/input/Input.cpp, Android 17)
 // over ui::Transform (frameworks/native/libs/ui/Transform.cpp): pointer
@@ -383,5 +386,12 @@ class MotionEvent {
   std::vector<int64_t> sample_event_times_;
   std::vector<PointerCoords> sample_pointer_coords_;
 };
+
+// The native event of a MotionEvent handle (MotionEvent.mNativePtr), null if invalid
+// (framework_motion_event.cpp).
+std::shared_ptr<const MotionEvent> motion_event_of(int64_t handle);
+
+// android.view.VelocityTracker (framework_velocity_tracker.cpp).
+void register_framework_velocity_tracker(rt::NativeRegistry& r);
 
 }  // namespace aa::bridge

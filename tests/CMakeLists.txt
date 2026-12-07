@@ -275,6 +275,17 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock --until-resumed)
       set_tests_properties(e2e-process-deskclock PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # J10, usage: a tap on the ALARM tab shows the alarm list, read by ClockProvider from its
+      # SQLite database (the two default alarms, 8:30 and 9:00). Probes: the tab indicator under
+      # ALARM and no longer under CLOCK, a stroke of the "8" of 8:30, the separators under each
+      # alarm, the background below the list.
+      aa_e2e(process-deskclock-alarms CODE 0
+        FRAME 1080x1920 "120,186,#FFFFFF" "365,186,#1A237E" "60,300,#B6B9D6" "300,547,#3D4592" "540,903,#3D4592"
+              "540,1000,#1A237E"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 2000\ntap 120 100\nsettle 3000\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)
+      set_tests_properties(e2e-process-deskclock-alarms PROPERTIES FIXTURES_REQUIRED gsi-apps)
     endif()
     # G3 entry point: utility classes of the real framework.jar.
     aa_e2e(framework-demo CODE 0 GOLDEN framework-demo.txt

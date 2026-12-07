@@ -19,6 +19,7 @@ add_library(aa_bridge STATIC
   framework_surface.cpp
   framework_text.cpp
   framework_vector_drawable.cpp
+  framework_velocity_tracker.cpp
   input_dispatcher.cpp
   input_routing.cpp
   key_character_map.cpp
