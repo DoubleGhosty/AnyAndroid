@@ -3,13 +3,23 @@
 // values, each with a cubic blend towards the next (2.14 fixed point, as
 // SkUnitCubicInterp), repeated and mirrored over time. View's scroll bars
 // fade with it (ScrollabilityCache).
+//
+// Also android.graphics.animation.NativeInterpolatorFactory
+// (libs/hwui/jni/android_graphics_animation_NativeInterpolatorFactory.cpp):
+// HWUI's uirenderer::Interpolator family (libs/hwui/Interpolator.cpp), the
+// interpolators of RenderThread animators (AnimatedVectorDrawable's
+// VectorDrawableAnimatorRT, RenderNodeAnimator), formulas as in HWUI.
 #include "framework-bridge/internal.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "framework-bridge/handles.h"
@@ -198,7 +208,107 @@ std::vector<float> floats(Runtime& rt, rt::Handle array, size_t at_least) {
   return v;
 }
 
+// HWUI's uirenderer::Interpolator subclasses, one struct with a kind.
+struct UiInterpolator {
+  enum Kind { kAccelerateDecelerate, kAccelerate, kAnticipate, kAnticipateOvershoot, kBounce, kCycle, kDecelerate,
+              kLinear, kOvershoot, kPath, kLut };
+  Kind kind = kLinear;
+  float param = 0;          // factor, tension or cycles
+  float double_factor = 0;  // AccelerateInterpolator::mDoubleFactor
+  std::vector<float> x, y;  // PathInterpolator
+  std::vector<float> lut;   // LUTInterpolator
+
+  float interpolate(float input) const {
+    constexpr double kPi = 3.14159265358979323846;  // M_PI
+    switch (kind) {
+      case kAccelerateDecelerate:
+        return float(cosf(float((input + 1) * kPi)) / 2.0f) + 0.5f;
+      case kAccelerate:
+        return param == 1.0f ? input * input : powf(input, double_factor);
+      case kAnticipate:
+        return input * input * ((param + 1) * input - param);
+      case kAnticipateOvershoot: {
+        auto a = [](float t, float s) { return t * t * ((s + 1) * t - s); };
+        auto o = [](float t, float s) { return t * t * ((s + 1) * t + s); };
+        return input < 0.5f ? 0.5f * a(input * 2.0f, param) : 0.5f * (o(input * 2.0f - 2.0f, param) + 2.0f);
+      }
+      case kBounce: {
+        auto bounce = [](float t) { return t * t * 8.0f; };
+        float t = input * 1.1226f;
+        if (t < 0.3535f) return bounce(t);
+        if (t < 0.7408f) return bounce(t - 0.54719f) + 0.7f;
+        if (t < 0.9644f) return bounce(t - 0.8526f) + 0.9f;
+        return bounce(t - 1.0435f) + 0.95f;
+      }
+      case kCycle:
+        return sinf(float(2 * param * kPi * input));
+      case kDecelerate:
+        return param == 1.0f ? 1.0f - (1.0f - input) * (1.0f - input) : 1.0f - powf(1.0f - input, 2 * param);
+      case kOvershoot: {
+        float t = input - 1.0f;
+        return t * t * ((param + 1) * t + param) + 1.0f;
+      }
+      case kPath: {
+        if (input <= 0) return 0;
+        if (input >= 1) return 1;
+        size_t start = 0, end = x.size() - 1;
+        while (end > start + 1) {
+          size_t mid = (start + end) / 2;
+          if (input < x[mid]) {
+            end = mid;
+          } else {
+            start = mid;
+          }
+        }
+        float range = x[end] - x[start];
+        if (range == 0) return y[start];
+        float fraction = (input - x[start]) / range;
+        return y[start] + (fraction * (y[end] - y[start]));
+      }
+      case kLut: {
+        size_t size = lut.size();
+        float pos = input * float(size - 1);
+        if (pos >= float(size - 1)) return lut[size - 1];
+        float ipart;
+        float weight = modff(pos, &ipart);
+        int i1 = int(ipart);
+        int i2 = std::min(i1 + 1, int(size) - 1);
+        if (i1 < 0 || i2 < 0) return lut[0];  // LOG_ALWAYS_FATAL in HWUI ("negatives in interpolation!")
+        float v1 = lut[size_t(i1)], v2 = lut[size_t(i2)];
+        return v1 + (v2 - v1) * weight;  // MathUtils::lerp
+      }
+      case kLinear:
+      default:
+        return input;
+    }
+  }
+};
+
+// Kind tag: unique across the runtime (tests/check_handle_kinds.cmake).
+HandleTable<UiInterpolator>& ui_interpolators() {
+  static auto* t = new HandleTable<UiInterpolator>(0x112D);  // never destroyed
+  return *t;
+}
+
+int64_t add_ui(UiInterpolator::Kind kind, float param = 0) {
+  auto i = std::make_shared<UiInterpolator>();
+  i->kind = kind;
+  i->param = param;
+  i->double_factor = param * 2;
+  return ui_interpolators().add(std::move(i));
+}
+
 }  // namespace
+
+bool ui_interpolator_exists(int64_t handle) { return ui_interpolators().get(handle) != nullptr; }
+
+void ui_interpolator_release(int64_t handle) { ui_interpolators().remove(handle); }
+
+std::optional<float> ui_interpolate(int64_t handle, float input) {
+  auto i = ui_interpolators().get(handle);
+  if (!i) return std::nullopt;
+  return i->interpolate(input);
+}
 
 void register_framework_interpolator(rt::NativeRegistry& r) {
   const char* cls = "Landroid/graphics/Interpolator;";
@@ -246,6 +356,48 @@ void register_framework_interpolator(rt::NativeRegistry& r) {
       std::memcpy(arr.data.data(), values.data(), values.size() * sizeof(float));
     }
     return rt::ret_int(int32_t(result));
+  });
+
+  // NativeInterpolatorFactory: each native returns an interpolator that the
+  // RenderThread animator given it owns (AnimatedVectorDrawable.nAddAnimator).
+  const char* nif = "Landroid/graphics/animation/NativeInterpolatorFactory;";
+  using K = UiInterpolator::Kind;
+  for (auto [name, kind] : {std::pair{"createAccelerateDecelerateInterpolator", K::kAccelerateDecelerate},
+                            std::pair{"createBounceInterpolator", K::kBounce},
+                            std::pair{"createLinearInterpolator", K::kLinear}}) {
+    K k = kind;
+    r.bind(nif, name, "()J", [k](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_long(add_ui(k)); });
+  }
+  for (auto [name, kind] : {std::pair{"createAccelerateInterpolator", K::kAccelerate},
+                            std::pair{"createAnticipateInterpolator", K::kAnticipate},
+                            std::pair{"createAnticipateOvershootInterpolator", K::kAnticipateOvershoot},
+                            std::pair{"createCycleInterpolator", K::kCycle},
+                            std::pair{"createDecelerateInterpolator", K::kDecelerate},
+                            std::pair{"createOvershootInterpolator", K::kOvershoot}}) {
+    K k = kind;
+    r.bind(nif, name, "(F)J", [k](Runtime&, NativeArgs& a) -> uint64_t { return rt::ret_long(add_ui(k, a.f32(0))); });
+  }
+  r.bind(nif, "createPathInterpolator", "([F[F)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(0) == rt::kNull || a.h(1) == rt::kNull) rt.throw_npe({});
+    auto i = std::make_shared<UiInterpolator>();
+    i->kind = UiInterpolator::kPath;
+    i->x = floats(rt, a.h(0), 0);
+    i->y = floats(rt, a.h(1), 0);
+    if (i->x.size() != i->y.size() || i->x.empty()) {
+      // LOG_ALWAYS_FATAL_IF in HWUI: the process aborts.
+      rt.throw_new("Ljava/lang/IllegalStateException;", "Invalid path interpolator, x size: " +
+                                                            std::to_string(i->x.size()) + ", y size: " +
+                                                            std::to_string(i->y.size()));
+    }
+    return rt::ret_long(ui_interpolators().add(std::move(i)));
+  });
+  r.bind(nif, "createLutInterpolator", "([F)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(0) == rt::kNull) rt.throw_npe({});
+    auto i = std::make_shared<UiInterpolator>();
+    i->kind = UiInterpolator::kLut;
+    i->lut = floats(rt, a.h(0), 0);
+    if (i->lut.empty()) return rt::ret_long(0);
+    return rt::ret_long(ui_interpolators().add(std::move(i)));
   });
 }
 

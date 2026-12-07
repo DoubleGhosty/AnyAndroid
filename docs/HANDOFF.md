@@ -278,8 +278,9 @@ Fait et vérifié (voir STATUS.md pour le détail) :
 0x111E BufferQueue, 0x111F NativeSurface, 0x1120 Fence, 0x1124 MaskFilter, 0x1125 PathEffect,
 0x1126 KeyCharacterMap, 0x1127 MotionEvent, 0x1128 RuntimeShader.shader_builders, 0x1129 PositionedGlyphs,
 0x112A Interpolator, 0x112B NativeBN (BIGNUM de BigInteger), 0x112C TextStream (fopen0 de
-UnixNativeDispatcher). Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
-(condensés), 0x0e01 DexSet (DexFile). **Suivante : 0x112D.**
+UnixNativeDispatcher), 0x112D interpolateurs natifs de HWUI (`NativeInterpolatorFactory`), 0x112E
+ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
+(condensés), 0x0e01 DexSet (DexFile). **Suivante : 0x1130.**
 
 ## 9. Prochaines étapes, dans l'ordre
 
@@ -289,9 +290,13 @@ UnixNativeDispatcher). Hors de cette plage : 0x0b01 DirStream (opendir de sun.ni
    lancement (seulement `MusicPicker`, qui lit MediaStore, et `AudioPreview`, qui demande le
    moteur média). La cible est **DeskClock** (lanceur, aucune bibliothèque native). État au
    7 décembre : `DeskClockApplication.onCreate` passe `RingtoneModel` (service `content`) et
-   `TimerModel` (service `alarm`), puis s'arrête dans `ShortcutController` :
-   `getSystemService("user")` est nul faute de service `user` (`IUserManager`) ; le service
-   `shortcut` manque aussi. Restent ensuite la livraison des alarmes (`PendingIntent` côté
+   `TimerModel` (service `alarm`) et `ShortcutController` (services `user` et `shortcut`,
+   enregistrés sans méthode : DeskClock n'en appelle encore aucune) ; `DeskClock.onCreate`
+   gonfle ses icônes animées (natives de construction d'`AnimatedVectorDrawable` et
+   `NativeInterpolatorFactory`) ; l'activité atteint `onStart`, puis s'arrête dans
+   `NotificationManager.getNotificationChannel` : `NotificationService.getNotificationChannels`
+   n'est pas implémenté (canaux de notification, `PreferencesHelper` de
+   NotificationManagerService). Restent ensuite la livraison des alarmes (`PendingIntent` côté
    `ActivityService`, diffusions) et `registerReceiverWithFeature` (non implémenté). Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).

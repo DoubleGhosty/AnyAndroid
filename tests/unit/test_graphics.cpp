@@ -1140,6 +1140,101 @@ TEST(graphics_vector_drawable_follows_hwui) {
   CHECK_EQ(f32(call(rt, vd, "nGetRotation", "(J)F", Args().j(root2))), 90.0f);  // the copy's tree lives on
 }
 
+// NativeInterpolatorFactory: HWUI's uirenderer interpolators (libs/hwui/Interpolator.cpp),
+// values computed by hand from its formulas.
+TEST(graphics_native_interpolators_follow_hwui) {
+  Vm vm;
+  rt::Runtime& rt = *vm.rt;
+  const char* nif = "Landroid/graphics/animation/NativeInterpolatorFactory;";
+  auto make = [&](const char* name, float param) {
+    return int64_t(call(rt, nif, name, "(F)J", Args().f(param)));
+  };
+  auto at = [&](int64_t h, float t) { return bridge::ui_interpolate(h, t).value(); };
+  auto near = [](float a, float b) { return std::fabs(a - b) < 1e-5f; };
+  int64_t ad = int64_t(call(rt, nif, "createAccelerateDecelerateInterpolator", "()J"));
+  CHECK(near(at(ad, 0.25f), 0.1464466f));  // cos(1.25 pi) / 2 + 0.5
+  CHECK(near(at(make("createAccelerateInterpolator", 1), 0.5f), 0.25f));
+  CHECK(near(at(make("createAccelerateInterpolator", 2), 0.5f), 0.0625f));  // 0.5^(2 * 2)
+  CHECK(near(at(make("createAnticipateInterpolator", 2), 0.5f), -0.125f));
+  int64_t ao = make("createAnticipateOvershootInterpolator", 2);
+  CHECK(near(at(ao, 0.25f), -0.0625f));
+  CHECK(near(at(ao, 0.75f), 1.0625f));
+  CHECK(near(at(int64_t(call(rt, nif, "createBounceInterpolator", "()J")), 0.5f), 0.7015927f));
+  CHECK(near(at(make("createCycleInterpolator", 1), 0.25f), 1.0f));
+  CHECK(near(at(make("createDecelerateInterpolator", 1), 0.5f), 0.75f));
+  CHECK(near(at(make("createDecelerateInterpolator", 2), 0.5f), 0.9375f));
+  CHECK(near(at(int64_t(call(rt, nif, "createLinearInterpolator", "()J")), 0.3f), 0.3f));
+  CHECK(near(at(make("createOvershootInterpolator", 2), 0.5f), 1.125f));
+
+  auto array = [&](std::initializer_list<float> v) {
+    rt::Handle h = rt.new_array("[F", uint32_t(v.size()));
+    std::memcpy(rt.array(h, "float[]").data.data(), v.begin(), v.size() * sizeof(float));
+    return h;
+  };
+  rt::GlobalRef x(rt, array({0, 0.5f, 1})), y(rt, array({0, 0.8f, 1}));
+  int64_t path = int64_t(call(rt, nif, "createPathInterpolator", "([F[F)J", Args().h(x.get()).h(y.get())));
+  CHECK(near(at(path, 0.25f), 0.4f) && near(at(path, 0.75f), 0.9f) && at(path, 0) == 0 && at(path, 1.5f) == 1);
+  rt::GlobalRef shorter(rt, array({0, 1}));
+  CHECK_EQ(thrown(rt, [&] { call(rt, nif, "createPathInterpolator", "([F[F)J", Args().h(x.get()).h(shorter.get())); }),
+           std::string("java.lang.IllegalStateException"));  // LOG_ALWAYS_FATAL in HWUI
+  rt::GlobalRef lut(rt, array({0, 1, 0.5f}));
+  int64_t l = int64_t(call(rt, nif, "createLutInterpolator", "([F)J", Args().h(lut.get())));
+  CHECK(near(at(l, 0.25f), 0.5f) && at(l, 1) == 0.5f);
+  rt::GlobalRef empty(rt, rt.new_array("[F", 0));
+  CHECK_EQ(call(rt, nif, "createLutInterpolator", "([F)J", Args().h(empty.get())), uint64_t(0));
+}
+
+// AnimatedVectorDrawable's animator set (PropertyValuesAnimatorSet): holders and interpolators
+// owned by its animators, a strong reference on the target tree, all released with the set.
+TEST(graphics_animated_vector_drawable_animator_set_follows_hwui) {
+  Vm vm;
+  rt::Runtime& rt = *vm.rt;
+  const char* vd = "Landroid/graphics/drawable/VectorDrawable;";
+  const char* avd = "Landroid/graphics/drawable/AnimatedVectorDrawable;";
+  const char* ref = "Lcom/android/internal/util/VirtualRefBasePtr;";
+  const char* nif = "Landroid/graphics/animation/NativeInterpolatorFactory;";
+  int64_t root = int64_t(call(rt, vd, "nCreateGroup", "()J"));
+  int64_t path = int64_t(call(rt, vd, "nCreateFullPath", "()J"));
+  call(rt, vd, "nAddChild", "(JJ)V", Args().j(root).j(path));
+  int64_t tree = int64_t(call(rt, vd, "nCreateTree", "(J)J", Args().j(root)));
+  call(rt, ref, "nIncStrong", "(J)V", Args().j(tree));
+
+  int64_t set = int64_t(call(rt, avd, "nCreateAnimatorSet", "()J"));
+  call(rt, ref, "nIncStrong", "(J)V", Args().j(set));
+  int64_t rotation = int64_t(call(rt, avd, "nCreateGroupPropertyHolder", "(JIFF)J", Args().j(root).i(0).f(0).f(90)));
+  rt::GlobalRef frames(rt, rt.new_array("[F", 3));
+  call(rt, avd, "nSetPropertyHolderData", "(J[FI)V", Args().j(rotation).h(frames.get()).i(3));
+  int64_t color = int64_t(call(rt, avd, "nCreatePathColorPropertyHolder", "(JIII)J",
+                               Args().j(path).i(0).i(int32_t(0xff000000)).i(-1)));
+  CHECK_EQ(thrown(rt, [&] { call(rt, avd, "nSetPropertyHolderData", "(J[FI)V", Args().j(color).h(frames.get()).i(3)); }),
+           std::string("java.lang.IllegalStateException"));  // a color holder keeps ints
+  CHECK_EQ(thrown(rt, [&] { call(rt, avd, "nSetPropertyHolderData", "(J[FI)V", Args().j(rotation).h(frames.get()).i(4)); }),
+           std::string("java.lang.ArrayIndexOutOfBoundsException"));
+  CHECK_EQ(thrown(rt, [&] { call(rt, avd, "nCreateGroupPropertyHolder", "(JIFF)J", Args().j(path).i(0).f(0).f(1)); }),
+           std::string("java.lang.IllegalStateException"));  // a path is not a group
+  int64_t linear = int64_t(call(rt, nif, "createLinearInterpolator", "()J"));
+  // Twice more after the first run, 10 ms late: (2 + 1) * 100 + 10.
+  call(rt, avd, "nAddAnimator", "(JJJJJII)V", Args().j(set).j(rotation).j(linear).j(10).j(100).i(2).i(1));
+  call(rt, avd, "nAddAnimator", "(JJJJJII)V", Args().j(set).j(color).j(0).j(0).j(50).i(-1).i(1));
+  call(rt, avd, "nSetVectorDrawableTarget", "(JJ)V", Args().j(set).j(tree));
+  auto info = bridge::animator_set_info(set);
+  CHECK(info.has_value());
+  CHECK_EQ(info->animators, size_t(2));
+  CHECK(info->infinite);
+  CHECK_EQ(info->tree, tree);
+  CHECK_EQ(info->total_durations[0], int64_t(310));
+  CHECK_EQ(info->total_durations[1], int64_t(4294967296LL * 50));  // repeat count UINT32_MAX
+  CHECK_EQ(info->data_sizes[0], size_t(3));
+
+  // Java lets go of the drawable: the set keeps the tree; then the set goes, and everything with it.
+  call(rt, ref, "nDecStrong", "(J)V", Args().j(tree));
+  CHECK(bridge::vector_drawable_tree_alive(tree));
+  call(rt, ref, "nDecStrong", "(J)V", Args().j(set));
+  CHECK(!bridge::animator_set_info(set).has_value());
+  CHECK(!bridge::ui_interpolate(linear, 0.5f).has_value());
+  CHECK(!bridge::vector_drawable_tree_alive(tree));
+}
+
 TEST(graphics_nine_patch_natives) {
   Vm vm;
   rt::Runtime& rt = *vm.rt;

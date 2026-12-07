@@ -143,10 +143,26 @@ std::vector<std::array<int32_t, 4>> region_rects(rt::Runtime& rt, int64_t handle
 bool color_space_params(int64_t handle, std::array<float, 7>& transfer, std::array<float, 9>& to_xyz);
 // VectorDrawable and VirtualRefBasePtr (framework_vector_drawable.cpp), registered by register_framework_graphics.
 void register_framework_vector_drawable(rt::NativeRegistry& r);
+// AnimatedVectorDrawable's animator sets, for the unit tests: animators, their total durations
+// and key frame counts, infinite repetition, the target tree (0 if none).
+struct AnimatorSetInfo {
+  size_t animators = 0;
+  bool infinite = false;
+  int64_t tree = 0;
+  std::vector<int64_t> total_durations;
+  std::vector<size_t> data_sizes;
+};
+std::optional<AnimatorSetInfo> animator_set_info(int64_t handle);
+bool vector_drawable_tree_alive(int64_t handle);
 // SurfaceControl, its Transaction and Surface (framework_surface.cpp), registered by register_framework_graphics.
 void register_framework_surface(rt::NativeRegistry& r);
 // android.graphics.Interpolator (framework_interpolator.cpp), registered by register_framework_graphics.
 void register_framework_interpolator(rt::NativeRegistry& r);
+// HWUI's uirenderer::Interpolator handles of NativeInterpolatorFactory (framework_interpolator.cpp):
+// whether one is live, its release by the animator that owns it, and its value at an input.
+bool ui_interpolator_exists(int64_t handle);
+void ui_interpolator_release(int64_t handle);
+std::optional<float> ui_interpolate(int64_t handle, float input);
 // Runs fn on the thread of a MessageQueue (its mPtr), from its nativePollOnce,
 // once `deadline` (monotonic nanoseconds) passes, as Looper::pollOnce runs the
 // callbacks of watched descriptors (framework_natives.cpp). Wakes the poller.

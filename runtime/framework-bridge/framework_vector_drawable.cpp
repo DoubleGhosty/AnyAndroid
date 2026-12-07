@@ -7,14 +7,25 @@
 // defaults and its property layouts (getFullPathProperties: the 48 bytes of
 // FullPathProperties::PrimitiveFields; getGroupProperties: 7 floats).
 // Drawing (nDraw) waits for the software renderer (J7).
+//
+// Also the natives of AnimatedVectorDrawable's VectorDrawableAnimatorRT
+// (libs/hwui/jni/android_graphics_drawable_AnimatedVectorDrawable.cpp,
+// PropertyValuesAnimatorSet, PropertyValuesHolder): the animator set, its
+// property holders and their key frame data, as HWUI keeps them. Running the
+// set (nStart, nReverse, nEnd, nReset) is RenderThread work on the RenderNode
+// that last drew the drawable; AnyAndroid renders in software, where
+// AnimatedVectorDrawable never records such a target and falls back on its
+// UI thread animator (fallbackOntoUI): those four stay unbound.
 #include "framework-bridge/internal.h"
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -168,18 +179,118 @@ void path_property(rt::NativeRegistry& r, const char* vd, const char* get, const
   });
 }
 
+// PropertyValuesHolder subclasses of HWUI, one struct with a type.
+struct Holder {
+  enum Type { kGroup, kPathColor, kPath, kPathData, kRootAlpha };
+  Type type;
+  std::shared_ptr<Node> target;  // group, path or tree animated
+  int32_t property_id = 0;
+  float float_start = 0, float_end = 0;     // group, path, root alpha
+  int32_t color_start = 0, color_end = 0;   // path color (SkColor)
+  SvgPathData path_start, path_end;         // path data (copied, as HWUI)
+  std::vector<float> float_data;            // setPropertyDataSource
+  std::vector<int32_t> int_data;
+  int64_t handle = 0;
+
+  explicit Holder(Type t) : type(t) {}
+  bool holds_floats() const { return type == kGroup || type == kPath || type == kRootAlpha; }
+};
+
+// PropertyAnimator: one holder, owned, with its interpolator (owned too) and timing.
+struct PropertyAnimator {
+  std::shared_ptr<Holder> holder;
+  int64_t interpolator = 0;
+  int64_t start_delay = 0, duration = 0;
+  uint32_t repeat_count = 0;  // UINT32_MAX for -1 (infinite)
+  int32_t repeat_mode = 0;
+  int64_t total_duration = 0;
+};
+
+// PropertyValuesAnimatorSet, a VirtualLightRefBase held by VirtualRefBasePtr.
+struct AnimatorSet {
+  std::vector<PropertyAnimator> animators;
+  std::shared_ptr<Node> tree;  // sp<VectorDrawableRoot>: one strong reference on the tree
+  bool infinite = false;
+  int32_t strong = 0;
+  int64_t handle = 0;
+};
+
+// Kind tags: unique across the runtime (tests/check_handle_kinds.cmake).
+HandleTable<AnimatorSet>& animator_sets() {
+  static auto* t = new HandleTable<AnimatorSet>(0x112E);  // never destroyed
+  return *t;
+}
+
+HandleTable<Holder>& holders() {
+  static auto* t = new HandleTable<Holder>(0x112F);  // never destroyed
+  return *t;
+}
+
+constexpr int64_t kAnimatorSetKind = 0x112E;
+
+std::shared_ptr<AnimatorSet> animator_set(Runtime& rt, int64_t h) {
+  auto set = animator_sets().get(h);
+  if (!set) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] PropertyValuesAnimatorSet invalide");
+  return set;
+}
+
+std::shared_ptr<Holder> holder(Runtime& rt, int64_t h) {
+  auto hd = holders().get(h);
+  if (!hd) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] PropertyValuesHolder invalide");
+  return hd;
+}
+
+int64_t add_holder(std::shared_ptr<Holder> hd) {
+  int64_t h = holders().add(hd);
+  hd->handle = h;
+  return h;
+}
+
+// A strong reference on a tree dropped: the tree goes with the last one.
+void release_tree_locked(const std::shared_ptr<Node>& tree) {
+  if (!tree) return;
+  auto it = strong_counts().find(tree->handle);
+  if (it == strong_counts().end() || --it->second <= 0) {
+    if (it != strong_counts().end()) strong_counts().erase(it);
+    forget(tree);
+  }
+}
+
+// ~PropertyValuesAnimatorSet: its animators, their holders and interpolators, its tree reference.
+void destroy_set_locked(const std::shared_ptr<AnimatorSet>& set) {
+  for (const auto& anim : set->animators) {
+    holders().remove(anim.holder->handle);
+    if (anim.interpolator != 0) ui_interpolator_release(anim.interpolator);
+  }
+  set->animators.clear();
+  release_tree_locked(set->tree);
+  set->tree.reset();
+  animator_sets().remove(set->handle);
+}
+
 }  // namespace
 
 void register_framework_vector_drawable(rt::NativeRegistry& r) {
   const char* ref = "Lcom/android/internal/util/VirtualRefBasePtr;";
+  // The VirtualLightRefBase objects handed out: VectorDrawable trees and
+  // AnimatedVectorDrawable's animator sets.
   r.bind(ref, "nIncStrong", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::lock_guard<std::mutex> guard(vd_lock());
-    node(rt, a.i64(0), {Kind::kTree});  // the only VirtualLightRefBase handed out so far
+    if ((a.i64(0) >> 48) == kAnimatorSetKind) {
+      ++animator_set(rt, a.i64(0))->strong;
+      return 0;
+    }
+    node(rt, a.i64(0), {Kind::kTree});
     ++strong_counts()[a.i64(0)];
     return 0;
   });
   r.bind(ref, "nDecStrong", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::lock_guard<std::mutex> guard(vd_lock());
+    if ((a.i64(0) >> 48) == kAnimatorSetKind) {
+      auto set = animator_set(rt, a.i64(0));
+      if (--set->strong <= 0) destroy_set_locked(set);
+      return 0;
+    }
     auto tree = node(rt, a.i64(0), {Kind::kTree});
     auto it = strong_counts().find(a.i64(0));
     if (it == strong_counts().end() || --it->second <= 0) {
@@ -375,6 +486,140 @@ void register_framework_vector_drawable(rt::NativeRegistry& r) {
   path_property(r, vd, "nGetTrimPathStart", "nSetTrimPathStart", &PathFields::trim_start);
   path_property(r, vd, "nGetTrimPathEnd", "nSetTrimPathEnd", &PathFields::trim_end);
   path_property(r, vd, "nGetTrimPathOffset", "nSetTrimPathOffset", &PathFields::trim_offset);
+
+  const char* avd = "Landroid/graphics/drawable/AnimatedVectorDrawable;";
+  r.bind(avd, "nCreateAnimatorSet", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
+    std::lock_guard<std::mutex> guard(vd_lock());
+    auto set = std::make_shared<AnimatorSet>();
+    int64_t h = animator_sets().add(set);
+    set->handle = h;
+    return rt::ret_long(h);
+  });
+  // setVectorDrawable: the set holds a strong reference on the tree (sp<>).
+  r.bind(avd, "nSetVectorDrawableTarget", "(JJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::lock_guard<std::mutex> guard(vd_lock());
+    auto set = animator_set(rt, a.i64(0));
+    auto tree = node(rt, a.i64(2), {Kind::kTree});
+    ++strong_counts()[tree->handle];
+    auto previous = std::move(set->tree);
+    set->tree = tree;
+    release_tree_locked(previous);
+    return 0;
+  });
+  // addPropertyAnimator: the animator takes the holder and the interpolator.
+  r.bind(avd, "nAddAnimator", "(JJJJJII)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::lock_guard<std::mutex> guard(vd_lock());
+    auto set = animator_set(rt, a.i64(0));
+    PropertyAnimator anim;
+    anim.holder = holder(rt, a.i64(2));
+    anim.interpolator = a.i64(4);
+    if (anim.interpolator != 0 && !ui_interpolator_exists(anim.interpolator)) {
+      rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] Interpolator natif invalide");
+    }
+    anim.start_delay = a.i64(6);
+    anim.duration = a.i64(8);
+    int32_t repeat_count = a.i32(10);
+    anim.repeat_count = repeat_count < 0 ? UINT32_MAX : uint32_t(repeat_count);
+    anim.repeat_mode = a.i32(11);
+    anim.total_duration = (int64_t(anim.repeat_count) + 1) * anim.duration + anim.start_delay;
+    if (repeat_count == -1) set->infinite = true;
+    set->animators.push_back(std::move(anim));
+    return 0;
+  });
+  r.bind(avd, "nCreateGroupPropertyHolder", "(JIFF)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::lock_guard<std::mutex> guard(vd_lock());
+    auto hd = std::make_shared<Holder>(Holder::kGroup);
+    hd->target = node(rt, a.i64(0), {Kind::kGroup});
+    hd->property_id = a.i32(2);
+    hd->float_start = a.f32(3);
+    hd->float_end = a.f32(4);
+    return rt::ret_long(add_holder(hd));
+  });
+  r.bind(avd, "nCreatePathDataPropertyHolder", "(JJJ)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    SvgPathData start = svg_path_data(rt, a.i64(2));
+    SvgPathData end = svg_path_data(rt, a.i64(4));
+    std::lock_guard<std::mutex> guard(vd_lock());
+    auto hd = std::make_shared<Holder>(Holder::kPathData);
+    hd->target = node(rt, a.i64(0), {Kind::kFullPath, Kind::kClipPath});
+    hd->path_start = std::move(start);
+    hd->path_end = std::move(end);
+    return rt::ret_long(add_holder(hd));
+  });
+  r.bind(avd, "nCreatePathColorPropertyHolder", "(JIII)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::lock_guard<std::mutex> guard(vd_lock());
+    auto hd = std::make_shared<Holder>(Holder::kPathColor);
+    hd->target = node(rt, a.i64(0), {Kind::kFullPath});
+    hd->property_id = a.i32(2);
+    hd->color_start = a.i32(3);
+    hd->color_end = a.i32(4);
+    return rt::ret_long(add_holder(hd));
+  });
+  r.bind(avd, "nCreatePathPropertyHolder", "(JIFF)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::lock_guard<std::mutex> guard(vd_lock());
+    auto hd = std::make_shared<Holder>(Holder::kPath);
+    hd->target = node(rt, a.i64(0), {Kind::kFullPath});
+    hd->property_id = a.i32(2);
+    hd->float_start = a.f32(3);
+    hd->float_end = a.f32(4);
+    return rt::ret_long(add_holder(hd));
+  });
+  r.bind(avd, "nCreateRootAlphaPropertyHolder", "(JFF)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::lock_guard<std::mutex> guard(vd_lock());
+    auto hd = std::make_shared<Holder>(Holder::kRootAlpha);
+    hd->target = node(rt, a.i64(0), {Kind::kTree});
+    hd->float_start = a.f32(2);
+    hd->float_end = a.f32(3);
+    return rt::ret_long(add_holder(hd));
+  });
+  // setPropertyDataSource: the key frame values, appended to the holder's data.
+  r.bind(avd, "nSetPropertyHolderData", "(J[FI)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(2) == kNull) rt.throw_npe({});
+    rt::ArrayObject& arr = rt.array(a.h(2), "float[]");
+    int32_t length = a.i32(3);
+    if (length < 0 || uint32_t(length) > arr.length) rt.throw_new("Ljava/lang/ArrayIndexOutOfBoundsException;", "");
+    std::vector<float> data(static_cast<size_t>(length));
+    if (length) std::memcpy(data.data(), arr.data.data(), size_t(length) * sizeof(float));
+    std::lock_guard<std::mutex> guard(vd_lock());
+    auto hd = holder(rt, a.i64(0));
+    if (!hd->holds_floats()) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] PropertyValuesHolder sans valeurs float");
+    hd->float_data.insert(hd->float_data.begin(), data.begin(), data.end());
+    return 0;
+  });
+  r.bind(avd, "nSetPropertyHolderData", "(J[II)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(2) == kNull) rt.throw_npe({});
+    rt::ArrayObject& arr = rt.array(a.h(2), "int[]");
+    int32_t length = a.i32(3);
+    if (length < 0 || uint32_t(length) > arr.length) rt.throw_new("Ljava/lang/ArrayIndexOutOfBoundsException;", "");
+    std::vector<int32_t> data(static_cast<size_t>(length));
+    if (length) std::memcpy(data.data(), arr.data.data(), size_t(length) * sizeof(int32_t));
+    std::lock_guard<std::mutex> guard(vd_lock());
+    auto hd = holder(rt, a.i64(0));
+    if (hd->type != Holder::kPathColor) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] PropertyValuesHolder sans valeurs int");
+    hd->int_data.insert(hd->int_data.begin(), data.begin(), data.end());
+    return 0;
+  });
+}
+
+// The state of an animator set, for the unit tests.
+std::optional<AnimatorSetInfo> animator_set_info(int64_t handle) {
+  std::lock_guard<std::mutex> guard(vd_lock());
+  auto set = animator_sets().get(handle);
+  if (!set) return std::nullopt;
+  AnimatorSetInfo info;
+  info.animators = set->animators.size();
+  info.infinite = set->infinite;
+  info.tree = set->tree ? set->tree->handle : 0;
+  for (const auto& anim : set->animators) {
+    info.total_durations.push_back(anim.total_duration);
+    info.data_sizes.push_back(anim.holder->float_data.size() + anim.holder->int_data.size());
+  }
+  return info;
+}
+
+bool vector_drawable_tree_alive(int64_t handle) {
+  std::lock_guard<std::mutex> guard(vd_lock());
+  auto n = nodes().get(handle);
+  return n && n->kind == Kind::kTree;
 }
 
 }  // namespace aa::bridge
