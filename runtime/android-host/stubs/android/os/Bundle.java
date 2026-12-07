@@ -10,4 +10,8 @@ public final class Bundle {
   public void putString(String key, String value) {}
 
   public void putSerializable(String key, java.io.Serializable value) {}
+
+  public boolean containsKey(String key) {
+    throw new RuntimeException("stub");
+  }
 }

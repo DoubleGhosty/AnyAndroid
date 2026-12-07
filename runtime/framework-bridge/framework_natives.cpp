@@ -6,8 +6,11 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -539,6 +542,69 @@ void register_process_binder(rt::NativeRegistry& r) {
          S::kPartial, "valeur fixe");
   r.bind(proc, "getFreeMemory", "()J", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_long(int64_t(2) << 30); },
          S::kPartial, "valeur fixe");
+  // android_util_Process.cpp readProcLines: the number after each requested field at the start
+  // of a line of the file (its first 4095 bytes), through the VFS. When the file opens, every
+  // value is first cleared; when it does not, they are left as they are (ProcfsMemoryUtil
+  // prefills -1 and reads that as "no snapshot").
+  r.bind(proc, "readProcLines", "(Ljava/lang/String;[Ljava/lang/String;[J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(0) == kNull || a.h(1) == kNull || a.h(2) == kNull) rt.throw_npe({});
+    std::string path = rt.string_utf8(a.h(0));
+    uint32_t count = rt.array(a.h(1), "String[]").length;
+    if (count > rt.array(a.h(2), "long[]").length) rt.throw_new("Ljava/lang/IllegalArgumentException;", "Array lengths differ");
+    std::vector<std::string> fields;
+    for (uint32_t i = 0; i < count; ++i) {
+      Handle f;
+      std::memcpy(&f, &rt.array(a.h(1), "String[]").data[size_t(i) * 4], 4);
+      if (f == kNull) rt.throw_npe("Element in reqFields");
+      fields.push_back(rt.string_utf8(f));
+    }
+    vfs::Vfs& fs = libcore_vfs();
+    int32_t fd = -1;
+    try {
+      fd = fs.open(path, vfs::kO_RDONLY, 0);
+    } catch (const vfs::VfsError&) {
+      log::warn("ProcessJni", "Unable to open " + path);
+      return 0;
+    }
+    std::vector<uint8_t> bytes(4095);
+    size_t len = 0;
+    try {
+      len = fs.read(fd, std::span(bytes));
+    } catch (const vfs::VfsError&) {
+      log::warn("ProcessJni", "Unable to read " + path);
+      len = 0;
+    }
+    fs.close(fd);
+    std::vector<int64_t> sizes(count, 0);
+    std::string buffer(bytes.begin(), bytes.begin() + std::ptrdiff_t(len));
+    buffer = buffer.substr(0, buffer.find(char(0)));
+    size_t p = 0;
+    uint32_t found = 0;
+    while (p < buffer.size() && found < count) {
+      bool skip_to_eol = true;
+      for (uint32_t i = 0; i < count; ++i) {
+        const std::string& field = fields[i];
+        if (buffer.compare(p, field.size(), field) == 0) {
+          p += field.size();
+          while (p < buffer.size() && (buffer[p] == ' ' || buffer[p] == '\t')) ++p;
+          size_t num = p;
+          while (p < buffer.size() && buffer[p] >= '0' && buffer[p] <= '9') ++p;
+          skip_to_eol = p < buffer.size() && buffer[p] != '\n';
+          std::string digits = buffer.substr(num, p - num);
+          if (p < buffer.size()) ++p;
+          sizes[i] = std::strtoll(digits.c_str(), nullptr, 10);
+          ++found;
+          break;
+        }
+      }
+      if (skip_to_eol) {
+        while (p < buffer.size() && buffer[p] != '\n') ++p;
+        if (p < buffer.size()) ++p;
+      }
+    }
+    std::memcpy(rt.array(a.h(2), "long[]").data.data(), sizes.data(), sizes.size() * sizeof(int64_t));
+    return 0;
+  });
   // Signals: only the process's own death (Process.killProcess(myPid())) has an effect.
   auto send = [](Runtime&, NativeArgs& a) -> uint64_t {
     if (a.i32(0) == int32_t(GetCurrentProcessId()) && a.i32(1) == 9) throw rt::ExitRequest{137};

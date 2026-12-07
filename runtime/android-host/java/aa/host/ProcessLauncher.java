@@ -91,7 +91,7 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
       ActivityTaskService.sApplicationThread = thread;
       ActivityTaskService.sPackageName = pkg;
       ActivityTaskService.sPackageService = (aa.host.services.PackageService) android.os.ServiceManager.getService("package");
-      bind(thread, ai);
+      bind(thread, ai, pm);
       // After BIND_APPLICATION, before the launch: the Application exists.
       new Handler(Looper.getMainLooper()).post(() -> {
         ActivityThread.currentApplication().registerActivityLifecycleCallbacks(new Launcher.LifecycleLog());
@@ -104,10 +104,14 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
   }
 
   /** IApplicationThread.bindApplication, with what system_server passes for a plain app. */
-  private void bind(Object thread, ApplicationInfo ai) {
+  private void bind(Object thread, ApplicationInfo ai, IPackageManager pm) throws android.os.RemoteException {
     Class<?> asm = Reflect.type("com.android.internal.os.ApplicationSharedMemory");
     Object sharedMemoryFd = Reflect.call(Reflect.callStatic(asm, "getInstance"), "getReadOnlyFileDescriptor");
-    Object providers = Reflect.callStatic(Reflect.type("android.content.pm.ProviderInfoList"), "fromList", new ArrayList<>());
+    // ContentProviderHelper.generateApplicationProvidersLocked: the providers of the process,
+    // which ActivityThread installs before Application.onCreate (STOCK_PM_FLAGS
+    // GET_SHARED_LIBRARY_FILES, GET_URI_PERMISSION_PATTERNS, MATCH_DIRECT_BOOT_AUTO).
+    java.util.List<?> own = pm.queryContentProviders(ai.processName, ai.uid, 0x400 | 0x800 | 0x10000000L, null).getList();
+    Object providers = Reflect.callStatic(Reflect.type("android.content.pm.ProviderInfoList"), "fromList", new ArrayList<>(own));
     Object compat = Reflect.getStatic(Reflect.type("android.content.res.CompatibilityInfo"), "DEFAULT_COMPATIBILITY_INFO");
     // system_server and the application share this process: the application installs its own
     // copy of the system features, read back from the shared memory, as in a fresh process.

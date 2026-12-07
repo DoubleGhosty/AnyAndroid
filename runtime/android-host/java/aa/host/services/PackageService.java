@@ -47,6 +47,12 @@ public final class PackageService extends IPackageManager.Stub {
         ai.publicSourceDir = apkPath;
         ai.nativeLibraryDir = new File(new File(apkPath).getParentFile(), "lib/x86_64").getPath();
         if (ai.processName == null) ai.processName = p.packageName;
+        // ParsingPackageUtils.fixProcessName: a component without a process of its own runs in
+        // the application's (PackageParser leaves it null).
+        for (PackageParser.Activity a : p.activities) if (a.info.processName == null) a.info.processName = ai.processName;
+        for (PackageParser.Activity r : p.receivers) if (r.info.processName == null) r.info.processName = ai.processName;
+        for (PackageParser.Service sv : p.services) if (sv.info.processName == null) sv.info.processName = ai.processName;
+        for (PackageParser.Provider pr : p.providers) if (pr.info.processName == null) pr.info.processName = ai.processName;
         ai.initForUser(0);
         pkg = p;
       } catch (PackageParser.PackageParserException e) {
@@ -107,6 +113,27 @@ public final class PackageService extends IPackageManager.Stub {
     if (className == null || !ours(className.getPackageName())) return null;
     PackageParser.Provider p = find(pkg().providers, className);
     return p == null ? null : PackageParser.generateProviderInfo(p, (int) flags, FrameworkPackageUserState.DEFAULT, userId);
+  }
+
+  /**
+   * ComputerEngine.queryContentProviders: the application's providers running in the process
+   * (all processes for null), carrying metaDataKey when one is given, sorted by initOrder,
+   * highest first (ComponentResolver's mProviderInitOrderSorter). ActivityManagerService asks for
+   * them to install the process's providers when it binds the application.
+   */
+  @Override
+  public ParceledListSlice queryContentProviders(String processName, int uid, long flags, String metaDataKey) {
+    List<ProviderInfo> out = new ArrayList<>();
+    if (uid != SystemServer.APP_UID) return new ParceledListSlice<>(out);
+    for (PackageParser.Provider p : pkg().providers) {
+      ProviderInfo info = PackageParser.generateProviderInfo(p, (int) flags, FrameworkPackageUserState.DEFAULT, 0);
+      if (info == null) continue;
+      if (processName != null && !processName.equals(info.processName)) continue;
+      if (metaDataKey != null && (info.metaData == null || !info.metaData.containsKey(metaDataKey))) continue;
+      out.add(info);
+    }
+    out.sort((a, b) -> Integer.compare(b.initOrder, a.initOrder));
+    return new ParceledListSlice<>(out);
   }
 
   /** Activities of the application matching the intent: by component, else by intent filter. */

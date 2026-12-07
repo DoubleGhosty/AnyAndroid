@@ -43,6 +43,9 @@ public interface IPackageManager extends IInterface {
 
   ParceledListSlice getSystemAvailableFeatures() throws RemoteException;
 
+  ParceledListSlice queryContentProviders(String processName, int uid, long flags, String metaDataKey)
+      throws RemoteException;
+
   int getTargetSdkVersion(String packageName) throws RemoteException;
 
   boolean isPackageAvailable(String packageName, int userId) throws RemoteException;

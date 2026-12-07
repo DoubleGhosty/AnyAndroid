@@ -300,8 +300,11 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    (onglets, heure, date, bouton flottant ; e2e `process-deskclock`, APK extrait de l'image par
    la fixture `e2e-gsi-apps`), icônes comprises (un `moveTo` suivi d'un `moveTo` remplace
    désormais le point, comme le `SkPathBuilder` d'Android 17 : deux `move` consécutifs faisaient
-   rejeter tout le chemin par Skia). Manquent encore : `Process.readProcLines` (le
-   `ReferenceQueueDaemon` s'y arrête), puis l'usage (clics sur les onglets, réglage d'une alarme).
+   rejeter tout le chemin par Skia). Les fournisseurs de l'application sont installés au
+   démarrage (`queryContentProviders`, comme `generateApplicationProvidersLocked`) et l'utilisateur
+   0 est démarré et déverrouillé (`UserService`). **Blocage suivant : SQLite** (`ClockProvider`
+   ouvre sa base, `SQLiteConnection.nativeOpen` n'existe pas). Puis l'usage (clics sur les
+   onglets, réglage d'une alarme).
    Restent ensuite la livraison des alarmes (`PendingIntent` côté
    `ActivityService`, diffusions) et `registerReceiverWithFeature` (non implémenté). Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir

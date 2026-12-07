@@ -54,6 +54,12 @@ public final class ServicesProbe {
     content(pkg);
     alarms(pkg);
     channels(pkg);
+    android.os.IUserManager users = android.os.IUserManager.Stub.asInterface(ServiceManager.getService("user"));
+    System.out.println("utilisateurs : 0 démarré " + users.isUserRunning(0) + ", déverrouillé " + users.isUserUnlocked(0)
+        + " ; 10 démarré " + users.isUserRunning(10) + ", déverrouillé " + users.isUserUnlockingOrUnlocked(10));
+    System.out.println("fournisseurs du processus " + ai.processName + " : "
+        + pm.queryContentProviders(ai.processName, ai.uid, 0x400 | 0x800 | 0x10000000L, null).getList().size()
+        + ", d'un autre uid : " + pm.queryContentProviders(null, 1000, 0, null).getList().size());
     checkOverrides();
   }
 

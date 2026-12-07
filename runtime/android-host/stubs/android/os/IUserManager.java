@@ -8,4 +8,10 @@ public interface IUserManager {
       throw new RuntimeException("stub");
     }
   }
+
+  boolean isUserRunning(int userId);
+
+  boolean isUserUnlocked(int userId);
+
+  boolean isUserUnlockingOrUnlocked(int userId);
 }

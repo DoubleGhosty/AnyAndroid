@@ -31,6 +31,9 @@ service : LocalServiceManager.checkService2
 alarmes : prochaine = réveil true, remplacée true, retirée null, sans destinataire null, type 7 IllegalArgumentException, répétée avec écouteur IllegalArgumentException, autre paquet SecurityException, réveil hors veille jamais, alarmes exactes (cible 34, sans permission) false
 service : LocalServiceManager.checkService2
 canaux : créés 2, lu « Alarmes », Réveils, importance 4 (origine 4), copie distincte true ; recréé : importance 4, Réveils et alarmes ; supprimé : null, reste 1, restauré true, miscellaneous IllegalArgumentException, groupe absent IllegalArgumentException, importance 9 IllegalArgumentException, sans nom IllegalArgumentException, autre paquet SecurityException
+service : LocalServiceManager.checkService2
+utilisateurs : 0 démarré true, déverrouillé true ; 10 démarré false, déverrouillé false
+fournisseurs du processus com.anyandroid.samples.basic : 0, d'un autre uid : 0
 service : LocalServiceManager.listServices
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
@@ -47,4 +50,4 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 86 méthodes dans 17 classes, toutes reconnues
+surcharges : 90 méthodes dans 17 classes, toutes reconnues
