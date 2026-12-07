@@ -325,6 +325,29 @@ if(AA_LIBCORE_DIR)
              --input "after-frames 1\nsettle 2000\ntap 120 100\nsettle 3000\ntap 973 485\nsettle 3000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)
       set_tests_properties(e2e-process-deskclock-expand-alarm PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # J10, usage: the stopwatch runs. STOPWATCH, then its start button; 2.5 s later (sleep:
+      # a running stopwatch never lets the screen settle) the button shows pause, RESET and LAP
+      # have appeared. The elapsed time depends on the speed of the run and is not probed.
+      # Probes: the two bars of pause and the red between them, the stems of the R of RESET and
+      # of the L of LAP, the dial.
+      aa_e2e(process-deskclock-stopwatch CODE 0
+        FRAME 1080x1920 "527,1805,#FFFFFF" "540,1805,#DA4336" "553,1805,#FFFFFF" "160,1795,#FFFFFF"
+              "837,1795,#FFFFFF" "540,656,#FFFFFF" "540,1500,#1A237E"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 2000\ntap 852 100\nsettle 3000\ntap 540 1805\nsleep 2500\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)
+      set_tests_properties(e2e-process-deskclock-stopwatch PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # J10, usage: a 30 s timer counts down. TIMER, 3 and 0 on the keypad, then start; 2.5 s
+      # later the ring shows the elapsed part in red from the top (a few degrees, white
+      # beyond), the button shows pause and DELETE has appeared. Probes: the ring left and right
+      # of the top, at 9 and 3 o'clock, the pause bars, the stem of the D of DELETE.
+      aa_e2e(process-deskclock-timer CODE 0
+        FRAME 1080x1920 "500,648,#DA4336" "560,646,#FFFFFF" "247,940,#FFFFFF" "833,940,#FFFFFF"
+              "527,1805,#FFFFFF" "540,1805,#DA4336" "553,1805,#FFFFFF" "152,1795,#FFFFFF"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 2000\ntap 608 100\nsettle 3000\ntap 870 590\ntap 540 1530\nsettle 2000\ntap 540 1805\nsleep 2500\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)
+      set_tests_properties(e2e-process-deskclock-timer PROPERTIES FIXTURES_REQUIRED gsi-apps)
     endif()
     # G3 entry point: utility classes of the real framework.jar.
     aa_e2e(framework-demo CODE 0 GOLDEN framework-demo.txt
