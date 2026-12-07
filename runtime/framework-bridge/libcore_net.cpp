@@ -2004,8 +2004,6 @@ int32_t recv_message(Runtime& rt, Handle java_fd, Handle msg, int32_t flags, boo
     if (throwing) throw_errno(rt, "recvmsg", err);
     return -err;
   }
-  size_t total = 0;
-  for (const WSABUF& w : bufs) total += w.len;
   sockaddr_storage ss{};
   int len = sizeof ss;
   bool truncated = false;
