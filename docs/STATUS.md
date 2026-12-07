@@ -271,6 +271,14 @@ Ce qui passe, avec le vrai code d'Android 17 :
   l'API 26, copies comme après un `Parcel`), et les caches du framework sont invalidés comme par
   `system_server` (`SystemCaches`, sur la projection en écriture de la mémoire partagée) ; pas de
   fichier de règles persistant ni de réglages utilisateur ;
+- **SQLite** (e2e `host-sqlite`, et la base `alarms.db` de DeskClock) : SQLite 3.50.6 d'AOSP sur le
+  système de fichiers virtuel (VFS de SQLite réécrit : verrous entre connexions du processus,
+  mémoire partagée du mode WAL en mémoire, attente verrou global relâché), natives de
+  `SQLiteConnection`, `CursorWindow` (port de libandroidfw, fenêtres de 16 Kio puis 2 Mio) et
+  `SQLiteGlobal`, exceptions d'`SQLiteCommon`, collations `LOCALIZED` et `UNICODE` par l'ICU4J
+  de la libcore. Manquent : fenêtres parcellisées (fournisseurs d'autres processus),
+  `executeForBlobFileDescriptor`, fonctions d'agrégat, `SQLiteRawStatement`,
+  `PHONE_NUMBERS_EQUAL` et `_TOKENIZE` ;
   le fournisseur `settings` est un vrai `ContentProvider` du framework côté hôte
   (`SettingsProvider` : `Settings.Global`, `Secure`, `System` et les drapeaux de `DeviceConfig`
   persistés dans `/data/system`, protocole `call` de la plateforme ; `ANDROID_ID` est un

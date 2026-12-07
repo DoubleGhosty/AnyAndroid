@@ -148,6 +148,13 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-nio CODE 0 GOLDEN host-nio.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/net-demo.apk aa.host.NioProbe)
+      # J10: android.database on SQLite 3.50.6 (the real SQLiteDatabase, connection pool, cursors
+      # and CursorWindow of Android 17 over the bridge's natives and SQLite's VFS): constraints
+      # and their messages, the LOCALIZED collation, type conversions, transactions, 3000 rows
+      # of 1 KiB across several 2 MiB windows, persistence on reopening.
+      aa_e2e(host-sqlite CODE 0 GOLDEN host-sqlite.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/hello-dex.apk aa.host.SqliteProbe)
       # J3: local system services ("package" through the framework's PackageParser), and the
       # trace of the framework's calls to them.
       aa_e2e(host-services CODE 0 GOLDEN host-services.txt

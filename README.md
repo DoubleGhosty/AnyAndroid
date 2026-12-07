@@ -193,7 +193,7 @@ runtime/dex-engine/       format DEX, opcodes, vérification, runtime, interpré
 runtime/framework-bridge/ API Java/Android implémentées en natif (registre à statuts)
 runtime/lifecycle/        hôte d'application et cycle de vie des activités
 runtime/compat/           verdict de compatibilité, matrice des API, analyse d'écart
-runtime/third_party/      code tiers repris sans modification (miniz, FreeType, HarfBuzz, Skia : « Composants tiers »)
+runtime/third_party/      code tiers repris sans modification (miniz, FreeType, HarfBuzz, Skia, SQLite : « Composants tiers »)
 backends/windows/         fenêtre Win32 ; backends/headless/ : backend scriptable
 tools/apkgen/             assembleur smali, compilateur AXML et res/ (resources.arsc), écriture ZIP/DEX
 samples/                  APK de démonstration (sources smali, code Java équivalent en commentaire)
@@ -232,6 +232,10 @@ docs/                     ADR, matrice des API, modèle de menace
   `android-17.0.0_r1`), licence BSD : moteur 2D du dessin des vues. Rendu CPU seulement, sans
   modification, dans [runtime/third_party/skia](runtime/third_party/skia/README.md)
   ([licence](runtime/third_party/skia/LICENSE)).
+- [SQLite](https://www.sqlite.org/) 3.50.6, la copie d'Android 17 (AOSP `external/sqlite`,
+  étiquette `android-17.0.0_r1`), domaine public : bases de données des applications
+  (`android.database.sqlite`). `sqlite3.c` sans modification, sur le système de fichiers virtuel
+  d'AnyAndroid, dans [runtime/third_party/sqlite](runtime/third_party/sqlite/README.md).
 
 ## Licence et marques
 

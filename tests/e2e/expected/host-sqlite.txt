@@ -1,0 +1,10 @@
+ouverture : fichier créé true, version 0
+insertions : identifiants [1, 2, 3, 4], doublon -1, version 3
+contrainte : SQLiteConstraintException: UNIQUE constraint failed: t.name (code 2067 SQLITE_CONSTRAINT_UNIQUE)
+erreur de syntaxe : SQLiteException: near "SELEC": syntax error (code 1 SQLITE_ERROR): , while compiling: SELEC 1
+tri LOCALIZED : [adam, Émile, Zoe, zoé] (binaire [Zoe, adam, zoé, Émile])
+types et conversions : 1320 1/0/0/- 1324 2/1.5/1/3o 1300 3/null/0/-
+transaction annulée : lignes 4
+mise à jour et suppression : modifiées 2, supprimées 1
+3000 lignes de 1 Kio : compte 3000, lues 3000, somme des id 4501500
+réouverture : version 3, lignes 3

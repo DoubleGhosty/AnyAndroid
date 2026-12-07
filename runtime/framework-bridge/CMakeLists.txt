@@ -26,6 +26,8 @@ add_library(aa_bridge STATIC
   framework_natives.cpp
   framework_parcel.cpp
   framework_resources.cpp
+  framework_sqlite.cpp
+  framework_sqlite_vfs.cpp
   java_lang.cpp
   java_reflect.cpp
   java_util.cpp
@@ -44,7 +46,7 @@ add_library(aa_bridge STATIC
   native_memory.cpp
   skia_bridge.cpp
   text_services.cpp)
-target_link_libraries(aa_bridge PRIVATE aa_miniz aa_regex aa_skia)
+target_link_libraries(aa_bridge PRIVATE aa_miniz aa_regex aa_skia aa_sqlite)
 if(WIN32)
   target_link_libraries(aa_bridge PRIVATE ws2_32 iphlpapi)  # sockets and interfaces of libcore (libcore_net.cpp)
 endif()
