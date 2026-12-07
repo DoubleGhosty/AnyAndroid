@@ -3,9 +3,12 @@ package aa.host.services;
 import aa.host.Launcher;
 import android.app.ActivityThread;
 import android.app.INotificationManager;
+import android.app.NotificationChannel;
+import android.app.NotificationChannelGroup;
 import android.app.ITransientNotification;
 import android.app.ITransientNotificationCallback;
 import android.content.Context;
+import android.content.pm.ParceledListSlice;
 import android.content.res.Resources;
 import android.os.Binder;
 import android.os.Handler;
@@ -62,8 +65,78 @@ public final class NotificationService extends INotificationManager.Stub {
   private ToastPresenter presenter;
   private ToastRecord presented;
 
-  public NotificationService() {
+  private final PackageService packages;
+  private final NotificationChannels channels;
+
+  public NotificationService(PackageService packages) {
     super(LocalPermissionEnforcer.INSTANCE);
+    this.packages = packages;
+    this.channels = new NotificationChannels(packages);
+  }
+
+  // --- Channels (NotificationManagerService, its PreferencesHelper in NotificationChannels) ---
+
+  /** checkCallerIsSystemOrSameApp: the package must belong to the caller. */
+  private int checkCallerIsSameApp(String pkg) {
+    int uid = Binder.getCallingUid();
+    if (packages.getPackageUid(pkg, 0, 0) != uid) {
+      throw new SecurityException("Package " + pkg + " is not owned by uid " + uid);
+    }
+    return uid;
+  }
+
+  /** canNotifyAsPackage, without notification delegates: the caller's own package only. */
+  private int targetUid(String callingPkg, String targetPkg, int userId) {
+    int uid = Binder.getCallingUid();
+    if (userId != 0 || !callingPkg.equals(targetPkg) || packages.getPackageUid(targetPkg, 0, userId) != uid) {
+      throw new SecurityException("Pkg " + callingPkg + " cannot read channels for " + targetPkg + " in " + userId);
+    }
+    return uid;
+  }
+
+  @Override
+  public void createNotificationChannelGroups(String pkg, ParceledListSlice channelGroupList) {
+    int uid = checkCallerIsSameApp(pkg);
+    for (Object group : channelGroupList.getList()) {
+      channels.createNotificationChannelGroup(pkg, uid, (NotificationChannelGroup) group);
+    }
+  }
+
+  @Override
+  public void createNotificationChannels(String pkg, ParceledListSlice channelsList) {
+    int uid = checkCallerIsSameApp(pkg);
+    for (Object channel : channelsList.getList()) {
+      java.util.Objects.requireNonNull(channel, "channel in list is null");
+      channels.createNotificationChannel(pkg, uid, (NotificationChannel) channel);
+    }
+  }
+
+  @Override
+  public ParceledListSlice getNotificationChannels(String callingPkg, String targetPkg, int userId) {
+    return new ParceledListSlice<>(channels.getNotificationChannels(targetPkg, targetUid(callingPkg, targetPkg, userId),
+        false));
+  }
+
+  @Override
+  public NotificationChannel getNotificationChannel(String callingPkg, int userId, String pkg, String channelId) {
+    return getConversationNotificationChannel(callingPkg, userId, pkg, channelId, true, null);
+  }
+
+  @Override
+  public NotificationChannel getConversationNotificationChannel(String callingPkg, int userId, String pkg,
+      String channelId, boolean returnParentIfNoConversationChannel, String conversationId) {
+    return channels.getConversationNotificationChannel(pkg, targetUid(callingPkg, pkg, userId), channelId,
+        conversationId, returnParentIfNoConversationChannel, false);
+  }
+
+  /** No notification is ever posted here, so none to cancel with the channel. */
+  @Override
+  public void deleteNotificationChannel(String pkg, String channelId) {
+    int uid = checkCallerIsSameApp(pkg);
+    if (NotificationChannels.DEFAULT_CHANNEL_ID.equals(channelId)) {
+      throw new IllegalArgumentException("Cannot delete default channel");
+    }
+    channels.deleteNotificationChannel(pkg, uid, channelId);
   }
 
   @Override

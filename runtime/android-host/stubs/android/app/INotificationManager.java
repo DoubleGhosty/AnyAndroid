@@ -23,4 +23,17 @@ public interface INotificationManager {
   void finishToken(String pkg, IBinder token);
 
   void setToastRateLimitingEnabled(boolean enable);
+
+  void createNotificationChannelGroups(String pkg, android.content.pm.ParceledListSlice channelGroupList);
+
+  void createNotificationChannels(String pkg, android.content.pm.ParceledListSlice channelsList);
+
+  android.content.pm.ParceledListSlice getNotificationChannels(String callingPkg, String targetPkg, int userId);
+
+  NotificationChannel getNotificationChannel(String callingPkg, int userId, String pkg, String channelId);
+
+  NotificationChannel getConversationNotificationChannel(String callingPkg, int userId, String pkg, String channelId,
+      boolean returnParentIfNoConversationChannel, String conversationId);
+
+  void deleteNotificationChannel(String pkg, String channelId);
 }

@@ -4,6 +4,8 @@ import android.app.ActivityThread;
 import android.app.AlarmManager;
 import android.app.IAlarmListener;
 import android.app.IAlarmManager;
+import android.app.INotificationManager;
+import android.app.NotificationChannel;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.IContentService;
@@ -11,6 +13,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.IPackageManager;
+import android.content.pm.ParceledListSlice;
 import android.content.pm.ResolveInfo;
 import android.database.ContentObserver;
 import android.database.IContentObserver;
@@ -50,7 +53,52 @@ public final class ServicesProbe {
     settings(pkg);
     content(pkg);
     alarms(pkg);
+    channels(pkg);
     checkOverrides();
+  }
+
+  /** The notification channels as NotificationManager.createNotificationChannels and getNotificationChannel call them. */
+  static void channels(String pkg) {
+    INotificationManager service = INotificationManager.Stub.asInterface(ServiceManager.getService("notification"));
+    StringBuilder out = new StringBuilder("canaux :");
+    NotificationChannel alarms = new NotificationChannel("alarmes", "Alarmes", 4);
+    alarms.setDescription("Réveils");
+    NotificationChannel timers = new NotificationChannel("minuteurs", "Minuteurs", 3);
+    service.createNotificationChannels(pkg, new ParceledListSlice<>(java.util.Arrays.asList(alarms, timers)));
+    alarms.setName("modifié par l'application après coup");
+    NotificationChannel read = service.getNotificationChannel(pkg, 0, pkg, "alarmes");
+    out.append(" créés ").append(service.getNotificationChannels(pkg, pkg, 0).getList().size())
+        .append(", lu « ").append(read.getName()).append(" », ").append(read.getDescription())
+        .append(", importance ").append(read.getImportance()).append(" (origine ").append(read.getOriginalImportance())
+        .append("), copie distincte ").append(read != alarms);
+    // Again from the application: importance may only go down, the description follows.
+    NotificationChannel again = new NotificationChannel("alarmes", "Alarmes", 5);
+    again.setDescription("Réveils et alarmes");
+    service.createNotificationChannels(pkg, new ParceledListSlice<>(java.util.Arrays.asList(again)));
+    read = service.getNotificationChannel(pkg, 0, pkg, "alarmes");
+    out.append(" ; recréé : importance ").append(read.getImportance()).append(", ").append(read.getDescription());
+    service.deleteNotificationChannel(pkg, "minuteurs");
+    out.append(" ; supprimé : ").append(service.getNotificationChannel(pkg, 0, pkg, "minuteurs"))
+        .append(", reste ").append(service.getNotificationChannels(pkg, pkg, 0).getList().size());
+    service.createNotificationChannels(pkg, new ParceledListSlice<>(java.util.Arrays.asList(timers)));
+    out.append(", restauré ").append(service.getNotificationChannel(pkg, 0, pkg, "minuteurs") != null);
+    String[] refusals = {"miscellaneous", "groupe absent", "importance 9", "sans nom", "autre paquet"};
+    for (String r : refusals) {
+      try {
+        NotificationChannel c = new NotificationChannel(r.equals("miscellaneous") ? "miscellaneous" : "x",
+            r.equals("sans nom") ? "" : "X", r.equals("importance 9") ? 9 : 3);
+        if (r.equals("groupe absent")) c.setGroup("absent");
+        if (r.equals("autre paquet")) {
+          service.getNotificationChannels(pkg, "com.absent", 0);
+        } else {
+          service.createNotificationChannels(pkg, new ParceledListSlice<>(java.util.Arrays.asList(c)));
+        }
+        out.append(", ").append(r).append(" accepté");
+      } catch (RuntimeException e) {
+        out.append(", ").append(r).append(" ").append(e.getClass().getSimpleName());
+      }
+    }
+    System.out.println(out);
   }
 
   /** An alarm listener as AlarmManager's ListenerWrapper is seen by the service: a binder. */

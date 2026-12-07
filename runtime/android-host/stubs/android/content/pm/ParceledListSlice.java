@@ -6,6 +6,10 @@ public class ParceledListSlice<T> {
   public ParceledListSlice(List<T> list) {}
 
   public static <T> ParceledListSlice<T> emptyList() {
-    return null;
+    throw new RuntimeException("stub");
+  }
+
+  public List<T> getList() {
+    throw new RuntimeException("stub");
   }
 }

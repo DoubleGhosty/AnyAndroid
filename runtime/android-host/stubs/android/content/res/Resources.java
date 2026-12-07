@@ -20,4 +20,8 @@ public class Resources {
   public int getColor(int id) {
     throw new RuntimeException("stub");
   }
+
+  public String getString(int id) {
+    throw new RuntimeException("stub");
+  }
 }

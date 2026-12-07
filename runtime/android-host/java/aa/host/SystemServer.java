@@ -13,6 +13,7 @@ import aa.host.services.NotificationService;
 import aa.host.services.PackageService;
 import aa.host.services.PermissionService;
 import aa.host.services.ShortcutService;
+import aa.host.services.SystemCaches;
 import aa.host.services.UserService;
 import aa.host.services.SystemFeatures;
 import aa.host.services.WindowService;
@@ -36,6 +37,7 @@ public final class SystemServer {
     // (the shared memory is the one system_server would have created).
     ApplicationSharedMemory memory = ApplicationSharedMemory.create();
     ApplicationSharedMemory.setInstance(memory);
+    SystemCaches.init(memory);
     SystemFeaturesCache features = new SystemFeaturesCache(SystemFeatures.list());
     SystemFeaturesCache.setInstance(features);
     // What bindApplication reads back from the shared memory (SystemServer.startOtherServices).
@@ -51,7 +53,7 @@ public final class SystemServer {
     ServiceManager.addService("alarm", new AlarmService(packages));
     ServiceManager.addService("audio", new AudioService());
     ServiceManager.addService("content", new ContentService());
-    ServiceManager.addService("notification", new NotificationService());
+    ServiceManager.addService("notification", new NotificationService(packages));
     ServiceManager.addService("activity", new ActivityService(packages));
     ServiceManager.addService("activity_task", new ActivityTaskService());
     ServiceManager.addService("shortcut", new ShortcutService());
