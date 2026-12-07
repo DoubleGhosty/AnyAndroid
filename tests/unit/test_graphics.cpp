@@ -478,8 +478,10 @@ TEST(graphics_path_parser_follows_hwui) {
   };
 
   Contents c = contents(rt, parse("M10,20 L30,40 z m5-5 10,0 h-3 v2 Z"));
-  CHECK(c.verbs == (std::vector<uint8_t>{kMove, kLine, kClose, kMove, kMove, kLine, kLine, kLine, kClose, kMove}));
-  CHECK(c.coords == (std::vector<float>{10, 20, 30, 40, 10, 20, 15, 15, 25, 15, 22, 15, 22, 17, 15, 15}));
+  // The move to the contour's start after 'z' is replaced by the 'm' that follows, as
+  // SkPathBuilder::moveTo does in Android 17's Skia (no two consecutive moves).
+  CHECK(c.verbs == (std::vector<uint8_t>{kMove, kLine, kClose, kMove, kLine, kLine, kLine, kClose, kMove}));
+  CHECK(c.coords == (std::vector<float>{10, 20, 30, 40, 15, 15, 25, 15, 22, 15, 22, 17, 15, 15}));
 
   c = contents(rt, parse("M0,0 C10,0 20,10 20,20 S30,40 40,40"));
   CHECK(c.verbs == (std::vector<uint8_t>{kMove, kCubic, kCubic}));

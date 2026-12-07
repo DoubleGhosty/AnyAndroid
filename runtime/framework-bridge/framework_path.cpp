@@ -101,7 +101,16 @@ void append(PathData& d, Verb v, std::initializer_list<Pt> pts) {
   d.generation = 0;
 }
 
+// SkPathBuilder::moveTo of Android 17's Skia: a move right after a move
+// replaces its point (SkPathData refuses two consecutive moves, and the
+// whole path would be dropped).
 void move_to(PathData& d, Pt p) {
+  if (!d.verbs.empty() && d.verbs.back() == kMove) {
+    d.points.back() = p;
+    d.last_move = int32_t(d.points.size()) - 1;
+    d.generation = 0;
+    return;
+  }
   d.last_move = int32_t(d.points.size());
   append(d, kMove, {p});
 }

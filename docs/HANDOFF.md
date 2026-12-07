@@ -298,8 +298,9 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `onResume` passe (vues d'octets des `VarHandle`, pour `UUID.toString`), les `VectorDrawable`
    sont dessinés (`VectorDrawable.nDraw`, d'après `VectorDrawable.cpp`) : **DeskClock s'affiche**
    (onglets, heure, date, bouton flottant ; e2e `process-deskclock`, APK extrait de l'image par
-   la fixture `e2e-gsi-apps`). Manquent encore : les icônes des onglets et du bouton (un
-   fragment seulement de l'icône d'horloge apparaît), `Process.readProcLines` (le
+   la fixture `e2e-gsi-apps`), icônes comprises (un `moveTo` suivi d'un `moveTo` remplace
+   désormais le point, comme le `SkPathBuilder` d'Android 17 : deux `move` consécutifs faisaient
+   rejeter tout le chemin par Skia). Manquent encore : `Process.readProcLines` (le
    `ReferenceQueueDaemon` s'y arrête), puis l'usage (clics sur les onglets, réglage d'une alarme).
    Restent ensuite la livraison des alarmes (`PendingIntent` côté
    `ActivityService`, diffusions) et `registerReceiverWithFeature` (non implémenté). Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
