@@ -2,7 +2,7 @@
   "metadata": {
     "project": "AnyAndroid for Windows",
     "version": "0.1.0",
-    "generated_at": "2026-12-07T16:07:08.198897+00:00",
+    "generated_at": "2026-12-07T20:54:04.493959+00:00",
     "target": "Android natif sur Windows (sans VM ni hyperviseur)"
   },
   "summary": {
@@ -50,10 +50,10 @@
       {
         "id": "G3",
         "name": "Vrai `framework.jar` et une application AOSP affichée",
-        "description": "**En cours** : plan de l'ADR-006. J0-J2, J4, J5 faits ; J6 et J7 faits pour l'application d'exemple (image complète vérifiée au pixel, à 420 dpi depuis le 23 octobre) ; J8 fait (fenêtre Win32, clics et touches jusqu'à `View.onClick`, BACK comme Android 12+, prouvés par des tests e2e) ; J9 fait (navigation entre activités, toasts et dialogues prouvés par des e2e) ; J10 en cours (Music n'a plus d'activité de lancement dans Android 17 ; DeskClock passe `Application.onCreate` et `DeskClock.onCreate`, **s'affiche** comme sur un téléphone et **répond aux touchers** : onglet ALARM et liste des alarmes lue dans SQLite, e2e `process-deskclock` et `process-deskclock-alarms` ; icône du bouton de l'onglet ALARM absente) ; J3 en cours",
+        "description": "**En cours** : plan de l'ADR-006. J0-J2, J4, J5 faits ; J6 et J7 faits pour l'application d'exemple (image complète vérifiée au pixel, à 420 dpi depuis le 23 octobre) ; J8 fait (fenêtre Win32, clics et touches jusqu'à `View.onClick`, BACK comme Android 12+, prouvés par des tests e2e) ; J9 fait (navigation entre activités, toasts et dialogues prouvés par des e2e) ; J10 en cours (Music n'a plus d'activité de lancement dans Android 17 ; DeskClock passe `Application.onCreate` et `DeskClock.onCreate`, **s'affiche** comme sur un téléphone et **répond aux touchers** : onglet ALARM et liste des alarmes lue dans SQLite, e2e `process-deskclock` et `process-deskclock-alarms` ; création et livraison d'une alarme non faites) ; J3 en cours",
         "progress": 87,
         "weight": 30,
-        "status": "**En cours** : plan de l'ADR-006. J0-J2, J4, J5 faits ; J6 et J7 faits pour l'application d'exemple (image complète vérifiée au pixel, à 420 dpi depuis le 23 octobre) ; J8 fait (fenêtre Win32, clics et touches jusqu'à `View.onClick`, BACK comme Android 12+, prouvés par des tests e2e) ; J9 fait (navigation entre activités, toasts et dialogues prouvés par des e2e) ; J10 en cours (Music n'a plus d'activité de lancement dans Android 17 ; DeskClock passe `Application.onCreate` et `DeskClock.onCreate`, **s'affiche** comme sur un téléphone et **répond aux touchers** : onglet ALARM et liste des alarmes lue dans SQLite, e2e `process-deskclock` et `process-deskclock-alarms` ; icône du bouton de l'onglet ALARM absente) ; J3 en cours",
+        "status": "**En cours** : plan de l'ADR-006. J0-J2, J4, J5 faits ; J6 et J7 faits pour l'application d'exemple (image complète vérifiée au pixel, à 420 dpi depuis le 23 octobre) ; J8 fait (fenêtre Win32, clics et touches jusqu'à `View.onClick`, BACK comme Android 12+, prouvés par des tests e2e) ; J9 fait (navigation entre activités, toasts et dialogues prouvés par des e2e) ; J10 en cours (Music n'a plus d'activité de lancement dans Android 17 ; DeskClock passe `Application.onCreate` et `DeskClock.onCreate`, **s'affiche** comme sur un téléphone et **répond aux touchers** : onglet ALARM et liste des alarmes lue dans SQLite, e2e `process-deskclock` et `process-deskclock-alarms` ; création et livraison d'une alarme non faites) ; J3 en cours",
         "adr": "ADR-006",
         "state": "in_progress"
       },
