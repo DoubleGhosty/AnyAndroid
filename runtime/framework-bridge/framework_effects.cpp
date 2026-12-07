@@ -251,10 +251,11 @@ void register_shaders(rt::NativeRegistry& r) {
     if (!shader) throw_iae(rt);
     return rt::ret_long(add(tables().shaders, with_matrix(std::move(shader), m)));
   }, rt::ApiStatus::kPartial, "sans gainmap");
+  // An instance native in Android 17 (private, not static): argument 0 is the LinearGradient.
   r.bind("Landroid/graphics/LinearGradient;", "nativeCreate", "(JFFFF[J[FIJ)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    std::optional<SkMatrix> m = local_matrix(rt, a.i64(0));
-    SkPoint pts[2] = {{a.f32(2), a.f32(3)}, {a.f32(4), a.f32(5)}};
-    Gradient g = gradient(rt, a.h(6), a.h(7), a.i64(9), a.i32(8));
+    std::optional<SkMatrix> m = local_matrix(rt, a.i64(1));
+    SkPoint pts[2] = {{a.f32(3), a.f32(4)}, {a.f32(5), a.f32(6)}};
+    Gradient g = gradient(rt, a.h(7), a.h(8), a.i64(10), a.i32(9));
     sk_sp<SkShader> shader = SkShaders::LinearGradient(pts, g.get());
     if (!shader) throw_iae(rt);
     return rt::ret_long(add(tables().shaders, with_matrix(std::move(shader), m)));

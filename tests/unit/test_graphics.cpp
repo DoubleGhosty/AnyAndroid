@@ -921,8 +921,9 @@ TEST(graphics_canvas_draws_into_bitmaps_with_skia) {
   rt::Handle colors = rt.new_array("[J", 2);
   int64_t longs[2] = {int64_t(uint64_t(0xFFFF0000u) << 32), int64_t(uint64_t(0xFF0000FFu) << 32)};
   std::memcpy(rt.array(colors, "long[]").data.data(), longs, sizeof longs);
+  // An instance native in Android 17: the LinearGradient first (unused by the native).
   int64_t shader = int64_t(call(rt, "Landroid/graphics/LinearGradient;", "nativeCreate", "(JFFFF[J[FIJ)J",
-                                Args().j(0).f(0).f(0).f(20).f(0).h(colors).h(rt::kNull).i(0).j(0)));
+                                Args().h(rt::kNull).j(0).f(0).f(0).f(20).f(0).h(colors).h(rt::kNull).i(0).j(0)));
   CHECK(shader != 0);
   call(rt, pt, "nSetShader", "(JJ)J", Args().j(paint).j(shader));
   call(rt, bc, "nDrawPaint", "(JJ)V", Args().j(c).j(paint));
