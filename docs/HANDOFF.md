@@ -318,9 +318,11 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    **Réglages** : le chevron déplie une alarme (Répéter, jours, sonnerie, libellé, supprimer ;
    e2e `process-deskclock-expand-alarm`). La sonnerie s'affiche « Unknown » : `MediaPlayer`
    (`framework_media_player.cpp`) se comporte comme sans serveur multimédia, toute source est
-   refusée (`IOException`, status=0x80000000). Le `SettingsProvider` de l'hôte n'a pas de `Context`
-   (`attachInfo(null, …)`) : `openAssetFileDescriptor` sur `content://settings/…` y lève une
-   `NullPointerException`, attrapée par `MediaPlayer` ; à corriger. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
+   refusée (`IOException`, status=0x80000000). Le `SettingsProvider` de l'hôte est attaché avec le
+   contexte système (`ActivityThread.currentSystemContext()`, nul sans `ActivityThread`, comme dans
+   `ServicesProbe`) et porte `openFile` d'Android 17 (seuls les caches de sonnerie sont des
+   fichiers ; aucun n'existe sans fournisseur `media`). Les e2e peuvent chercher un motif dans le
+   journal de l'application (`ERROR_MATCH`, sortie d'erreur). Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).
 2. **Fin de G2** (faits et vérifiés par `e2e-host-libcore` : `invoke-custom`, `NativeBN`, ICU par

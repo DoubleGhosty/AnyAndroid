@@ -111,7 +111,9 @@ public final class ActivityService extends IActivityManager.Stub {
       info.applicationInfo.uid = SYSTEM_UID;
       ContentProviderHolder holder = new ContentProviderHolder(info);
       SettingsProvider provider = new SettingsProvider();
-      provider.attachInfo(null, info);  // as ActivityThread.installProvider: authority, then onCreate
+      // As ActivityThread.installProvider: a context, the authority, then onCreate. The provider
+      // of system_server runs with the system context (ContentProvider.Transport reads its user).
+      provider.attachInfo(android.app.ActivityThread.currentSystemContext(), info);
       holder.provider = provider.getIContentProvider();
       holder.noReleaseNeeded = true;  // never unbound: no reference counting with this service
       settings = holder;

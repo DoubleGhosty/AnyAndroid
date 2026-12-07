@@ -26,6 +26,10 @@ public abstract class ContentProvider {
 
   public abstract int update(Uri uri, ContentValues values, String selection, String[] selectionArgs);
 
+  public android.os.ParcelFileDescriptor openFile(Uri uri, String mode) throws java.io.FileNotFoundException {
+    throw new RuntimeException("stub");
+  }
+
   public Bundle call(String method, String arg, Bundle extras) {
     throw new RuntimeException("stub");
   }

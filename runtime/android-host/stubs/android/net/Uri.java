@@ -5,6 +5,8 @@ public abstract class Uri {
     throw new RuntimeException("stub");
   }
 
+  public abstract String getScheme();
+
   public abstract String getAuthority();
 
   public abstract java.util.List<String> getPathSegments();

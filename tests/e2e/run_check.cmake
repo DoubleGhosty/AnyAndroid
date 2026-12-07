@@ -1,7 +1,7 @@
 # Runs one command and checks its exit code and standard output.
 #
 #   cmake -DCMD=<exe|arg|arg...> -DEXPECT_CODE=<n>
-#         [-DGOLDEN=<fichier>] [-DMATCH=<regex>] [-DACTUAL=<fichier>]
+#         [-DGOLDEN=<fichier>] [-DMATCH=<regex>] [-DERROR_MATCH=<regex>] [-DACTUAL=<fichier>]
 #         [-DFRESH_DIR=<dossier>] [-DFRAME=<fichier.png> -DFRAME_SIZE=<l>x<h>
 #         [-DFRAME_PROBES=<x>,<y>,#RRGGBB|... -DPROBE_CLI=<exe|arg...>]]
 #         -P run_check.cmake
@@ -10,6 +10,8 @@
 # FRESH_DIR (the --data-dir of the command) is emptied before the run. FRAME
 # (the --frame-out of the command) must be a PNG of FRAME_SIZE afterwards,
 # whose pixels have the colours of FRAME_PROBES (read by `image probe`).
+# ERROR_MATCH is looked for in the standard error, where the application's
+# log (logcat format) goes.
 
 string(REPLACE "|" ";" command "${CMD}")
 # Programs on AOSP's real libcore (FRESH_DIR set) load the framework from the
@@ -36,6 +38,7 @@ execute_process(COMMAND ${command}
   ENCODING UTF8
   TIMEOUT ${timeout})
 string(REPLACE "\r\n" "\n" out "${out}")
+string(REPLACE "\r\n" "\n" err "${err}")
 
 if(DEFINED ACTUAL)
   file(WRITE "${ACTUAL}" "${out}")
@@ -55,6 +58,10 @@ endif()
 
 if(DEFINED MATCH AND NOT "${out}" MATCHES "${MATCH}")
   message(FATAL_ERROR "la sortie ne contient pas « ${MATCH} »\n--- stdout ---\n${out}\n--- stderr ---\n${err}")
+endif()
+
+if(DEFINED ERROR_MATCH AND NOT "${err}" MATCHES "${ERROR_MATCH}")
+  message(FATAL_ERROR "la sortie d'erreur ne contient pas « ${ERROR_MATCH} »\n--- stderr ---\n${err}")
 endif()
 
 if(DEFINED FRAME)

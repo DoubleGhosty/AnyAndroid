@@ -16,6 +16,10 @@ public final class ActivityThread {
     return null;
   }
 
+  public static android.content.Context currentSystemContext() {
+    return null;
+  }
+
   public static void main(String[] args) {}
 
   public LoadedApk getPackageInfoNoCheck(ApplicationInfo ai) {

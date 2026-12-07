@@ -41,6 +41,31 @@ public final class SettingsProvider extends ContentProvider {
     tables.get("system").putIfAbsent("font_scale", "1.0");
   }
 
+  /**
+   * SettingsProvider.openFile of android-17.0.0_r1: only the ringtone caches of
+   * Settings.System (ringtone_cache, ringtone_cache_*, notification_sound_cache,
+   * alarm_alert_cache) are files; anything else is refused. AnyAndroid has no media provider,
+   * so no ringtone is ever cached: the cache file does not exist and opening it fails as
+   * ParcelFileDescriptor.open does.
+   */
+  @Override
+  public android.os.ParcelFileDescriptor openFile(Uri uri, String mode) throws java.io.FileNotFoundException {
+    // Settings.System.RINGTONE_CACHE_URI, NOTIFICATION_SOUND_CACHE_URI, ALARM_ALERT_CACHE_URI,
+    // and content://settings/<any>/ringtone_cache<suffix> for a PhoneAccountHandle.
+    java.util.List<String> segments = uri.getPathSegments();
+    boolean settings = "content".equals(uri.getScheme()) && AUTHORITY.equals(uri.getAuthority());
+    String name = settings && segments.size() == 2 ? segments.get(1) : null;
+    boolean system = name != null && "system".equals(segments.get(0));
+    boolean cache = name != null && (name.startsWith("ringtone_cache")
+        || (system && (name.equals("notification_sound_cache") || name.equals("alarm_alert_cache"))));
+    if (!cache) {
+      throw new java.io.FileNotFoundException("Direct file access no longer supported; "
+          + "ringtone playback is available through android.media.Ringtone");
+    }
+    File file = new File("/data/system_de/0/ringtones", name);
+    throw new java.io.FileNotFoundException(file + ": open failed: ENOENT (No such file or directory)");
+  }
+
   private static File file(String table) {
     return new File(DIR, "settings_" + table + ".properties");
   }

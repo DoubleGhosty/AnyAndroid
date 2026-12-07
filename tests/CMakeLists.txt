@@ -52,7 +52,7 @@ set(CLI ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:anyandroid>)
 # which must exist with that size; each probe then gives the colour of a pixel
 # of it, read back by `anyandroid image probe`.
 function(aa_e2e name)
-  cmake_parse_arguments(T "" "CODE;GOLDEN;MATCH" "FRAME;ARGS" ${ARGN})
+  cmake_parse_arguments(T "" "CODE;GOLDEN;MATCH;ERROR_MATCH" "FRAME;ARGS" ${ARGN})
   set(args ${T_ARGS})
   set(defs "")
   list(GET args 0 command)
@@ -79,6 +79,9 @@ function(aa_e2e name)
   endif()
   if(T_MATCH)
     list(APPEND defs "-DMATCH=${T_MATCH}")
+  endif()
+  if(T_ERROR_MATCH)
+    list(APPEND defs "-DERROR_MATCH=${T_ERROR_MATCH}")
   endif()
   add_test(NAME e2e-${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${E}/run_check.cmake)
 endfunction()
@@ -311,8 +314,11 @@ if(AA_LIBCORE_DIR)
       # (IOException) and the title is "Unknown", as on a device without ringtones. Probes: the
       # Repeat checkbox, the circle of Monday (set) and the background left of Sunday (not
       # set), the bell, the trash can, the lighter card and the list background below it, the
-      # 9:00 alarm moved down (its grey thumb).
+      # 9:00 alarm moved down (its grey thumb). MediaPlayer first asks the settings provider
+      # for the cached alarm ringtone: the provider, attached with the system context, answers
+      # as SettingsProvider.openFile does when nothing is cached (the log of the application).
       aa_e2e(process-deskclock-expand-alarm CODE 0
+        ERROR_MATCH "FileNotFoundException: /data/system_de/0/ringtones/alarm_alert_cache: open failed: ENOENT"
         FRAME 1080x1920 "70,470,#FFFFFF" "220,590,#FFFFFF" "105,560,#2E3689" "75,736,#FFFFFF" "84,1022,#FFFFFF"
               "540,1050,#2E3689" "540,1150,#1A237E" "950,1265,#BABABA"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
