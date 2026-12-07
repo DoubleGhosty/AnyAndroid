@@ -23,9 +23,10 @@ import java.util.List;
  * (updateNextAlarmClockLocked); canScheduleExactAlarms follows the compatibility changes of the
  * application's target SDK.
  *
- * <p>Not done yet: <b>alarms are not delivered</b>. Firing one needs PendingIntent.send (the
- * intent senders of the activity service) and broadcasts, which AnyAndroid does not have yet; a
- * warning is written when an alarm is set. No device idle mode, no batching nor app standby
+ * <p>Not done yet: <b>alarms are not delivered</b>. The activity service creates the intent
+ * senders (PendingIntentController) but cannot send them yet (IIntentSender.send, starting a
+ * service, broadcasts); a warning is written when an alarm is set. Canceling a pending intent
+ * removes its alarms. No device idle mode, no batching nor app standby
  * quotas, no wake-ups (an alarm in AnyAndroid would only fire while the application runs).
  */
 public final class AlarmService extends IAlarmManager.Stub {
@@ -192,6 +193,16 @@ public final class AlarmService extends IAlarmManager.Stub {
     }
     synchronized (alarms) {
       removeLocked(operation, listener);
+    }
+  }
+
+  /**
+   * AlarmManagerInternal.remove: the activity service canceled this pending intent
+   * (PendingIntentController.makeIntentSenderCanceled), so its alarms go with it.
+   */
+  void removeForCanceledIntentSender(PendingIntent operation) {
+    synchronized (alarms) {
+      removeLocked(operation, null);
     }
   }
 

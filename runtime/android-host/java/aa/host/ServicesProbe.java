@@ -53,6 +53,7 @@ public final class ServicesProbe {
     settings(pkg);
     content(pkg);
     alarms(pkg);
+    intentSenders(pkg);
     channels(pkg);
     android.os.IUserManager users = android.os.IUserManager.Stub.asInterface(ServiceManager.getService("user"));
     System.out.println("utilisateurs : 0 démarré " + users.isUserRunning(0) + ", déverrouillé " + users.isUserUnlocked(0)
@@ -150,6 +151,68 @@ public final class ServicesProbe {
     }
     out.append(", réveil hors veille ").append(service.getNextWakeFromIdleTime() == Long.MAX_VALUE ? "jamais" : "prévu")
         .append(", alarmes exactes (cible 34, sans permission) ").append(service.canScheduleExactAlarms(pkg));
+    System.out.println(out);
+  }
+
+  /**
+   * The intent senders as PendingIntent.getService, cancel and AlarmManager.set use them
+   * (PendingIntentController): one record per key, the flags NO_CREATE, CANCEL_CURRENT and
+   * IMMUTABLE, the refusals, and a canceled pending intent taking its alarm with it.
+   */
+  static void intentSenders(String pkg) {
+    android.app.IActivityManager am = android.app.IActivityManager.Stub.asInterface(ServiceManager.getService("activity"));
+    IAlarmManager alarm = IAlarmManager.Stub.asInterface(ServiceManager.getService("alarm"));
+    final int service = 4;  // ActivityManager.INTENT_SENDER_SERVICE
+    final int immutable = 1 << 26, noCreate = 1 << 29, cancelCurrent = 1 << 28, mutable = 1 << 25;
+    StringBuilder out = new StringBuilder("intentions différées :");
+    Intent explicit = new Intent("aa.REVEIL");
+    explicit.setComponent(new ComponentName(pkg, pkg + ".Reveil"));
+    out.append(" absente ").append(am.getIntentSenderWithFeature(service, pkg, null, null, null, 1,
+        new Intent[] {new Intent(explicit)}, null, immutable | noCreate, null, 0));
+    android.content.IIntentSender a = am.getIntentSenderWithFeature(service, pkg, null, null, null, 1,
+        new Intent[] {new Intent(explicit)}, null, immutable, null, 0);
+    android.content.IIntentSender same = am.getIntentSenderWithFeature(service, pkg, null, null, null, 1,
+        new Intent[] {new Intent(explicit)}, null, immutable | noCreate, null, 0);
+    android.content.IIntentSender code2 = am.getIntentSenderWithFeature(service, pkg, null, null, null, 2,
+        new Intent[] {new Intent(explicit)}, null, immutable, null, 0);
+    out.append(", même clé ").append(same == a).append(", autre code ").append(code2 != a);
+    android.app.ActivityManager.PendingIntentInfo info = am.getInfoForIntentSender(a);
+    out.append(", créateur ").append(info.getCreatorPackage()).append(" immuable ").append(info.isImmutable())
+        .append(" type ").append(info.getIntentSenderType());
+    android.content.IIntentSender replaced = am.getIntentSenderWithFeature(service, pkg, null, null, null, 1,
+        new Intent[] {new Intent(explicit)}, null, immutable | cancelCurrent, null, 0);
+    out.append(", remplacée ").append(replaced != a);
+    long now = System.currentTimeMillis();
+    AlarmManager.AlarmClockInfo clock = new AlarmManager.AlarmClockInfo(now + 3_600_000L, null);
+    alarm.set(pkg, 0, now + 3_600_000L, 0, 0, 0, new android.app.PendingIntent(replaced), null, null, null, clock);
+    out.append(", alarme ").append(alarm.getNextAlarmClock(0) == clock);
+    am.cancelIntentSender(replaced);
+    out.append(", annulée : alarme ").append(alarm.getNextAlarmClock(0)).append(", relue ")
+        .append(am.getIntentSenderWithFeature(service, pkg, null, null, null, 1, new Intent[] {new Intent(explicit)},
+            null, immutable | noCreate, null, 0));
+    String[] refusals = {"implicite modifiable", "autre paquet", "utilisateur 10", "tableau vide"};
+    for (String r : refusals) {
+      try {
+        if (r.equals("implicite modifiable")) {
+          am.getIntentSenderWithFeature(service, pkg, null, null, null, 3, new Intent[] {new Intent("aa.REVEIL")}, null,
+              mutable, null, 0);
+        }
+        if (r.equals("autre paquet")) {
+          am.getIntentSenderWithFeature(service, "com.absent", null, null, null, 3, new Intent[] {new Intent(explicit)},
+              null, immutable, null, 0);
+        }
+        if (r.equals("utilisateur 10")) {
+          am.getIntentSenderWithFeature(service, pkg, null, null, null, 3, new Intent[] {new Intent(explicit)}, null,
+              immutable, null, 10);
+        }
+        if (r.equals("tableau vide")) {
+          am.getIntentSenderWithFeature(service, pkg, null, null, null, 3, new Intent[0], null, immutable, null, 0);
+        }
+        out.append(", ").append(r).append(" accepté");
+      } catch (RuntimeException e) {
+        out.append(", ").append(r).append(" ").append(e.getClass().getSimpleName());
+      }
+    }
     System.out.println(out);
   }
 

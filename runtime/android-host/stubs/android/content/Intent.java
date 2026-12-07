@@ -6,6 +6,32 @@ import java.util.Set;
 public class Intent {
   public Intent(String action) {}
 
+  public Intent(Intent o) {}
+
+  public int getFlags() {
+    throw new RuntimeException("stub");
+  }
+
+  public boolean filterEquals(Intent other) {
+    throw new RuntimeException("stub");
+  }
+
+  public int filterHashCode() {
+    throw new RuntimeException("stub");
+  }
+
+  public boolean hasFileDescriptors() {
+    throw new RuntimeException("stub");
+  }
+
+  public final void removeExtendedFlags(int flags) {}
+
+  public Intent replaceExtras(Intent src) {
+    return this;
+  }
+
+  public final void setDefusable(boolean defusable) {}
+
   public String getAction() {
     return null;
   }

@@ -1,11 +1,17 @@
 package aa.host.services;
 
+import android.app.ActivityManager;
 import android.app.ApplicationErrorReport;
 import android.app.ContentProviderHolder;
 import android.app.IActivityManager;
 import android.app.IApplicationThread;
+import android.content.IIntentSender;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ProviderInfo;
+import android.os.Binder;
+import android.os.Bundle;
+import android.os.IBinder;
 
 /**
  * The "activity" service (ADR-006 J4): the activity manager, as far as the application needs
@@ -27,6 +33,7 @@ public final class ActivityService extends IActivityManager.Stub {
   private static AttachHandler attachHandler;
 
   private final PackageService packages;
+  private final PendingIntentController intentSenders;
   private ContentProviderHolder settings;
 
   public static void onAttach(AttachHandler handler) {
@@ -57,9 +64,29 @@ public final class ActivityService extends IActivityManager.Stub {
     attachHandler.attached(app);
   }
 
-  public ActivityService(PackageService packages) {
+  public ActivityService(PackageService packages, AlarmService alarms) {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
+    this.intentSenders = new PendingIntentController(packages, alarms);
+  }
+
+  /** PendingIntent.getActivity, getService, getBroadcast…: see {@link PendingIntentController}. */
+  @Override
+  public IIntentSender getIntentSenderWithFeature(int type, String packageName, String featureId, IBinder token,
+      String resultWho, int requestCode, Intent[] intents, String[] resolvedTypes, int flags, Bundle bOptions,
+      int userId) {
+    return intentSenders.getIntentSenderAsApp(type, packageName, featureId, token, resultWho, requestCode, intents,
+        resolvedTypes, flags, bOptions, userId, Binder.getCallingUid());
+  }
+
+  @Override
+  public void cancelIntentSender(IIntentSender sender) {
+    intentSenders.cancelIntentSender(sender, Binder.getCallingUid());
+  }
+
+  @Override
+  public ActivityManager.PendingIntentInfo getInfoForIntentSender(IIntentSender sender) {
+    return intentSenders.getInfoForIntentSender(sender);
   }
 
   /** ActivityManagerService.checkComponentPermission: root and system hold every permission. */

@@ -11,6 +11,14 @@ public final class Bundle {
 
   public void putSerializable(String key, java.io.Serializable value) {}
 
+  public boolean hasFileDescriptors() {
+    throw new RuntimeException("stub");
+  }
+
+  public static Bundle setDefusable(Bundle bundle, boolean defusable) {
+    return bundle;
+  }
+
   public boolean containsKey(String key) {
     throw new RuntimeException("stub");
   }

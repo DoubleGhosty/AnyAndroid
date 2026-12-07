@@ -50,11 +50,12 @@ public final class SystemServer {
     ServiceManager.addService("input", new InputService());
     ServiceManager.addService("input_method", new InputMethodService());
     ServiceManager.addService("accessibility", new AccessibilityService());
-    ServiceManager.addService("alarm", new AlarmService(packages));
+    AlarmService alarms = new AlarmService(packages);
+    ServiceManager.addService("alarm", alarms);
     ServiceManager.addService("audio", new AudioService());
     ServiceManager.addService("content", new ContentService());
     ServiceManager.addService("notification", new NotificationService(packages));
-    ServiceManager.addService("activity", new ActivityService(packages));
+    ServiceManager.addService("activity", new ActivityService(packages, alarms));
     ServiceManager.addService("activity_task", new ActivityTaskService());
     ServiceManager.addService("shortcut", new ShortcutService());
     ServiceManager.addService("user", new UserService());

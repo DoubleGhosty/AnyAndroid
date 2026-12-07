@@ -309,9 +309,12 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    la base (e2e `process-deskclock-alarms` ; `VelocityTracker` porté de libinput). Les interrupteurs
    s'affichent (9-patch remis dans l'ordre d'octets de l'appareil), ainsi que l'icône « + » du bouton
    flottant (PNG en gris sur 1 bit avec tRNS : le décodeur lit toutes les profondeurs et l'Adam7).
-   Restent : le réglage d'une alarme puis sa livraison.
-   Restent ensuite la livraison des alarmes (`PendingIntent` côté
-   `ActivityService`, diffusions) et `registerReceiverWithFeature` (non implémenté). Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
+   **Création** : « + », 7 et 00 sur le cadran du `TimePickerDialog`, AM puis OK ajoutent une alarme
+   7:00 activée, en tête de liste (e2e `process-deskclock-new-alarm`, toucher par toucher) ;
+   `ActivityService` crée les `PendingIntent` (port de `PendingIntentController`) et `String.format`
+   passe par le `java.util.Formatter` de libcore. Restent : la livraison des alarmes (envoi des
+   `PendingIntent` : `IIntentSender.send`, démarrage de service, diffusions),
+   `registerReceiverWithFeature` (non implémenté) et le fournisseur `media` (sonneries). Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).
 2. **Fin de G2** (faits et vérifiés par `e2e-host-libcore` : `invoke-custom`, `NativeBN`, ICU par
