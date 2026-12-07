@@ -280,8 +280,8 @@ Fait et vérifié (voir STATUS.md pour le détail) :
 0x112A Interpolator, 0x112B NativeBN (BIGNUM de BigInteger), 0x112C TextStream (fopen0 de
 UnixNativeDispatcher), 0x112D interpolateurs natifs de HWUI (`NativeInterpolatorFactory`), 0x112E
 ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`, 0x1130 connexions SQLite, 0x1131 instructions SQLite, 0x1132
-`CursorWindow`, 0x1133 `VelocityTracker`. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
-(condensés), 0x0e01 DexSet (DexFile). **Suivante : 0x1134.**
+`CursorWindow`, 0x1133 `VelocityTracker`, 0x1134 `MediaPlayer`. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
+(condensés), 0x0e01 DexSet (DexFile). **Suivante : 0x1135.**
 
 ## 9. Prochaines étapes, dans l'ordre
 
@@ -314,7 +314,13 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `ActivityService` crée les `PendingIntent` (port de `PendingIntentController`) et `String.format`
    passe par le `java.util.Formatter` de libcore. Restent : la livraison des alarmes (envoi des
    `PendingIntent` : `IIntentSender.send`, démarrage de service, diffusions),
-   `registerReceiverWithFeature` (non implémenté) et le fournisseur `media` (sonneries). Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
+   `registerReceiverWithFeature` (non implémenté) et le fournisseur `media` (sonneries).
+   **Réglages** : le chevron déplie une alarme (Répéter, jours, sonnerie, libellé, supprimer ;
+   e2e `process-deskclock-expand-alarm`). La sonnerie s'affiche « Unknown » : `MediaPlayer`
+   (`framework_media_player.cpp`) se comporte comme sans serveur multimédia, toute source est
+   refusée (`IOException`, status=0x80000000). Le `SettingsProvider` de l'hôte n'a pas de `Context`
+   (`attachInfo(null, …)`) : `openAssetFileDescriptor` sur `content://settings/…` y lève une
+   `NullPointerException`, attrapée par `MediaPlayer` ; à corriger. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).
 2. **Fin de G2** (faits et vérifiés par `e2e-host-libcore` : `invoke-custom`, `NativeBN`, ICU par

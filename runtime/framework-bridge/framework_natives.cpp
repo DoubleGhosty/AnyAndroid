@@ -19,6 +19,7 @@
 #include "common/text.h"
 #include "framework-bridge/internal.h"
 #include "framework-bridge/handles.h"
+#include "framework-bridge/media_bridge.h"
 #include "framework-bridge/motion_event.h"
 #include "framework-bridge/sqlite_bridge.h"
 #include "image/aosp.h"
@@ -677,6 +678,7 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_resource_natives(r);
   register_framework_sqlite(r);
   register_framework_velocity_tracker(r);
+  register_framework_media_player(r);
 }
 
 }  // namespace aa::bridge

@@ -306,6 +306,19 @@ if(AA_LIBCORE_DIR)
              --input "after-frames 1\nsettle 2000\ntap 120 100\nsettle 3000\ntap 540 1805\nsettle 3000\ntap 420 1233\nsettle 2000\ntap 540 793\nsettle 2000\ntap 795 533\nsettle 1000\ntap 800 1405\nsettle 4000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)
       set_tests_properties(e2e-process-deskclock-new-alarm PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # J10, usage: the chevron of the 8:30 alarm unfolds it. Binding the ringtone line builds a
+      # Ringtone, hence a MediaPlayer: without a media server its source is refused
+      # (IOException) and the title is "Unknown", as on a device without ringtones. Probes: the
+      # Repeat checkbox, the circle of Monday (set) and the background left of Sunday (not
+      # set), the bell, the trash can, the lighter card and the list background below it, the
+      # 9:00 alarm moved down (its grey thumb).
+      aa_e2e(process-deskclock-expand-alarm CODE 0
+        FRAME 1080x1920 "70,470,#FFFFFF" "220,590,#FFFFFF" "105,560,#2E3689" "75,736,#FFFFFF" "84,1022,#FFFFFF"
+              "540,1050,#2E3689" "540,1150,#1A237E" "950,1265,#BABABA"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 2000\ntap 120 100\nsettle 3000\ntap 973 485\nsettle 3000\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)
+      set_tests_properties(e2e-process-deskclock-expand-alarm PROPERTIES FIXTURES_REQUIRED gsi-apps)
     endif()
     # G3 entry point: utility classes of the real framework.jar.
     aa_e2e(framework-demo CODE 0 GOLDEN framework-demo.txt
