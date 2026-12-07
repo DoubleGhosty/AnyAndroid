@@ -1,3 +1,11 @@
 package android.net;
 
-public abstract class Uri {}
+public abstract class Uri {
+  public static Uri parse(String uriString) {
+    throw new RuntimeException("stub");
+  }
+
+  public abstract String getAuthority();
+
+  public abstract java.util.List<String> getPathSegments();
+}

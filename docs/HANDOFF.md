@@ -222,8 +222,9 @@ Fait et vérifié (voir STATUS.md pour le détail) :
 - G3/J0-J2 : DEX d'hôte (javac + D8), `ServiceManager` local, vrais `PathClassLoader`.
 - G3/J3 (en cours) : services `package` (vrai `PackageParser`), `permissionmgr`, `window`,
   `display` (1080×1920, 420 dpi, 60 Hz), `input_method`, `accessibility`, `activity_task`,
-  `activity` (`getContentProvider`) et le fournisseur `settings` (`SettingsProvider`, vrai
-  `ContentProvider` du framework, en mémoire).
+  `activity` (`getContentProvider`), `content` (`ContentService` d'AOSP : arbre
+  d'observateurs, `notifyChange` ; e2e `host-services`) et le fournisseur `settings`
+  (`SettingsProvider`, vrai `ContentProvider` du framework, en mémoire).
 - **G3/J4 (fait)** : `aa.host.Launcher` crée l'`Application` puis `MainActivity` de
   `samples/basic-activity` ; `onCreate` (vues, `setContentView`, décor, `Toolbar`, icône
   adaptative), `onStart`, `onResume`, « activité au premier plan ». Test `e2e-launch`.
@@ -282,8 +283,15 @@ UnixNativeDispatcher). Hors de cette plage : 0x0b01 DirStream (opendir de sun.ni
 ## 9. Prochaines étapes, dans l'ordre
 
 1. **J10** : un exemple en Java sur les widgets du framework (listes, `PopupWindow`,
-   `startActivityForResult`), puis une vraie application de la GSI (`Music`) affichée et
-   utilisable. Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
+   `startActivityForResult`), puis une vraie application de la GSI affichée et utilisable.
+   **`Music` ne convient plus** : dans l'image d'Android 17 elle n'a aucune activité de
+   lancement (seulement `MusicPicker`, qui lit MediaStore, et `AudioPreview`, qui demande le
+   moteur média). La cible est **DeskClock** (lanceur, aucune bibliothèque native). État au
+   7 décembre : `DeskClockApplication.onCreate` passe `RingtoneModel` (service `content`), puis
+   s'arrête dans `TimerModel` : `getSystemService("alarm")` est nul faute de service `alarm`
+   (`IAlarmManager`) ; `registerReceiverWithFeature` (récepteurs de diffusion) n'est pas encore
+   implémenté. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
+   com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).
 2. **Fin de G2** (faits et vérifiés par `e2e-host-libcore` : `invoke-custom`, `NativeBN`, ICU par
    ICU4J, `InMemoryDexClassLoader`, piles des fils, `Thread` et `Throwable` sur les champs de

@@ -2,11 +2,16 @@ package aa.host;
 
 import android.app.ActivityThread;
 import android.content.ComponentName;
+import android.content.ContentResolver;
+import android.content.IContentService;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.IPackageManager;
 import android.content.pm.ResolveInfo;
+import android.database.ContentObserver;
+import android.database.IContentObserver;
+import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.ServiceManager;
@@ -40,7 +45,59 @@ public final class ServicesProbe {
     System.out.println("inconnus : " + pm.getApplicationInfo("com.absent", 0, 0) + ", uid "
         + pm.getPackageUid("com.absent", 0, 0) + ", installeur " + installer);
     settings(pkg);
+    content(pkg);
     checkOverrides();
+  }
+
+  /** A real ContentObserver that writes down the URIs it is told about. */
+  static final class Recorder extends ContentObserver {
+    final String name;
+    final List<String> seen;
+
+    Recorder(String name, List<String> seen) {
+      super(null); // no Handler: ContentObserver.dispatchChange calls onChange at once
+      this.name = name;
+      this.seen = seen;
+    }
+
+    @Override
+    public void onChange(boolean selfChange, Uri uri) {
+      seen.add(name + (selfChange ? "(soi)" : "") + " " + uri.getPathSegments());
+    }
+  }
+
+  /**
+   * The "content" service as ContentResolver.registerContentObserver and notifyChange call it,
+   * with real ContentObservers: the tree of ContentService.ObserverNode decides who is told.
+   */
+  static void content(String pkg) throws Exception {
+    IContentService service = ContentResolver.getContentService();
+    List<String> seen = new ArrayList<>();
+    Recorder notes = new Recorder("A", seen); // content://aa.probe/notes and its descendants
+    Recorder one = new Recorder("B", seen); // content://aa.probe/notes/1 only
+    Recorder other = new Recorder("C", seen); // content://aa.probe/other and its descendants
+    service.registerContentObserver(Uri.parse("content://aa.probe/notes"), true, notes.getContentObserver(), 0, 34);
+    service.registerContentObserver(Uri.parse("content://aa.probe/notes/1"), false, one.getContentObserver(), 0, 34);
+    service.registerContentObserver(Uri.parse("content://aa.probe/other"), true, other.getContentObserver(), 0, 34);
+    StringBuilder out = new StringBuilder("contenu :");
+    String[][] steps = {{"notes/1", "0", "-"}, {"notes", "2", "-"}, {"notes/1", "0", "B"}, {"notes/1", "0", "retrait A"}};
+    for (String[] step : steps) {
+      seen.clear();
+      if (step[2].equals("retrait A")) service.unregisterContentObserver(notes.getContentObserver());
+      IContentObserver sender = step[2].equals("B") ? one.getContentObserver() : null;
+      service.notifyChange(new Uri[] {Uri.parse("content://aa.probe/" + step[0])}, sender, false,
+          Integer.parseInt(step[1]), 0, 34, pkg);
+      out.append(" ").append(step[0]).append(" drapeaux ").append(step[1])
+          .append(step[2].equals("-") ? "" : " (" + (step[2].equals("B") ? "envoyé par B" : step[2]) + ")")
+          .append(" → ").append(seen).append(" ;");
+    }
+    try {
+      service.registerContentObserver(Uri.parse("content://aa.probe/notes"), true, other.getContentObserver(), -1, 34);
+      out.append(" tous les utilisateurs : accepté");
+    } catch (SecurityException e) {
+      out.append(" tous les utilisateurs : SecurityException");
+    }
+    System.out.println(out);
   }
 
   /**
