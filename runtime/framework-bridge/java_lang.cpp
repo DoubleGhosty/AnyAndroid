@@ -689,6 +689,16 @@ bool java_equals(Runtime& rt, Handle a, Handle b) {
 }
 
 std::u16string java_format(Runtime& rt, const std::u16string& fmt, Handle args_array) {
+  // With libcore, String.format is what Android runs: new Formatter().format(format, args)
+  // (argument indexes, flags, Locale-aware numbers, dates…); the subset below is for the
+  // runtime without libcore.
+  if (rt.libcore_mode()) {
+    Handle formatter = construct(rt, "Ljava/util/Formatter;", "()V", {});
+    Handle format = rt.new_string(fmt);
+    Handle done = Handle(rt.call_virtual(formatter, "format", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/util/Formatter;",
+                                         {format, args_array}));
+    return rt.string_value(done);
+  }
   std::vector<Handle> args;
   if (args_array != kNull) {
     rt::ArrayObject& arr = rt.array(args_array, "format");
@@ -800,7 +810,7 @@ void register_java_lang(rt::NativeRegistry& r, Host& host) {
   r.extend("Ljava/lang/String;")
       .static_method("format", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;",
                      [](Runtime& rt, NativeArgs& a) -> uint64_t { return rt.new_string(java_format(rt, a.str(0), a.h(1))); },
-                     S::kPartial, "sous-ensemble des formats (%s %d %x %c %b %f %n), sans Locale");
+                     S::kPartial, "java.util.Formatter de libcore ; sans libcore, sous-ensemble des formats (%s %d %x %c %b %f %n), sans Locale");
 }
 
 }  // namespace aa::bridge

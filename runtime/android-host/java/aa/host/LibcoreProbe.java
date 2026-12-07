@@ -90,6 +90,17 @@ public final class LibcoreProbe {
     posix();
     unixSockets();
     byteViews();
+    formats();
+  }
+
+  // --- String.format: java.util.Formatter, as DeskClock formats "Alarm set for …" ------------
+
+  static void formats() {
+    // An explicit index does not move the ordinary one: %05.1f takes the first argument.
+    check("String.format", () -> String.format(java.util.Locale.US, "%05.1f|%,d|%-4s|%x|%b|%%|%6$s-%3$s",
+        3.14159, 1234567, "x", 255, null, "b")
+        + " ; sans Locale " + String.format("%2$s %1$s %3$03d", "jours", 2, 7)
+        + " ; index ordinaire après index explicite " + outcome(() -> String.format("%2$s %s", "a", 1.5).length()));
   }
 
   // --- VarHandle views of byte arrays and buffers (ART's ByteArrayViewVarHandle) ------------
