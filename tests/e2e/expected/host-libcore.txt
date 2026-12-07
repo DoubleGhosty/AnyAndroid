@@ -62,7 +62,7 @@ casse selon la langue : İ 1 οδος STRASSE
 noms de locales : Frankreich ; フランス語 ; Traditional Han ; FRA fra
 listes de locales : pays 253, langues 556, locales true
 versions ICU (propriétés / ICU4J) : 78.3 / 78.3.0.0, Unicode 17.0 / 17.0.0.0, CLDR 48.0 / 48.0.0.0
-noms de fuseaux : [Europe/Paris, heure normale d’Europe centrale, GMT+01:00, heure d’été d’Europe centrale, GMT+02:00]
+noms de fuseaux : [Europe/Paris, heure normale d’Europe centrale, heure d’été d’Europe centrale], courts selon le décalage du moment : true
 TimeZone Europe/Paris : hiver 1 h, été 2 h, heure d'été true
 java.time America/New_York : 2026-03-08 01:30 -05:00 puis 2026-03-08 03:30 -04:00
 zone inconnue : GMT

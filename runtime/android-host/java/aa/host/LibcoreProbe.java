@@ -759,15 +759,33 @@ public final class LibcoreProbe {
           + System.getProperty("android.icu.unicode.version") + " / " + unicode + ", CLDR "
           + System.getProperty("android.icu.cldr.version") + " / " + cldr;
     });
+    // ICU has no short French names for Europe/Paris: Android 17's
+    // TimeZoneNames.ZoneStringsCache.addOffsetStrings fills them with GMT offsets taken at the
+    // current time (android.icu.util.TimeZone.getOffset(now, false, offsets)), so the short
+    // daylight name is GMT+01:00 in winter and GMT+02:00 in summer, on a phone too. The check
+    // prints the ICU names and compares the short ones with the offsets of the moment.
     check("noms de fuseaux", () -> {
       for (String[] row : java.text.DateFormatSymbols.getInstance(Locale.FRANCE).getZoneStrings()) {
-        if (row[0].equals("Europe/Paris")) return Arrays.toString(row);
+        if (!row[0].equals("Europe/Paris")) continue;
+        TimeZone paris = TimeZone.getTimeZone("Europe/Paris");
+        long now = System.currentTimeMillis();
+        int raw = paris.getRawOffset();
+        int daylight = paris.inDaylightTime(new java.util.Date(now)) ? paris.getDSTSavings() : 0;
+        return "[" + row[0] + ", " + row[1] + ", " + row[3] + "], courts selon le décalage du moment : "
+            + (row[2].equals(gmtOffset(raw)) && row[4].equals(gmtOffset(raw + daylight)));
       }
       return "Europe/Paris absent";
     });
   }
 
   // --- Time zones (tzdata of the image, read by the i18n module's Memory) -----------------
+
+  // The format of java.util.TimeZone.createGmtOffsetString(true, true, offsetMillis).
+  static String gmtOffset(int offsetMillis) {
+    char sign = offsetMillis < 0 ? '-' : '+';
+    int minutes = Math.abs(offsetMillis) / 60000;
+    return String.format(Locale.ROOT, "GMT%c%02d:%02d", sign, minutes / 60, minutes % 60);
+  }
 
   static void timeZones() {
     check("TimeZone Europe/Paris", () -> {

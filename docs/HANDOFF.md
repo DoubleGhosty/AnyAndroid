@@ -186,6 +186,11 @@ Pièges connus :
 - Une référence e2e (`tests/e2e/expected/*.txt`) se **régénère en exécutant la commande exacte**
   de `tests/CMakeLists.txt` (même répertoire de travail `build/tests`, chemins `Z:`), jamais à la
   main : une attente écrite sans exécution (« BasicApp ») a déjà été fausse.
+- Une sortie e2e ne doit pas dépendre de la date : `DateFormatSymbols.getZoneStrings` d'Android 17
+  remplit les noms courts absents d'ICU avec le décalage **du moment** (`GMT+02:00` l'été,
+  `GMT+01:00` l'hiver, sur un téléphone aussi). La référence de `host-libcore`, générée le
+  24 octobre, a échoué le 7 décembre pour cette raison ; la sonde compare désormais ces noms au
+  décalage courant.
 - Après ajout d'API au mode pont : `wine build/apps/cli/anyandroid.exe compat --markdown >
   docs/compatibility/api-matrix.md`. Couverture des natives de la libcore :
   `anyandroid libcore natives --bootclasspath <libcore17>`.
