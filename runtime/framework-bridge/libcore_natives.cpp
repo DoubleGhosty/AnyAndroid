@@ -2169,8 +2169,10 @@ void register_unsafe(rt::NativeRegistry& r) {
 // --- java.lang.invoke.VarHandle (invoke-polymorphic) --------------------------------------
 //
 // libcore builds FieldVarHandle / StaticFieldVarHandle (field identified by
-// Field.getArtField(), an opaque cookie) and ArrayElementVarHandle; ART
-// implements their access modes natively, typed by the call-site prototype.
+// Field.getArtField(), an opaque cookie), ArrayElementVarHandle, and the
+// views ByteArrayViewVarHandle and ByteBufferViewVarHandle; ART implements
+// their access modes natively, typed by the call-site prototype
+// (art/runtime/mirror/var_handle.cc, android-17.0.0_r1).
 
 struct VarLocation {
   char type = 'I';                 // 'Z','B','S','C','I','J','F','D' or 'L'
@@ -2178,10 +2180,13 @@ struct VarLocation {
   uint8_t* bytes = nullptr;        // array element storage
   rt::Class* ref_type = nullptr;   // reference storage: declared type, checked on store
   bool read_only = false;          // final field
+  bool swap = false;               // byte view in the non-native byte order
+  bool aligned = true;             // byte view: address a multiple of the value's size
 };
 
 char kind_of(std::string_view t) { return t.empty() ? 'V' : (t[0] == '[' ? 'L' : t[0]); }
 bool is_wide(char t) { return t == 'J' || t == 'D'; }
+size_t location_size(char t) { return t == 'Z' || t == 'B' ? 1 : t == 'C' || t == 'S' ? 2 : is_wide(t) ? 8 : 4; }
 
 // Canonical bits of a value of type t (narrow types sign/zero-extended).
 uint64_t canonical(char t, uint64_t v) {
@@ -2198,8 +2203,12 @@ uint64_t canonical(char t, uint64_t v) {
 uint64_t load_location(const VarLocation& l) {
   if (l.words) return is_wide(l.type) ? uint64_t(l.words[0]) | (uint64_t(l.words[1]) << 32) : canonical(l.type, l.words[0]);
   uint64_t v = 0;
-  size_t n = l.type == 'Z' || l.type == 'B' ? 1 : l.type == 'C' || l.type == 'S' ? 2 : is_wide(l.type) ? 8 : 4;
+  size_t n = location_size(l.type);
   std::memcpy(&v, l.bytes, n);
+  if (l.swap) {
+    auto* p = reinterpret_cast<uint8_t*>(&v);
+    std::reverse(p, p + n);  // little-endian host: the value sits in the low n bytes
+  }
   return canonical(l.type, v);
 }
 
@@ -2214,8 +2223,43 @@ void store_location(Runtime& rt, const VarLocation& l, uint64_t v) {
     if (is_wide(l.type)) l.words[1] = uint32_t(v >> 32);
     return;
   }
-  size_t n = l.type == 'Z' || l.type == 'B' ? 1 : l.type == 'C' || l.type == 'S' ? 2 : is_wide(l.type) ? 8 : 4;
+  size_t n = location_size(l.type);
+  if (l.swap) {
+    auto* p = reinterpret_cast<uint8_t*>(&v);
+    std::reverse(p, p + n);
+  }
   std::memcpy(l.bytes, &v, n);
+}
+
+// The ordinal of VarHandle.AccessMode whose methodName is `mode`, or -1.
+int32_t access_mode_ordinal(Runtime& rt, const std::string& mode) {
+  rt::Class* am = rt.find_class("Ljava/lang/invoke/VarHandle$AccessMode;");
+  if (!am) return -1;
+  rt.ensure_initialized(am);
+  rt::Field* name_field = find_field(am, "methodName", "Ljava/lang/String;");
+  rt::Field* ordinal_field = find_field(am, "ordinal", "I");
+  if (!name_field || !ordinal_field) return -1;
+  for (const auto& f : am->fields) {
+    if (!f->is_static() || f->type != am->descriptor) continue;
+    Handle constant = Handle(am->statics.at(f->slot));
+    if (constant == kNull) continue;
+    rt::Object& o = rt.nonnull(constant, "AccessMode");
+    Handle name = Handle(o.fields.at(name_field->slot));
+    if (name != kNull && rt.string_utf8(name) == mode) return int32_t(o.fields.at(ordinal_field->slot));
+  }
+  return -1;
+}
+
+// ART's ThrowIndexOutOfBoundsException(index, length).
+[[noreturn]] void view_index_out_of_bounds(Runtime& rt, int32_t index, int32_t length) {
+  rt.throw_new("Ljava/lang/IndexOutOfBoundsException;",
+               "length=" + std::to_string(length) + "; index=" + std::to_string(index));
+}
+
+// CheckElementIndex of var_handle.cc: [start + index, start + index + size) within length.
+void check_view_index(Runtime& rt, char type, int32_t index, int32_t start, int32_t length) {
+  int32_t max_index = length - start - int32_t(location_size(type));
+  if (index < 0 || index > max_index) view_index_out_of_bounds(rt, index, length - start);
 }
 
 [[noreturn]] void wrong_type(Runtime& rt, const std::string& what) {
@@ -2291,17 +2335,29 @@ uint64_t varhandle_access(Runtime& rt, const std::string& mode, const std::strin
   }
 
   rt::Object& vh = rt.nonnull(args[0], "VarHandle");
-  bool is_field = false, is_static = false, is_array = false;
+  bool is_field = false, is_static = false, is_array = false, is_byte_array = false, is_byte_buffer = false;
   for (rt::Class* c = vh.klass; c; c = c->super) {
     if (c->descriptor == "Ljava/lang/invoke/StaticFieldVarHandle;") is_static = true;
     if (c->descriptor == "Ljava/lang/invoke/FieldVarHandle;") is_field = true;
     if (c->descriptor == "Ljava/lang/invoke/ArrayElementVarHandle;") is_array = true;
+    if (c->descriptor == "Ljava/lang/invoke/ByteArrayViewVarHandle;") is_byte_array = true;
+    if (c->descriptor == "Ljava/lang/invoke/ByteBufferViewVarHandle;") is_byte_buffer = true;
   }
-  if (!is_field && !is_array) {
-    rt.throw_unsupported(vh.klass->descriptor + "->" + mode, "seuls les VarHandle de champ et d'élément de tableau sont pris en charge");
+  bool is_view = is_byte_array || is_byte_buffer;
+  if (!is_field && !is_array && !is_view) {
+    rt.throw_unsupported(vh.klass->descriptor + "->" + mode,
+                         "seuls les VarHandle de champ, d'élément de tableau et de vue d'octets sont pris en charge");
   }
-  size_t coords = is_array ? 2 : (is_static ? 0 : 1);
+  // DoVarHandleInvokeCommon: an access mode outside the handle's accessModesBitMask.
+  if (rt::Field* mask = find_field(vh.klass, "accessModesBitMask", "I")) {
+    int32_t ordinal = access_mode_ordinal(rt, mode);
+    if (ordinal >= 0 && (uint32_t(vh.fields.at(mask->slot)) & (1u << ordinal)) == 0) {
+      rt.throw_new("Ljava/lang/UnsupportedOperationException;", "");
+    }
+  }
+  size_t coords = (is_array || is_view) ? 2 : (is_static ? 0 : 1);
   if (params.size() < coords) wrong_type(rt, "coordonnées manquantes pour " + callsite);
+  bool read_mode = mode == "get" || mode == "getVolatile" || mode == "getAcquire" || mode == "getOpaque";
 
   VarLocation loc;
   if (is_field) {
@@ -2328,6 +2384,52 @@ uint64_t varhandle_access(Runtime& rt, const std::string& mode, const std::strin
       loc.words = &o.fields[f->slot];
     }
     if (loc.type == 'L') loc.ref_type = rt.find_class(f->type);
+  } else if (is_view) {
+    if (kind_of(params[0]) != 'L' || params[1] != "I") wrong_type(rt, "coordonnées (octets, int) attendues : " + callsite);
+    rt::Field* var_type = find_field(vh.klass, "varType", "Ljava/lang/Class;");
+    rt::Field* native_order = find_field(vh.klass, "nativeByteOrder", "Z");
+    if (!var_type || !native_order) rt.throw_new("Ljava/lang/InternalError;", "vue d'octets sans varType ni nativeByteOrder");
+    rt::Class* value_class = rt.mirror_class(Handle(vh.fields.at(var_type->slot)));
+    loc.type = value_class->primitive;
+    if (!std::strchr("CSIJFD", loc.type)) rt.throw_new("Ljava/lang/InternalError;", "type de vue d'octets invalide");
+    loc.swap = vh.fields.at(native_order->slot) == 0;  // the host is little-endian, as ART's targets
+    if (vals[0] == kNull) rt.throw_npe("Attempt to access memory on a null object");
+    int32_t index = int32_t(vals[1]);
+    size_t size = location_size(loc.type);
+    if (is_byte_array) {
+      rt::ArrayObject& arr = rt.array(Handle(vals[0]), "VarHandle : byte[]");
+      check_view_index(rt, loc.type, index, 0, int32_t(arr.length));
+      loc.bytes = arr.data.data() + size_t(index);
+      // ART's byte[] data starts 12 bytes into the 8-byte aligned object (Array::DataOffset(1)).
+      loc.aligned = (12 + size_t(index)) % size == 0;
+    } else {
+      rt::Object& buf = rt.nonnull(Handle(vals[0]), "ByteBuffer");
+      rt::Field* ro = find_field(buf.klass, "isReadOnly", "Z");
+      rt::Field* address = find_field(buf.klass, "address", "J");
+      rt::Field* offset = find_field(buf.klass, "offset", "I");
+      rt::Field* limit = find_field(buf.klass, "limit", "I");
+      rt::Field* hb = find_field(buf.klass, "hb", "[B");
+      if (!ro || !address || !offset || !limit || !hb) rt.throw_new("Ljava/lang/InternalError;", "ByteBuffer incomplet");
+      if (buf.fields.at(ro->slot) != 0 && !read_mode) rt.throw_new("Ljava/nio/ReadOnlyBufferException;", "");
+      int64_t native = int64_t(uint64_t(buf.fields.at(address->slot)) | (uint64_t(buf.fields.at(address->slot + 1)) << 32));
+      int32_t start = native == 0 ? int32_t(buf.fields.at(offset->slot)) : 0;
+      int32_t length = start + int32_t(buf.fields.at(limit->slot));
+      check_view_index(rt, loc.type, index, start, length);
+      int32_t at = start + index;
+      if (native == 0) {
+        rt::ArrayObject& arr = rt.array(Handle(buf.fields.at(hb->slot)), "ByteBuffer.hb");
+        if (uint32_t(at) + size > arr.length) view_index_out_of_bounds(rt, index, length - start);
+        loc.bytes = arr.data.data() + size_t(at);
+        loc.aligned = (12 + size_t(at)) % size == 0;
+      } else {
+        loc.bytes = native_span(rt, native + at, size, !read_mode).data();
+        loc.aligned = uint64_t(native + at) % size == 0;
+      }
+    }
+    // ByteArrayViewAccessor::Dispatch: only plain get and set may be unaligned.
+    if (!loc.aligned && mode != "get" && mode != "set") {
+      rt.throw_new("Ljava/lang/IllegalStateException;", "Unaligned access not supported");
+    }
   } else {
     if (kind_of(params[0]) != 'L' || params[1] != "I") wrong_type(rt, "coordonnées (tableau, int) attendues : " + callsite);
     rt::ArrayObject& arr = rt.array(Handle(vals[0]), "VarHandle : tableau");
@@ -2352,7 +2454,7 @@ uint64_t varhandle_access(Runtime& rt, const std::string& mode, const std::strin
     if (loc.read_only) rt.throw_new("Ljava/lang/UnsupportedOperationException;", "VarHandle en lecture seule (champ final)");
   };
 
-  if (mode == "get" || mode == "getVolatile" || mode == "getAcquire" || mode == "getOpaque") {
+  if (read_mode) {
     need(0);
     return result(load_location(loc));
   }

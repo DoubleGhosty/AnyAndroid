@@ -85,3 +85,6 @@ AF_UNIX SOCK_DGRAM : datagrammes de 4 et 2 octets, émetteur «», sans pair : w
 socketpair SOCK_SEQPACKET et SOCK_DGRAM : alpha|beta, pair «», lecture après fermeture 0, datagrammes gamma|delta
 SCM_RIGHTS : seqpacket 2 octets, niveau 1 type 1, lu 234 puis 567, suivi de suite ; flux 2 octets, niveau 1 type 1, lu 234 puis 567, suivi de suite ; datagramme 2 octets, niveau 1 type 1, lu 234 puis 567, suivi de suite ; descripteur fermé : sendmsg failed: EBADF (Bad file descriptor)
 UnixDomainSockets par réflexion : nio, connect 1, accept 1 de «  », adresse locale sonde-nio.sock
+UUID.toString : 01234567-89ab-cdef-fedc-ba9876543210
+vues d'octets : big-endian [0, 1, 2, 3, 4, 0] relu 1020304 ; CAS long aligné true, octet bas 88, non aligné IllegalStateException ; getAndAdd 0 puis 5, sur float UnsupportedOperationException ; hors bornes IndexOutOfBoundsException
+vues de ByteBuffer : tas 18,52, tranche 1234, direct -1,-2 relu -2, lecture seule ReadOnlyBufferException

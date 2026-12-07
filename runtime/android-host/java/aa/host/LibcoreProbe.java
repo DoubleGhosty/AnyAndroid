@@ -89,6 +89,52 @@ public final class LibcoreProbe {
     timeZones();
     posix();
     unixSockets();
+    byteViews();
+  }
+
+  // --- VarHandle views of byte arrays and buffers (ART's ByteArrayViewVarHandle) ------------
+
+  static String outcome(Runnable r) {
+    try {
+      r.run();
+      return "permis";
+    } catch (RuntimeException e) {
+      return e.getClass().getSimpleName();
+    }
+  }
+
+  static void byteViews() {
+    check("UUID.toString", () -> new java.util.UUID(0x0123456789abcdefL, 0xfedcba9876543210L).toString());
+    check("vues d'octets", () -> {
+      VarHandle bigInt = MethodHandles.byteArrayViewVarHandle(int[].class, java.nio.ByteOrder.BIG_ENDIAN);
+      VarHandle littleLong = MethodHandles.byteArrayViewVarHandle(long[].class, java.nio.ByteOrder.LITTLE_ENDIAN);
+      VarHandle littleInt = MethodHandles.byteArrayViewVarHandle(int[].class, java.nio.ByteOrder.LITTLE_ENDIAN);
+      VarHandle floats = MethodHandles.byteArrayViewVarHandle(float[].class, java.nio.ByteOrder.LITTLE_ENDIAN);
+      byte[] b = new byte[16];
+      bigInt.set(b, 1, 0x01020304);  // unaligned plain set
+      String big = Arrays.toString(Arrays.copyOf(b, 6)) + " relu " + Integer.toHexString((int) bigInt.get(b, 1));
+      boolean cas = littleLong.compareAndSet(b, 4, 4L, 0x1122334455667788L);  // byte 4 holds 4; ART: 12 + 4 is a multiple of 8
+      String low = Integer.toHexString(b[4] & 0xff);
+      String unaligned = outcome(() -> littleLong.compareAndSet(b, 0, 0L, 1L));
+      int old = (int) littleInt.getAndAdd(b, 12, 5);
+      int now = (int) littleInt.get(b, 12);
+      String add = outcome(() -> floats.getAndAdd(b, 0, 1f));
+      String bounds = outcome(() -> bigInt.get(b, 14));
+      return "big-endian " + big + " ; CAS long aligné " + cas + ", octet bas " + low + ", non aligné " + unaligned
+          + " ; getAndAdd " + old + " puis " + now + ", sur float " + add + " ; hors bornes " + bounds;
+    });
+    check("vues de ByteBuffer", () -> {
+      VarHandle shorts = MethodHandles.byteBufferViewVarHandle(short[].class, java.nio.ByteOrder.BIG_ENDIAN);
+      ByteBuffer heap = ByteBuffer.allocate(8);
+      shorts.set(heap, 2, (short) 0x1234);
+      ByteBuffer slice = heap.position(2).slice();
+      ByteBuffer direct = ByteBuffer.allocateDirect(8);
+      shorts.set(direct, 6, (short) -2);
+      String readOnly = outcome(() -> shorts.set(heap.asReadOnlyBuffer(), 0, (short) 1));
+      return "tas " + heap.get(2) + "," + heap.get(3) + ", tranche " + Integer.toHexString((short) shorts.get(slice, 0))
+          + ", direct " + direct.get(6) + "," + direct.get(7) + " relu " + (short) shorts.get(direct, 6)
+          + ", lecture seule " + readOnly;
+    });
   }
 
   // --- Scatter-gather I/O (readv, writev) -----------------------------------------------
