@@ -153,8 +153,19 @@ bool decode_png(const uint8_t* data, size_t size, PngDecoded& out) {
     } else if (std::memcmp(type, "tRNS", 4) == 0) {
       trns.assign(chunk_data, chunk_data + len);
     } else if (std::memcmp(type, "npTc", 4) == 0) {
+      // Res_png_9patch::fileToDevice: the file stores the divisions, the paddings and the
+      // colours in network byte order; Java and the natives see them in the device's.
       out.nptc_chunk.assign(chunk_data, chunk_data + len);
-      out.has_nptc = parse_9patch_chunk(chunk_data, len, out.patch);
+      if (len >= 32) {
+        auto swap = [&](size_t at) {
+          if (at + 4 <= out.nptc_chunk.size()) std::reverse(out.nptc_chunk.begin() + std::ptrdiff_t(at),
+                                                            out.nptc_chunk.begin() + std::ptrdiff_t(at + 4));
+        };
+        for (size_t at = 12; at < 28; at += 4) swap(at);  // paddingLeft, Right, Top, Bottom
+        size_t words = size_t(chunk_data[1]) + size_t(chunk_data[2]) + size_t(chunk_data[3]);
+        for (size_t k = 0; k < words; ++k) swap(32 + 4 * k);  // xDivs, yDivs, colors
+      }
+      out.has_nptc = parse_9patch_chunk(out.nptc_chunk.data(), out.nptc_chunk.size(), out.patch);
     } else if (std::memcmp(type, "npLb", 4) == 0 && len == 16) {
       out.has_optical = true;
       auto read_i32 = [](const uint8_t* p) -> int32_t {

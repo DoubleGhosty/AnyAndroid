@@ -306,8 +306,8 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    0 est démarré et déverrouillé (`UserService`). SQLite est en place (`framework_sqlite.cpp`,
    `framework_sqlite_vfs.cpp`, e2e `host-sqlite`) : `ClockProvider` crée `alarms.db` avec ses deux
    alarmes par défaut. **Usage** : un toucher sur ALARM affiche la liste des alarmes lue dans
-   la base (e2e `process-deskclock-alarms` ; `VelocityTracker` porté de libinput). Restent : les
-   interrupteurs (`SwitchCompat`) dessinés en rectangles gris, l'icône « + » du bouton flottant
+   la base (e2e `process-deskclock-alarms` ; `VelocityTracker` porté de libinput). Les interrupteurs
+   s'affichent (9-patch remis dans l'ordre d'octets de l'appareil). Restent : l'icône « + » du bouton flottant
    de l'onglet ALARM, le réglage d'une alarme puis sa livraison.
    Restent ensuite la livraison des alarmes (`PendingIntent` côté
    `ActivityService`, diffusions) et `registerReceiverWithFeature` (non implémenté). Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
