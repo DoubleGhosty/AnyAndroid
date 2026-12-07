@@ -293,10 +293,10 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `TimerModel` (service `alarm`) et `ShortcutController` (services `user` et `shortcut`,
    enregistrés sans méthode : DeskClock n'en appelle encore aucune) ; `DeskClock.onCreate`
    gonfle ses icônes animées (natives de construction d'`AnimatedVectorDrawable` et
-   `NativeInterpolatorFactory`) ; l'activité atteint `onStart`, puis s'arrête dans
-   `NotificationManager.getNotificationChannel` : `NotificationService.getNotificationChannels`
-   n'est pas implémenté (canaux de notification, `PreferencesHelper` de
-   NotificationManagerService). Restent ensuite la livraison des alarmes (`PendingIntent` côté
+   `NativeInterpolatorFactory`) ; `onStart` passe (canaux de notification, `NotificationChannels`
+   d'après `PreferencesHelper`, caches invalidés par `SystemCaches` comme `system_server`) ;
+   l'activité atteint `onResume` et s'arrête dans `AlarmClockFragment.<init>` : `UUID.toString`
+   de la libcore passe par `ByteArrayViewVarHandle.set`, non géré par l'interpréteur. Restent ensuite la livraison des alarmes (`PendingIntent` côté
    `ActivityService`, diffusions) et `registerReceiverWithFeature` (non implémenté). Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).
