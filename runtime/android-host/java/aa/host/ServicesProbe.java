@@ -1,6 +1,9 @@
 package aa.host;
 
 import android.app.ActivityThread;
+import android.app.AlarmManager;
+import android.app.IAlarmListener;
+import android.app.IAlarmManager;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.IContentService;
@@ -46,7 +49,54 @@ public final class ServicesProbe {
         + pm.getPackageUid("com.absent", 0, 0) + ", installeur " + installer);
     settings(pkg);
     content(pkg);
+    alarms(pkg);
     checkOverrides();
+  }
+
+  /** An alarm listener as AlarmManager's ListenerWrapper is seen by the service: a binder. */
+  static IAlarmListener listener() {
+    Binder binder = new Binder();
+    return new IAlarmListener() {
+      @Override
+      public android.os.IBinder asBinder() {
+        return binder;
+      }
+    };
+  }
+
+  /** The "alarm" service as AlarmManager.setImpl, remove and getNextAlarmClock call it. */
+  static void alarms(String pkg) {
+    IAlarmManager service = IAlarmManager.Stub.asInterface(ServiceManager.getService("alarm"));
+    StringBuilder out = new StringBuilder("alarmes :");
+    long now = System.currentTimeMillis();
+    IAlarmListener wake = listener();
+    IAlarmListener other = listener();
+    AlarmManager.AlarmClockInfo first = new AlarmManager.AlarmClockInfo(now + 7_200_000L, null);
+    AlarmManager.AlarmClockInfo later = new AlarmManager.AlarmClockInfo(now + 10_800_000L, null);
+    // RTC_WAKEUP alarm clock in 2 h, ELAPSED_REALTIME alarm without clock in 1 h.
+    service.set(pkg, 0, now + 7_200_000L, 0, 0, 0, null, wake, "réveil", null, first);
+    service.set(pkg, 3, android.os.SystemClock.elapsedRealtime() + 3_600_000L, 0, 0, 0, null, other, "autre", null, null);
+    out.append(" prochaine = réveil ").append(service.getNextAlarmClock(0) == first);
+    service.set(pkg, 0, now + 10_800_000L, 0, 0, 0, null, wake, "réveil", null, later);
+    out.append(", remplacée ").append(service.getNextAlarmClock(0) == later);
+    service.remove(null, wake);
+    out.append(", retirée ").append(service.getNextAlarmClock(0));
+    service.set(pkg, 0, now, 0, 0, 0, null, null, null, null, first);
+    out.append(", sans destinataire ").append(service.getNextAlarmClock(0));
+    String[] refusals = {"type 7", "répétée avec écouteur", "autre paquet"};
+    for (String r : refusals) {
+      try {
+        if (r.equals("type 7")) service.set(pkg, 7, now, 0, 0, 0, null, other, null, null, null);
+        if (r.equals("répétée avec écouteur")) service.set(pkg, 0, now, 0, 60_000L, 0, null, other, null, null, null);
+        if (r.equals("autre paquet")) service.set("com.absent", 0, now, 0, 0, 0, null, other, null, null, null);
+        out.append(", ").append(r).append(" accepté");
+      } catch (RuntimeException e) {
+        out.append(", ").append(r).append(" ").append(e.getClass().getSimpleName());
+      }
+    }
+    out.append(", réveil hors veille ").append(service.getNextWakeFromIdleTime() == Long.MAX_VALUE ? "jamais" : "prévu")
+        .append(", alarmes exactes (cible 34, sans permission) ").append(service.canScheduleExactAlarms(pkg));
+    System.out.println(out);
   }
 
   /** A real ContentObserver that writes down the URIs it is told about. */

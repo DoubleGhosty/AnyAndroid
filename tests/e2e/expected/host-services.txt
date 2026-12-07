@@ -10,6 +10,7 @@ service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
+service : LocalServiceManager.addService
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions
@@ -24,6 +25,8 @@ service : ActivityService.getContentProvider
 réglages : android_id de 16 chiffres hexadécimaux, stable true, device_provisioned 1, écrit puis lu 1, inconnu null
 service : LocalServiceManager.checkService2
 contenu : notes/1 drapeaux 0 → [A [notes, 1], B [notes, 1]] ; notes drapeaux 2 → [B [notes]] ; notes/1 drapeaux 0 (envoyé par B) → [A [notes, 1]] ; notes/1 drapeaux 0 (retrait A) → [B [notes, 1]] ; tous les utilisateurs : SecurityException
+service : LocalServiceManager.checkService2
+alarmes : prochaine = réveil true, remplacée true, retirée null, sans destinataire null, type 7 IllegalArgumentException, répétée avec écouteur IllegalArgumentException, autre paquet SecurityException, réveil hors veille jamais, alarmes exactes (cible 34, sans permission) false
 service : LocalServiceManager.listServices
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
@@ -37,4 +40,5 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 72 méthodes dans 14 classes, toutes reconnues
+service : LocalServiceManager.checkService2
+surcharges : 80 méthodes dans 15 classes, toutes reconnues
