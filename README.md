@@ -8,7 +8,8 @@ Couche de compatibilité qui exécute des applications Android (bytecode DEX) **
 Windows**, sans machine virtuelle, sans hyperviseur et sans noyau Linux invité.
 
 > **Avancement : ≈ 50 % vers « Android natif sur Windows »** · dernière campagne de tests
-> complète : [rapport du 24 octobre 2026](docs/reports/tests-2026-10-24.md)
+> rapportée : [24 octobre 2026](docs/reports/tests-2026-10-24.md) ; le 9 décembre 2026, `ctest`
+> complet passe sous Windows 11 natif (59 suites, 203 tests unitaires)
 > 📊 Détail des jalons et carte complète dans [docs/STATUS.md](docs/STATUS.md) · [Données brutes](docs/progress.json).
 >
 > **Statut : prototype de recherche.** La preuve de concept de l'annexe A du cadrage fonctionne :
@@ -75,26 +76,38 @@ Windows**, sans machine virtuelle, sans hyperviseur et sans noyau Linux invité.
   mesure et mise en page des vues, et **première image dessinée** par le vrai framework avec le
   Skia d'Android 17 ([ADR-008](docs/adr/ADR-008-moteur-2d.md)) : barre d'action, bouton Material,
   texte (`exec --frame-out` l'écrit en PNG, `image probe` en lit les pixels).
+- **Une vraie application d'Android 17 utilisable** (J10, en cours) : **DeskClock**, extraite de la
+  GSI, s'affiche et répond aux touchers (liste des alarmes lue dans **SQLite**, création et
+  dépliage d'une alarme, chronomètre, minuteur qui expire : alarme livrée, service au premier plan
+  et sa notification), le tout prouvé par des e2e `process-deskclock-*`. Les **diffusions**
+  (récepteurs enregistrés et du manifeste, ordonnées, collantes, `PendingIntent`) sont en place
+  (e2e `process-broadcast`).
+- **microG** (G5, démarré) : service `account`, port réduit d'`AccountManagerService` (bases
+  `accounts_ce.db`/`accounts_de.db`, authentificateurs du manifeste, visibilité des comptes ; e2e
+  `host-services`). GmsCore de microG affiche ses réglages et sa section « Google Accounts », et le
+  Play Store de microG démarre (vérifié à la main, voir [STATUS.md](docs/STATUS.md#microg-g5-démarré-le-9-décembre)).
 
 ## Avancement récent
 
 | Jalon (ADR-006) | État |
 |---|---|
 | J0-J2 — outillage Java/D8, `ServiceManager` local, vrais chargeurs de classes | fait |
-| J3 — services système v1 | en cours (chaque appel manquant est tracé) |
+| J3 — services système v1 | en cours (chaque appel manquant est tracé) : `package`, `activity` (services, diffusions, `PendingIntent`), `alarm`, `notification`, `content`, `settings`, `account`… |
 | J4 — `Application` et activité jusqu'à `onResume`, en direct | fait |
 | J5 — démarrage par les vrais gestionnaires d'`ActivityThread`, fenêtre logique | atteint : jusqu'à la première image publiée (test e2e `process-launch`) |
 | J6 — texte (FreeType + HarfBuzz, logique de minikin) | fait pour l'exemple : mesure (`Paint`), `MeasuredText`, coupure (`LineBreaker`), dessin ; `TextRunShaper` et `PositionedGlyphs` ajoutés, pas encore exercés par une vraie application |
 | J7 — moteur 2D logiciel (dessin des vues dans la `Surface`) | fait pour l'exemple (image vérifiée au pixel) : `SkiaCanvas` de HWUI sur le Skia d'AOSP, effets des `Paint` ; rotations 3D de `RenderNode`, `drawGlyphs` et AGSL ajoutés, pas encore exercés par une vraie application |
 | J8 — fenêtre Win32 et entrées | fait : `exec --window` montre l'écran ; la souris et le clavier passent par un répartiteur d'entrées fidèle à InputDispatcher jusqu'au vrai framework (deux clics changent le libellé, BACK passe la tâche en arrière-plan comme Android 12+ : tests `process-input` et `process-back`) |
 | J9 — navigation, cycle de vie complet, toasts et dialogues | **fait** : toasts (service `notification` fidèle à NotificationManagerService, `ToastPresenter` du framework ; tests `process-toast` et `process-toast-end`) ; **navigation entre activités faite** (`startActivity`, `finish`, BACK, cycle de vie dans l'ordre d'Android ; tests `process-nav` et `process-nav-back`) ; fenêtres composées comme sur un téléphone (cadres par le `WindowLayout` du framework, une couche par fenêtre, arbre de couches façon SurfaceFlinger) ; **dialogues** (`AlertDialog` du framework, voile de `Dimmer`, clic, annulation par BACK, retour du focus ; tests `process-dialog`, `process-dialog-answer` et `process-dialog-back`) |
-| J10 — une vraie application AOSP affichée et utilisable | à faire |
+| J10 — une vraie application AOSP affichée et utilisable | **en cours** : DeskClock s'affiche et s'utilise (alarmes, chronomètre, minuteur ; e2e `process-deskclock-*`) ; restent le son, les `PendingIntent` d'activité et les diffusions du système |
+| G5 — microG | **démarré** : service `account` (e2e `host-services`) ; réglages et « Google Accounts » de GmsCore affichés (à la main) ; bloquants : `WebView`, `bindService`, `connectivity`, `jobscheduler`, `appops` |
 
 ## Limites actuelles
 
 Ressources limitées en mode pont (chaînes, couleurs, dimensions, entiers, booléens et mises en page :
 pas d'images, de styles, de thèmes ni de tableaux), pas de chargeur de bibliothèques
-natives ELF (JNI est prêt, le chargement des `.so` arrive en G4), conscrypt limité aux condensés
+natives ELF (JNI est prêt, le chargement des `.so` arrive en G4), pas de `WebView` ni de
+`bindService` (donc pas encore de connexion à un compte Google dans microG), conscrypt limité aux condensés
 et à `SecureRandom` (ni chiffrement ni TLS, donc pas encore de HTTPS), pas d'analyseur SAX
 (`Expat`) ni de `WatchService`, Binder local seulement (pas de transactions entre processus) et
 services système encore partiels, annotations limitées aux annotations système (classes

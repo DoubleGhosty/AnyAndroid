@@ -358,8 +358,20 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    décrit ntdroid (ART réel dans un processus Windows par interception d'appels système) : c'est
    la référence pour un **processus hôte isolé** dédié au code natif ; l'option « ART réel à la
    place de notre interpréteur » est archivée.
-4. **G5 : microG** (démarrer GmsCore avec nos services : comptes, `GoogleApiAvailability`), puis
-   les GApps dans les limites du §2.1.
+4. **G5 : microG**. Fait le 9 décembre : service `account` (`AccountService`, port réduit
+   d'`AccountManagerService` : bases `accounts_ce.db`/`accounts_de.db` d'`AccountsDb` sous
+   `/data/system_ce/0` et `/data/system_de/0`, montés par le VFS ; authentificateurs lus comme
+   `AccountAuthenticatorCache` ; visibilité de `resolveAccountVisibility` ; e2e `host-services`).
+   GmsCore affiche « microG Settings » et « Google Accounts » ; Play Store de microG passe
+   `WorkAppsActivity` (vérifié à la main, STATUS.md « microG »). Restent, dans l'ordre :
+   `bindService` (les sessions d'authentificateur répondent « bind failure »), les services
+   `connectivity`, `jobscheduler`, `appops`, `location`, `deviceidle`,
+   `publishContentProviders` (fournisseur de réglages de microG), puis la connexion, qui
+   demande une `WebView` ; ensuite les GApps dans les limites du §2.1. Pour relancer microG :
+   `exec --bootclasspath <libcore17> --system-image <system.img> --trace-services
+   --input "after-frames 1; settle 3000; tap 350 880; settle 3000; quit"
+   <microg>/com.google.android.gms-*.apk aa.host.ProcessLauncher com.google.android.gms`
+   (le toucher ouvre « Google Accounts » ; l'affichage de GmsCore demande `Path.nTransform`).
 
 ## 10. Savoir-faire technique
 
