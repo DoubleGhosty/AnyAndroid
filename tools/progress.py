@@ -347,7 +347,7 @@ def render_treemap_svg(data):
         sx = bar_x + i * step_w
         pct = m["progress"]
         fill_color = COLOR_DONE if pct == 100 else (COLOR_PARTIAL if pct > 0 else COLOR_TODO)
-        parts.append(f'<g><title>{m["id"]}: {m["name"]} — {pct}% ({m["status"]})</title>')
+        parts.append(f'<g><title>{escape(m["id"])}: {escape(m["name"])} — {pct}% ({escape(m["status"])})</title>')
         # fond
         parts.append(f'<rect x="{sx:.1f}" y="{bar_y}" width="{step_w-4:.1f}" height="{bar_h}" rx="3" fill="{PANEL_BG}" stroke="{BORDER_COLOR}" stroke-width="1"/>')
         # remplissage
@@ -463,7 +463,8 @@ def render_treemap_svg(data):
         if rw < 4 or rh < 4:
             continue
         pct = round(100 * group["done"] / group["total"])
-        parts.append(f'<g><title>{escape(group["name"])} ({group["range"]}): {group["done"]}/{group["total"]} ({pct}%){"; " + group.get("notes","") if group.get("notes") else ""}</title>')
+        notes = "; " + escape(group["notes"]) if group.get("notes") else ""
+        parts.append(f'<g><title>{escape(group["name"])} ({escape(str(group["range"]))}): {group["done"]}/{group["total"]} ({pct}%){notes}</title>')
         c_list = generate_cells(group["total"], rx + 1, ry + 1, rw - 2, rh - 2)
         for i, (cx, cy, cw, ch) in enumerate(c_list):
             cell_color = COLOR_DONE if i < group["done"] else COLOR_TODO
@@ -1261,6 +1262,13 @@ def main():
 
     # 2. Génération de progress.svg (Treemap)
     svg_content = render_treemap_svg(data)
+    # The texts come from STATUS.md, where "<tag>" is common: an SVG that is not well-formed XML
+    # is shown by no browser and by no GitHub page. Refuse to write one.
+    import xml.etree.ElementTree as ET
+    try:
+        ET.fromstring(svg_content)
+    except ET.ParseError as e:
+        raise SystemExit(f"progress.svg : XML invalide ({e})")
     svg_path = out_dir / "progress.svg"
     with open(svg_path, "w", encoding="utf-8") as f:
         f.write(svg_content)
