@@ -87,6 +87,7 @@ public final class LibcoreProbe {
     dexFilesInMemory();
     permissions();
     finalizers();
+    expat();
     unicode();
     timeZones();
     posix();
@@ -791,6 +792,84 @@ public final class LibcoreProbe {
       return c.getSimpleName() + " par " + c.getClassLoader().getClass().getSimpleName() + ", même chargeur "
           + (c.getClassLoader() == loader) + ", main " + Arrays.toString(c.getMethod("main", String[].class).getParameterTypes());
     });
+  }
+
+  // --- SAX on Expat (org.apache.harmony.xml.ExpatReader, the natives of ExpatParser) -------
+
+  static final class SaxLog extends org.xml.sax.ext.DefaultHandler2 {
+    final StringBuilder out = new StringBuilder();
+    org.xml.sax.Attributes kept;
+
+    void add(String s) {
+      if (out.length() > 0) out.append(' ');
+      out.append(s);
+    }
+
+    @Override public void startPrefixMapping(String prefix, String uri) { add("ns(" + prefix + "=" + uri + ")"); }
+    @Override public void startElement(String uri, String local, String qName, org.xml.sax.Attributes a)
+        throws org.xml.sax.SAXException {
+      if (local.equals("refus")) throw new org.xml.sax.SAXException("refusé par le gestionnaire");
+      StringBuilder attrs = new StringBuilder();
+      for (int i = 0; i < a.getLength(); i++) {
+        attrs.append(i == 0 ? "" : ",").append('{').append(a.getURI(i)).append('}').append(a.getLocalName(i))
+            .append('/').append(a.getQName(i)).append('=').append(a.getValue(i));
+      }
+      add("<{" + uri + "}" + local + "/" + qName + (attrs.length() > 0 ? " " + attrs : "") + ">");
+      if (local.equals("racine")) {
+        add("attr b:attr=" + a.getValue("b:attr") + " {urn:b}attr=" + a.getValue("urn:b", "attr") + " index simple="
+            + a.getIndex("simple") + " absent=" + a.getIndex("absent"));
+        kept = new org.xml.sax.helpers.AttributesImpl(a);
+      }
+    }
+    @Override public void endElement(String uri, String local, String qName) { add("</" + qName + ">"); }
+    @Override public void characters(char[] ch, int start, int length) {
+      String t = new String(ch, start, length).trim();
+      if (!t.isEmpty()) add("texte[" + t + "]");
+    }
+    @Override public void processingInstruction(String target, String data) { add("pi(" + target + "," + data + ")"); }
+    @Override public void comment(char[] ch, int start, int length) { add("commentaire[" + new String(ch, start, length).trim() + "]"); }
+    @Override public void startCDATA() { add("cdata("); }
+    @Override public void endCDATA() { add(")"); }
+    @Override public void startDTD(String name, String publicId, String systemId) { add("dtd(" + name + ")"); }
+    @Override public org.xml.sax.InputSource resolveEntity(String name, String publicId, String baseURI, String systemId) {
+      add("résout(" + systemId + ")");
+      return new org.xml.sax.InputSource(new java.io.StringReader("<ext a=\"1\">externe</ext>"));
+    }
+  }
+
+  static String sax(String xml, SaxLog log) throws Exception {
+    javax.xml.parsers.SAXParserFactory factory = javax.xml.parsers.SAXParserFactory.newInstance();
+    factory.setNamespaceAware(true);
+    javax.xml.parsers.SAXParser parser = factory.newSAXParser();
+    parser.setProperty("http://xml.org/sax/properties/lexical-handler", log);
+    try {
+      parser.parse(new java.io.ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)), log);
+      return parser.getXMLReader().getClass().getSimpleName() + " : " + log.out;
+    } catch (org.xml.sax.SAXParseException e) {
+      return "SAXParseException « " + e.getMessage() + " » ligne " + e.getLineNumber() + " colonne " + e.getColumnNumber();
+    } catch (org.xml.sax.SAXException e) {
+      return "SAXException « " + e.getMessage() + " » après " + log.out;
+    }
+  }
+
+  static void expat() {
+    check("SAX sur Expat", () -> sax("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        + "<!DOCTYPE racine [ <!ENTITY salut \"bonjour\"> <!ENTITY ext SYSTEM \"ext.xml\"> ]>\n"
+        + "<?cible données?>\n"
+        + "<racine xmlns=\"urn:a\" xmlns:b=\"urn:b\" b:attr=\"v1\" simple=\"v2\">\n"
+        + "  <!-- note -->\n"
+        + "  <b:enfant>&salut; é \ud834\udd1e</b:enfant>\n"
+        + "  <![CDATA[<brut>]]>\n"
+        + "  &ext;\n"
+        + "</racine>\n", new SaxLog()));
+    check("SAX, attributs gardés", () -> {
+      SaxLog log = new SaxLog();
+      sax("<racine xmlns:b=\"urn:b\" b:attr=\"v1\" simple=\"v2\"/>", log);
+      return log.kept.getLength() + " : " + log.kept.getQName(0) + "=" + log.kept.getValue(0) + ", "
+          + log.kept.getQName(1) + "=" + log.kept.getValue(1);
+    });
+    check("SAX, XML mal formé", () -> sax("<a>\n  <b></a>", new SaxLog()));
+    check("SAX, exception du gestionnaire", () -> sax("<a><b/><refus/><c/></a>", new SaxLog()));
   }
 
   // --- Finalizers: FinalizerReference.add at allocation, the FinalizerDaemon after a collection -

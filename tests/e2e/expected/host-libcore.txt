@@ -59,6 +59,10 @@ InMemoryDexClassLoader, tampon direct : AppWidget par InMemoryDexClassLoader, m�
 setReadOnly, chmod, unlink : inscriptible true, setReadOnly true puis false, écriture FileNotFoundException (/data/local/tmp/aa-chmod.txt: open failed: EACCES (Permission denied)), chmod 644 true, access(W_OK) ErrnoException (access failed: EACCES (Permission denied)), supprimé en lecture seule true
 DexClassLoader, DEX inscriptible : inscriptible : SecurityException (Writable dex file '/data/local/tmp/aa-dcl.dex' is not allowed.) ; lecture seule : Abx
 finaliseurs : au moins 17 sur 20 exécutés true, fil FinalizerDaemon, références faibles des finalisés effacées true, finaliseurs qui lèvent une exception passés true, ressuscité avec son enfant true
+SAX sur Expat : ExpatReader : dtd(racine) pi(cible,données) ns(=urn:a) ns(b=urn:b) <{urn:a}racine/racine {urn:b}attr/b:attr=v1,{}simple/simple=v2> attr b:attr=v1 {urn:b}attr=v1 index simple=1 absent=-1 commentaire[note] <{urn:b}enfant/b:enfant> texte[bonjour] texte[é 𝄞] </b:enfant> cdata( texte[<brut>] ) résout(ext.xml) <{urn:a}ext/ext {}a/a=1> texte[externe] </ext> </racine>
+SAX, attributs gardés : 2 : b:attr=v1, simple=v2
+SAX, XML mal formé : SAXParseException « At line 2, column 7: mismatched tag » ligne 2 colonne 7
+SAX, exception du gestionnaire : SAXException « refusé par le gestionnaire » après <{}a/a> <{}b/b> </b>
 Character hors ASCII : true true 12 -2 true true true 453 true true 26
 noms de caractères : <control-0000> ; LATIN SMALL LETTER E WITH ACUTE ; 945
 casse selon la langue : İ 1 οδος STRASSE

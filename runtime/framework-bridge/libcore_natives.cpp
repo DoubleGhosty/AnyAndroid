@@ -3548,6 +3548,7 @@ void register_libcore_natives(rt::NativeRegistry& r) {
   register_libcore_zip(r);
   register_libcore_crypto(r);
   register_libcore_dex(r);
+  register_libcore_expat(r);
   register_libcore_regex(r);
   register_libcore_lang(r);
   register_libcore_math(r);

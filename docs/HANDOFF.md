@@ -280,8 +280,8 @@ Fait et vérifié (voir STATUS.md pour le détail) :
 0x112A Interpolator, 0x112B NativeBN (BIGNUM de BigInteger), 0x112C TextStream (fopen0 de
 UnixNativeDispatcher), 0x112D interpolateurs natifs de HWUI (`NativeInterpolatorFactory`), 0x112E
 ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`, 0x1130 connexions SQLite, 0x1131 instructions SQLite, 0x1132
-`CursorWindow`, 0x1133 `VelocityTracker`, 0x1134 `MediaPlayer`. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
-(condensés), 0x0e01 DexSet (DexFile). **Suivante : 0x1135.**
+`CursorWindow`, 0x1133 `VelocityTracker`, 0x1134 `MediaPlayer`, 0x1135 analyseurs Expat (`ExpatParser`), 0x1136 jeux d'attributs Expat. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
+(condensés), 0x0e01 DexSet (DexFile). **Suivante : 0x1137.**
 
 ## 9. Prochaines étapes, dans l'ordre
 
@@ -348,13 +348,13 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    attribut lecture seule de l'hôte, et `openDexFileNative` refuse un DEX inscriptible comme ART
    pour une cible ≥ 34 ; vérifiés par `e2e-host-libcore`, lignes « setReadOnly, chmod, unlink »
    et « DexClassLoader, DEX inscriptible ». Restent
-   Expat, `LinuxWatchService`, fils virtuels, `mkfifo` ; finaliseurs faits, vérifiés par la ligne
-   « finaliseurs » de `host-libcore`) (faits et vérifiés par `e2e-host-libcore` : `invoke-custom`, `NativeBN`, ICU par
+   `LinuxWatchService`, fils virtuels, `mkfifo` ; finaliseurs et Expat faits, vérifiés par les lignes
+   « finaliseurs » et « SAX… » de `host-libcore`) (faits et vérifiés par `e2e-host-libcore` : `invoke-custom`, `NativeBN`, ICU par
    ICU4J, `InMemoryDexClassLoader`, piles des fils, `Thread` et `Throwable` sur les champs de
    libcore ; `libcore natives --core` à 0 membre absent atteignable ; liaisons orphelines à 0) :
    réseau, NIO réseau, epoll, AF_UNIX et `SCM_RIGHTS`, liens symboliques, `UnixNativeDispatcher`,
    `VMDebug` et `ZygoteHooks` sont faits (e2e `host-net`, `host-nio`, `host-libcore`). Restent
-   les 33 natives de `libcore natives --libcore-only` (`Expat` 20, `LinuxWatchService` 8,
+   les 13 natives de `libcore natives --libcore-only` (`LinuxWatchService` 8,
    fils virtuels 4, `mkfifo` 1 ; `StackStreamFactory` et les numéros de ligne sont faits) ; relancer la CI Windows dès
    que le compte GitHub Actions fonctionne. Après chaque changement de couverture, régénérer
    `docs/compatibility/libcore-natives.txt` (lu par `tools/progress.py`) avec la commande exacte.

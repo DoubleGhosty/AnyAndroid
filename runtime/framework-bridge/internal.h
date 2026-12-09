@@ -283,6 +283,7 @@ void register_libcore_nio(rt::NativeRegistry& r);
 void register_libcore_zip(rt::NativeRegistry& r);
 void register_libcore_crypto(rt::NativeRegistry& r);
 void register_libcore_dex(rt::NativeRegistry& r);
+void register_libcore_expat(rt::NativeRegistry& r);
 void register_libcore_regex(rt::NativeRegistry& r);
 void register_libcore_lang(rt::NativeRegistry& r);
 void register_libcore_math(rt::NativeRegistry& r);

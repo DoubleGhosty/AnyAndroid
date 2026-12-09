@@ -36,6 +36,7 @@ add_library(aa_bridge STATIC
   libcore_charsets.cpp
   libcore_crypto.cpp
   libcore_dex.cpp
+  libcore_expat.cpp
   libcore_files.cpp
   libcore_icu.cpp
   libcore_lang.cpp
@@ -48,7 +49,7 @@ add_library(aa_bridge STATIC
   native_memory.cpp
   skia_bridge.cpp
   text_services.cpp)
-target_link_libraries(aa_bridge PRIVATE aa_miniz aa_regex aa_skia aa_sqlite)
+target_link_libraries(aa_bridge PRIVATE aa_expat aa_miniz aa_regex aa_skia aa_sqlite)
 if(WIN32)
   target_link_libraries(aa_bridge PRIVATE ws2_32 iphlpapi)  # sockets and interfaces of libcore (libcore_net.cpp)
 endif()

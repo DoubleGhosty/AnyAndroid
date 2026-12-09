@@ -110,8 +110,8 @@ Ressources limitées en mode pont (chaînes, couleurs, dimensions, entiers, bool
 pas d'images, de styles, de thèmes ni de tableaux), pas de chargeur de bibliothèques
 natives ELF (JNI est prêt, le chargement des `.so` arrive en G4), pas de `WebView` (donc pas
 encore de connexion à un compte Google dans microG), conscrypt limité aux condensés
-et à `SecureRandom` (ni chiffrement ni TLS, donc pas encore de HTTPS), pas d'analyseur SAX
-(`Expat`) ni de `WatchService`, Binder local seulement (pas de transactions entre processus) et
+et à `SecureRandom` (ni chiffrement ni TLS, donc pas encore de HTTPS), pas de
+`WatchService`, Binder local seulement (pas de transactions entre processus) et
 services système encore partiels, annotations limitées aux annotations système (classes
 internes), pas de parallélisme du code Java (verrou global), rendu limité aux contrôles standard
 en mode pont, un seul processus. L'ADR-002 détaille le chemin vers les GApps.
@@ -251,6 +251,10 @@ docs/                     ADR, matrice des API, modèle de menace
   étiquette `android-17.0.0_r1`), domaine public : bases de données des applications
   (`android.database.sqlite`). `sqlite3.c` sans modification, sur le système de fichiers virtuel
   d'AnyAndroid, dans [runtime/third_party/sqlite](runtime/third_party/sqlite/README.md).
+- [Expat](https://libexpat.github.io/) 2.7.1, la copie d'Android 17 (AOSP `external/expat`,
+  étiquette `android-17.0.0_r1`), licence MIT : analyseur XML de SAX (`ExpatParser` de la libcore).
+  Sources de `lib/` sans modification, dans [runtime/third_party/expat](runtime/third_party/expat/README.md)
+  ([licence](runtime/third_party/expat/LICENSE)).
 
 ## Licence et marques
 
