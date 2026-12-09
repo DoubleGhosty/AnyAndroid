@@ -366,9 +366,10 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `WorkAppsActivity` (vérifié à la main, STATUS.md « microG »). Faits ensuite : services liés
    (`ActiveServices.bindService`, e2e `process-bind`) et sessions d'authentificateur
    (`AccountService.Session`, e2e `process-accounts` ; `apkgen` compile `res/xml`). Restent, dans
-   l'ordre : les services `connectivity`, `jobscheduler`, `appops`, `location`, `deviceidle`,
-   `publishContentProviders` (fournisseur de réglages de microG), puis la connexion, qui
-   demande une `WebView` ; ensuite les GApps dans les limites du §2.1. Pour relancer microG :
+   l'ordre (les services `appops`, `connectivity`, `jobscheduler`, `location`, `deviceidle` et
+   les fournisseurs de l'application sont faits, e2e `host-services`) : `getPermissionInfo`,
+   `legacy_permission`, `crossprofileapps`, `uimode`, l'exécution des tâches, puis la connexion,
+   qui demande une `WebView` ; ensuite les GApps dans les limites du §2.1. Pour relancer microG :
    `exec --bootclasspath <libcore17> --system-image <system.img> --trace-services
    --input "after-frames 1; settle 3000; tap 350 880; settle 3000; quit"
    <microg>/com.google.android.gms-*.apk aa.host.ProcessLauncher com.google.android.gms`

@@ -51,7 +51,7 @@ le nombre de fichiers, et ne montent qu'avec une preuve sur le vrai framework ou
 | G2    | Vraie libcore d'AOSP (Android 17)                           | 98 %       | NIO.2 et `FileChannel` sur VFS, `java.util.zip`, condensés conscrypt et `SecureRandom`, mémoire native émulée, références mises en file et `Cleaner` exécutés comme dans ART ([ADR-004](adr/ADR-004-libcore-aosp.md)). **Réseau** sur Winsock : sockets TCP/UDP de `java.net`, résolution de noms (fichier `hosts` de l'image puis résolveur de l'hôte, refus sans la permission INTERNET comme Android), NIO réseau (`SocketChannel`, `ServerSocketChannel`, `DatagramChannel`, sélecteur `EPoll`, tubes, canaux asynchrones), interfaces (`getifaddrs`), `sendmsg`/`recvmsg` ; **AF_UNIX** (flux, datagrammes, `SOCK_SEQPACKET`, noms abstraits et chemins, `socketpair`, `SCM_RIGHTS`) ; **liens symboliques** dans les zones inscriptibles et `link` refusé comme le fait la politique SELinux d'Android 17 ; **piles d'appels comme ART 17** : fichier et ligne lus dans le `debug_info` des DEX (`Thread.java:2849`, vérifié par un décodeur indépendant), `dex-id-<sha1>` et le pc sans information de débogage, `StackWalker` (`StackStreamFactory`, lots, `getCallerClass`, cadres de réflexion). Vérifié sur la vraie libcore : e2e `host-libcore` (87 lignes : E/S scatter-gather, POSIX résiduel, `MethodHandle` porté d'ART, `invoke-custom`, réflexion par les vraies classes de libcore, annotations, `Proxy`, `VerifyAccess`, fuseaux horaires, `NativeBN`, ICU4J, sérialisation, `InMemoryDexClassLoader`, piles des fils, utilisateurs bionic, NIO.2 de `sun.nio.fs`, `VMDebug`, AF_UNIX, `SCM_RIGHTS`, numéros de ligne, `StackWalker`…), `host-net` (10 lignes) et `host-nio` (10 lignes). `libcore natives --libcore-only` : 970 natives liées sur 1035 (+24 remplacées par le cœur de la VM, 1 inatteignable, 7 sans implémentation dans Android 17), **33 manquantes** ; 0 liaison orpheline. Reste : `Expat` (20 natives, analyseur SAX), `LinuxWatchService` (8, inotify), fils virtuels (`Thread` et `Continuation`, 4), `mkfifo` (1) ; les finaliseurs (jamais exécutés), la lecture seule du chargement dynamique de code. Hors G2 (chantier « réseau et TLS » de l'ADR-002) : le TLS de conscrypt |
 | G3    | Vrai `framework.jar` et une application AOSP affichée       | 87 %       | **En cours** : plan de l'[ADR-006](adr/ADR-006-demarrage-applications.md). J0-J2, J4, J5 faits ; J6 et J7 faits pour l'application d'exemple (image complète vérifiée au pixel, à 420 dpi depuis le 23 octobre) ; J8 fait (fenêtre Win32, clics et touches jusqu'à `View.onClick`, BACK comme Android 12+, prouvés par des tests e2e) ; J9 fait (navigation entre activités, toasts et dialogues prouvés par des e2e) ; J10 en cours (Music n'a plus d'activité de lancement dans Android 17 ; DeskClock passe `Application.onCreate` et `DeskClock.onCreate`, **s'affiche** comme sur un téléphone et **répond aux touchers** : onglet ALARM et liste des alarmes lue dans SQLite, e2e `process-deskclock` et `process-deskclock-alarms` ; une alarme se crée par le sélecteur d'heure et se déplie, e2e `process-deskclock-new-alarm` et `process-deskclock-expand-alarm` ; chronomètre et minuteur tournent, e2e `process-deskclock-stopwatch` et `process-deskclock-timer` ; un minuteur expire : alarme livrée, `TimerService` démarré, e2e `process-deskclock-timer-expired` ; pas de son, pas de diffusions) ; J3 en cours |
 | G4    | Couche native ELF (bibliothèques `.so` des applications)    | 0 %        | À faire : architecture proposée dans l'[ADR-009](adr/ADR-009-couche-native-elf.md) (chargeur ELF x86_64, bionic, JNI) |
-| G5    | Services Google : microG, puis GApps                        | 0 %        | Démarré, sans pourcentage tant qu'aucun e2e ne le prouve : le service `account` (port réduit d'AccountManagerService, e2e `host-services`) est en place ; microG GmsCore affiche ses réglages et sa section **Google Accounts** (« None », authentificateurs `com.google` et `com.google.work` découverts) et Play Store de microG passe `WorkAppsActivity`, vérifiés à la main le 9 décembre (voir « microG » plus bas). **Services liés** (`bindService`, e2e `process-bind`) et **sessions d'authentificateur** (`getAuthToken`, `removeAccount`… sur un authentificateur réel, e2e `process-accounts`) faits. Bloquants : `WebView` (connexion), services `connectivity`, `jobscheduler`, `appops`, `location`, `deviceidle` |
+| G5    | Services Google : microG, puis GApps                        | 0 %        | Démarré, sans pourcentage tant qu'aucun e2e ne le prouve : le service `account` (port réduit d'AccountManagerService, e2e `host-services`) est en place ; microG GmsCore affiche ses réglages et sa section **Google Accounts** (« None », authentificateurs `com.google` et `com.google.work` découverts) et Play Store de microG passe `WorkAppsActivity`, vérifiés à la main le 9 décembre (voir « microG » plus bas). **Services liés** (`bindService`, e2e `process-bind`) et **sessions d'authentificateur** (`getAuthToken`, `removeAccount`… sur un authentificateur réel, e2e `process-accounts`) faits. Services `appops`, `connectivity`, `jobscheduler`, `location`, `deviceidle` en place (e2e `host-services`) et fournisseurs de l'application installés dans son processus (réglages de microG). Bloquants : `WebView` (connexion), `getPermissionInfo`, services `legacy_permission`, `crossprofileapps`, `uimode`, `netstats` |
 | **Total** | **Android natif sur Windows**                          | **≈ 50 %** | Pondéré par l'effort : G0 5 %, G1 10 %, G2 10 %, G3 30 %, G4 25 %, G5 20 % |
 
 ```
@@ -547,13 +547,42 @@ tables `grants`, `shared_accounts` et `debug_table` absentes ; seul le paquet de
 l'authentificateur reçoit des jetons. Plusieurs comptes pour `getAccountByTypeAndFeatures`
 demanderaient `ChooseAccountActivity` : erreur `ERROR_CODE_UNSUPPORTED_OPERATION` explicite.
 
+**Services système ajoutés le 9 décembre** (e2e `host-services`, section par service, et
+`host-probe` pour la liste), chacun d'après son service d'AOSP, permissions et messages compris :
+- `appops` (`AppOpsService`) : personne ne change de mode sur AnyAndroid (il faut
+  `MANAGE_APP_OPS_MODES`), donc chaque opération a son mode par défaut
+  (`AppOpsManager.opToDefaultMode`), `MODE_FOREGROUND` valant autorisé pour l'application au
+  premier plan ; paquet qui n'est pas celui de l'appelant : mode par défaut pour `checkOperation`,
+  `MODE_ERRORED` pour `noteOperation`, `startOperation` et `checkPackage` ;
+- `jobscheduler` (`JobSchedulerService`) : validation d'`enforceValidJobRequest` (service existant,
+  `BIND_JOB_SERVICE`, `RECEIVE_BOOT_COMPLETED` pour une tâche persistante), espaces de noms,
+  150 tâches au plus, remplacement par identifiant, annulations, tâches en attente. Les tâches
+  **ne s'exécutent pas** (pas de `JobServiceContext`) et ne survivent pas au processus ;
+- `connectivity` (`ConnectivityService`) : aucun réseau connu (pas de netd ni d'agent de réseau) :
+  réseau actif nul, réseau compté comme mesuré, pas de proxy, économiseur de données coupé ;
+  demandes et écoutes de réseau acceptées avec les contrôles d'AOSP, jamais satisfaites. Les
+  sockets du processus atteignent pourtant le réseau de l'hôte : ce service décrit le modèle. Les
+  natives de liaison de processus de `NetworkUtils` sont portées (processus non lié) ;
+- `location` (`LocationManagerService`) : seul le fournisseur `passive` existe, la position est
+  désactivée, aucune position n'est livrée, permissions de `LocationPermissions` ;
+- `deviceidle` (`DeviceIdleController`) : listes d'exemption du système lues dans les fichiers
+  `sysconfig` et `permissions` de l'image (`allow-in-power-save`), réduites aux paquets installés ;
+  la liste de l'utilisateur ne change qu'avec `DEVICE_POWER` ; le PC ne se met jamais en veille.
+
+**Fournisseurs de l'application** : `getContentProvider` d'une autorité de l'application répond
+comme `ContentProviderHelper` pour un appelant dont le processus peut l'héberger (`canRunHere`) :
+les informations sans l'objet, et `ActivityThread` installe sa propre instance ;
+`publishContentProviders` enregistre les fournisseurs publiés. Le fournisseur de réglages de
+microG est ainsi trouvé au démarrage (plus de « Failed to find provider info » ni de curseur nul
+pour `device_profile`), vérifié à la main.
+
 Prochains bloquants de microG, relevés sur la trace :
 - « Add Google account » ouvre `LoginActivity`, qui crée une `WebView` : `WebViewFactory.getProvider`
   lève `UnsupportedOperationException` (pas de fournisseur WebView, il faudrait Chromium) ;
-- services absents : `connectivity` et `jobscheduler` (WorkManager le contourne : « getAllPendingJobs()
-  is not reliable on this device »), `appops`, `location`, `deviceidle` ;
-- le fournisseur `com.google.android.gms.microg.settings` renvoie un curseur nul pour `profile`
-  (pas de `publishContentProviders`).
+- Self-Check : `permissionmgr.getPermissionInfo` (section « Permissions granted » vide) et les
+  services `legacy_permission` et `crossprofileapps` (exception interceptée) ;
+- services encore absents relevés : `uimode`, `netstats` ;
+- les tâches de `jobscheduler` ne s'exécutent pas.
 
 ## Problèmes connus
 
@@ -581,10 +610,11 @@ vrais gestionnaires d'`ActivityThread`.
    les finaliseurs et la lecture seule du chargement dynamique de code ;
    relancer la CI Windows dès que le compte GitHub Actions fonctionne.
 3. **G4** : chargeur ELF et bionic, pour les applications avec du code natif (`.so` x86_64), selon l'[ADR-009](adr/ADR-009-couche-native-elf.md).
-4. **G5** : microG. Faits : service `account`, services liés, sessions d'authentificateur (voir
-   « microG »). Ensuite : services `connectivity`, `jobscheduler`, `appops`, `location`,
-   `deviceidle`, `publishContentProviders`, puis la connexion (`WebView`, qui demande les
-   bibliothèques natives de Chromium, donc G4) ; enfin les GApps.
+4. **G5** : microG. Faits : service `account`, services liés, sessions d'authentificateur,
+   services `appops`, `connectivity`, `jobscheduler`, `location`, `deviceidle`, fournisseurs de
+   l'application (voir « microG »). Ensuite : `getPermissionInfo`, `legacy_permission`,
+   `crossprofileapps`, `uimode`, l'exécution des tâches, puis la connexion (`WebView`, qui demande
+   les bibliothèques natives de Chromium, donc G4) ; enfin les GApps.
 
 ## Règles que le projet s'impose
 
