@@ -1,7 +1,7 @@
 # État du projet AnyAndroid for Windows
 
 *Mis à jour le 9 décembre 2026* (dernière campagne de tests complète et rapportée : [rapport du 24 octobre](reports/tests-2026-10-24.md) ;
-le 9 décembre, `ctest` complet passe sous Windows 11, sans wine : 59 suites sur 59, 203 tests unitaires).
+le 9 décembre, `ctest` complet passe sous Windows 11, sans wine : 61 suites sur 61, 203 tests unitaires).
 
 ## Le but final
 
@@ -51,7 +51,7 @@ le nombre de fichiers, et ne montent qu'avec une preuve sur le vrai framework ou
 | G2    | Vraie libcore d'AOSP (Android 17)                           | 98 %       | NIO.2 et `FileChannel` sur VFS, `java.util.zip`, condensés conscrypt et `SecureRandom`, mémoire native émulée, références mises en file et `Cleaner` exécutés comme dans ART ([ADR-004](adr/ADR-004-libcore-aosp.md)). **Réseau** sur Winsock : sockets TCP/UDP de `java.net`, résolution de noms (fichier `hosts` de l'image puis résolveur de l'hôte, refus sans la permission INTERNET comme Android), NIO réseau (`SocketChannel`, `ServerSocketChannel`, `DatagramChannel`, sélecteur `EPoll`, tubes, canaux asynchrones), interfaces (`getifaddrs`), `sendmsg`/`recvmsg` ; **AF_UNIX** (flux, datagrammes, `SOCK_SEQPACKET`, noms abstraits et chemins, `socketpair`, `SCM_RIGHTS`) ; **liens symboliques** dans les zones inscriptibles et `link` refusé comme le fait la politique SELinux d'Android 17 ; **piles d'appels comme ART 17** : fichier et ligne lus dans le `debug_info` des DEX (`Thread.java:2849`, vérifié par un décodeur indépendant), `dex-id-<sha1>` et le pc sans information de débogage, `StackWalker` (`StackStreamFactory`, lots, `getCallerClass`, cadres de réflexion). Vérifié sur la vraie libcore : e2e `host-libcore` (87 lignes : E/S scatter-gather, POSIX résiduel, `MethodHandle` porté d'ART, `invoke-custom`, réflexion par les vraies classes de libcore, annotations, `Proxy`, `VerifyAccess`, fuseaux horaires, `NativeBN`, ICU4J, sérialisation, `InMemoryDexClassLoader`, piles des fils, utilisateurs bionic, NIO.2 de `sun.nio.fs`, `VMDebug`, AF_UNIX, `SCM_RIGHTS`, numéros de ligne, `StackWalker`…), `host-net` (10 lignes) et `host-nio` (10 lignes). `libcore natives --libcore-only` : 970 natives liées sur 1035 (+24 remplacées par le cœur de la VM, 1 inatteignable, 7 sans implémentation dans Android 17), **33 manquantes** ; 0 liaison orpheline. Reste : `Expat` (20 natives, analyseur SAX), `LinuxWatchService` (8, inotify), fils virtuels (`Thread` et `Continuation`, 4), `mkfifo` (1) ; les finaliseurs (jamais exécutés), la lecture seule du chargement dynamique de code. Hors G2 (chantier « réseau et TLS » de l'ADR-002) : le TLS de conscrypt |
 | G3    | Vrai `framework.jar` et une application AOSP affichée       | 87 %       | **En cours** : plan de l'[ADR-006](adr/ADR-006-demarrage-applications.md). J0-J2, J4, J5 faits ; J6 et J7 faits pour l'application d'exemple (image complète vérifiée au pixel, à 420 dpi depuis le 23 octobre) ; J8 fait (fenêtre Win32, clics et touches jusqu'à `View.onClick`, BACK comme Android 12+, prouvés par des tests e2e) ; J9 fait (navigation entre activités, toasts et dialogues prouvés par des e2e) ; J10 en cours (Music n'a plus d'activité de lancement dans Android 17 ; DeskClock passe `Application.onCreate` et `DeskClock.onCreate`, **s'affiche** comme sur un téléphone et **répond aux touchers** : onglet ALARM et liste des alarmes lue dans SQLite, e2e `process-deskclock` et `process-deskclock-alarms` ; une alarme se crée par le sélecteur d'heure et se déplie, e2e `process-deskclock-new-alarm` et `process-deskclock-expand-alarm` ; chronomètre et minuteur tournent, e2e `process-deskclock-stopwatch` et `process-deskclock-timer` ; un minuteur expire : alarme livrée, `TimerService` démarré, e2e `process-deskclock-timer-expired` ; pas de son, pas de diffusions) ; J3 en cours |
 | G4    | Couche native ELF (bibliothèques `.so` des applications)    | 0 %        | À faire : architecture proposée dans l'[ADR-009](adr/ADR-009-couche-native-elf.md) (chargeur ELF x86_64, bionic, JNI) |
-| G5    | Services Google : microG, puis GApps                        | 0 %        | Démarré, sans pourcentage tant qu'aucun e2e ne le prouve : le service `account` (port réduit d'AccountManagerService, e2e `host-services`) est en place ; microG GmsCore affiche ses réglages et sa section **Google Accounts** (« None », authentificateurs `com.google` et `com.google.work` découverts) et Play Store de microG passe `WorkAppsActivity`, vérifiés à la main le 9 décembre (voir « microG » plus bas). Bloquants : `WebView` (connexion), `bindService` (sessions d'authentificateur), services `connectivity`, `jobscheduler`, `appops`, `location`, `deviceidle` |
+| G5    | Services Google : microG, puis GApps                        | 0 %        | Démarré, sans pourcentage tant qu'aucun e2e ne le prouve : le service `account` (port réduit d'AccountManagerService, e2e `host-services`) est en place ; microG GmsCore affiche ses réglages et sa section **Google Accounts** (« None », authentificateurs `com.google` et `com.google.work` découverts) et Play Store de microG passe `WorkAppsActivity`, vérifiés à la main le 9 décembre (voir « microG » plus bas). **Services liés** (`bindService`, e2e `process-bind`) et **sessions d'authentificateur** (`getAuthToken`, `removeAccount`… sur un authentificateur réel, e2e `process-accounts`) faits. Bloquants : `WebView` (connexion), services `connectivity`, `jobscheduler`, `appops`, `location`, `deviceidle` |
 | **Total** | **Android natif sur Windows**                          | **≈ 50 %** | Pondéré par l'effort : G0 5 %, G1 10 %, G2 10 %, G3 30 %, G4 25 %, G5 20 % |
 
 ```
@@ -65,7 +65,7 @@ G5 ░░░░░░░░░░   0 %
    █████░░░░░ ≈ 50 % vers « Android natif sur Windows »
 ```
 
-## Ce qui marche aujourd'hui (vérifié par 59 suites de tests et 203 tests unitaires)
+## Ce qui marche aujourd'hui (vérifié par 61 suites de tests et 203 tests unitaires)
 
 - **Analyse d'APK sans rien exécuter** (`anyandroid inspect`). L'analyse est durcie contre les
   archives piégées et produit un verdict de compatibilité.
@@ -508,21 +508,48 @@ d'une autre session pas encore poussé) : GmsCore 0.3.x affiche « microG Settin
 `WorkAppsActivity.onCreate` (qui plantait sur `AccountManager` nul) puis `MainActivity`, qui cherche
 les réglages de GmsCore, absent du processus, et se ferme comme sur un téléphone sans GmsCore.
 
+**Sessions d'authentificateur** (ajout du 9 décembre) : `addAccount`, `getAuthToken`,
+`confirmCredentials`, `updateCredentials`, `editProperties`, `hasFeatures`, `removeAccount`,
+`getAuthTokenLabel` et `isCredentialsUpdateSuggested` suivent `AccountManagerService.Session` :
+le service de l'authentificateur est lié (`BIND_AUTO_CREATE`), appelé, sa réponse rendue à
+l'appelant (intention vérifiée par `checkKeyIntent`, jeton retiré quand AOSP le retire, code
+d'erreur du paquet transformé en `onError`), puis il est délié. `getAuthToken` répond d'abord
+avec un jeton enregistré, enregistre celui que l'authentificateur donne et refuse un type de
+compte différent ; `removeAccount` ne supprime qu'avec l'accord de `getAccountRemovalAllowed`. Le
+`Transport` d'un authentificateur exige `ACCOUNT_MANAGER` de son appelant, `system_server` sur un
+téléphone : pendant l'appel d'une session, `checkPermission` l'accorde (et seulement elle) ; ce
+que l'authentificateur rappelle garde l'uid de l'application, comme une nouvelle transaction.
+Preuve : e2e `process-accounts` (exemple `accounts-demo`, authentificateur décrit par
+`res/xml/authenticator.xml`, qu'`apkgen` compile désormais) : type trouvé, compte ajouté et relu,
+jeton demandé à l'authentificateur une fois puis lu dans la base, suppression acceptée, plus aucun
+compte. Non portés : les paquets de session chiffrés de `startAddAccountSession` et
+`startUpdateCredentialsSession` (erreur explicite), le cache des jetons personnalisés,
+`GrantCredentialsPermissionActivity` et `ChooseAccountActivity` (écrans du système : erreur
+explicite).
+
+**Services liés** (`ActiveServices`, ajout du 9 décembre) : `bindService`/`bindServiceInstance`
+comme `bindServiceLocked` (intention explicite, ou implicite limitée au paquet de l'application),
+une liaison par intention distincte (`IntentBindRecord`, jeton passé à `scheduleBindService` puis
+rendu par `publishService` comme dans Android 17), le `Binder` d'`onBind` donné à toutes les
+connexions de l'intention, `BIND_AUTO_CREATE` qui crée le service et le garde tant qu'une
+connexion de ce type ou un démarrage le retient, `onUnbind` à la dernière déliaison puis
+`onRebind` si demandé (`unbindFinished`), connexions prévenues quand le service s'arrête. Preuve :
+e2e `process-bind` (exemple `bind-demo` : création, `onBind` une seule fois pour deux connexions,
+`onUnbind` puis `onDestroy` à la dernière déliaison). Non faits : services d'un autre paquet,
+`peekService`, groupes et importance des connexions, instances isolées.
+
 Réductions déclarées : un seul processus et une seule application, donc seuls les authentificateurs
 de l'APK lancé sont connus (un compte d'un autre type reste dans les bases mais n'est montré à
 personne, sans la purge de `validateAccounts`) ; toutes les applications ont l'uid 10000, donc
 « même uid que l'authentificateur » se juge au nom du paquet, et les signatures de paquets
 différents ne sont jamais comparées ; les deux bases ne sont pas attachées à une seule connexion ;
-tables `grants`, `shared_accounts` et `debug_table` absentes. Les opérations qui appellent
-l'authentificateur (`addAccount`, `getAuthToken`, `confirmCredentials`, `removeAccount`…) exigent
-`bindService`, que l'hôte n'a pas encore : elles répondent `onError(1, "bind failure")`, la réponse
-d'AOSP quand la liaison échoue. Plusieurs comptes pour `getAccountByTypeAndFeatures` demanderaient
-`ChooseAccountActivity` : erreur `ERROR_CODE_UNSUPPORTED_OPERATION` explicite.
+tables `grants`, `shared_accounts` et `debug_table` absentes ; seul le paquet de
+l'authentificateur reçoit des jetons. Plusieurs comptes pour `getAccountByTypeAndFeatures`
+demanderaient `ChooseAccountActivity` : erreur `ERROR_CODE_UNSUPPORTED_OPERATION` explicite.
 
 Prochains bloquants de microG, relevés sur la trace :
 - « Add Google account » ouvre `LoginActivity`, qui crée une `WebView` : `WebViewFactory.getProvider`
   lève `UnsupportedOperationException` (pas de fournisseur WebView, il faudrait Chromium) ;
-- `bindService` (sessions d'authentificateur, services liés de GmsCore) ;
 - services absents : `connectivity` et `jobscheduler` (WorkManager le contourne : « getAllPendingJobs()
   is not reliable on this device »), `appops`, `location`, `deviceidle` ;
 - le fournisseur `com.google.android.gms.microg.settings` renvoie un curseur nul pour `profile`
@@ -538,7 +565,7 @@ Prochains bloquants de microG, relevés sur la trace :
   n'était pas le code) jusqu'à début décembre ; elle tourne de nouveau et est verte sur `main`
   (exécutions du 9 décembre, dont celle du service `account`). Elle n'a que la configuration
   sans entrées Android ni R8 : le vrai framework se vérifie localement, avec les
-  entrées et R8 (59 suites le 9 décembre sous Windows 11 natif).
+  entrées et R8 (61 suites le 9 décembre sous Windows 11 natif).
 
 ## Prochaines étapes, dans l'ordre
 
@@ -554,9 +581,10 @@ vrais gestionnaires d'`ActivityThread`.
    les finaliseurs et la lecture seule du chargement dynamique de code ;
    relancer la CI Windows dès que le compte GitHub Actions fonctionne.
 3. **G4** : chargeur ELF et bionic, pour les applications avec du code natif (`.so` x86_64), selon l'[ADR-009](adr/ADR-009-couche-native-elf.md).
-4. **G5** : microG. Fait : service `account` (voir « microG »). Ensuite : `bindService` (sessions
-   d'authentificateur), services `connectivity`, `jobscheduler`, `appops`, `location`, `deviceidle`,
-   `publishContentProviders`, puis la connexion (`WebView`) ; enfin les GApps.
+4. **G5** : microG. Faits : service `account`, services liés, sessions d'authentificateur (voir
+   « microG »). Ensuite : services `connectivity`, `jobscheduler`, `appops`, `location`,
+   `deviceidle`, `publishContentProviders`, puis la connexion (`WebView`, qui demande les
+   bibliothèques natives de Chromium, donc G4) ; enfin les GApps.
 
 ## Règles que le projet s'impose
 

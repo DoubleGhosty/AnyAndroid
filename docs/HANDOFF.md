@@ -363,9 +363,10 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `/data/system_ce/0` et `/data/system_de/0`, montés par le VFS ; authentificateurs lus comme
    `AccountAuthenticatorCache` ; visibilité de `resolveAccountVisibility` ; e2e `host-services`).
    GmsCore affiche « microG Settings » et « Google Accounts » ; Play Store de microG passe
-   `WorkAppsActivity` (vérifié à la main, STATUS.md « microG »). Restent, dans l'ordre :
-   `bindService` (les sessions d'authentificateur répondent « bind failure »), les services
-   `connectivity`, `jobscheduler`, `appops`, `location`, `deviceidle`,
+   `WorkAppsActivity` (vérifié à la main, STATUS.md « microG »). Faits ensuite : services liés
+   (`ActiveServices.bindService`, e2e `process-bind`) et sessions d'authentificateur
+   (`AccountService.Session`, e2e `process-accounts` ; `apkgen` compile `res/xml`). Restent, dans
+   l'ordre : les services `connectivity`, `jobscheduler`, `appops`, `location`, `deviceidle`,
    `publishContentProviders` (fournisseur de réglages de microG), puis la connexion, qui
    demande une `WebView` ; ensuite les GApps dans les limites du §2.1. Pour relancer microG :
    `exec --bootclasspath <libcore17> --system-image <system.img> --trace-services
