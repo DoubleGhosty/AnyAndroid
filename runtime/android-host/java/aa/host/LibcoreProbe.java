@@ -797,8 +797,11 @@ public final class LibcoreProbe {
 
   static final class Finalizable {
     static final int COUNT = 20;
-    static final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(COUNT);
-    static volatile Finalizable resurrected;
+    // The collector is conservative: a stale word on a stack may keep one of them alive, so the
+    // check asks for most of them, never for all.
+    static final int ENOUGH = 17;  // so at least one of the four throwing finalizers ran
+    static final java.util.Set<Integer> finalized = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    static volatile Finalizable resurrected;  // the first one finalized brings itself back
     static volatile String thread;
     final int id;
     final Object child;
@@ -811,19 +814,18 @@ public final class LibcoreProbe {
     @Override
     protected void finalize() {
       thread = Thread.currentThread().getName();
-      if (id == 0) resurrected = this;
-      done.countDown();
-      if (id == 1) throw new IllegalStateException("finaliseur qui échoue");  // logged, the daemon goes on
+      synchronized (Finalizable.class) {
+        if (resurrected == null) resurrected = this;
+      }
+      finalized.add(id);
+      if (id % 5 == 1) throw new IllegalStateException("finaliseur qui échoue");  // logged, the daemon goes on
     }
   }
 
   // In a frame of its own: once it returns, only conservative residues can still reach them.
-  static java.lang.ref.WeakReference<Object> makeFinalizables() {
-    java.lang.ref.WeakReference<Object> weak = null;
-    for (int i = 0; i < Finalizable.COUNT; i++) {
-      Finalizable f = new Finalizable(i);
-      if (i == 0) weak = new java.lang.ref.WeakReference<>(f);
-    }
+  static java.lang.ref.WeakReference<?>[] makeFinalizables() {
+    java.lang.ref.WeakReference<?>[] weak = new java.lang.ref.WeakReference<?>[Finalizable.COUNT];
+    for (int i = 0; i < Finalizable.COUNT; i++) weak[i] = new java.lang.ref.WeakReference<>(new Finalizable(i));
     return weak;
   }
 
@@ -834,16 +836,27 @@ public final class LibcoreProbe {
 
   static void finalizers() {
     check("finaliseurs", () -> {
-      java.lang.ref.WeakReference<Object> weak = makeFinalizables();
+      java.lang.ref.WeakReference<?>[] weak = makeFinalizables();
       scrub(64);
-      for (int i = 0; i < 10 && Finalizable.done.getCount() > 0; i++) {
+      for (int i = 0; i < 10 && Finalizable.finalized.size() < Finalizable.COUNT; i++) {
         System.gc();
-        Finalizable.done.await(1, java.util.concurrent.TimeUnit.SECONDS);
+        Thread.sleep(200);
+      }
+      int done;
+      boolean cleared = true;
+      boolean thrown = false;
+      synchronized (Finalizable.finalized) {
+        done = Finalizable.finalized.size();
+        for (int id : Finalizable.finalized) {
+          cleared &= weak[id].get() == null;
+          thrown |= id % 5 == 1;
+        }
       }
       Finalizable back = Finalizable.resurrected;
-      return (Finalizable.COUNT - Finalizable.done.getCount()) + " sur " + Finalizable.COUNT + " exécutés, fil "
-          + Finalizable.thread + ", référence faible effacée " + (weak.get() == null) + ", ressuscité "
-          + (back == null ? "aucun" : back.id + " avec « " + back.child + " »");
+      return "au moins " + Finalizable.ENOUGH + " sur " + Finalizable.COUNT + " exécutés " + (done >= Finalizable.ENOUGH)
+          + ", fil " + Finalizable.thread + ", références faibles des finalisés effacées " + cleared
+          + ", finaliseurs qui lèvent une exception passés " + thrown + ", ressuscité avec son enfant "
+          + (back != null && back.child.toString().equals("enfant " + back.id));
     });
   }
 

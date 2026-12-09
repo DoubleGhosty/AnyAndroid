@@ -58,7 +58,7 @@ InMemoryDexClassLoader, tampon du tas : Abx par InMemoryDexClassLoader, même ch
 InMemoryDexClassLoader, tampon direct : AppWidget par InMemoryDexClassLoader, même chargeur true, main [class [Ljava.lang.String;]
 setReadOnly, chmod, unlink : inscriptible true, setReadOnly true puis false, écriture FileNotFoundException (/data/local/tmp/aa-chmod.txt: open failed: EACCES (Permission denied)), chmod 644 true, access(W_OK) ErrnoException (access failed: EACCES (Permission denied)), supprimé en lecture seule true
 DexClassLoader, DEX inscriptible : inscriptible : SecurityException (Writable dex file '/data/local/tmp/aa-dcl.dex' is not allowed.) ; lecture seule : Abx
-finaliseurs : 20 sur 20 exécutés, fil FinalizerDaemon, référence faible effacée true, ressuscité 0 avec « enfant 0 »
+finaliseurs : au moins 17 sur 20 exécutés true, fil FinalizerDaemon, références faibles des finalisés effacées true, finaliseurs qui lèvent une exception passés true, ressuscité avec son enfant true
 Character hors ASCII : true true 12 -2 true true true 453 true true 26
 noms de caractères : <control-0000> ; LATIN SMALL LETTER E WITH ACUTE ; 945
 casse selon la langue : İ 1 οδος STRASSE

@@ -140,9 +140,10 @@ G5 ░░░░░░░░░░   0 %
     finalisable inaccessible est gardé vivant avec tout ce qu'il atteint, passé dans `zombie` et
     mis en file pour le vrai `FinalizerDaemon`, démarré avec le `ReferenceQueueDaemon` ; les
     `PhantomReference` sont traitées ensuite. Vérifié par `e2e-host-libcore` (ligne
-    « finaliseurs » : 20 finaliseurs exécutés sur le `FinalizerDaemon`, un objet ressuscité qui
-    garde ce qu'il référence, référence faible vidée avant, exception d'un finaliseur journalisée
-    sans arrêter le démon). Les finaliseurs du framework s'exécutent désormais aussi
+    « finaliseurs » : au moins 17 objets finalisables sur 20 finalisés sur le `FinalizerDaemon`,
+    le ramasse-miettes étant conservateur ; un objet ressuscité qui garde ce qu'il référence,
+    références faibles vidées avant, exceptions de finaliseurs journalisées sans arrêter le
+    démon). Les finaliseurs du framework s'exécutent désormais aussi
     (`BinderInternal$GcWatcher` appelle `handleGc`, branchée) ; aucune exception de finaliseur
     dans les 55 commandes e2e. Pas de `FinalizerWatchdogDaemon` : sa limite de 10 s, qui tue le
     processus, n'est pas appliquée ; microG n'a pas été relancé avec les finaliseurs.
