@@ -58,6 +58,7 @@ public final class ServicesProbe {
     notifications(pkg);
     accounts(pkg);
     systemServices(pkg);
+    permissions(pkg);
     android.os.IUserManager users = android.os.IUserManager.Stub.asInterface(ServiceManager.getService("user"));
     System.out.println("utilisateurs : 0 démarré " + users.isUserRunning(0) + ", déverrouillé " + users.isUserUnlocked(0)
         + " ; 10 démarré " + users.isUserRunning(10) + ", déverrouillé " + users.isUserUnlockingOrUnlocked(10));
@@ -209,6 +210,69 @@ public final class ServicesProbe {
         + ", liste complète " + outcome(() -> diClass.getMethod("getFullPowerWhitelist").invoke(di))
         + ", exemption demandée "
         + outcome(() -> { try { diClass.getMethod("addPowerSaveWhitelistApp", String.class).invoke(di, pkg); return "acceptée"; } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
+  }
+
+  private static Object unwrap(Method m, Object target, Object... args) throws Exception {
+    try {
+      return m.invoke(target, args);
+    } catch (java.lang.reflect.InvocationTargetException e) {
+      throw (Exception) e.getCause();
+    }
+  }
+
+  /**
+   * permissionmgr.getPermissionInfo on the platform's permissions, the platform package for
+   * their labels, and legacy_permission, crossprofileapps and uimode as their managers call them.
+   */
+  static void permissions(String pkg) throws Exception {
+    Object pm = ServiceManager.getService("permissionmgr");
+    Method info = Class.forName("android.permission.IPermissionManager")
+        .getMethod("getPermissionInfo", String.class, String.class, int.class);
+    StringBuilder out = new StringBuilder("permissions :");
+    for (String name : new String[] {"android.permission.ACCESS_COARSE_LOCATION", "android.permission.INTERNET",
+        "android.permission.READ_SMS", "android.permission.INSTALL_PACKAGES", "com.absent.PERMISSION"}) {
+      Object p = info.invoke(pm, name, pkg, 0);
+      out.append(" ").append(name.substring(name.lastIndexOf('.') + 1)).append(" ");
+      if (p == null) {
+        out.append("inconnue");
+        continue;
+      }
+      android.content.pm.PermissionInfo pi = (android.content.pm.PermissionInfo) p;
+      out.append("niveau 0x").append(Integer.toHexString(pi.protectionLevel)).append(" drapeaux 0x")
+          .append(Integer.toHexString(pi.flags)).append(" groupe ").append(pi.group).append(" paquet ")
+          .append(pi.packageName).append(" libellé ").append(pi.labelRes != 0 ? "ressource" : "aucun")
+          .append(" arrière-plan ").append(Reflect.get(pi, "backgroundPermission")).append(";");
+    }
+    System.out.println(out);
+    ApplicationInfo platform = ActivityThread.getPackageManager().getApplicationInfo("android", 0, 0);
+    System.out.println("plateforme : " + platform.packageName + ", uid " + platform.uid + ", " + platform.sourceDir
+        + ", processus " + platform.processName);
+
+    Object legacy = ServiceManager.getService("legacy_permission");
+    Class<?> lc = Class.forName("android.permission.ILegacyPermissionManager");
+    Method ids = lc.getMethod("checkDeviceIdentifierAccess", String.class, String.class, String.class, int.class, int.class);
+    Method number = lc.getMethod("checkPhoneNumberAccess", String.class, String.class, String.class, int.class, int.class);
+    int pid = android.os.Process.myPid();
+    // The pid changes from run to run: shown as <pid>.
+    System.out.println(("permissions anciennes : identifiants " + outcome(() -> unwrap(ids, legacy, pkg, "sonde", null, pid, 10000))
+        + ", numéro " + outcome(() -> unwrap(number, legacy, pkg, "sonde", null, pid, 10000))
+        + ", autre paquet " + outcome(() -> unwrap(ids, legacy, "com.absent", "sonde", null, pid, 10000))
+        + ", autre uid " + outcome(() -> unwrap(ids, legacy, pkg, "sonde", null, pid, 10001)))
+        .replace("pid " + pid, "pid <pid>").replace("pid=" + pid, "pid=<pid>"));
+
+    Object cross = ServiceManager.getService("crossprofileapps");
+    Class<?> cc = Class.forName("android.content.pm.ICrossProfileApps");
+    System.out.println("profils : cibles " + outcome(() -> unwrap(cc.getMethod("getTargetUserProfiles", String.class), cross, pkg))
+        + ", demande possible " + outcome(() -> unwrap(cc.getMethod("canRequestInteractAcrossProfiles", String.class), cross, pkg))
+        + ", autre paquet " + outcome(() -> unwrap(cc.getMethod("canInteractAcrossProfiles", String.class), cross, "com.absent")));
+
+    Object ui = ServiceManager.getService("uimode");
+    Class<?> uc = Class.forName("android.app.IUiModeManager");
+    System.out.println("mode d'interface : type " + outcome(() -> unwrap(uc.getMethod("getCurrentModeType", int.class), ui, 0))
+        + ", nuit " + outcome(() -> unwrap(uc.getMethod("getNightMode", int.class), ui, 0))
+        + ", verrouillé " + outcome(() -> unwrap(uc.getMethod("isUiModeLocked"), ui))
+        + ", contraste " + outcome(() -> unwrap(uc.getMethod("getContrast", int.class), ui, 0))
+        + ", inversion " + outcome(() -> unwrap(uc.getMethod("getForceInvertState", int.class), ui, 0)));
   }
 
   /** The notification channels as NotificationManager.createNotificationChannels and getNotificationChannel call them. */

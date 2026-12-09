@@ -49,6 +49,7 @@ public class PackageParser {
     public ArrayList<Service> services;
     public ArrayList<Provider> providers;
     public ArrayList<String> requestedPermissions;
+    public ArrayList<Permission> permissions;
   }
 
   public abstract static class Component<II extends IntentInfo> {
@@ -74,6 +75,10 @@ public class PackageParser {
 
   public static final class Service extends Component<ServiceIntentInfo> {
     public ServiceInfo info;
+  }
+
+  public static final class Permission extends Component<IntentInfo> {
+    public PermissionInfo info;
   }
 
   public static final class Provider extends Component<ProviderIntentInfo> {

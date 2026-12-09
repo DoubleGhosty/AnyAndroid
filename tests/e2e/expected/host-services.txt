@@ -22,6 +22,9 @@ service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions
@@ -79,6 +82,32 @@ service : DeviceIdleService.getFullPowerWhitelist
 service : DeviceIdleService.addPowerSaveWhitelistApp
 veille : exemptée false, liste complète [], exemption demandée SecurityException (Neither user 10000 nor current process has android.permission.DEVICE_POWER.)
 service : LocalServiceManager.checkService2
+service : PermissionService.getPermissionInfo
+service : PermissionService.getPermissionInfo
+service : PermissionService.getPermissionInfo
+service : PermissionService.getPermissionInfo
+service : PermissionService.getPermissionInfo
+permissions : ACCESS_COARSE_LOCATION niveau 0x1001 drapeaux 0x40000020 groupe android.permission-group.UNDEFINED paquet android libellé ressource arrière-plan android.permission.ACCESS_BACKGROUND_LOCATION; INTERNET niveau 0x1000 drapeaux 0x40000000 groupe null paquet android libellé ressource arrière-plan null; READ_SMS niveau 0x1 drapeaux 0x40000024 groupe android.permission-group.UNDEFINED paquet android libellé ressource arrière-plan null; INSTALL_PACKAGES niveau 0x12 drapeaux 0x40000000 groupe null paquet android libellé aucun arrière-plan null; PERMISSION inconnue
+plateforme : android, uid 1000, /system/framework/framework-res.apk, processus system
+service : LocalServiceManager.checkService2
+service : LegacyPermissionService.checkDeviceIdentifierAccess
+service : LegacyPermissionService.checkPhoneNumberAccess
+service : LegacyPermissionService.checkDeviceIdentifierAccess
+service : LegacyPermissionService.checkDeviceIdentifierAccess
+permissions anciennes : identifiants -1, numéro -1, autre paquet SecurityException (Calling uid 10000, pid <pid> cannot access for package com.absent (uid=10000, pid=<pid>): sonde), autre uid SecurityException (Calling uid 10000, pid <pid> cannot access for package com.anyandroid.samples.basic (uid=10001, pid=<pid>): sonde)
+service : LocalServiceManager.checkService2
+service : CrossProfileAppsService.getTargetUserProfiles
+service : CrossProfileAppsService.canRequestInteractAcrossProfiles
+service : CrossProfileAppsService.canInteractAcrossProfiles
+profils : cibles [], demande possible false, autre paquet SecurityException (Package com.absent does not belong to 10000)
+service : LocalServiceManager.checkService2
+service : UiModeService.getCurrentModeType
+service : UiModeService.getNightMode
+service : UiModeService.isUiModeLocked
+service : UiModeService.getContrast
+service : UiModeService.getForceInvertState
+mode d'interface : type 1, nuit 1, verrouillé false, contraste 0.0, inversion 0
+service : LocalServiceManager.checkService2
 utilisateurs : 0 démarré true, déverrouillé true ; 10 démarré false, déverrouillé false
 fournisseurs du processus com.anyandroid.samples.basic : 0, d'un autre uid : 0
 service : LocalServiceManager.listServices
@@ -106,4 +135,7 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 235 méthodes dans 27 classes, toutes reconnues
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+surcharges : 250 méthodes dans 30 classes, toutes reconnues

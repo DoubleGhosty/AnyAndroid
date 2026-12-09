@@ -112,6 +112,15 @@ public final class PackageService extends IPackageManager.Stub {
     return null;
   }
 
+  /** The &lt;permission&gt; elements of the application's manifest, as PackageParser read them. */
+  List<android.content.pm.PermissionInfo> declaredPermissions() {
+    List<android.content.pm.PermissionInfo> out = new ArrayList<>();
+    if (pkg().permissions != null) {
+      for (PackageParser.Permission p : pkg().permissions) if (p.info != null) out.add(p.info);
+    }
+    return out;
+  }
+
   /** PackageManager.GET_META_DATA. */
   private static final int GET_META_DATA = 0x80;
 
@@ -142,8 +151,26 @@ public final class PackageService extends IPackageManager.Stub {
     return null;
   }
 
+  /**
+   * The platform package "android" (framework-res.apk, run by system_server), as
+   * PackageManagerService reports it: what PackageItemInfo.loadLabel needs to read the label of
+   * a platform permission or resource.
+   */
+  private static ApplicationInfo platformApplicationInfo() {
+    ApplicationInfo ai = new ApplicationInfo();
+    ai.packageName = "android";
+    ai.uid = 1000;
+    ai.sourceDir = "/system/framework/framework-res.apk";
+    ai.publicSourceDir = ai.sourceDir;
+    ai.processName = "system";
+    ai.flags = 0x1 | 0x8;  // FLAG_SYSTEM | FLAG_PERSISTENT
+    ai.targetSdkVersion = 37;
+    return ai;
+  }
+
   @Override
   public ApplicationInfo getApplicationInfo(String packageName, long flags, int userId) {
+    if ("android".equals(packageName)) return platformApplicationInfo();
     if (!ours(packageName)) return null;
     return PackageParser.generateApplicationInfo(pkg(), (int) flags, FrameworkPackageUserState.DEFAULT, userId);
   }

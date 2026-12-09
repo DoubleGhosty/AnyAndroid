@@ -74,5 +74,8 @@ public final class SystemServer {
     ServiceManager.addService("jobscheduler", new aa.host.services.JobSchedulerService(packages));
     ServiceManager.addService("location", new aa.host.services.LocationService(packages));
     ServiceManager.addService("deviceidle", new aa.host.services.DeviceIdleService(packages));
+    ServiceManager.addService("legacy_permission", new aa.host.services.LegacyPermissionService(packages));
+    ServiceManager.addService("crossprofileapps", new aa.host.services.CrossProfileAppsService(packages));
+    ServiceManager.addService("uimode", new aa.host.services.UiModeService());
   }
 }
