@@ -243,7 +243,7 @@ public final class ActivityService extends IActivityManager.Stub {
   @Override
   public synchronized ContentProviderHolder getContentProvider(
       IApplicationThread caller, String callingPackage, String name, int userId, boolean stable) {
-    if (!SettingsProvider.AUTHORITY.equals(name)) return null;
+    if (!SettingsProvider.AUTHORITY.equals(name)) return applicationProvider(name);
     if (settings == null) {
       ProviderInfo info = new ProviderInfo();
       info.authority = SettingsProvider.AUTHORITY;
@@ -263,5 +263,45 @@ public final class ActivityService extends IActivityManager.Stub {
       settings = holder;
     }
     return settings;
+  }
+
+  /** Providers the process has published (ContentProviderHelper.publishContentProviders), by authority. */
+  private final java.util.Map<String, ContentProviderHolder> publishedProviders = new java.util.HashMap<>();
+
+  /**
+   * publishContentProviders: the providers the process installed (installContentProviders), kept
+   * by authority. A provider of the application is still handed back without its object (see
+   * {@link #applicationProvider}), as AMS does for a caller whose process can run it.
+   */
+  @Override
+  public synchronized void publishContentProviders(IApplicationThread caller, java.util.List providers) {
+    if (providers == null) return;
+    for (Object o : providers) {
+      ContentProviderHolder src = (ContentProviderHolder) o;
+      if (src == null || src.info == null || src.provider == null || src.info.authority == null) continue;
+      for (String a : src.info.authority.split(";")) publishedProviders.put(a, src);
+    }
+  }
+
+  /**
+   * ContentProviderHelper.getContentProviderImpl for a provider of the application: it can run
+   * in the caller's process (ContentProviderRecord.canRunHere: multiprocess or the same process,
+   * the same uid), so the holder carries its information without a provider object and
+   * ActivityThread installs its own instance. A provider of another of the application's
+   * processes would need that process started: not supported (one process).
+   */
+  private ContentProviderHolder applicationProvider(String name) {
+    ProviderInfo info = packages.providerForAuthority(name, 0x400 | 0x800);  // STOCK_PM_FLAGS | GET_URI_PERMISSION_PATTERNS
+    if (info == null) return null;
+    String processName = info.applicationInfo == null ? null : info.applicationInfo.processName;
+    if (!info.multiprocess && info.processName != null && !info.processName.equals(processName)) {
+      System.err.println("W/ActivityManager: [AnyAndroid] fournisseur " + name + " du processus " + info.processName
+          + " : un seul processus, non démarré");
+      return null;
+    }
+    ContentProviderHolder holder = new ContentProviderHolder(info);
+    holder.provider = null;
+    aa.host.Reflect.set(holder, "mLocal", true);
+    return holder;
   }
 }

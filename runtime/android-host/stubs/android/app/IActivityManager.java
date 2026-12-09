@@ -50,6 +50,8 @@ public interface IActivityManager {
       String resolvedType, IServiceConnection connection, long flags, String instanceName, String callingPackage,
       int userId);
 
+  void publishContentProviders(IApplicationThread caller, java.util.List<ContentProviderHolder> providers);
+
   void publishService(android.os.IBinder token, android.os.IBinder bindToken, android.os.IBinder service);
 
   boolean unbindService(IServiceConnection connection);

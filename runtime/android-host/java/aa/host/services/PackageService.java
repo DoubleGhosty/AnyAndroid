@@ -94,6 +94,24 @@ public final class PackageService extends IPackageManager.Stub {
     return null;
   }
 
+  /**
+   * ComputerEngine.resolveContentProvider: the application's provider declaring the authority
+   * (authorities are separated by ';').
+   */
+  ProviderInfo providerForAuthority(String authority, long flags) {
+    if (authority == null) return null;
+    for (PackageParser.Provider p : pkg().providers) {
+      String authorities = p.info.authority;
+      if (authorities == null) continue;
+      for (String a : authorities.split(";")) {
+        if (a.equals(authority)) {
+          return PackageParser.generateProviderInfo(p, (int) flags, FrameworkPackageUserState.DEFAULT, 0);
+        }
+      }
+    }
+    return null;
+  }
+
   /** PackageManager.GET_META_DATA. */
   private static final int GET_META_DATA = 0x80;
 
