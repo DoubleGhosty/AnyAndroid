@@ -67,6 +67,33 @@ public final class PackageService extends IPackageManager.Stub {
     return packageName != null && packageName.equals(pkg().packageName);
   }
 
+  /** The package name of the one installed application. */
+  String packageName() {
+    return pkg().packageName;
+  }
+
+  /** PackageManager.GET_META_DATA. */
+  private static final int GET_META_DATA = 0x80;
+
+  /**
+   * The application's services whose intent filters declare the action, with their meta-data
+   * (GET_META_DATA), as RegisteredServicesCache.queryIntentServices finds them.
+   */
+  List<ServiceInfo> servicesForAction(String action) {
+    List<ServiceInfo> out = new ArrayList<>();
+    for (PackageParser.Service s : pkg().services) {
+      if (s.intents == null) continue;
+      boolean found = false;
+      for (PackageParser.ServiceIntentInfo filter : s.intents) {
+        for (int i = 0; i < filter.countActions() && !found; i++) found = action.equals(filter.getAction(i));
+      }
+      if (!found) continue;
+      ServiceInfo info = PackageParser.generateServiceInfo(s, GET_META_DATA, FrameworkPackageUserState.DEFAULT, 0);
+      if (info != null) out.add(info);
+    }
+    return out;
+  }
+
   private static <C extends PackageParser.Component<?>> C find(List<C> components, ComponentName name) {
     if (name == null || components == null) return null;
     for (C c : components) {

@@ -1425,6 +1425,10 @@ std::shared_ptr<Vfs> make_android_vfs(const LayoutOptions& o) {
   vfs->mount("/data/local/tmp", host_mount(app / "tmp", false));
   // State of the local system services (settings), per application like the rest.
   vfs->mount("/data/system", host_mount(app / "system", false));
+  // system_server's per-user state, device- and credential-encrypted (accounts_de.db and
+  // accounts_ce.db of AccountManagerService, the ringtone caches of SettingsProvider).
+  vfs->mount("/data/system_de", host_mount(app / "system_de", false));
+  vfs->mount("/data/system_ce", host_mount(app / "system_ce", false));
   vfs->mount("/storage/emulated/0", host_mount(app / "sdcard", false));
   vfs->mount("/sdcard", host_mount(app / "sdcard", false));
   vfs->mount("/dev", dev_mount());

@@ -16,6 +16,7 @@ service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
+service : LocalServiceManager.addService
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions
@@ -40,6 +41,9 @@ canaux : créés 2, lu « Alarmes », Réveils, importance 4 (origine 4), copie 
 service : LocalServiceManager.checkService2
 notifications : actives 7 (drapeaux 0x0) 9 (drapeaux 0x10) ; 7 annulée : reste 1, toutes annulées : reste 0, autre paquet SecurityException
 service : LocalServiceManager.checkService2
+comptes : types 0, comptes 0, de com.example 0, ajout refusé (uid=10000, package=com.anyandroid.samples.basic cannot explicitly add accounts of type: com.example), mot de passe refusé (uid 10000 cannot get secrets for accounts of type: com.example), par paquet refusé (getAccountsForPackage() called from unauthorized uid 10000 with uid=10000)
+comptes, sessions : par type et fonctions résultat [], suppression erreur 1 (bind failure), écouteurs retrait de trop refusé (attempt to unregister wrong receiver)
+service : LocalServiceManager.checkService2
 utilisateurs : 0 démarré true, déverrouillé true ; 10 démarré false, déverrouillé false
 fournisseurs du processus com.anyandroid.samples.basic : 0, d'un autre uid : 0
 service : LocalServiceManager.listServices
@@ -61,4 +65,5 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 119 méthodes dans 20 classes, toutes reconnues
+service : LocalServiceManager.checkService2
+surcharges : 157 méthodes dans 21 classes, toutes reconnues

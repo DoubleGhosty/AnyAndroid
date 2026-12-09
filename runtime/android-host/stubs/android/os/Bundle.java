@@ -19,6 +19,14 @@ public final class Bundle {
     return bundle;
   }
 
+  public int getInt(String key) {
+    throw new RuntimeException("stub");
+  }
+
+  public java.util.Set<String> keySet() {
+    throw new RuntimeException("stub");
+  }
+
   public boolean containsKey(String key) {
     throw new RuntimeException("stub");
   }

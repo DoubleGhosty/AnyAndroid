@@ -130,6 +130,14 @@ public final class ActivityService extends IActivityManager.Stub {
         requiredPermissions, serialized, sticky, uid, userId);
   }
 
+  /**
+   * Context.sendBroadcastAsUser from system_server, for the other system services: sent as the
+   * system (uid 1000, package "android"), unordered, to user 0.
+   */
+  void sendSystemBroadcast(Intent intent) {
+    broadcasts.broadcastIntent("android", intent, null, null, 0, null, null, null, false, false, SYSTEM_UID, 0);
+  }
+
   @Override
   public void finishReceiver(IBinder caller, int resultCode, String resultData, Bundle resultExtras,
       boolean resultAbort, int flags) {

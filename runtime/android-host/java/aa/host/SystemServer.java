@@ -1,6 +1,7 @@
 package aa.host;
 
 import aa.host.services.AccessibilityService;
+import aa.host.services.AccountService;
 import aa.host.services.ActivityService;
 import aa.host.services.ActivityTaskService;
 import aa.host.services.AlarmService;
@@ -59,7 +60,9 @@ public final class SystemServer {
     ServiceManager.addService("content", new ContentService());
     NotificationService notifications = new NotificationService(packages);
     ServiceManager.addService("notification", notifications);
-    ServiceManager.addService("activity", new ActivityService(packages, alarms, notifications));
+    ActivityService activity = new ActivityService(packages, alarms, notifications);
+    ServiceManager.addService("activity", activity);
+    ServiceManager.addService("account", new AccountService(packages, activity));
     ServiceManager.addService("activity_task", new ActivityTaskService());
     ServiceManager.addService("shortcut", new ShortcutService());
     ServiceManager.addService("user", new UserService());

@@ -56,6 +56,7 @@ public final class ServicesProbe {
     intentSenders(pkg);
     channels(pkg);
     notifications(pkg);
+    accounts(pkg);
     android.os.IUserManager users = android.os.IUserManager.Stub.asInterface(ServiceManager.getService("user"));
     System.out.println("utilisateurs : 0 démarré " + users.isUserRunning(0) + ", déverrouillé " + users.isUserUnlocked(0)
         + " ; 10 démarré " + users.isUserRunning(10) + ", déverrouillé " + users.isUserUnlockingOrUnlocked(10));
@@ -63,6 +64,73 @@ public final class ServicesProbe {
         + pm.queryContentProviders(ai.processName, ai.uid, 0x400 | 0x800 | 0x10000000L, null).getList().size()
         + ", d'un autre uid : " + pm.queryContentProviders(null, 1000, 0, null).getList().size());
     checkOverrides();
+  }
+
+  /**
+   * The "account" service as AccountManager calls it, for an application without an
+   * authenticator: no type, no account, AccountManagerService's refusals word for word, an empty
+   * bundle when no account matches, "bind failure" for what needs the authenticator, listeners.
+   */
+  static void accounts(String pkg) {
+    android.accounts.IAccountManager am = (android.accounts.IAccountManager) ServiceManager.getService("account");
+    StringBuilder out = new StringBuilder("comptes : types ").append(am.getAuthenticatorTypes(0).length)
+        .append(", comptes ").append(am.getAccountsAsUser(null, 0, pkg).length)
+        .append(", de com.example ").append(am.getAccountsByTypeForPackage("com.example", pkg, pkg).length);
+    android.accounts.Account a = new android.accounts.Account("sonde@example.com", "com.example");
+    try {
+      boolean added = am.addAccountExplicitly(a, "secret", null, pkg);
+      out.append(", ajout ").append(added);
+    } catch (SecurityException e) {
+      out.append(", ajout refusé (").append(e.getMessage()).append(")");
+    }
+    try {
+      String password = am.getPassword(a);
+      out.append(", mot de passe ").append(password);
+    } catch (SecurityException e) {
+      out.append(", mot de passe refusé (").append(e.getMessage()).append(")");
+    }
+    try {
+      int count = am.getAccountsForPackage(pkg, 10000, pkg).length;
+      out.append(", par paquet ").append(count);
+    } catch (SecurityException e) {
+      out.append(", par paquet refusé (").append(e.getMessage()).append(")");
+    }
+    System.out.println(out);
+    String[] reply = new String[1];
+    android.accounts.IAccountManagerResponse response = new android.accounts.IAccountManagerResponse() {
+      @Override
+      public void onResult(Bundle value) {
+        reply[0] = "résultat " + new java.util.TreeSet<>(value.keySet());
+      }
+
+      @Override
+      public void onError(int errorCode, String errorMessage) {
+        reply[0] = "erreur " + errorCode + " (" + errorMessage + ")";
+      }
+
+      @Override
+      public android.os.IBinder asBinder() {
+        return null;
+      }
+    };
+    am.getAccountByTypeAndFeatures(response, "com.example", null, pkg);
+    String byType = reply[0];
+    am.removeAccountAsUser(response, a, false, 0);
+    String removal = reply[0];
+    String[] types = {"com.example"};
+    am.registerAccountListener(types, pkg);
+    am.registerAccountListener(types, pkg);
+    am.unregisterAccountListener(types, pkg);
+    am.unregisterAccountListener(types, pkg);
+    String listeners;
+    try {
+      am.unregisterAccountListener(types, pkg);
+      listeners = "retrait de trop accepté";
+    } catch (IllegalArgumentException e) {
+      listeners = "retrait de trop refusé (" + e.getMessage() + ")";
+    }
+    System.out.println("comptes, sessions : par type et fonctions " + byType + ", suppression " + removal
+        + ", écouteurs " + listeners);
   }
 
   /** The notification channels as NotificationManager.createNotificationChannels and getNotificationChannel call them. */
