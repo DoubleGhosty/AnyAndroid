@@ -2,7 +2,7 @@
   "metadata": {
     "project": "AnyAndroid for Windows",
     "version": "0.1.0",
-    "generated_at": "2026-12-09T12:31:52.456189+00:00",
+    "generated_at": "2026-12-09T13:00:08.104355+00:00",
     "target": "Android natif sur Windows (sans VM ni hyperviseur)"
   },
   "summary": {
@@ -70,10 +70,10 @@
       {
         "id": "G5",
         "name": "Services Google : microG, puis GApps",
-        "description": "Démarré, sans pourcentage tant qu'aucun e2e ne le prouve : le service `account` (port réduit d'AccountManagerService, e2e `host-services`) est en place ; microG GmsCore affiche ses réglages et sa section **Google Accounts** (« None », authentificateurs `com.google` et `com.google.work` découverts) et Play Store de microG passe `WorkAppsActivity`, vérifiés à la main le 9 décembre (voir « microG » plus bas). Bloquants : `WebView` (connexion), `bindService` (sessions d'authentificateur), services `connectivity`, `jobscheduler`, `appops`, `location`, `deviceidle`",
+        "description": "Démarré, sans pourcentage tant qu'aucun e2e ne le prouve : le service `account` (port réduit d'AccountManagerService, e2e `host-services`) est en place ; microG GmsCore affiche ses réglages et sa section **Google Accounts** (« None », authentificateurs `com.google` et `com.google.work` découverts) et Play Store de microG passe `WorkAppsActivity`, vérifiés à la main le 9 décembre (voir « microG » plus bas). **Services liés** (`bindService`, e2e `process-bind`) et **sessions d'authentificateur** (`getAuthToken`, `removeAccount`… sur un authentificateur réel, e2e `process-accounts`) faits. Bloquants : `WebView` (connexion), services `connectivity`, `jobscheduler`, `appops`, `location`, `deviceidle`",
         "progress": 0,
         "weight": 20,
-        "status": "Démarré, sans pourcentage tant qu'aucun e2e ne le prouve : le service `account` (port réduit d'AccountManagerService, e2e `host-services`) est en place ; microG GmsCore affiche ses réglages et sa section **Google Accounts** (« None », authentificateurs `com.google` et `com.google.work` découverts) et Play Store de microG passe `WorkAppsActivity`, vérifiés à la main le 9 décembre (voir « microG » plus bas). Bloquants : `WebView` (connexion), `bindService` (sessions d'authentificateur), services `connectivity`, `jobscheduler`, `appops`, `location`, `deviceidle`",
+        "status": "Démarré, sans pourcentage tant qu'aucun e2e ne le prouve : le service `account` (port réduit d'AccountManagerService, e2e `host-services`) est en place ; microG GmsCore affiche ses réglages et sa section **Google Accounts** (« None », authentificateurs `com.google` et `com.google.work` découverts) et Play Store de microG passe `WorkAppsActivity`, vérifiés à la main le 9 décembre (voir « microG » plus bas). **Services liés** (`bindService`, e2e `process-bind`) et **sessions d'authentificateur** (`getAuthToken`, `removeAccount`… sur un authentificateur réel, e2e `process-accounts`) faits. Bloquants : `WebView` (connexion), services `connectivity`, `jobscheduler`, `appops`, `location`, `deviceidle`",
         "adr": "ADR-002",
         "state": "pending"
       }
@@ -11758,10 +11758,10 @@
     ]
   },
   "tests": {
-    "total_suites": 59,
-    "passed_suites": 59,
+    "total_suites": 61,
+    "passed_suites": 61,
     "unit_tests": 203,
-    "e2e_suites": 53,
+    "e2e_suites": 55,
     "fuzz_suites": 3,
     "percent_core": 100.0,
     "note": "Toutes les suites passent avec les entrées Android et R8 (STATUS.md)"
