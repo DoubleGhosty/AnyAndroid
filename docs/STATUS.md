@@ -534,14 +534,11 @@ Prochains bloquants de microG, relevés sur la trace :
   n'avait pas de `densityDpi` : tout était mis en page à 160 dpi (barre d'action de 56 pixels au
   lieu de 147) alors que l'écran annonce 420 dpi. Les images vérifiées au pixel avant cette date
   l'étaient à cette densité ; les sondes des e2e ont été refaites à 420 dpi.
-- **CI Windows** : depuis le 23 octobre, toutes les exécutions GitHub Actions du dépôt échouent en
-  une seconde, sans étape ni journal (le dernier essai, le 24 octobre sur `56de189`, aussi) : le
-  compte GitHub ne démarre plus les tâches (facturation ou limite d'Actions à vérifier dans ses
-  réglages), ce n'est pas le code. Les vérifications sont faites sous wine avec les entrées
-  Android en attendant ; ce qui dépend du vrai Windows (sémantique POSIX de NTFS, attribut
-  SYSTEM des liens symboliques) n'est donc vérifié que sous wine. Le 9 décembre, la suite
-  complète (59 suites, entrées Android et R8) a aussi été lancée sous Windows 11 natif
-  (MinGW-w64 GCC 15 de MSYS2) : toutes vertes, sans la CI.
+- **CI Windows** : en panne du 23 octobre (le compte GitHub ne démarrait plus les tâches, ce
+  n'était pas le code) jusqu'à début décembre ; elle tourne de nouveau et est verte sur `main`
+  (exécutions du 9 décembre, dont celle du service `account`). Elle n'a que la configuration
+  sans entrées Android ni R8 : le vrai framework se vérifie localement, avec les
+  entrées et R8 (59 suites le 9 décembre sous Windows 11 natif).
 
 ## Prochaines étapes, dans l'ordre
 
