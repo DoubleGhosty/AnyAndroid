@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 460" width="1200" height="460" style="background-color:#0d1117; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
 <rect x="0" y="0" width="1200" height="460" fill="#0d1117"/>
 <text x="24" y="32" font-size="18" font-weight="700" fill="#f0f6fc">AnyAndroid for Windows — Carte de Progression</text>
-<text x="24" y="52" font-size="13" fill="#8b949e">Avancement global : <tspan fill="#2ea043" font-weight="600">≈ 50.0%</tspan> | Pont Framework : <tspan fill="#2ea043">90.0%</tspan> (879/977) | Libcore AOSP : <tspan fill="#2ea043">96.8%</tspan> (1002/1035) | Dalvik ISA : <tspan fill="#2ea043">100.0%</tspan></text>
+<text x="24" y="52" font-size="13" fill="#8b949e">Avancement global : <tspan fill="#2ea043" font-weight="600">≈ 50.0%</tspan> | Pont Framework : <tspan fill="#2ea043">90.1%</tspan> (880/977) | Libcore AOSP : <tspan fill="#2ea043">96.8%</tspan> (1002/1035) | Dalvik ISA : <tspan fill="#2ea043">100.0%</tspan></text>
 <g id="milestones-bar">
 <g><title>G0: Mesure des écarts (`gaps`) sur de vrais APK — 100% (Terminé : GApps d&#x27;Android 17 et microG mesurés)</title>
 <rect x="24.0" y="66" width="188.0" height="16" rx="3" fill="#161b22" stroke="#30363d" stroke-width="1"/>
@@ -13,7 +13,7 @@
 <rect x="216.0" y="66" width="188.0" height="16" rx="3" fill="#2ea043"/>
 <text x="222.0" y="78" font-size="10" font-weight="600" fill="#f0f6fc">G1: 100%</text>
 </g>
-<g><title>G2: Vraie libcore d&#x27;AOSP (Android 17) — 98% (NIO.2 et `FileChannel` sur VFS, `java.util.zip`, condensés conscrypt et `SecureRandom`, mémoire native émulée, références mises en file et `Cleaner` exécutés comme dans ART (ADR-004). **Réseau** sur Winsock : sockets TCP/UDP de `java.net`, résolution de noms (fichier `hosts` de l&#x27;image puis résolveur de l&#x27;hôte, refus sans la permission INTERNET comme Android), NIO réseau (`SocketChannel`, `ServerSocketChannel`, `DatagramChannel`, sélecteur `EPoll`, tubes, canaux asynchrones), interfaces (`getifaddrs`), `sendmsg`/`recvmsg` ; **AF_UNIX** (flux, datagrammes, `SOCK_SEQPACKET`, noms abstraits et chemins, `socketpair`, `SCM_RIGHTS`) ; **liens symboliques** dans les zones inscriptibles et `link` refusé comme le fait la politique SELinux d&#x27;Android 17 ; **piles d&#x27;appels comme ART 17** : fichier et ligne lus dans le `debug_info` des DEX (`Thread.java:2849`, vérifié par un décodeur indépendant), `dex-id-&lt;sha1&gt;` et le pc sans information de débogage, `StackWalker` (`StackStreamFactory`, lots, `getCallerClass`, cadres de réflexion). Vérifié sur la vraie libcore : e2e `host-libcore` (93 lignes : E/S scatter-gather, POSIX résiduel, `MethodHandle` porté d&#x27;ART, `invoke-custom`, réflexion par les vraies classes de libcore, annotations, `Proxy`, `VerifyAccess`, fuseaux horaires, `NativeBN`, ICU4J, sérialisation, `InMemoryDexClassLoader`, `chmod` et `setReadOnly` (EACCES, `unlink` d&#x27;un fichier en lecture seule), refus d&#x27;un DEX inscriptible par `DexClassLoader` (`SecurityException` d&#x27;ART, accepté une fois en lecture seule), piles des fils, utilisateurs bionic, NIO.2 de `sun.nio.fs`, `VMDebug`, AF_UNIX, `SCM_RIGHTS`, numéros de ligne, `StackWalker`…), `host-net` (10 lignes) et `host-nio` (10 lignes). `libcore natives --libcore-only` : 970 natives liées sur 1035 (+24 remplacées par le cœur de la VM, 1 inatteignable, 7 sans implémentation dans Android 17), **33 manquantes** ; 0 liaison orpheline. Reste : `Expat` (20 natives, analyseur SAX), `LinuxWatchService` (8, inotify), fils virtuels (`Thread` et `Continuation`, 4), `mkfifo` (1) ; les finaliseurs (jamais exécutés). Hors G2 (chantier « réseau et TLS » de l&#x27;ADR-002) : le TLS de conscrypt)</title>
+<g><title>G2: Vraie libcore d&#x27;AOSP (Android 17) — 98% (NIO.2 et `FileChannel` sur VFS, `java.util.zip`, condensés conscrypt et `SecureRandom`, mémoire native émulée, références mises en file et `Cleaner` exécutés comme dans ART (ADR-004). **Réseau** sur Winsock : sockets TCP/UDP de `java.net`, résolution de noms (fichier `hosts` de l&#x27;image puis résolveur de l&#x27;hôte, refus sans la permission INTERNET comme Android), NIO réseau (`SocketChannel`, `ServerSocketChannel`, `DatagramChannel`, sélecteur `EPoll`, tubes, canaux asynchrones), interfaces (`getifaddrs`), `sendmsg`/`recvmsg` ; **AF_UNIX** (flux, datagrammes, `SOCK_SEQPACKET`, noms abstraits et chemins, `socketpair`, `SCM_RIGHTS`) ; **liens symboliques** dans les zones inscriptibles et `link` refusé comme le fait la politique SELinux d&#x27;Android 17 ; **piles d&#x27;appels comme ART 17** : fichier et ligne lus dans le `debug_info` des DEX (`Thread.java:2849`, vérifié par un décodeur indépendant), `dex-id-&lt;sha1&gt;` et le pc sans information de débogage, `StackWalker` (`StackStreamFactory`, lots, `getCallerClass`, cadres de réflexion). Vérifié sur la vraie libcore : e2e `host-libcore` (94 lignes : E/S scatter-gather, POSIX résiduel, `MethodHandle` porté d&#x27;ART, `invoke-custom`, réflexion par les vraies classes de libcore, annotations, `Proxy`, `VerifyAccess`, fuseaux horaires, `NativeBN`, ICU4J, sérialisation, `InMemoryDexClassLoader`, `chmod` et `setReadOnly` (EACCES, `unlink` d&#x27;un fichier en lecture seule), refus d&#x27;un DEX inscriptible par `DexClassLoader` (`SecurityException` d&#x27;ART, accepté une fois en lecture seule), piles des fils, utilisateurs bionic, NIO.2 de `sun.nio.fs`, `VMDebug`, AF_UNIX, `SCM_RIGHTS`, numéros de ligne, `StackWalker`…), `host-net` (10 lignes) et `host-nio` (10 lignes). `libcore natives --libcore-only` : 970 natives liées sur 1035 (+24 remplacées par le cœur de la VM, 1 inatteignable, 7 sans implémentation dans Android 17), **33 manquantes** ; 0 liaison orpheline. Reste : `Expat` (20 natives, analyseur SAX), `LinuxWatchService` (8, inotify), fils virtuels (`Thread` et `Continuation`, 4), `mkfifo` (1). Hors G2 (chantier « réseau et TLS » de l&#x27;ADR-002) : le TLS de conscrypt)</title>
 <rect x="408.0" y="66" width="188.0" height="16" rx="3" fill="#161b22" stroke="#30363d" stroke-width="1"/>
 <rect x="408.0" y="66" width="184.2" height="16" rx="3" fill="#d29922"/>
 <text x="414.0" y="78" font-size="10" font-weight="600" fill="#f0f6fc">G2: 98%</text>
@@ -34,9 +34,9 @@
 </g>
 <g id="panel-bridge">
 <text x="24" y="112" font-size="14" font-weight="600" fill="#f0f6fc">Pont Framework &amp; API Android</text>
-<text x="397.3333333333333" y="112" font-size="12" text-anchor="end" fill="#8b949e">90.0% (879/977)</text>
+<text x="397.3333333333333" y="112" font-size="12" text-anchor="end" fill="#8b949e">90.1% (880/977)</text>
 <rect x="24" y="120" width="373.3333333333333" height="316" rx="4" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-<g><title>java.lang: 627/655 (96%) — Supporté: 627, Partiel: 25, Stub: 1, Non supp: 2</title>
+<g><title>java.lang: 628/655 (96%) — Supporté: 628, Partiel: 25, Stub: 0, Non supp: 2</title>
 <rect x="27.0" y="123.0" width="10.7" height="10.7" fill="#2ea043" stroke="#0d1117" stroke-width="0.5"/>
 <rect x="37.7" y="123.0" width="10.7" height="10.7" fill="#2ea043" stroke="#0d1117" stroke-width="0.5"/>
 <rect x="48.4" y="123.0" width="10.7" height="10.7" fill="#2ea043" stroke="#0d1117" stroke-width="0.5"/>
@@ -664,7 +664,7 @@
 <rect x="172.1" y="411.6" width="11.2" height="10.7" fill="#2ea043" stroke="#0d1117" stroke-width="0.5"/>
 <rect x="183.3" y="411.6" width="11.2" height="10.7" fill="#2ea043" stroke="#0d1117" stroke-width="0.5"/>
 <rect x="194.5" y="411.6" width="11.2" height="10.7" fill="#2ea043" stroke="#0d1117" stroke-width="0.5"/>
-<rect x="205.6" y="411.6" width="11.2" height="10.7" fill="#d29922" stroke="#0d1117" stroke-width="0.5"/>
+<rect x="205.6" y="411.6" width="11.2" height="10.7" fill="#2ea043" stroke="#0d1117" stroke-width="0.5"/>
 <rect x="216.8" y="411.6" width="11.2" height="10.7" fill="#d29922" stroke="#0d1117" stroke-width="0.5"/>
 <rect x="228.0" y="411.6" width="11.2" height="10.7" fill="#d29922" stroke="#0d1117" stroke-width="0.5"/>
 <rect x="239.1" y="411.6" width="11.2" height="10.7" fill="#d29922" stroke="#0d1117" stroke-width="0.5"/>
@@ -689,7 +689,7 @@
 <rect x="205.6" y="422.3" width="11.2" height="10.7" fill="#d29922" stroke="#0d1117" stroke-width="0.5"/>
 <rect x="216.8" y="422.3" width="11.2" height="10.7" fill="#d29922" stroke="#0d1117" stroke-width="0.5"/>
 <rect x="228.0" y="422.3" width="11.2" height="10.7" fill="#d29922" stroke="#0d1117" stroke-width="0.5"/>
-<rect x="239.1" y="422.3" width="11.2" height="10.7" fill="#58a6ff" stroke="#0d1117" stroke-width="0.5"/>
+<rect x="239.1" y="422.3" width="11.2" height="10.7" fill="#d29922" stroke="#0d1117" stroke-width="0.5"/>
 <rect x="250.3" y="422.3" width="11.2" height="10.7" fill="#21262d" stroke="#0d1117" stroke-width="0.5"/>
 <rect x="261.4" y="422.3" width="11.2" height="10.7" fill="#21262d" stroke="#0d1117" stroke-width="0.5"/>
 <rect x="26.0" y="122.0" width="247.6" height="312.0" fill="none" stroke="#30363d" stroke-width="1"/>
