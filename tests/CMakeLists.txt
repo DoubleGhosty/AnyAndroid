@@ -352,14 +352,15 @@ if(AA_LIBCORE_DIR)
       # at the end (PendingIntent.getService); the alarm service delivers it on time, the
       # pending intent starts the service (scheduleCreateService, scheduleServiceArgs), which
       # expires the timer and takes a wake lock to ring (no sound: no media server). Probes: the
-      # red minus of the overtime, the white square of stop (the red between pause's bars
-      # otherwise), the D of DELETE; the ring of an expired timer blinks and is not probed. The
+      # white square of stop (the red between pause's bars otherwise), the D of DELETE; the ring
+      # of an expired timer blinks, and the minus of the overtime only shows after a second
+      # (later under a loaded parallel ctest): neither is probed. The
       # trace shows the wake lock then startForeground; the log shows the notification of the
       # foreground service posted on DeskClock's timer channel (not displayed: no status bar).
       aa_e2e(process-deskclock-timer-expired CODE 0
         MATCH "service : PowerService.acquireWakeLock.*service : ActivityService.setServiceForeground"
         ERROR_MATCH "notification publiée 0[|]com.android.deskclock[|][0-9]+[|]null[|]10000 [(]canal TimerModelNotification, service au premier plan[)]"
-        FRAME 1080x1920 "470,937,#DA4336" "490,937,#DA4336" "540,1805,#FFFFFF" "527,1805,#FFFFFF" "152,1795,#FFFFFF"
+        FRAME 1080x1920 "540,1805,#FFFFFF" "527,1805,#FFFFFF" "553,1805,#FFFFFF" "152,1795,#FFFFFF"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --trace-services
              --input "after-frames 1\nsettle 2000\ntap 608 100\nsettle 3000\ntap 540 900\nsettle 2000\ntap 540 1805\nsleep 8000\nquit"

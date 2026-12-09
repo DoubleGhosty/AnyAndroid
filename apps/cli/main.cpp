@@ -201,7 +201,12 @@ void write_frame_png(const fs::path& path, const bridge::PostedFrame& f) {
     return;
   }
   try {
-    write_file(path, std::span<const uint8_t>(static_cast<const uint8_t*>(png), length));
+    // Written aside then renamed over the previous frame: the file always holds a whole image,
+    // even when the process ends (input script's quit) while a frame of an animation is written.
+    fs::path partial = path;
+    partial += ".part";
+    write_file(partial, std::span<const uint8_t>(static_cast<const uint8_t*>(png), length));
+    fs::rename(partial, path);
   } catch (const std::exception& e) {
     err("image non écrite : " + std::string(e.what()));
   }
