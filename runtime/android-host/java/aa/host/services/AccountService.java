@@ -37,10 +37,15 @@ import java.util.Objects;
  * one (the authenticator is "not installed"; AOSP would also purge it in validateAccounts, which is
  * not done so that another run keeps it). Every application runs as uid 10000, so "same uid as the
  * authenticator" is decided by package name, and signatures of different packages are never
- * compared (SIGNATURE_CHECK_MISMATCH). The two databases are not attached into one connection, and
- * the operations that call the authenticator (addAccount, getAuthToken, confirmCredentials…) need
- * bindService, which the host does not have yet: they answer onError(ERROR_CODE_REMOTE_EXCEPTION,
- * "bind failure"), what AccountManagerService.Session answers when the bind fails.
+ * compared (SIGNATURE_CHECK_MISMATCH). The two databases are not attached into one connection.
+ *
+ * <p>The operations that ask the authenticator (addAccount, getAuthToken, confirmCredentials,
+ * removeAccount…) are AccountManagerService.Session: the authenticator's service is bound
+ * (BIND_AUTO_CREATE, {@link ActiveServices}), called as system_server calls it (the system's
+ * calling identity, which its ACCOUNT_MANAGER check requires), and its answer goes back to the
+ * caller's response; a type without authenticator gives "bind failure" as in AOSP. Not ported:
+ * the session bundles of startAddAccountSession (encrypted by AOSP), the token cache of custom
+ * tokens, GrantCredentialsPermissionActivity and ChooseAccountActivity (system screens).
  */
 public final class AccountService extends IAccountManager.Stub {
   // AccountManager constants.
@@ -85,6 +90,8 @@ public final class AccountService extends IAccountManager.Stub {
   private SQLiteDatabase ce;
   private SQLiteDatabase de;
   private List<AuthenticatorDescription> authenticators;
+  /** The authenticator service of each account type (RegisteredServicesCache.ServiceInfo.componentName). */
+  private final Map<String, android.content.ComponentName> authenticatorComponents = new HashMap<>();
   /** mReceiversForType: account type (null for all) to package to listener count. */
   private final Map<String, Map<String, Integer>> receiversForType = new HashMap<>();
 
@@ -183,12 +190,18 @@ public final class AccountService extends IAccountManager.Stub {
     return out;
   }
 
+  /**
+   * AccountManager.invalidateLocalAccountsDataCaches and invalidateLocalAccountUserDataCaches as
+   * system_server runs them: the nonces of cache_key.system_server.accounts_data and
+   * .account_user_data, in the system's shared memory (an application gets "write permission
+   * denied").
+   */
   private static void invalidateAccountsCaches() {
-    Reflect.callStatic(Reflect.type("android.accounts.AccountManager"), "invalidateLocalAccountsDataCaches");
+    SystemCaches.invalidate("accounts_data");
   }
 
   private static void invalidateUserDataCaches() {
-    Reflect.callStatic(Reflect.type("android.accounts.AccountManager"), "invalidateLocalAccountUserDataCaches");
+    SystemCaches.invalidate("account_user_data");
   }
 
   // --- Authenticators (AccountAuthenticatorCache) ---------------------------------------
@@ -241,6 +254,7 @@ public final class AccountService extends IAccountManager.Stub {
           boolean custom = (Boolean) Reflect.call(sa, "getBoolean", Arrays.binarySearch(sorted, ids[5]), false);
           if (type == null || type.isEmpty()) continue;
           out.add(new AuthenticatorDescription(type, si.packageName, label, icon, small, prefs, custom));
+          authenticatorComponents.put(type, new android.content.ComponentName(si.packageName, si.name));
         } finally {
           Reflect.call(sa, "recycle");
         }
@@ -667,13 +681,20 @@ public final class AccountService extends IAccountManager.Stub {
   public boolean removeAccountExplicitly(Account account) {
     int callingUid = Binder.getCallingUid();
     if (account == null) return false;
-    Map<String, Integer> requesting;
-    List<String> removedReceivers;
     synchronized (lock) {
       if (!isAccountManagedByCaller(account.type, callingUid)) {
         throw new SecurityException(
             String.format("uid %s cannot explicitly remove accounts of type: %s", callingUid, account.type));
       }
+    }
+    return removeAccountInternal(account);
+  }
+
+  /** removeAccountInternal: the account goes from both databases; listeners and receivers are told. */
+  private boolean removeAccountInternal(Account account) {
+    Map<String, Integer> requesting;
+    List<String> removedReceivers;
+    synchronized (lock) {
       open();
       requesting = requestingPackages(account);
       removedReceivers = accountRemovedReceivers(account);
@@ -900,101 +921,480 @@ public final class AccountService extends IAccountManager.Stub {
 
   // --- IAccountManager: sessions with the authenticator ------------------------------------
 
+  private static final String KEY_INTENT = "intent";
+  private static final String KEY_AUTHTOKEN = "authtoken";
+  private static final String KEY_BOOLEAN_RESULT = "booleanResult";
+  private static final String KEY_ERROR_CODE = "errorCode";
+  private static final String KEY_ERROR_MESSAGE = "errorMessage";
+  private static final String KEY_ANDROID_PACKAGE_NAME = "androidPackageName";
+  private static final String KEY_CALLER_UID = "callerUid";
+  private static final String KEY_CALLER_PID = "callerPid";
+  private static final String KEY_NOTIFY_ON_FAILURE = "notifyOnAuthFailure";
+  private static final String KEY_AUTH_TOKEN_LABEL = "authTokenLabelKey";
+  private static final int ERROR_CODE_INVALID_RESPONSE = 5;
+  private static final int ERROR_CODE_BAD_ARGUMENTS = 7;
+  private static final long BIND_AUTO_CREATE = 0x1;
+
+  /** How many calls of a session to an authenticator this thread is in. */
+  private static final ThreadLocal<int[]> AUTHENTICATOR_CALLS = ThreadLocal.withInitial(() -> new int[1]);
+
   /**
-   * Session.bind: the host cannot bind to the authenticator's service yet (no bindService), the
-   * answer AccountManagerService gives when bindToAuthenticator fails.
+   * Whether this thread is in a call of system_server to an account authenticator: the
+   * authenticator's Transport then checks ACCOUNT_MANAGER for its caller, which on a phone is
+   * system_server (uid 1000), not the application whose process runs it.
    */
-  private static void bindFailure(IAccountManagerResponse response) {
-    if (response == null) throw new IllegalArgumentException("response is null");
-    try {
-      response.onError(ERROR_CODE_REMOTE_EXCEPTION, "bind failure");
-    } catch (android.os.RemoteException e) {
-      // the caller is gone: nobody to tell
+  static boolean isCallingAuthenticator() {
+    return AUTHENTICATOR_CALLS.get()[0] > 0;
+  }
+
+  /**
+   * AccountManagerService.Session: binds to the authenticator of the account type, runs the
+   * operation once connected, and hands the authenticator's answer to the caller's response.
+   */
+  private abstract class Session extends android.accounts.IAccountAuthenticatorResponse.Stub {
+    final String accountType;
+    final boolean expectActivityLaunch;
+    final boolean stripAuthTokenFromResult;
+    IAccountManagerResponse response;
+    android.accounts.IAccountAuthenticator authenticator;
+    private final android.app.IServiceConnection.Stub connection = new android.app.IServiceConnection.Stub() {
+      @Override
+      public void connected(android.content.ComponentName name, android.os.IBinder service,
+          android.app.IBinderSession session, boolean dead) {
+        if (dead || service == null) {
+          // onServiceDisconnected while the session is open.
+          authenticator = null;
+          IAccountManagerResponse r = getResponseAndClose();
+          if (r != null) {
+            try {
+              r.onError(ERROR_CODE_REMOTE_EXCEPTION, "disconnected");
+            } catch (android.os.RemoteException e) {
+              // nobody to tell
+            }
+          }
+          return;
+        }
+        authenticator = android.accounts.IAccountAuthenticator.Stub.asInterface(service);
+        // The call comes from system_server, which holds ACCOUNT_MANAGER (see
+        // isCallingAuthenticator); what the authenticator calls back keeps the application's uid.
+        int[] depth = AUTHENTICATOR_CALLS.get();
+        depth[0]++;
+        try {
+          run();
+        } catch (android.os.RemoteException e) {
+          onError(ERROR_CODE_REMOTE_EXCEPTION, "remote exception");
+        } finally {
+          depth[0]--;
+        }
+      }
+    };
+    private boolean bound;
+
+    Session(IAccountManagerResponse response, String accountType, boolean expectActivityLaunch,
+        boolean stripAuthTokenFromResult) {
+      if (accountType == null) throw new IllegalArgumentException("accountType is null");
+      this.response = response;
+      this.accountType = accountType;
+      this.expectActivityLaunch = expectActivityLaunch;
+      this.stripAuthTokenFromResult = stripAuthTokenFromResult;
     }
+
+    abstract void run() throws android.os.RemoteException;
+
+    /** Session.bind and bindToAuthenticator. */
+    void bind() {
+      android.content.ComponentName component;
+      synchronized (lock) {
+        component = authenticatorFor(accountType) == null ? null : authenticatorComponents.get(accountType);
+      }
+      if (component != null) {
+        Intent intent = new Intent(ACTION_AUTHENTICATOR_INTENT);
+        intent.setComponent(component);
+        bound = activity.activeServices().bindService(intent, null, connection, BIND_AUTO_CREATE) != 0;
+        if (bound) return;
+        System.err.println("W/AccountManagerService: bindService to " + component + " failed");
+      }
+      onError(ERROR_CODE_REMOTE_EXCEPTION, "bind failure");
+    }
+
+    /** getResponseAndClose: the response, once; the authenticator is unbound. */
+    IAccountManagerResponse getResponseAndClose() {
+      IAccountManagerResponse r = response;
+      if (r == null) return null;
+      response = null;
+      if (bound) {
+        bound = false;
+        activity.activeServices().unbindService(connection);
+      }
+      authenticator = null;
+      return r;
+    }
+
+    /** checkKeyIntent: an intent handed out must open an activity of the authenticator's package. */
+    boolean checkKeyIntent(Bundle result) {
+      Object intent = result == null ? null : Reflect.call(result, "getParcelable", KEY_INTENT);
+      if (intent == null) return true;
+      if (!(intent instanceof Intent)) return false;
+      android.content.pm.ResolveInfo ri = packages.resolveIntent((Intent) intent, null, 0, 0);
+      AuthenticatorDescription d;
+      synchronized (lock) {
+        d = authenticatorFor(accountType);
+      }
+      return ri != null && d != null && d.packageName.equals(ri.activityInfo.applicationInfo.packageName);
+    }
+
+    @Override
+    public void onResult(Bundle result) {
+      Bundle.setDefusable(result, true);
+      if (result != null && !checkKeyIntent(result)) {
+        onError(ERROR_CODE_INVALID_RESPONSE, "invalid intent in bundle returned");
+        return;
+      }
+      IAccountManagerResponse r = expectActivityLaunch && result != null && result.containsKey(KEY_INTENT)
+          ? response : getResponseAndClose();
+      if (r == null) return;
+      try {
+        if (result == null) {
+          r.onError(ERROR_CODE_INVALID_RESPONSE, "null bundle returned");
+        } else {
+          if (stripAuthTokenFromResult) result.remove(KEY_AUTHTOKEN);
+          if (result.getInt(KEY_ERROR_CODE, -1) > 0) {
+            r.onError(result.getInt(KEY_ERROR_CODE, -1), result.getString(KEY_ERROR_MESSAGE));
+          } else {
+            r.onResult(result);
+          }
+        }
+      } catch (android.os.RemoteException e) {
+        // the caller is gone
+      }
+    }
+
+    @Override
+    public void onRequestContinued() {}
+
+    @Override
+    public void onError(int errorCode, String errorMessage) {
+      IAccountManagerResponse r = getResponseAndClose();
+      if (r == null) return;
+      try {
+        r.onError(errorCode, errorMessage);
+      } catch (android.os.RemoteException e) {
+        // the caller is gone
+      }
+    }
+  }
+
+  private static void requireResponse(IAccountManagerResponse response) {
+    if (response == null) throw new IllegalArgumentException("response is null");
+  }
+
+  /** The caller's package, for the options AccountManagerService adds (KEY_ANDROID_PACKAGE_NAME). */
+  private Bundle callerOptions(Bundle options) {
+    Bundle out = options != null ? options : new Bundle();
+    Bundle.setDefusable(out, true);
+    out.putInt(KEY_CALLER_UID, Binder.getCallingUid());
+    out.putInt(KEY_CALLER_PID, Binder.getCallingPid());
+    return out;
   }
 
   @Override
   public void addAccount(IAccountManagerResponse response, String accountType, String authTokenType,
       String[] requiredFeatures, boolean expectActivityLaunch, Bundle options) {
-    if (accountType == null) throw new IllegalArgumentException("accountType is null");
-    bindFailure(response);
+    addAccountAsUser(response, accountType, authTokenType, requiredFeatures, expectActivityLaunch, options, 0);
   }
 
   @Override
   public void addAccountAsUser(IAccountManagerResponse response, String accountType, String authTokenType,
       String[] requiredFeatures, boolean expectActivityLaunch, Bundle options, int userId) {
+    requireResponse(response);
     if (accountType == null) throw new IllegalArgumentException("accountType is null");
-    bindFailure(response);
+    if (userId != 0 && !isSystem(Binder.getCallingUid())) {
+      throw new SecurityException(String.format("User %s trying to add account for %s", 0, userId));
+    }
+    final Bundle opts = callerOptions(options);
+    new Session(response, accountType, expectActivityLaunch, true) {
+      @Override
+      void run() throws android.os.RemoteException {
+        authenticator.addAccount(this, accountType, authTokenType, requiredFeatures, opts);
+      }
+    }.bind();
   }
 
+  /**
+   * getAuthToken: a token already saved is answered at once; otherwise the authenticator is
+   * asked and the token it gives is saved (saveAuthTokenToDatabase), unless it keeps custom
+   * tokens. Only the authenticator's own package is granted tokens here
+   * (GrantCredentialsPermissionActivity, the system screen for the others, is not available).
+   */
   @Override
   public void getAuthToken(IAccountManagerResponse response, Account account, String authTokenType,
-      boolean notifyOnAuthFailure, boolean expectActivityLaunch, Bundle options) {
-    if (account == null) throw new IllegalArgumentException("account is null");
-    if (authTokenType == null) throw new IllegalArgumentException("authTokenType is null");
-    bindFailure(response);
+      boolean notifyOnAuthFailure, boolean expectActivityLaunch, Bundle loginOptions) {
+    Bundle.setDefusable(loginOptions, true);
+    requireResponse(response);
+    try {
+      if (account == null) {
+        response.onError(ERROR_CODE_BAD_ARGUMENTS, "account is null");
+        return;
+      }
+      if (authTokenType == null) {
+        response.onError(ERROR_CODE_BAD_ARGUMENTS, "authTokenType is null");
+        return;
+      }
+    } catch (android.os.RemoteException e) {
+      return;
+    }
+    int callerUid = Binder.getCallingUid();
+    AuthenticatorDescription d;
+    synchronized (lock) {
+      d = authenticatorFor(account.type);
+    }
+    final boolean customTokens = d != null && Boolean.TRUE.equals(Reflect.get(d, "customTokens"));
+    String callerPkg = loginOptions == null ? null : loginOptions.getString(KEY_ANDROID_PACKAGE_NAME);
+    String[] owned = packages.getPackagesForUid(callerUid);
+    if (callerPkg == null || owned == null || !Arrays.asList(owned).contains(callerPkg)) {
+      throw new SecurityException(
+          String.format("Uid %s is attempting to illegally masquerade as package %s!", callerUid, callerPkg));
+    }
+    final boolean permissionGranted = customTokens || isSystem(callerUid)
+        || (d != null && d.packageName.equals(callerPkg));
+    final Bundle opts = callerOptions(loginOptions);
+    if (notifyOnAuthFailure) opts.putBoolean(KEY_NOTIFY_ON_FAILURE, true);
+    if (!customTokens && permissionGranted) {
+      String saved;
+      synchronized (lock) {
+        open();
+        long id = findCeAccountId(account);
+        saved = id < 0 ? null
+            : queryString(ce, "SELECT authtoken FROM authtokens WHERE accounts_id=? AND type=?", Long.toString(id),
+                authTokenType);
+      }
+      if (saved != null) {
+        Bundle result = new Bundle();
+        result.putString(KEY_AUTHTOKEN, saved);
+        result.putString(KEY_ACCOUNT_NAME, account.name);
+        result.putString(KEY_ACCOUNT_TYPE, account.type);
+        try {
+          response.onResult(result);
+        } catch (android.os.RemoteException e) {
+          // the caller is gone
+        }
+        return;
+      }
+    }
+    new Session(response, account.type, expectActivityLaunch, false) {
+      @Override
+      void run() throws android.os.RemoteException {
+        if (!permissionGranted) {
+          authenticator.getAuthTokenLabel(this, authTokenType);
+        } else {
+          authenticator.getAuthToken(this, account, authTokenType, opts);
+        }
+      }
+
+      @Override
+      public void onResult(Bundle result) {
+        Bundle.setDefusable(result, true);
+        if (result != null) {
+          if (result.containsKey(KEY_AUTH_TOKEN_LABEL)) {
+            onError(ERROR_CODE_UNSUPPORTED_OPERATION, "[AnyAndroid] GrantCredentialsPermissionActivity indisponible");
+            return;
+          }
+          String authToken = result.getString(KEY_AUTHTOKEN);
+          if (authToken != null) {
+            String name = result.getString(KEY_ACCOUNT_NAME);
+            String type = result.getString(KEY_ACCOUNT_TYPE);
+            if (name == null || name.isEmpty() || type == null || type.isEmpty()) {
+              onError(ERROR_CODE_INVALID_RESPONSE, "the type and name should not be empty");
+              return;
+            }
+            if (!type.equals(accountType)) {
+              onError(ERROR_CODE_INVALID_RESPONSE, "incorrect account type");
+              return;
+            }
+            if (!customTokens) saveAuthToken(new Account(name, type), authTokenType, authToken);
+          }
+        }
+        super.onResult(result);
+      }
+    }.bind();
   }
 
+  /** saveAuthTokenToDatabase, from a session (the authenticator answered). */
+  private void saveAuthToken(Account account, String authTokenType, String authToken) {
+    synchronized (lock) {
+      open();
+      long id = findCeAccountId(account);
+      if (id < 0) return;
+      ce.beginTransaction();
+      try {
+        ce.delete("authtokens", "accounts_id=? AND type=?", new String[] {Long.toString(id), authTokenType});
+        ContentValues v = new ContentValues();
+        v.put("accounts_id", Long.valueOf(id));
+        v.put("type", authTokenType);
+        v.put("authtoken", authToken);
+        ce.insert("authtokens", "authtoken", v);
+        ce.setTransactionSuccessful();
+      } finally {
+        ce.endTransaction();
+      }
+    }
+  }
+
+  /** removeAccountAsUser: the authenticator says whether removal is allowed (RemoveAccountSession). */
   @Override
   public void removeAccountAsUser(IAccountManagerResponse response, Account account, boolean expectActivityLaunch,
       int userId) {
-    if (account == null) throw new IllegalArgumentException("account is null");
-    bindFailure(response);
+    if (account == null) throw new IllegalArgumentException("account cannot be null");
+    if (response == null) throw new IllegalArgumentException("response cannot be null");
+    int callingUid = Binder.getCallingUid();
+    synchronized (lock) {
+      if (!isAccountManagedByCaller(account.type, callingUid) && !isSystem(callingUid)) {
+        throw new SecurityException(
+            String.format("uid %s cannot remove accounts of type: %s", callingUid, account.type));
+      }
+    }
+    new Session(response, account.type, expectActivityLaunch, true) {
+      @Override
+      void run() throws android.os.RemoteException {
+        authenticator.getAccountRemovalAllowed(this, account);
+      }
+
+      @Override
+      public void onResult(Bundle result) {
+        Bundle.setDefusable(result, true);
+        if (result != null && result.containsKey(KEY_BOOLEAN_RESULT) && !result.containsKey(KEY_INTENT)
+            && result.getBoolean(KEY_BOOLEAN_RESULT, false)) {
+          removeAccountInternal(account);
+        }
+        super.onResult(result);
+      }
+    }.bind();
   }
 
   @Override
   public void hasFeatures(IAccountManagerResponse response, Account account, String[] features, int userId,
       String opPackageName) {
+    requireResponse(response);
     if (account == null) throw new IllegalArgumentException("account is null");
     if (features == null) throw new IllegalArgumentException("features is null");
-    bindFailure(response);
+    new Session(response, account.type, false, true) {
+      @Override
+      void run() throws android.os.RemoteException {
+        authenticator.hasFeatures(this, account, features);
+      }
+    }.bind();
   }
 
   @Override
   public void updateCredentials(IAccountManagerResponse response, Account account, String authTokenType,
       boolean expectActivityLaunch, Bundle options) {
+    requireResponse(response);
     if (account == null) throw new IllegalArgumentException("account is null");
-    bindFailure(response);
+    final Bundle opts = callerOptions(options);
+    new Session(response, account.type, expectActivityLaunch, true) {
+      @Override
+      void run() throws android.os.RemoteException {
+        authenticator.updateCredentials(this, account, authTokenType, opts);
+      }
+    }.bind();
   }
 
   @Override
   public void editProperties(IAccountManagerResponse response, String accountType, boolean expectActivityLaunch) {
+    requireResponse(response);
     if (accountType == null) throw new IllegalArgumentException("accountType is null");
-    bindFailure(response);
+    int callingUid = Binder.getCallingUid();
+    synchronized (lock) {
+      if (!isAccountManagedByCaller(accountType, callingUid) && !isSystem(callingUid)) {
+        throw new SecurityException(String.format("uid %s cannot edit authenticator properites for account type: %s",
+            callingUid, accountType));
+      }
+    }
+    new Session(response, accountType, expectActivityLaunch, true) {
+      @Override
+      void run() throws android.os.RemoteException {
+        authenticator.editProperties(this, accountType);
+      }
+    }.bind();
   }
 
   @Override
   public void confirmCredentialsAsUser(IAccountManagerResponse response, Account account, Bundle options,
       boolean expectActivityLaunch, int userId) {
+    requireResponse(response);
     if (account == null) throw new IllegalArgumentException("account is null");
-    bindFailure(response);
+    final Bundle opts = callerOptions(options);
+    new Session(response, account.type, expectActivityLaunch, true) {
+      @Override
+      void run() throws android.os.RemoteException {
+        authenticator.confirmCredentials(this, account, opts);
+      }
+
+      @Override
+      public void onResult(Bundle result) {
+        // updateLastAuthenticatedTime on a successful confirmation.
+        if (result != null && result.getBoolean(KEY_BOOLEAN_RESULT, false)) {
+          synchronized (lock) {
+            open();
+            ContentValues v = new ContentValues();
+            v.put("last_password_entry_time_millis_epoch", Long.valueOf(System.currentTimeMillis()));
+            de.update("accounts", v, "name=? AND type=?", new String[] {account.name, account.type});
+          }
+        }
+        super.onResult(result);
+      }
+    }.bind();
   }
 
   @Override
   public void getAuthTokenLabel(IAccountManagerResponse response, String accountType, String authTokenType) {
     if (accountType == null) throw new IllegalArgumentException("accountType is null");
     if (authTokenType == null) throw new IllegalArgumentException("authTokenType is null");
-    bindFailure(response);
+    if (!isSystem(Binder.getCallingUid())) throw new SecurityException("can only call from system");
+    new Session(response, accountType, false, false) {
+      @Override
+      void run() throws android.os.RemoteException {
+        authenticator.getAuthTokenLabel(this, authTokenType);
+      }
+    }.bind();
   }
 
+  /** The session bundles of AOSP are encrypted by the system; not ported: "bind failure" is not honest here. */
   @Override
   public void startAddAccountSession(IAccountManagerResponse response, String accountType, String authTokenType,
       String[] requiredFeatures, boolean expectActivityLaunch, Bundle options) {
+    requireResponse(response);
     if (accountType == null) throw new IllegalArgumentException("accountType is null");
-    bindFailure(response);
+    unsupported(response, "startAddAccountSession");
   }
 
   @Override
   public void startUpdateCredentialsSession(IAccountManagerResponse response, Account account, String authTokenType,
       boolean expectActivityLaunch, Bundle options) {
+    requireResponse(response);
     if (account == null) throw new IllegalArgumentException("account is null");
-    bindFailure(response);
+    unsupported(response, "startUpdateCredentialsSession");
   }
 
   @Override
   public void isCredentialsUpdateSuggested(IAccountManagerResponse response, Account account, String statusToken) {
+    requireResponse(response);
     if (account == null) throw new IllegalArgumentException("account is null");
-    bindFailure(response);
+    if (statusToken == null || statusToken.isEmpty()) throw new IllegalArgumentException("status token is empty");
+    new Session(response, account.type, false, false) {
+      @Override
+      void run() throws android.os.RemoteException {
+        authenticator.isCredentialsUpdateSuggested(this, account, statusToken);
+      }
+    }.bind();
+  }
+
+  private static void unsupported(IAccountManagerResponse response, String what) {
+    try {
+      response.onError(ERROR_CODE_UNSUPPORTED_OPERATION, "[AnyAndroid] " + what + " non porté (paquets de session chiffrés)");
+    } catch (android.os.RemoteException e) {
+      // the caller is gone
+    }
   }
 
   /**
@@ -1007,7 +1407,8 @@ public final class AccountService extends IAccountManager.Stub {
     if (response == null) throw new IllegalArgumentException("response is null");
     if (accountType == null) throw new IllegalArgumentException("accountType is null");
     if (features != null && features.length > 0) {
-      bindFailure(response);
+      // GetAccountsByTypeAndFeatureSession would ask the authenticator account by account.
+      unsupported(response, "getAccountsByFeatures avec fonctions");
       return;
     }
     Account[] accounts = accountsAsUserForPackage(accountType, 0, opPackageName, false);
@@ -1032,7 +1433,7 @@ public final class AccountService extends IAccountManager.Stub {
     if (response == null) throw new IllegalArgumentException("response is null");
     if (accountType == null) throw new IllegalArgumentException("accountType is null");
     if (features != null && features.length > 0) {
-      bindFailure(response);
+      unsupported(response, "getAccountByTypeAndFeatures avec fonctions");
       return;
     }
     Account[] accounts = accountsAsUserForPackage(accountType, 0, opPackageName, true);

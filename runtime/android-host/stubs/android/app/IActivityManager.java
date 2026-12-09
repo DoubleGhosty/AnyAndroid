@@ -43,6 +43,19 @@ public interface IActivityManager {
 
   void serviceDoneExecuting(android.os.IBinder token, int type, int startId, int res);
 
+  int bindService(IApplicationThread caller, android.os.IBinder token, android.content.Intent service,
+      String resolvedType, IServiceConnection connection, long flags, String callingPackage, int userId);
+
+  int bindServiceInstance(IApplicationThread caller, android.os.IBinder token, android.content.Intent service,
+      String resolvedType, IServiceConnection connection, long flags, String instanceName, String callingPackage,
+      int userId);
+
+  void publishService(android.os.IBinder token, android.os.IBinder bindToken, android.os.IBinder service);
+
+  boolean unbindService(IServiceConnection connection);
+
+  void unbindFinished(android.os.IBinder token, android.os.IBinder bindToken);
+
   android.content.Intent registerReceiverWithFeature(IApplicationThread caller, String callerPackage,
       String callingFeatureId, String receiverId, android.content.IIntentReceiver receiver,
       android.content.IntentFilter filter, String requiredPermission, int userId, int flags);

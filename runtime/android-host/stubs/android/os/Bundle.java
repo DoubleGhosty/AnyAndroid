@@ -27,6 +27,26 @@ public final class Bundle {
     throw new RuntimeException("stub");
   }
 
+  public boolean getBoolean(String key, boolean defaultValue) {
+    throw new RuntimeException("stub");
+  }
+
+  public int getInt(String key, int defaultValue) {
+    throw new RuntimeException("stub");
+  }
+
+  public long getLong(String key, long defaultValue) {
+    throw new RuntimeException("stub");
+  }
+
+  public void putInt(String key, int value) {}
+
+  public void putLong(String key, long value) {}
+
+  public void putBoolean(String key, boolean value) {}
+
+  public void remove(String key) {}
+
   public boolean containsKey(String key) {
     throw new RuntimeException("stub");
   }

@@ -31,7 +31,16 @@ import java.util.Map;
  * (applyForegroundServiceNotificationLocked). stopForeground removes it (STOP_FOREGROUND_REMOVE)
  * or leaves it without the flag; stopping the service cancels it.
  *
- * <p>Not done: bound services (bindService), services of other packages (another process),
+ * <p>Bound services (bindServiceLocked, publishServiceLocked, removeConnectionLocked): a binding
+ * (IntentBindRecord, one per distinct intent, its token passed to scheduleBindService and back
+ * to publishService as Android 17 does) asks the service for its binder once, onBind's answer is
+ * given to every connection of that intent (IServiceConnection.connected), later connections
+ * get it at once; BIND_AUTO_CREATE creates the service, which then lives while a started
+ * request or an auto-create connection remains (bringDownServiceIfNeededLocked); the last
+ * unbind of an intent calls onUnbind (scheduleUnbindService), and onRebind follows when it
+ * asked for it (unbindFinished). A service brought down tells its connections they are dead.
+ *
+ * <p>Not done: services of other packages (another process),
  * restarts of sticky services (the process never dies under them), the foreground-service
  * deadlines (startForegroundService without startForeground, short services), the deferral of
  * the notification, the background start restrictions, implicit intents (refused by
@@ -43,11 +52,47 @@ final class ActiveServices {
   /** ActivityManagerService.STOCK_PM_FLAGS: GET_SHARED_LIBRARY_FILES. */
   private static final long STOCK_PM_FLAGS = 0x400;
 
-  /** ServiceRecord, as far as a started service needs it. */
+  /** Context.BIND_AUTO_CREATE. */
+  private static final long BIND_AUTO_CREATE = 0x1;
+
+  /** IntentBindRecord: the binding of one intent of a service; its token is the record itself. */
+  static final class IntentBindRecord extends Binder {
+    final ServiceRecord service;
+    final Intent intent;
+    final List<ConnectionRecord> connections = new ArrayList<>();
+    IBinder binder;
+    boolean requested;
+    boolean received;
+    boolean hasBound;
+    boolean doRebind;
+
+    IntentBindRecord(ServiceRecord service, Intent intent) {
+      this.service = service;
+      this.intent = intent;
+    }
+  }
+
+  /** ConnectionRecord: one bindService call of a client. */
+  static final class ConnectionRecord {
+    final IntentBindRecord binding;
+    final android.app.IServiceConnection conn;
+    final long flags;
+
+    ConnectionRecord(IntentBindRecord binding, android.app.IServiceConnection conn, long flags) {
+      this.binding = binding;
+      this.conn = conn;
+      this.flags = flags;
+    }
+  }
+
+  /** ServiceRecord, as far as a started or bound service needs it. */
   static final class ServiceRecord {
     final ComponentName name;
     final ServiceInfo serviceInfo;
     final IBinder token = new Binder();
+    final List<IntentBindRecord> bindings = new ArrayList<>();
+    boolean created;
+    boolean startRequested;
     int lastStartId;
     boolean isForeground;
     int foregroundId;
@@ -76,6 +121,9 @@ final class ActiveServices {
   private final PackageService packages;
   private final NotificationService notifications;
   private final Map<ComponentName, ServiceRecord> byName = new HashMap<>();
+  /** mServiceConnections: the connections of each client's IServiceConnection binder. */
+  private final Map<IBinder, List<ConnectionRecord>> connections = new HashMap<>();
+  private long bindSeq;
 
   ActiveServices(PackageService packages, NotificationService notifications) {
     this.packages = packages;
@@ -92,39 +140,91 @@ final class ActiveServices {
 
   /** startServiceLocked: the component started, or null when no such service exists. */
   ComponentName startService(Intent service, String resolvedType, boolean fgRequired, String callingPackage) {
-    ComponentName name = service.getComponent();
-    if (name == null) {
-      System.err.println("W/ActivityManager: [AnyAndroid] service implicite non résolu : " + service);
+    ServiceRecord r = retrieveService(service, resolvedType);
+    if (r == null) {
+      System.err.println("W/ActivityManager: Unable to start service " + service + " U=0: not found");
       return null;
     }
-    ServiceRecord r;
-    boolean create;
+    ComponentName name = r.name;
     int startId;
     synchronized (byName) {
-      r = byName.get(name);
-      create = r == null;
-      if (create) {
-        ServiceInfo info = packages.getServiceInfo(name, STOCK_PM_FLAGS, 0);
-        if (info == null) {
-          System.err.println("W/ActivityManager: Unable to start service " + service + " U=0: not found");
-          return null;
-        }
-        r = new ServiceRecord(name, info);
-        byName.put(name, r);
-      }
+      r.startRequested = true;
       startId = ++r.lastStartId;
     }
     Object thread = thread();
-    if (create) {
-      Object compat = Reflect.getStatic(Reflect.type("android.content.res.CompatibilityInfo"), "DEFAULT_COMPATIBILITY_INFO");
-      Reflect.call(thread, "scheduleCreateService", r.token, r.serviceInfo, compat, PROCESS_STATE_TOP);
-    }
+    bringUp(r);
     // ServiceRecord.StartItem: taskRemoved false, the start id, no flags (first delivery).
     Object args = Reflect.newInstance(Reflect.type("android.app.ServiceStartArgs"), false, startId, 0, service);
     List<Object> list = new ArrayList<>();
     list.add(args);
     Reflect.call(thread, "scheduleServiceArgs", r.token, new ParceledListSlice<>(list));
     return name;
+  }
+
+  /** retrieveServiceLocked: the record of the service the intent names, created when needed. */
+  private ServiceRecord retrieveService(Intent service, String resolvedType) {
+    ServiceInfo info = packages.resolveService(service, resolvedType, STOCK_PM_FLAGS);
+    if (info == null) return null;
+    ComponentName name = new ComponentName(info.packageName, info.name);
+    synchronized (byName) {
+      ServiceRecord r = byName.get(name);
+      if (r == null) {
+        r = new ServiceRecord(name, info);
+        byName.put(name, r);
+      }
+      return r;
+    }
+  }
+
+  /**
+   * bringUpServiceLocked and realStartServiceLocked: scheduleCreateService the first time, then
+   * the bindings already asked for (requestServiceBindingsLocked).
+   */
+  private void bringUp(ServiceRecord r) {
+    List<IntentBindRecord> toRequest = new ArrayList<>();
+    synchronized (byName) {
+      if (r.created) return;
+      r.created = true;
+      for (IntentBindRecord b : r.bindings) {
+        if (!b.requested && !b.connections.isEmpty()) toRequest.add(b);
+      }
+    }
+    Object compat = Reflect.getStatic(Reflect.type("android.content.res.CompatibilityInfo"), "DEFAULT_COMPATIBILITY_INFO");
+    Reflect.call(thread(), "scheduleCreateService", r.token, r.serviceInfo, compat, PROCESS_STATE_TOP);
+    for (IntentBindRecord b : toRequest) requestServiceBinding(b, false);
+  }
+
+  /** requestServiceBindingLocked: asks the service for the binder of an intent (onBind or onRebind). */
+  private void requestServiceBinding(IntentBindRecord b, boolean rebind) {
+    long seq;
+    synchronized (byName) {
+      if (!b.service.created || (b.requested && !rebind) || b.connections.isEmpty()) return;
+      b.requested = true;
+      b.hasBound = true;
+      b.doRebind = false;
+      seq = ++bindSeq;
+    }
+    Reflect.call(thread(), "scheduleBindService", b.service.token, b, b.intent, rebind, PROCESS_STATE_TOP, seq);
+  }
+
+  /** Whether a connection with BIND_AUTO_CREATE keeps the service alive (hasAutoCreateConnections). */
+  private static boolean hasAutoCreateConnections(ServiceRecord r) {
+    for (IntentBindRecord b : r.bindings) {
+      for (ConnectionRecord c : b.connections) {
+        if ((c.flags & BIND_AUTO_CREATE) != 0) return true;
+      }
+    }
+    return false;
+  }
+
+  /** bringDownServiceIfNeededLocked: neither started nor kept by an auto-create connection. */
+  private void bringDownIfNeeded(ServiceRecord r) {
+    synchronized (byName) {
+      if (r.startRequested || hasAutoCreateConnections(r)) return;
+      if (byName.get(r.name) != r) return;
+      byName.remove(r.name);
+    }
+    bringDown(r);
   }
 
   /** stopServiceToken: stops only for the last start id delivered (or a negative one). */
@@ -134,16 +234,145 @@ final class ActiveServices {
       r = className == null ? null : byName.get(className);
       if (r == null || r.token != token) return false;
       if (startId >= 0 && r.lastStartId != startId) return false;
-      byName.remove(className);
+      r.startRequested = false;
     }
-    bringDown(r);
+    bringDownIfNeeded(r);
     return true;
   }
 
-  /** bringDownServiceLocked: the foreground notification goes, then the service is stopped. */
+  /**
+   * bringDownServiceLocked: its connections learn it is dead (connected with dead true), its
+   * bound intents are unbound, the foreground notification goes, then the service is stopped.
+   */
   private void bringDown(ServiceRecord r) {
+    List<ConnectionRecord> conns = new ArrayList<>();
+    List<IntentBindRecord> bound = new ArrayList<>();
+    boolean created;
+    synchronized (byName) {
+      created = r.created;
+      for (IntentBindRecord b : r.bindings) {
+        conns.addAll(b.connections);
+        if (b.hasBound) bound.add(b);
+        b.hasBound = false;
+        b.requested = false;
+        b.received = false;
+        b.binder = null;
+      }
+    }
+    for (ConnectionRecord c : conns) {
+      Reflect.call(c.conn, "connected", r.name, null, null, true);
+    }
+    if (!created) return;
+    for (IntentBindRecord b : bound) {
+      Reflect.call(thread(), "scheduleUnbindService", r.token, b, b.intent);
+    }
     cancelForegroundNotification(r);
     Reflect.call(thread(), "scheduleStopService", r.token);
+  }
+
+  // --- Bound services ------------------------------------------------------------------------
+
+  /**
+   * bindServiceLocked: 1 once the connection is recorded, 0 when the service does not exist.
+   * The binder comes at once when the intent already has one, else after onBind.
+   */
+  int bindService(Intent service, String resolvedType, android.app.IServiceConnection conn, long flags) {
+    if (conn == null) throw new IllegalArgumentException("connection is null");
+    ServiceRecord r = retrieveService(service, resolvedType);
+    if (r == null) {
+      System.err.println("W/ActivityManager: Unable to start service " + service + " U=0: not found");
+      return 0;
+    }
+    IntentBindRecord b;
+    ConnectionRecord c;
+    IBinder ready;
+    synchronized (byName) {
+      b = null;
+      for (IntentBindRecord existing : r.bindings) {
+        if (existing.intent.filterEquals(service)) b = existing;
+      }
+      if (b == null) {
+        b = new IntentBindRecord(r, new Intent(service));
+        r.bindings.add(b);
+      }
+      c = new ConnectionRecord(b, conn, flags);
+      b.connections.add(c);
+      connections.computeIfAbsent(conn.asBinder(), k -> new ArrayList<>()).add(c);
+      ready = r.created && b.received ? b.binder : null;
+    }
+    if ((flags & BIND_AUTO_CREATE) != 0) bringUp(r);
+    boolean received;
+    synchronized (byName) {
+      received = r.created && b.received;
+    }
+    if (received) {
+      Reflect.call(conn, "connected", r.name, ready, null, false);
+      boolean rebind;
+      synchronized (byName) {
+        rebind = b.connections.size() == 1 && b.doRebind;
+      }
+      if (rebind) requestServiceBinding(b, true);
+    } else {
+      requestServiceBinding(b, false);
+    }
+    return 1;
+  }
+
+  /** publishServiceLocked: onBind's binder, given to every connection of that intent. */
+  void publishService(IBinder token, IBinder bindToken, IBinder service) {
+    if (!(bindToken instanceof IntentBindRecord)) return;
+    IntentBindRecord b = (IntentBindRecord) bindToken;
+    List<ConnectionRecord> targets = new ArrayList<>();
+    synchronized (byName) {
+      if (b.service.token != token || b.received) return;
+      b.binder = service;
+      b.requested = true;
+      b.received = true;
+      targets.addAll(b.connections);
+    }
+    for (ConnectionRecord c : targets) {
+      Reflect.call(c.conn, "connected", b.service.name, service, null, false);
+    }
+  }
+
+  /**
+   * unbindServiceLocked and removeConnectionLocked: false for an unknown connection; the last
+   * connection of an intent calls onUnbind; the service goes when nothing keeps it.
+   */
+  boolean unbindService(android.app.IServiceConnection conn) {
+    List<ConnectionRecord> list;
+    synchronized (byName) {
+      list = conn == null ? null : connections.remove(conn.asBinder());
+    }
+    if (list == null) return false;
+    for (ConnectionRecord c : list) {
+      IntentBindRecord b = c.binding;
+      boolean unbind;
+      synchronized (byName) {
+        b.connections.remove(c);
+        unbind = b.connections.isEmpty() && b.hasBound && b.service.created;
+        if (unbind) {
+          b.hasBound = false;
+          b.doRebind = false;
+        }
+      }
+      if (unbind) Reflect.call(thread(), "scheduleUnbindService", b.service.token, b, b.intent);
+      if ((c.flags & BIND_AUTO_CREATE) != 0) bringDownIfNeeded(b.service);
+    }
+    return true;
+  }
+
+  /** unbindFinished: onUnbind asked for onRebind, given at the intent's next connection. */
+  void unbindFinished(IBinder token, IBinder bindToken) {
+    if (!(bindToken instanceof IntentBindRecord)) return;
+    IntentBindRecord b = (IntentBindRecord) bindToken;
+    boolean rebindNow;
+    synchronized (byName) {
+      if (b.service.token != token) return;
+      rebindNow = !b.connections.isEmpty();
+      if (!rebindNow) b.doRebind = true;
+    }
+    if (rebindNow) requestServiceBinding(b, true);
   }
 
   /** cancelForegroundNotificationLocked: unless another foreground service shares its id. */
@@ -288,13 +517,15 @@ final class ActiveServices {
 
   /** stopServiceLocked: 1 when a started service was stopped, 0 otherwise. */
   int stopService(Intent service) {
-    ComponentName name = service.getComponent();
+    ServiceInfo info = packages.resolveService(service, null, STOCK_PM_FLAGS);
+    ComponentName name = info == null ? null : new ComponentName(info.packageName, info.name);
     ServiceRecord r;
     synchronized (byName) {
-      r = name == null ? null : byName.remove(name);
+      r = name == null ? null : byName.get(name);
+      if (r == null || !r.startRequested) return 0;
+      r.startRequested = false;
     }
-    if (r == null) return 0;
-    bringDown(r);
+    bringDownIfNeeded(r);
     return 1;
   }
 }

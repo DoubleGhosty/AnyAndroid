@@ -72,6 +72,28 @@ public final class PackageService extends IPackageManager.Stub {
     return pkg().packageName;
   }
 
+  /**
+   * ComputerEngine.queryIntentServicesInternal reduced to resolveService: the explicit component,
+   * else the first service of the application whose intent filter matches (the intent must name
+   * the application's package, as ContextImpl.validateServiceIntent requires a package).
+   */
+  ServiceInfo resolveService(Intent intent, String resolvedType, long flags) {
+    ComponentName component = intent.getComponent();
+    if (component != null) return getServiceInfo(component, flags, 0);
+    if (!ours(intent.getPackage())) return null;
+    String type = resolvedType != null ? resolvedType : intent.getType();
+    for (PackageParser.Service s : pkg().services) {
+      if (s.intents == null) continue;
+      for (PackageParser.ServiceIntentInfo filter : s.intents) {
+        if (filter.match(intent.getAction(), type, intent.getScheme(), intent.getData(), intent.getCategories(),
+            "AnyAndroid") >= 0) {
+          return PackageParser.generateServiceInfo(s, (int) flags, FrameworkPackageUserState.DEFAULT, 0);
+        }
+      }
+    }
+    return null;
+  }
+
   /** PackageManager.GET_META_DATA. */
   private static final int GET_META_DATA = 0x80;
 

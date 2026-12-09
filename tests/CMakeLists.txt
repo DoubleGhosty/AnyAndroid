@@ -237,6 +237,22 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nsettle 1500\nquit"
              ${S}/broadcast-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.broadcast)
+      # G5: bound services (ActiveServices.bindServiceLocked): an implicit intent limited to the
+      # package creates the service (BIND_AUTO_CREATE), onBind's binder reaches the first
+      # connection, a second connection of the same intent gets it without another onBind, the
+      # last unbind calls onUnbind and, nothing keeping the service, onDestroy.
+      aa_e2e(process-bind CODE 0 GOLDEN process-bind.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 1500\nquit"
+             ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind)
+      # G5: accounts with an authenticator of the APK (res/xml/authenticator.xml): its type is
+      # found, an account added and read back, getAuthToken binds the authenticator's service
+      # and saves the token it gives (a second request is answered from the database without
+      # calling it), removeAccount asks getAccountRemovalAllowed then removes the account.
+      aa_e2e(process-accounts CODE 0 GOLDEN process-accounts.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 1500\nquit"
+             ${S}/accounts-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.accounts)
       # J9: a dialog of the framework (AlertDialog, its Material layout) over the activity:
       # its window centered by the framework's WindowLayout, the Dimmer's black layer of
       # alpha 0.6 (the theme's backgroundDimAmount) below it. Probes: the action bar and the

@@ -1,0 +1,17 @@
+démarrage : ActivityThread.main
+processus attaché : com.anyandroid.samples.bind
+application : android.app.Application
+cycle : MainActivity.onCreate
+bindService A : true
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+service : onCreate
+service : onBind com.anyandroid.samples.bind.ECHO
+activité au premier plan
+connexion A : com.anyandroid.samples.bind.EchoService, echo
+bindService B : true
+connexion B : com.anyandroid.samples.bind.EchoService, echo
+unbindService A
+unbindService B
+service : onUnbind
+service : onDestroy

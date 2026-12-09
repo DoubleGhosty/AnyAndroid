@@ -69,7 +69,7 @@ public final class ServicesProbe {
   /**
    * The "account" service as AccountManager calls it, for an application without an
    * authenticator: no type, no account, AccountManagerService's refusals word for word, an empty
-   * bundle when no account matches, "bind failure" for what needs the authenticator, listeners.
+   * bundle when no account matches, "bind failure" for a session without authenticator, listeners.
    */
   static void accounts(String pkg) {
     android.accounts.IAccountManager am = (android.accounts.IAccountManager) ServiceManager.getService("account");
@@ -115,8 +115,15 @@ public final class ServicesProbe {
     };
     am.getAccountByTypeAndFeatures(response, "com.example", null, pkg);
     String byType = reply[0];
-    am.removeAccountAsUser(response, a, false, 0);
-    String removal = reply[0];
+    String removal;
+    try {
+      am.removeAccountAsUser(response, a, false, 0);
+      removal = "acceptée";
+    } catch (SecurityException e) {
+      removal = "refusée (" + e.getMessage() + ")";
+    }
+    am.hasFeatures(response, a, new String[] {"f"}, 0, pkg);
+    String features = reply[0];
     String[] types = {"com.example"};
     am.registerAccountListener(types, pkg);
     am.registerAccountListener(types, pkg);
@@ -130,7 +137,7 @@ public final class ServicesProbe {
       listeners = "retrait de trop refusé (" + e.getMessage() + ")";
     }
     System.out.println("comptes, sessions : par type et fonctions " + byType + ", suppression " + removal
-        + ", écouteurs " + listeners);
+        + ", fonctions sans authentificateur " + features + ", écouteurs " + listeners);
   }
 
   /** The notification channels as NotificationManager.createNotificationChannels and getNotificationChannel call them. */

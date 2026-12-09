@@ -8,6 +8,10 @@ public class Binder implements IBinder {
     throw new RuntimeException("stub");
   }
 
+  public static int getCallingPid() {
+    throw new RuntimeException("stub");
+  }
+
   public void attachInterface(IInterface owner, String descriptor) {}
 
   @Override

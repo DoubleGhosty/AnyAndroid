@@ -1,0 +1,15 @@
+démarrage : ActivityThread.main
+processus attaché : com.anyandroid.samples.accounts
+application : android.app.Application
+cycle : MainActivity.onCreate
+types : 1 com.anyandroid.demo
+ajout : true
+comptes : 1
+mot de passe : secret
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+authentificateur : getAuthToken jeton
+activité au premier plan
+jeton : jeton-1
+jeton enregistré : jeton-1
+suppression : true, comptes 0

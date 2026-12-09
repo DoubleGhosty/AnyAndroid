@@ -103,6 +103,47 @@ public final class ActivityService extends IActivityManager.Stub {
     return services.stopServiceToken(className, token, startId);
   }
 
+  /** ActivityManagerService.bindService: as bindServiceInstance without an instance name. */
+  @Override
+  public int bindService(IApplicationThread caller, IBinder token, Intent service, String resolvedType,
+      android.app.IServiceConnection connection, long flags, String callingPackage, int userId) {
+    return bindServiceInstance(caller, token, service, resolvedType, connection, flags, null, callingPackage, userId);
+  }
+
+  /**
+   * ActivityManagerService.bindServiceInstance (what ContextImpl.bindServiceCommon calls): the
+   * checks of AMS, then {@link ActiveServices}. Isolated and SDK sandbox instances are not
+   * supported (one process).
+   */
+  @Override
+  public int bindServiceInstance(IApplicationThread caller, IBinder token, Intent service, String resolvedType,
+      android.app.IServiceConnection connection, long flags, String instanceName, String callingPackage, int userId) {
+    if (service != null && service.hasFileDescriptors()) {
+      throw new IllegalArgumentException("File descriptors passed in Intent");
+    }
+    if (callingPackage == null) throw new IllegalArgumentException("callingPackage cannot be null");
+    if (userId != 0 && userId != -2) {
+      throw new SecurityException("Permission Denial: bindService asks to run as user " + userId
+          + " but is calling from uid " + Binder.getCallingUid());
+    }
+    return services.bindService(service, resolvedType, connection, flags);
+  }
+
+  @Override
+  public void publishService(IBinder token, IBinder bindToken, IBinder service) {
+    services.publishService(token, bindToken, service);
+  }
+
+  @Override
+  public boolean unbindService(android.app.IServiceConnection connection) {
+    return services.unbindService(connection);
+  }
+
+  @Override
+  public void unbindFinished(IBinder token, IBinder bindToken) {
+    services.unbindFinished(token, bindToken);
+  }
+
   // --- Broadcasts (BroadcastController, BroadcastQueueImpl): see {@link BroadcastQueue} ----
 
   @Override
@@ -134,6 +175,11 @@ public final class ActivityService extends IActivityManager.Stub {
    * Context.sendBroadcastAsUser from system_server, for the other system services: sent as the
    * system (uid 1000, package "android"), unordered, to user 0.
    */
+  /** The services of the application, for the other system services (AccountManagerService's sessions). */
+  ActiveServices activeServices() {
+    return services;
+  }
+
   void sendSystemBroadcast(Intent intent) {
     broadcasts.broadcastIntent("android", intent, null, null, 0, null, null, null, false, false, SYSTEM_UID, 0);
   }
@@ -189,6 +235,8 @@ public final class ActivityService extends IActivityManager.Stub {
   @Override
   public int checkPermissionForDevice(String permission, int pid, int uid, int deviceId) {
     if (uid == 0 || uid == SYSTEM_UID) return 0;  // PERMISSION_GRANTED
+    // An account authenticator's Transport checks its caller, system_server on a phone.
+    if ("android.permission.ACCOUNT_MANAGER".equals(permission) && AccountService.isCallingAuthenticator()) return 0;
     return packages.checkUidPermission(permission, uid);
   }
 
