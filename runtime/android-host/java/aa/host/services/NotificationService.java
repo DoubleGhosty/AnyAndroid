@@ -3,6 +3,7 @@ package aa.host.services;
 import aa.host.Launcher;
 import android.app.ActivityThread;
 import android.app.INotificationManager;
+import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationChannelGroup;
 import android.app.ITransientNotification;
@@ -14,6 +15,8 @@ import android.os.Binder;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.UserHandle;
+import android.service.notification.StatusBarNotification;
 import android.os.ServiceManager;
 import android.view.accessibility.IAccessibilityManager;
 import android.widget.ToastPresenter;
@@ -74,6 +77,158 @@ public final class NotificationService extends INotificationManager.Stub {
     this.channels = new NotificationChannels(packages);
   }
 
+  // --- Notifications (NotificationManagerService: enqueue, cancel, active list) -------------
+
+  /** Notification.FLAG_FOREGROUND_SERVICE, FLAG_AUTO_CANCEL, FLAG_USER_INITIATED_JOB. */
+  private static final int FLAG_FOREGROUND_SERVICE = 0x40;
+  private static final int FLAG_AUTO_CANCEL = 0x10;
+  private static final int FLAG_USER_INITIATED_JOB = 0x8000;
+  /** NotificationManagerService.MAX_PACKAGE_NOTIFICATIONS. */
+  static final int MAX_PACKAGE_NOTIFICATIONS = 50;
+  /** Process.SYSTEM_UID; UserHandle.USER_CURRENT, USER_CURRENT_OR_SELF. */
+  private static final int SYSTEM_UID = 1000;
+  private static final int USER_CURRENT = -2;
+  private static final int USER_CURRENT_OR_SELF = -3;
+
+  /** The posted notifications (mNotificationList), in posting order. */
+  private final ArrayList<StatusBarNotification> notifications = new ArrayList<>();
+  /** Who decides that a notification is a foreground service's (ActivityManagerInternal). */
+  private ActiveServices services;
+
+  void setActiveServices(ActiveServices services) {
+    this.services = services;
+  }
+
+  /** UserController.handleIncomingUser for user 0, the only one. */
+  private static int handleIncomingUser(int userId, int callingUid) {
+    if (userId == 0 || userId == USER_CURRENT || userId == USER_CURRENT_OR_SELF) return 0;
+    throw new SecurityException("Permission Denial: enqueueNotification asks to run as user " + userId
+        + " but is calling from uid " + callingUid
+        + "; this requires android.permission.INTERACT_ACROSS_USERS_FULL or android.permission.INTERACT_ACROSS_USERS");
+  }
+
+  @Override
+  public void enqueueNotificationWithTag(String pkg, String opPkg, String tag, int id, Notification notification,
+      int userId) {
+    enqueueNotificationInternal(pkg, opPkg, Binder.getCallingUid(), android.os.Process.myPid(), tag, id,
+        notification, userId, false);
+  }
+
+  /**
+   * enqueueNotificationInternal, then EnqueueNotificationRunnable and PostNotificationRunnable
+   * done at once (no listeners, no ranking, no status bar): true when posted.
+   */
+  synchronized boolean enqueueNotificationInternal(String pkg, String opPkg, int callingUid, int callingPid,
+      String tag, int id, Notification notification, int incomingUserId, boolean byForegroundService) {
+    if (pkg == null || notification == null) {
+      throw new IllegalArgumentException("null not allowed: pkg=" + pkg + " id=" + id + " notification=" + notification);
+    }
+    int userId = handleIncomingUser(incomingUserId, callingUid);
+    // resolveNotificationUid: the system posts for any package, an application for its own.
+    int pkgUid = packages.getPackageUid(pkg, 0, userId);
+    int notificationUid = callingUid == SYSTEM_UID || callingUid == 0 || pkgUid == callingUid ? pkgUid : -1;
+    if (notificationUid == -1) {
+      throw new SecurityException("Caller " + opPkg + ":" + callingUid + " trying to post for invalid pkg " + pkg
+          + " in user " + incomingUserId);
+    }
+    // ActivityManagerInternal.applyForegroundServiceNotification, then fixNotification.
+    boolean fgs = services != null && services.applyForegroundServiceNotification(notification, tag, id, pkg);
+    if ((notification.flags & FLAG_FOREGROUND_SERVICE) != 0 && !fgs) notification.flags &= ~FLAG_FOREGROUND_SERVICE;
+    notification.flags &= ~FLAG_USER_INITIATED_JOB;  // no job scheduler, no user-initiated job
+    if ((notification.flags & FLAG_FOREGROUND_SERVICE) != 0) notification.flags &= ~FLAG_AUTO_CANCEL;
+    StatusBarNotification n = new StatusBarNotification(pkg, opPkg, id, tag, notificationUid, callingPid, notification,
+        UserHandle.of(userId), null, System.currentTimeMillis());
+    String channelId = notification.getChannelId();
+    NotificationChannel channel = channels.getConversationNotificationChannel(pkg, notificationUid, channelId, null,
+        true, false);
+    if (channel == null) {
+      System.err.println("E/NotificationService: No Channel found for pkg=" + pkg + ", channelId=" + channelId + ", id="
+          + id + ", tag=" + tag + ", opPkg=" + opPkg + ", callingUid=" + callingUid + ", userId=" + userId
+          + ", incomingUserId=" + incomingUserId + ", notificationUid=" + notificationUid + ", notification="
+          + notification);
+      return false;
+    }
+    // checkDisqualifyingFeatures: the per-package limit (updates and foreground services pass).
+    int index = indexOf(n.getKey());
+    if (index < 0 && !fgs) {
+      int count = 0;
+      for (StatusBarNotification other : notifications) {
+        if (other.getPackageName().equals(pkg) && other.getUserId() == userId) count++;
+      }
+      if (count >= MAX_PACKAGE_NOTIFICATIONS) {
+        System.err.println("E/NotificationService: Package has already posted or enqueued " + count
+            + " notifications.  Not showing more.  package=" + pkg);
+        return false;
+      }
+    }
+    if (index >= 0) {
+      notifications.set(index, n);
+    } else {
+      notifications.add(n);
+    }
+    System.err.println("I/NotificationService: [AnyAndroid] notification publiée " + n.getKey() + " (canal " + channelId
+        + (fgs ? ", service au premier plan" : "") + "), non affichée : pas de barre d'état");
+    return true;
+  }
+
+  private int indexOf(String key) {
+    for (int i = 0; i < notifications.size(); i++) {
+      if (notifications.get(i).getKey().equals(key)) return i;
+    }
+    return -1;
+  }
+
+  /** cancelNotification: the matching notification without any of mustNotHaveFlags. */
+  synchronized boolean cancelNotificationInternal(String pkg, String tag, int id, int userId, int mustNotHaveFlags) {
+    for (int i = 0; i < notifications.size(); i++) {
+      StatusBarNotification n = notifications.get(i);
+      if (n.getPackageName().equals(pkg) && n.getId() == id && java.util.Objects.equals(n.getTag(), tag)
+          && n.getUserId() == userId) {
+        if ((n.getNotification().flags & mustNotHaveFlags) != 0) return false;
+        notifications.remove(i);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** An application cannot cancel the notification of its foreground service or job. */
+  @Override
+  public void cancelNotificationWithTag(String pkg, String opPkg, String tag, int id, int userId) {
+    int uid = checkCallerIsSameApp(pkg);
+    int user = handleIncomingUser(userId, uid);
+    cancelNotificationInternal(pkg, tag, id, user, FLAG_FOREGROUND_SERVICE | FLAG_USER_INITIATED_JOB);
+  }
+
+  @Override
+  public synchronized void cancelAllNotifications(String pkg, int userId) {
+    int uid = checkCallerIsSameApp(pkg);
+    int user = handleIncomingUser(userId, uid);
+    notifications.removeIf(n -> n.getPackageName().equals(pkg) && n.getUserId() == user
+        && (n.getNotification().flags & (FLAG_FOREGROUND_SERVICE | FLAG_USER_INITIATED_JOB)) == 0);
+  }
+
+  /** getAppActiveNotifications: copies of the package's posted notifications. */
+  @Override
+  public synchronized ParceledListSlice getAppActiveNotifications(String pkg, int incomingUserId) {
+    int uid = checkCallerIsSameApp(pkg);
+    int user = handleIncomingUser(incomingUserId, uid);
+    ArrayList<StatusBarNotification> list = new ArrayList<>();
+    for (StatusBarNotification n : notifications) {
+      if (n.getPackageName().equals(pkg) && n.getUserId() == user) list.add(n.clone());
+    }
+    return new ParceledListSlice<>(list);
+  }
+
+  /** removeForegroundServiceFlagFromNotification: the service left the foreground. */
+  synchronized void removeForegroundServiceFlag(String pkg, int id, int userId) {
+    for (StatusBarNotification n : notifications) {
+      if (n.getPackageName().equals(pkg) && n.getId() == id && n.getTag() == null && n.getUserId() == userId) {
+        n.getNotification().flags &= ~FLAG_FOREGROUND_SERVICE;
+      }
+    }
+  }
+
   // --- Channels (NotificationManagerService, its PreferencesHelper in NotificationChannels) ---
 
   /** checkCallerIsSystemOrSameApp: the package must belong to the caller. */
@@ -129,12 +284,24 @@ public final class NotificationService extends INotificationManager.Stub {
         conversationId, returnParentIfNoConversationChannel, false);
   }
 
-  /** No notification is ever posted here, so none to cancel with the channel. */
+  /**
+   * deleteNotificationChannel: refused while a foreground service shows a notification on it;
+   * the channel's notifications are canceled with it (REASON_CHANNEL_REMOVED).
+   */
   @Override
   public void deleteNotificationChannel(String pkg, String channelId) {
     int uid = checkCallerIsSameApp(pkg);
     if (NotificationChannels.DEFAULT_CHANNEL_ID.equals(channelId)) {
       throw new IllegalArgumentException("Cannot delete default channel");
+    }
+    synchronized (this) {
+      for (StatusBarNotification n : notifications) {
+        if (n.getPackageName().equals(pkg) && channelId.equals(n.getNotification().getChannelId())
+            && (n.getNotification().flags & FLAG_FOREGROUND_SERVICE) != 0) {
+          throw new SecurityException("Not allowed to delete channel " + channelId + " with a foreground service");
+        }
+      }
+      notifications.removeIf(n -> n.getPackageName().equals(pkg) && channelId.equals(n.getNotification().getChannelId()));
     }
     channels.deleteNotificationChannel(pkg, uid, channelId);
   }

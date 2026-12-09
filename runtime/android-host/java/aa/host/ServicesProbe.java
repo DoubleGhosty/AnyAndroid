@@ -55,6 +55,7 @@ public final class ServicesProbe {
     alarms(pkg);
     intentSenders(pkg);
     channels(pkg);
+    notifications(pkg);
     android.os.IUserManager users = android.os.IUserManager.Stub.asInterface(ServiceManager.getService("user"));
     System.out.println("utilisateurs : 0 démarré " + users.isUserRunning(0) + ", déverrouillé " + users.isUserUnlocked(0)
         + " ; 10 démarré " + users.isUserRunning(10) + ", déverrouillé " + users.isUserUnlockingOrUnlocked(10));
@@ -65,6 +66,46 @@ public final class ServicesProbe {
   }
 
   /** The notification channels as NotificationManager.createNotificationChannels and getNotificationChannel call them. */
+  /** A notification on a channel, as Notification.Builder leaves it for the service. */
+  static android.app.Notification notification(String channel, int flags) {
+    android.app.Notification n = new android.app.Notification();
+    Reflect.set(n, "mChannelId", channel);
+    n.flags = flags;
+    return n;
+  }
+
+  /**
+   * Notifications as NotificationManager.notify, cancel and getActiveNotifications call the
+   * service: posting, updating (same id), a channel that does not exist, the foreground service
+   * flag of an application that is not one, canceling, another package.
+   */
+  static void notifications(String pkg) {
+    INotificationManager service = INotificationManager.Stub.asInterface(ServiceManager.getService("notification"));
+    StringBuilder out = new StringBuilder("notifications :");
+    service.enqueueNotificationWithTag(pkg, pkg, null, 7, notification("minuteurs", 0), 0);
+    service.enqueueNotificationWithTag(pkg, pkg, null, 7, notification("minuteurs", 0), 0);
+    service.enqueueNotificationWithTag(pkg, pkg, "t", 8, notification("absent", 0), 0);
+    service.enqueueNotificationWithTag(pkg, pkg, null, 9, notification("minuteurs", 0x40 | 0x10), 0);
+    List<?> active = service.getAppActiveNotifications(pkg, 0).getList();
+    out.append(" actives");
+    for (Object o : active) {
+      android.service.notification.StatusBarNotification n = (android.service.notification.StatusBarNotification) o;
+      out.append(" ").append(n.getId()).append(" (drapeaux 0x").append(Integer.toHexString(n.getNotification().flags))
+          .append(")");
+    }
+    service.cancelNotificationWithTag(pkg, pkg, null, 7, 0);
+    out.append(" ; 7 annulée : reste ").append(service.getAppActiveNotifications(pkg, 0).getList().size());
+    service.cancelAllNotifications(pkg, 0);
+    out.append(", toutes annulées : reste ").append(service.getAppActiveNotifications(pkg, 0).getList().size());
+    try {
+      service.enqueueNotificationWithTag("com.absent", pkg, null, 1, notification("minuteurs", 0), 0);
+      out.append(", autre paquet accepté");
+    } catch (RuntimeException e) {
+      out.append(", autre paquet ").append(e.getClass().getSimpleName());
+    }
+    System.out.println(out);
+  }
+
   static void channels(String pkg) {
     INotificationManager service = INotificationManager.Stub.asInterface(ServiceManager.getService("notification"));
     StringBuilder out = new StringBuilder("canaux :");

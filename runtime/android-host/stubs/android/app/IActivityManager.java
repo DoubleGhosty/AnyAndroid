@@ -43,5 +43,8 @@ public interface IActivityManager {
 
   void serviceDoneExecuting(android.os.IBinder token, int type, int startId, int res);
 
+  void setServiceForeground(android.content.ComponentName className, android.os.IBinder token, int id,
+      Notification notification, int flags, int foregroundServiceType);
+
   ActivityManager.PendingIntentInfo getInfoForIntentSender(android.content.IIntentSender sender);
 }

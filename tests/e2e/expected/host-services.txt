@@ -15,6 +15,7 @@ service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
+service : LocalServiceManager.addService
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions
@@ -37,6 +38,8 @@ intentions différées : absente null, même clé true, autre code true, créate
 service : LocalServiceManager.checkService2
 canaux : créés 2, lu « Alarmes », Réveils, importance 4 (origine 4), copie distincte true ; recréé : importance 4, Réveils et alarmes ; supprimé : null, reste 1, restauré true, miscellaneous IllegalArgumentException, groupe absent IllegalArgumentException, importance 9 IllegalArgumentException, sans nom IllegalArgumentException, autre paquet SecurityException
 service : LocalServiceManager.checkService2
+notifications : actives 7 (drapeaux 0x0) 9 (drapeaux 0x10) ; 7 annulée : reste 1, toutes annulées : reste 0, autre paquet SecurityException
+service : LocalServiceManager.checkService2
 utilisateurs : 0 démarré true, déverrouillé true ; 10 démarré false, déverrouillé false
 fournisseurs du processus com.anyandroid.samples.basic : 0, d'un autre uid : 0
 service : LocalServiceManager.listServices
@@ -57,4 +60,5 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 102 méthodes dans 19 classes, toutes reconnues
+service : LocalServiceManager.checkService2
+surcharges : 113 méthodes dans 20 classes, toutes reconnues

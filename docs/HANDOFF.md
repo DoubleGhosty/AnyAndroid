@@ -330,8 +330,13 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    prend un verrou de réveil (`PowerService`) ; e2e `process-deskclock-timer-expired` (l'anneau d'un
    minuteur expiré clignote : non sondé). Il a fallu corriger `Runtime::park` : un fil réveillé
    reprend le GIL compté parmi ses attentes (`lock_gil_counted`), sinon un fil UI qui dessine sans
-   cesse ne le cède jamais. Restent : `setServiceForeground` (notification du service au premier
-   plan), les `PendingIntent` d'activité et de diffusion, `registerReceiverWithFeature`, le son. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
+   cesse ne le cède jamais. **Service au premier plan** : `startForeground` est porté
+   (`ActiveServices.setServiceForeground` : permission, types du manifeste, `ForegroundServiceTypePolicy`
+   du framework interrogée par uid grâce au service `platform_compat`) et sa notification est publiée
+   par `NotificationService` (publication, mise à jour, annulation, liste, canal absent, drapeau FGS
+   réservé aux services ; e2e `host-services` et `process-deskclock-timer-expired`). Les notifications
+   ne s'affichent pas : pas de barre d'état (SystemUI). Restent : les `PendingIntent` d'activité et de
+   diffusion, `registerReceiverWithFeature`, le son. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).
 2. **Fin de G2** (faits et vérifiés par `e2e-host-libcore` : `invoke-custom`, `NativeBN`, ICU par

@@ -4,6 +4,7 @@ import aa.host.services.AccessibilityService;
 import aa.host.services.ActivityService;
 import aa.host.services.ActivityTaskService;
 import aa.host.services.AlarmService;
+import aa.host.services.PlatformCompatService;
 import aa.host.services.PowerService;
 import aa.host.services.ThermalService;
 import aa.host.services.AudioService;
@@ -56,12 +57,14 @@ public final class SystemServer {
     ServiceManager.addService("alarm", alarms);
     ServiceManager.addService("audio", new AudioService());
     ServiceManager.addService("content", new ContentService());
-    ServiceManager.addService("notification", new NotificationService(packages));
-    ServiceManager.addService("activity", new ActivityService(packages, alarms));
+    NotificationService notifications = new NotificationService(packages);
+    ServiceManager.addService("notification", notifications);
+    ServiceManager.addService("activity", new ActivityService(packages, alarms, notifications));
     ServiceManager.addService("activity_task", new ActivityTaskService());
     ServiceManager.addService("shortcut", new ShortcutService());
     ServiceManager.addService("user", new UserService());
     ServiceManager.addService("power", new PowerService(packages));
     ServiceManager.addService("thermalservice", new ThermalService());
+    ServiceManager.addService("platform_compat", new PlatformCompatService(packages));
   }
 }

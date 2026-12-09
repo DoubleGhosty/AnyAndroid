@@ -36,4 +36,12 @@ public interface INotificationManager {
       boolean returnParentIfNoConversationChannel, String conversationId);
 
   void deleteNotificationChannel(String pkg, String channelId);
+
+  void enqueueNotificationWithTag(String pkg, String opPkg, String tag, int id, Notification notification, int userId);
+
+  void cancelNotificationWithTag(String pkg, String opPkg, String tag, int id, int userId);
+
+  void cancelAllNotifications(String pkg, int userId);
+
+  android.content.pm.ParceledListSlice getAppActiveNotifications(String pkg, int userId);
 }

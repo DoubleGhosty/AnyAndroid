@@ -66,10 +66,10 @@ public final class ActivityService extends IActivityManager.Stub {
     attachHandler.attached(app);
   }
 
-  public ActivityService(PackageService packages, AlarmService alarms) {
+  public ActivityService(PackageService packages, AlarmService alarms, NotificationService notifications) {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
-    this.services = new ActiveServices(packages);
+    this.services = new ActiveServices(packages, notifications);
     this.intentSenders = new PendingIntentController(packages, alarms, services);
   }
 
@@ -99,6 +99,13 @@ public final class ActivityService extends IActivityManager.Stub {
   @Override
   public boolean stopServiceToken(ComponentName className, IBinder token, int startId) {
     return services.stopServiceToken(className, token, startId);
+  }
+
+  /** Service.startForeground and stopForeground: see {@link ActiveServices}. */
+  @Override
+  public void setServiceForeground(ComponentName className, IBinder token, int id, android.app.Notification notification,
+      int flags, int foregroundServiceType) {
+    services.setServiceForeground(className, token, id, notification, flags, foregroundServiceType);
   }
 
   /** The service finished a start, a bind or its destruction: no ANR timeouts to clear here. */

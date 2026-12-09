@@ -271,7 +271,9 @@ Ce qui passe, avec le vrai code d'Android 17 :
   livraison à l'heure par un fil dédié : un `PendingIntent` de service démarre le service de
   l'application (`ActiveServices` réduit : création, arguments, arrêt), un écouteur reçoit `doAlarm` ;
   les `PendingIntent` d'activité et de diffusion ne s'envoient pas encore) ; `power` (verrous de
-  réveil comptés, sans effet sur le PC) et `thermalservice` (vide) ;
+  réveil comptés, sans effet sur le PC), `thermalservice` (vide) et `platform_compat` (règles de
+  compatibilité par uid) ; `notification` publie, met à jour, annule et liste les notifications (non
+  affichées : pas de barre d'état), dont celle d'un service au premier plan (`startForeground`) ;
   `notification` gère aussi les canaux et groupes de canaux (`PreferencesHelper` : création, mise à
   jour où l'importance ne peut que baisser, suppression et restauration, canal par défaut sous
   l'API 26, copies comme après un `Parcel`), et les caches du framework sont invalidés comme par
