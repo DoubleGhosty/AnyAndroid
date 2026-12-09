@@ -4,6 +4,8 @@ import aa.host.services.AccessibilityService;
 import aa.host.services.ActivityService;
 import aa.host.services.ActivityTaskService;
 import aa.host.services.AlarmService;
+import aa.host.services.PowerService;
+import aa.host.services.ThermalService;
 import aa.host.services.AudioService;
 import aa.host.services.ContentService;
 import aa.host.services.DisplayService;
@@ -59,5 +61,7 @@ public final class SystemServer {
     ServiceManager.addService("activity_task", new ActivityTaskService());
     ServiceManager.addService("shortcut", new ShortcutService());
     ServiceManager.addService("user", new UserService());
+    ServiceManager.addService("power", new PowerService(packages));
+    ServiceManager.addService("thermalservice", new ThermalService());
   }
 }

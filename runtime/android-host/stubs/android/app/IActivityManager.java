@@ -30,5 +30,18 @@ public interface IActivityManager {
 
   void cancelIntentSender(android.content.IIntentSender sender);
 
+  int sendIntentSender(IApplicationThread caller, android.content.IIntentSender target, android.os.IBinder allowlistToken,
+      int code, android.content.Intent intent, String resolvedType, android.content.IIntentReceiver finishedReceiver,
+      String requiredPermission, android.os.Bundle options);
+
+  android.content.ComponentName startService(IApplicationThread caller, android.content.Intent service,
+      String resolvedType, boolean requireForeground, String callingPackage, String callingFeatureId, int userId);
+
+  int stopService(IApplicationThread caller, android.content.Intent service, String resolvedType, int userId);
+
+  boolean stopServiceToken(android.content.ComponentName className, android.os.IBinder token, int startId);
+
+  void serviceDoneExecuting(android.os.IBinder token, int type, int startId, int res);
+
   ActivityManager.PendingIntentInfo getInfoForIntentSender(android.content.IIntentSender sender);
 }

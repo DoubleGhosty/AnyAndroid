@@ -348,6 +348,21 @@ if(AA_LIBCORE_DIR)
              --input "after-frames 1\nsettle 2000\ntap 608 100\nsettle 3000\ntap 870 590\ntap 540 1530\nsettle 2000\ntap 540 1805\nsleep 2500\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)
       set_tests_properties(e2e-process-deskclock-timer PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # J10, usage: a 5 s timer expires. DeskClock asked AlarmManager to start its TimerService
+      # at the end (PendingIntent.getService); the alarm service delivers it on time, the
+      # pending intent starts the service (scheduleCreateService, scheduleServiceArgs), which
+      # expires the timer and takes a wake lock to ring (no sound: no media server). Probes: the
+      # red minus of the overtime, the white square of stop (the red between pause's bars
+      # otherwise), the D of DELETE; the ring of an expired timer blinks and is not probed. The
+      # trace shows the wake lock.
+      aa_e2e(process-deskclock-timer-expired CODE 0
+        MATCH "service : PowerService.acquireWakeLock"
+        FRAME 1080x1920 "470,937,#DA4336" "490,937,#DA4336" "540,1805,#FFFFFF" "527,1805,#FFFFFF" "152,1795,#FFFFFF"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --trace-services
+             --input "after-frames 1\nsettle 2000\ntap 608 100\nsettle 3000\ntap 540 900\nsettle 2000\ntap 540 1805\nsleep 8000\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)
+      set_tests_properties(e2e-process-deskclock-timer-expired PROPERTIES FIXTURES_REQUIRED gsi-apps)
     endif()
     # G3 entry point: utility classes of the real framework.jar.
     aa_e2e(framework-demo CODE 0 GOLDEN framework-demo.txt

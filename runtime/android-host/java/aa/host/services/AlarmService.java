@@ -1,11 +1,16 @@
 package aa.host.services;
 
 import android.app.AlarmManager;
+import android.app.IActivityManager;
+import android.app.IAlarmCompleteListener;
 import android.app.IAlarmListener;
 import android.app.IAlarmManager;
 import android.app.PendingIntent;
 import android.app.compat.CompatChanges;
+import android.content.Intent;
 import android.os.Binder;
+import android.os.IBinder;
+import android.os.ServiceManager;
 import android.os.SystemClock;
 import android.os.WorkSource;
 import java.util.ArrayList;
@@ -23,10 +28,15 @@ import java.util.List;
  * (updateNextAlarmClockLocked); canScheduleExactAlarms follows the compatibility changes of the
  * application's target SDK.
  *
- * <p>Not done yet: <b>alarms are not delivered</b>. The activity service creates the intent
- * senders (PendingIntentController) but cannot send them yet (IIntentSender.send, starting a
- * service, broadcasts); a warning is written when an alarm is set. Canceling a pending intent
- * removes its alarms. No device idle mode, no batching nor app standby
+ * <p>Delivery: a thread ("AlarmManager", the role of AlarmThread) sleeps until the first alarm
+ * is due, then takes every due alarm (triggerAlarmsLocked: a repeating one goes back with its
+ * next time, its count telling how many periods were missed) and delivers it as
+ * DeliveryTracker does: a PendingIntent is sent through the activity service with
+ * EXTRA_ALARM_COUNT, a listener gets doAlarm with a completion callback. Canceling a pending
+ * intent removes its alarms.
+ *
+ * <p>Not done: sending an activity or broadcast pending intent (the activity service says so),
+ * the wake-ups of a sleeping device (the alarms only fire while AnyAndroid runs). No device idle mode, no batching nor app standby
  * quotas, no wake-ups (an alarm in AnyAndroid would only fire while the application runs).
  */
 public final class AlarmService extends IAlarmManager.Stub {
@@ -57,6 +67,8 @@ public final class AlarmService extends IAlarmManager.Stub {
     final AlarmManager.AlarmClockInfo alarmClock;
     final String sourcePackage;
     final int uid;
+    /** Alarm.count: the periods covered by one delivery of a repeating alarm. */
+    int count;
 
     Alarm(int type, long whenElapsed, long interval, PendingIntent operation, IAlarmListener listener,
         String listenerTag, AlarmManager.AlarmClockInfo alarmClock, String sourcePackage, int uid) {
@@ -80,7 +92,7 @@ public final class AlarmService extends IAlarmManager.Stub {
   private final PackageService packages;
   /** Sorted by elapsed trigger time, as the AlarmStore. */
   private final List<Alarm> alarms = new ArrayList<>();
-  private boolean warned;
+  private Thread deliveryThread;
 
   public AlarmService(PackageService packages) {
     super(LocalPermissionEnforcer.INSTANCE);
@@ -129,11 +141,69 @@ public final class AlarmService extends IAlarmManager.Stub {
       int at = 0;
       while (at < alarms.size() && alarms.get(at).whenElapsed <= whenElapsed) at++;
       alarms.add(at, a);
+      if (deliveryThread == null) {
+        deliveryThread = new Thread(this::deliveryLoop, "AlarmManager");
+        deliveryThread.setDaemon(true);
+        deliveryThread.start();
+      }
+      alarms.notifyAll();
     }
-    if (!warned) {
-      warned = true;
-      warn("[AnyAndroid] alarme enregistrée mais jamais livrée : PendingIntent.send et les diffusions "
-          + "ne sont pas encore disponibles");
+  }
+
+  /** AlarmThread: waits for the first alarm, then delivers every due one. */
+  private void deliveryLoop() {
+    while (true) {
+      List<Alarm> due = new ArrayList<>();
+      synchronized (alarms) {
+        long now = SystemClock.elapsedRealtime();
+        while (alarms.isEmpty() || alarms.get(0).whenElapsed > now) {
+          try {
+            alarms.wait(alarms.isEmpty() ? 0 : Math.max(1, alarms.get(0).whenElapsed - now));
+          } catch (InterruptedException e) {
+            return;
+          }
+          now = SystemClock.elapsedRealtime();
+        }
+        triggerAlarmsLocked(due, now);
+      }
+      for (Alarm a : due) deliver(a);
+    }
+  }
+
+  /** triggerAlarmsLocked: the due alarms, the repeating ones put back for their next time. */
+  private void triggerAlarmsLocked(List<Alarm> due, long now) {
+    while (!alarms.isEmpty() && alarms.get(0).whenElapsed <= now) {
+      Alarm a = alarms.remove(0);
+      a.count = 1;
+      if (a.interval > 0) {
+        a.count += (int) ((now - a.whenElapsed) / a.interval);
+        long next = a.whenElapsed + a.count * a.interval;
+        Alarm again = new Alarm(a.type, next, a.interval, a.operation, a.listener, a.listenerTag, a.alarmClock,
+            a.sourcePackage, a.uid);
+        int at = 0;
+        while (at < alarms.size() && alarms.get(at).whenElapsed <= next) at++;
+        alarms.add(at, again);
+      }
+      due.add(a);
+    }
+  }
+
+  /** DeliveryTracker.deliverLocked: the pending intent is sent, or the listener called. */
+  private void deliver(Alarm a) {
+    try {
+      if (a.operation != null) {
+        Intent fillIn = new Intent();
+        fillIn.putExtra("android.intent.extra.ALARM_COUNT", a.count);  // Intent.EXTRA_ALARM_COUNT
+        IActivityManager am = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"));
+        am.sendIntentSender(null, a.operation.getTarget(), null, 0, fillIn, null, null, null, null);
+      } else {
+        a.listener.doAlarm(new IAlarmCompleteListener.Stub() {
+          @Override
+          public void alarmComplete(IBinder who) {}
+        });
+      }
+    } catch (RuntimeException e) {
+      warn("Failure sending alarm: " + e);
     }
   }
 

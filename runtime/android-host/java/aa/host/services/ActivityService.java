@@ -5,6 +5,7 @@ import android.app.ApplicationErrorReport;
 import android.app.ContentProviderHolder;
 import android.app.IActivityManager;
 import android.app.IApplicationThread;
+import android.content.ComponentName;
 import android.content.IIntentSender;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
@@ -34,6 +35,7 @@ public final class ActivityService extends IActivityManager.Stub {
 
   private final PackageService packages;
   private final PendingIntentController intentSenders;
+  private final ActiveServices services;
   private ContentProviderHolder settings;
 
   public static void onAttach(AttachHandler handler) {
@@ -67,7 +69,51 @@ public final class ActivityService extends IActivityManager.Stub {
   public ActivityService(PackageService packages, AlarmService alarms) {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
-    this.intentSenders = new PendingIntentController(packages, alarms);
+    this.services = new ActiveServices(packages);
+    this.intentSenders = new PendingIntentController(packages, alarms, services);
+  }
+
+  /** ActivityManagerService.startService: the checks, then {@link ActiveServices}. */
+  @Override
+  public ComponentName startService(IApplicationThread caller, Intent service, String resolvedType,
+      boolean requireForeground, String callingPackage, String callingFeatureId, int userId) {
+    if (service != null && service.hasFileDescriptors()) {
+      throw new IllegalArgumentException("File descriptors passed in Intent");
+    }
+    if (callingPackage == null) throw new IllegalArgumentException("callingPackage cannot be null");
+    if (userId != 0 && userId != -2) {
+      throw new SecurityException("Permission Denial: startService asks to run as user " + userId
+          + " but is calling from uid " + Binder.getCallingUid());
+    }
+    return services.startService(service, resolvedType, requireForeground, callingPackage);
+  }
+
+  @Override
+  public int stopService(IApplicationThread caller, Intent service, String resolvedType, int userId) {
+    if (service != null && service.hasFileDescriptors()) {
+      throw new IllegalArgumentException("File descriptors passed in Intent");
+    }
+    return services.stopService(service);
+  }
+
+  @Override
+  public boolean stopServiceToken(ComponentName className, IBinder token, int startId) {
+    return services.stopServiceToken(className, token, startId);
+  }
+
+  /** The service finished a start, a bind or its destruction: no ANR timeouts to clear here. */
+  @Override
+  public void serviceDoneExecuting(IBinder token, int type, int startId, int res) {}
+
+  /** ActivityManagerService.sendIntentSender: a pending intent of this service is sent. */
+  @Override
+  public int sendIntentSender(IApplicationThread caller, IIntentSender target, IBinder allowlistToken, int code,
+      Intent intent, String resolvedType, android.content.IIntentReceiver finishedReceiver, String requiredPermission,
+      Bundle options) {
+    if (target instanceof PendingIntentController.Record) {
+      return intentSenders.send((PendingIntentController.Record) target, code, intent, resolvedType);
+    }
+    throw new IllegalArgumentException("[AnyAndroid] intention différée inconnue : " + target);
   }
 
   /** PendingIntent.getActivity, getService, getBroadcast…: see {@link PendingIntentController}. */

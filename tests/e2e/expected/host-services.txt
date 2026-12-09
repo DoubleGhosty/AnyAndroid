@@ -13,6 +13,8 @@ service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions
@@ -28,7 +30,7 @@ réglages : android_id de 16 chiffres hexadécimaux, stable true, device_provisi
 service : LocalServiceManager.checkService2
 contenu : notes/1 drapeaux 0 → [A [notes, 1], B [notes, 1]] ; notes drapeaux 2 → [B [notes]] ; notes/1 drapeaux 0 (envoyé par B) → [A [notes, 1]] ; notes/1 drapeaux 0 (retrait A) → [B [notes, 1]] ; tous les utilisateurs : SecurityException
 service : LocalServiceManager.checkService2
-alarmes : prochaine = réveil true, remplacée true, retirée null, sans destinataire null, type 7 IllegalArgumentException, répétée avec écouteur IllegalArgumentException, autre paquet SecurityException, réveil hors veille jamais, alarmes exactes (cible 34, sans permission) false
+alarmes : prochaine = réveil true, remplacée true, retirée null, sans destinataire null, type 7 IllegalArgumentException, répétée avec écouteur IllegalArgumentException, autre paquet SecurityException, livrées [A, B], réveil hors veille jamais, alarmes exactes (cible 34, sans permission) false
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 intentions différées : absente null, même clé true, autre code true, créateur com.anyandroid.samples.basic immuable true type 4, remplacée true, alarme true, annulée : alarme null, relue null, implicite modifiable IllegalArgumentException, autre paquet SecurityException, utilisateur 10 SecurityException, tableau vide IllegalArgumentException
@@ -53,4 +55,6 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 93 méthodes dans 17 classes, toutes reconnues
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+surcharges : 102 méthodes dans 19 classes, toutes reconnues

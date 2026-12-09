@@ -26,17 +26,31 @@ import java.util.Objects;
  * application targeting Android 14 or later, a package that is not the caller's, another user);
  * cancelIntentSender and getInfoForIntentSender.
  *
- * <p>Not done yet: <b>sending</b> (IIntentSender.send, sendIntentSender): starting a service,
- * an activity or a broadcast from a pending intent is not implemented, and the trace of the
- * services shows it when an application tries. INTENT_SENDER_ACTIVITY_RESULT (kept by the
- * activity task manager for startActivityForResult) is refused explicitly. Cancel listeners,
- * ActivityOptions of the creator and per-uid statistics are not kept.
+ * <p>Sending (sendIntentSender, PendingIntentRecord.sendInner): a canceled record answers
+ * START_CANCELED, FLAG_ONE_SHOT cancels it, the sent intent is a copy of the creator's filled
+ * in with the sender's unless FLAG_IMMUTABLE, and a service intent starts the service
+ * ({@link ActiveServices}).
+ *
+ * <p>Not done yet: sending an activity or a broadcast pending intent (a warning says so),
+ * the finished receiver of the sender, allowlist durations and background-start privileges.
+ * INTENT_SENDER_ACTIVITY_RESULT (kept by the activity task manager for startActivityForResult)
+ * is refused explicitly. Cancel listeners, ActivityOptions of the creator and per-uid
+ * statistics are not kept.
  */
 final class PendingIntentController {
-  /** ActivityManager.INTENT_SENDER_UNKNOWN, BROADCAST, ACTIVITY_RESULT. */
+  /** ActivityManager.INTENT_SENDER_UNKNOWN, BROADCAST, ACTIVITY, ACTIVITY_RESULT, SERVICE, FOREGROUND_SERVICE. */
   private static final int INTENT_SENDER_UNKNOWN = 0;
   private static final int INTENT_SENDER_BROADCAST = 1;
+  private static final int INTENT_SENDER_ACTIVITY = 2;
   private static final int INTENT_SENDER_ACTIVITY_RESULT = 3;
+  private static final int INTENT_SENDER_SERVICE = 4;
+  private static final int INTENT_SENDER_FOREGROUND_SERVICE = 5;
+  /** ActivityManager.START_SUCCESS, START_CANCELED; Intent.FILL_IN_DATA. */
+  private static final int START_SUCCESS = 0;
+  private static final int START_CANCELED = -96;
+  private static final int FILL_IN_DATA = 2;
+  /** PendingIntent.FLAG_ONE_SHOT. */
+  private static final int FLAG_ONE_SHOT = 1 << 30;
   /** PendingIntent.FLAG_NO_CREATE, FLAG_CANCEL_CURRENT, FLAG_UPDATE_CURRENT, FLAG_IMMUTABLE. */
   private static final int FLAG_NO_CREATE = 1 << 29;
   private static final int FLAG_CANCEL_CURRENT = 1 << 28;
@@ -141,11 +155,50 @@ final class PendingIntentController {
 
   private final PackageService packages;
   private final AlarmService alarms;
+  private final ActiveServices services;
   private final HashMap<Key, WeakReference<Record>> records = new HashMap<>();
 
-  PendingIntentController(PackageService packages, AlarmService alarms) {
+  PendingIntentController(PackageService packages, AlarmService alarms, ActiveServices services) {
     this.packages = packages;
     this.alarms = alarms;
+    this.services = services;
+  }
+
+  /** PendingIntentRecord.sendInner, for the types this process can serve. */
+  int send(Record rec, int code, Intent intent, String resolvedType) {
+    if (intent != null) intent.setDefusable(true);
+    Intent finalIntent;
+    synchronized (records) {
+      if (rec.canceled) return START_CANCELED;
+      if ((rec.key.flags & FLAG_ONE_SHOT) != 0) {
+        makeIntentSenderCanceled(rec);
+        records.remove(rec.key);
+      }
+      finalIntent = rec.key.requestIntent != null ? new Intent(rec.key.requestIntent) : new Intent();
+      boolean immutable = (rec.key.flags & FLAG_IMMUTABLE) != 0;
+      if (!immutable && intent != null) {
+        int changes = finalIntent.fillIn(intent, rec.key.flags);
+        if ((changes & FILL_IN_DATA) == 0) resolvedType = rec.key.requestResolvedType;
+      } else {
+        resolvedType = rec.key.requestResolvedType;
+      }
+    }
+    switch (rec.key.type) {
+      case INTENT_SENDER_SERVICE:
+      case INTENT_SENDER_FOREGROUND_SERVICE:
+        try {
+          services.startService(finalIntent, resolvedType, rec.key.type == INTENT_SENDER_FOREGROUND_SERVICE,
+              rec.key.packageName);
+        } catch (RuntimeException e) {
+          System.err.println("W/PendingIntentRecord: Unable to send startService intent: " + e);
+        }
+        break;
+      default:
+        System.err.println("W/PendingIntentRecord: [AnyAndroid] envoi d'une intention différée de type "
+            + rec.key.type + " non implémenté (activité, diffusion) : " + finalIntent);
+        break;
+    }
+    return START_SUCCESS;
   }
 
   /** ActivityManagerService.getIntentSenderWithFeatureAsApp, then PendingIntentController.getIntentSender. */

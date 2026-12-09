@@ -325,7 +325,13 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    journal de l'application (`ERROR_MATCH`, sortie d'erreur).
    **Chronomètre et minuteur** : ils démarrent et tournent (e2e `process-deskclock-stopwatch` et
    `process-deskclock-timer`, avec `sleep` car l'écran ne se stabilise pas pendant qu'ils tournent).
-   La fin d'un minuteur passe par `AlarmManager` (non livré) : elle n'est pas vérifiée. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
+   **Fin d'un minuteur** : `AlarmService` livre l'alarme à l'heure (fil « AlarmManager »), le
+   `PendingIntent` de service démarre `TimerService` (`ActiveServices`), qui expire le minuteur et
+   prend un verrou de réveil (`PowerService`) ; e2e `process-deskclock-timer-expired` (l'anneau d'un
+   minuteur expiré clignote : non sondé). Il a fallu corriger `Runtime::park` : un fil réveillé
+   reprend le GIL compté parmi ses attentes (`lock_gil_counted`), sinon un fil UI qui dessine sans
+   cesse ne le cède jamais. Restent : `setServiceForeground` (notification du service au premier
+   plan), les `PendingIntent` d'activité et de diffusion, `registerReceiverWithFeature`, le son. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).
 2. **Fin de G2** (faits et vérifiés par `e2e-host-libcore` : `invoke-custom`, `NativeBN`, ICU par

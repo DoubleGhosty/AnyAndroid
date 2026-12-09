@@ -110,11 +110,25 @@ public final class ServicesProbe {
 
   /** An alarm listener as AlarmManager's ListenerWrapper is seen by the service: a binder. */
   static IAlarmListener listener() {
+    return listener(new ArrayList<>(), "");
+  }
+
+  /** A listener that writes down its deliveries, then completes them as ListenerWrapper does. */
+  static IAlarmListener listener(List<String> fired, String name) {
     Binder binder = new Binder();
     return new IAlarmListener() {
       @Override
       public android.os.IBinder asBinder() {
         return binder;
+      }
+
+      @Override
+      public void doAlarm(android.app.IAlarmCompleteListener callback) {
+        synchronized (fired) {
+          fired.add(name);
+          fired.notifyAll();
+        }
+        callback.alarmComplete(binder);
       }
     };
   }
@@ -148,6 +162,22 @@ public final class ServicesProbe {
       } catch (RuntimeException e) {
         out.append(", ").append(r).append(" ").append(e.getClass().getSimpleName());
       }
+    }
+    // Delivery: two ELAPSED_REALTIME listener alarms, in 300 then 100 ms, fire in time order.
+    List<String> fired = new ArrayList<>();
+    long soon = android.os.SystemClock.elapsedRealtime();
+    service.set(pkg, 3, soon + 300, 0, 0, 0, null, listener(fired, "B"), "B", null, null);
+    service.set(pkg, 3, soon + 100, 0, 0, 0, null, listener(fired, "A"), "A", null, null);
+    synchronized (fired) {
+      long deadline = System.currentTimeMillis() + 10_000;
+      while (fired.size() < 2 && System.currentTimeMillis() < deadline) {
+        try {
+          fired.wait(100);
+        } catch (InterruptedException e) {
+          break;
+        }
+      }
+      out.append(", livrées ").append(fired);
     }
     out.append(", réveil hors veille ").append(service.getNextWakeFromIdleTime() == Long.MAX_VALUE ? "jamais" : "prévu")
         .append(", alarmes exactes (cible 34, sans permission) ").append(service.canScheduleExactAlarms(pkg));

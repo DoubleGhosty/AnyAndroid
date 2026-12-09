@@ -8,6 +8,16 @@ public class Intent {
 
   public Intent(Intent o) {}
 
+  public Intent() {}
+
+  public int fillIn(Intent other, int flags) {
+    throw new RuntimeException("stub");
+  }
+
+  public Intent putExtra(String name, int value) {
+    return this;
+  }
+
   public int getFlags() {
     throw new RuntimeException("stub");
   }
