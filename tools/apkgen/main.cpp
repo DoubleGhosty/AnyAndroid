@@ -42,7 +42,7 @@ void usage() {
       "  apkgen bundle -o <sortie.apks> <base.apk> [<split.apk>...]\n"
       "\n"
       "  --smali est facultatif pour un APK de configuration (split) sans code.\n"
-      "  --res compile values*/ et layout*/ en resources.arsc et XML binaire ; --r-txt écrit\n"
+      "  --res compile values*/, layout*/ et xml/ en resources.arsc et XML binaire ; --r-txt écrit\n"
       "  les identifiants attribués (format R.txt) pour les reporter dans le smali.\n");
 }
 

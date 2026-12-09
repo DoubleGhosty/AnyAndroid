@@ -18,7 +18,8 @@ namespace aa::tool {
 namespace {
 
 // Type ids follow this order (only the types present get one).
-constexpr const char* kTypeOrder[] = {"id", "layout", "string", "color", "dimen", "integer", "bool"};
+// "xml" comes last so that adding it changes no id of the existing samples.
+constexpr const char* kTypeOrder[] = {"id", "layout", "string", "color", "dimen", "integer", "bool", "xml"};
 constexpr uint32_t kConfigLocale = 0x0004;  // ResTable_config::CONFIG_LOCALE
 constexpr uint32_t kConfigSize = 64;
 
@@ -183,7 +184,7 @@ void ResCompiler::add_values(const XmlNode& resources, const std::string& qualif
       else if (k == "type" && n.name == "item") type = v;
     }
     std::string at = where + ":" + std::to_string(n.line);
-    if (!known_type(type) || type == "layout") {
+    if (!known_type(type) || type == "layout" || type == "xml") {
       throw std::runtime_error(at + " : type de ressource non pris en charge par apkgen : <" + n.name + ">");
     }
     define(type, name, qualifiers, parse_value(type, n, at));
@@ -203,13 +204,20 @@ void ResCompiler::collect_ids(const XmlNode& n) {
 }
 
 void ResCompiler::add_layout(const std::string& name, const std::string& qualifiers, XmlNode root) {
-  std::string dir = qualifiers.empty() ? "layout" : "layout-" + qualifiers;
+  add_xml_file("layout", name, qualifiers, std::move(root));
+}
+
+// A compiled XML file of res/<type>[-qualifiers]/ (layouts, and res/xml such as an account
+// authenticator's description): its path is the resource's value, as aapt2 records it.
+void ResCompiler::add_xml_file(const std::string& type, const std::string& name, const std::string& qualifiers,
+                               XmlNode root) {
+  std::string dir = qualifiers.empty() ? type : type + "-" + qualifiers;
   Layout l{"res/" + dir + "/" + name + ".xml", std::move(root)};
   Value v;
   v.type = apk::kResString;
   v.string = l.path;
   v.where = l.path;
-  define("layout", name, qualifiers, v);
+  define(type, name, qualifiers, v);
   collect_ids(l.root);
   layouts_.push_back(std::move(l));
 }
@@ -241,6 +249,8 @@ void ResCompiler::add_directory(const std::string& dir) {
       add_values(node, qualifiers, where);
     } else if (kind == "layout") {
       add_layout(path_utf8(f.stem()), qualifiers, std::move(node));
+    } else if (kind == "xml") {
+      add_xml_file("xml", path_utf8(f.stem()), qualifiers, std::move(node));
     } else {
       throw std::runtime_error("dossier de ressources non pris en charge par apkgen : " + folder);
     }

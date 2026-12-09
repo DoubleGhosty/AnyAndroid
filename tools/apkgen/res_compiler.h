@@ -26,6 +26,7 @@ class ResCompiler {
   // Building blocks of add_directory (also used by tests).
   void add_values(const XmlNode& resources, const std::string& qualifiers, const std::string& where);
   void add_layout(const std::string& name, const std::string& qualifiers, XmlNode root);
+  void add_xml_file(const std::string& type, const std::string& name, const std::string& qualifiers, XmlNode root);
 
   // Assigns resource ids; call once after the last add.
   void finalize();
