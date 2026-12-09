@@ -288,7 +288,7 @@ void register_linux(rt::NativeRegistry& r) {
   const char* lx = "Llibcore/io/Linux;";  // instance methods: argument 0 is the Linux object
   r.bind(lx, "open", "(Ljava/lang/String;II)Ljava/io/FileDescriptor;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string path = path_arg(rt, a.h(1));
-    int32_t fd = guarded(rt, "open", [&] { return the_vfs().open(path, a.i32(2), uint32_t(a.i32(3))); });
+    int32_t fd = guarded(rt, "open", [&] { return open_path(rt, path, a.i32(2), uint32_t(a.i32(3))); });
     return new_file_descriptor(rt, fd);
   }, S::kPartial, "système de fichiers virtuel (ADR-005)");
   r.bind(lx, "close", "(Ljava/io/FileDescriptor;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -663,6 +663,13 @@ void register_linux(rt::NativeRegistry& r) {
     return 0;
   });
   // chmod: the owner's write bit is kept (Vfs::chmod); the other bits stay fixed.
+  // mkfifo(3): a FIFO node of the Vfs, opened by open_path (libcore_net.cpp). Its data is
+  // an identity of this process, so that a FIFO made again is a new one.
+  r.bind(lx, "mkfifo", "(Ljava/lang/String;I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::string path = path_arg(rt, a.h(1));
+    guarded(rt, "mkfifo", [&] { the_vfs().mknod(path, vfs::NodeType::kFifo, new_fifo_identity()); });
+    return 0;
+  }, S::kPartial, "FIFO du système de fichiers virtuel, entre les fils du processus");
   r.bind(lx, "chmod", "(Ljava/lang/String;I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string path = path_arg(rt, a.h(1));
     guarded(rt, "chmod", [&] { the_vfs().chmod(path, uint32_t(a.i32(2))); });

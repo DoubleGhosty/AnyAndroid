@@ -95,7 +95,7 @@ constexpr int16_t kPollIn = 0x1, kPollOut = 0x4, kPollErr = 0x8, kPollHup = 0x10
                   kPollRdnorm = 0x40, kPollWrnorm = 0x100;
 constexpr int32_t kMsgOob = 1, kMsgPeek = 2, kMsgDontroute = 4, kMsgDontwait = 0x40;
 enum : int32_t {
-  kEPERM = 1, kENOENT = 2, kEINTR = 4, kEIO = 5, kEBADF = 9, kEAGAIN = 11, kENOMEM = 12, kEACCES = 13, kEFAULT = 14,
+  kEPERM = 1, kENOENT = 2, kEINTR = 4, kEIO = 5, kENXIO = 6, kEBADF = 9, kEAGAIN = 11, kENOMEM = 12, kEACCES = 13, kEFAULT = 14,
   kEINVAL = 22, kEMFILE = 24, kEPIPE = 32, kEDOM = 33, kENOTSOCK = 88, kEDESTADDRREQ = 89, kEMSGSIZE = 90,
   kEPROTOTYPE = 91, kENOPROTOOPT = 92, kEPROTONOSUPPORT = 93, kESOCKTNOSUPPORT = 94, kEOPNOTSUPP = 95,
   kEPFNOSUPPORT = 96, kEAFNOSUPPORT = 97, kEADDRINUSE = 98, kEADDRNOTAVAIL = 99, kENETDOWN = 100,
@@ -3353,6 +3353,140 @@ void register_watch_service(rt::NativeRegistry& r) {
 }
 
 }  // namespace
+
+// --- FIFOs (mkfifo) ----------------------------------------------------------------------------
+//
+// A FIFO node of the Vfs (mkfifo, mknod with S_IFIFO) is opened here, as fifo_open
+// of fs/pipe.c: all the readers and writers of a node share one pipe, a
+// loopback pair like pipe(2)'s; O_RDONLY waits for a writer and O_WRONLY for a
+// reader (the GIL released), unless O_NONBLOCK (O_WRONLY then fails with
+// ENXIO without a reader); O_RDWR never waits. A reader sees the end of the
+// file once the last writer closed. The pipe is made again when neither end is
+// open; a reader that outlived every writer keeps its ended pipe (Linux lets a
+// later writer reach it), and a reader without any writer waits instead of
+// reading 0 bytes.
+namespace {
+
+struct Fifo {
+  std::weak_ptr<NetSocket> read_end, write_end;
+  // The end nobody opened yet, kept so that the other one does not end.
+  std::shared_ptr<NetSocket> held_read, held_write;
+  // r_counter and w_counter of fs/pipe.c: the opens of each end, so that a
+  // waiting open sees a partner that came and went.
+  uint64_t read_opens = 0, write_opens = 0;
+};
+
+std::mutex fifo_lock;
+std::map<std::string, Fifo>& fifos() {
+  static auto* m = new std::map<std::string, Fifo>;  // never destroyed
+  return *m;
+}
+
+// Descriptors holding an end: its owners less the hold and the caller's copy.
+long users(const std::shared_ptr<NetSocket>& end, const std::shared_ptr<NetSocket>& held) {
+  return end ? end.use_count() - 1 - (held == end ? 1 : 0) : 0;
+}
+
+// O_RDWR: both ends behind one descriptor.
+class FifoBothEnds final : public vfs::OpenFile {
+ public:
+  FifoBothEnds(std::shared_ptr<NetSocket> r, std::shared_ptr<NetSocket> w) : r_(std::move(r)), w_(std::move(w)) {}
+  vfs::VStat stat() override { return r_->stat(); }
+  size_t read(uint64_t offset, std::span<uint8_t> out) override { return r_->read(offset, out); }
+  size_t write(uint64_t offset, std::span<const uint8_t> data) override { return w_->write(offset, data); }
+  void truncate(uint64_t) override { throw vfs::VfsError{lx::kEINVAL, "ftruncate"}; }
+  bool seekable() const override { return false; }
+
+ private:
+  std::shared_ptr<NetSocket> r_, w_;
+};
+
+int32_t open_fifo(Runtime& rt, const std::string& path, const std::string& key, int32_t flags) {
+  int32_t access = flags & vfs::kO_ACCMODE;
+  bool nonblocking = flags & vfs::kO_NONBLOCK;
+  if (access == 3) throw vfs::VfsError{lx::kEINVAL, path};
+  std::shared_ptr<NetSocket> r, w;
+  uint64_t seen_read_opens = 0, seen_write_opens = 0;
+  {
+    std::lock_guard<std::mutex> guard(fifo_lock);
+    Fifo& f = fifos()[key];
+    r = f.read_end.lock();
+    w = f.write_end.lock();
+    if (users(r, f.held_read) <= 0 && users(w, f.held_write) <= 0) {
+      ensure_winsock();
+      auto [one, two] = loopback_pair(SOCK_STREAM);
+      if (one == INVALID_SOCKET) throw vfs::VfsError{linux_errno(WSAGetLastError()), path};
+      r = std::make_shared<NetSocket>(one, lx::kAfUnix, lx::kSockStream, 0, AF_INET, NetSocket::Pipe::kRead);
+      w = std::make_shared<NetSocket>(two, lx::kAfUnix, lx::kSockStream, 0, AF_INET, NetSocket::Pipe::kWrite);
+      f.read_end = r;
+      f.write_end = w;
+      f.held_read = r;
+      f.held_write = w;
+    }
+    if (access == vfs::kO_WRONLY && nonblocking && users(r, f.held_read) <= 0) throw vfs::VfsError{lx::kENXIO, path};
+    // This descriptor's ends are no longer held: they end with the last descriptor.
+    if (access != vfs::kO_WRONLY) {
+      f.held_read.reset();
+      ++f.read_opens;
+    }
+    if (access != vfs::kO_RDONLY) {
+      f.held_write.reset();
+      ++f.write_opens;
+    }
+    seen_read_opens = f.read_opens;
+    seen_write_opens = f.write_opens;
+  }
+  // wait_for_writer / wait_for_partner: the other end opened by another descriptor.
+  if (!nonblocking && access != vfs::kO_RDWR) {
+    const std::shared_ptr<NetSocket>& other = access == vfs::kO_RDONLY ? w : r;
+    auto partner = [&] {
+      std::lock_guard<std::mutex> guard(fifo_lock);
+      Fifo& f = fifos()[key];
+      // users() already leaves out this open's own copy; another open in progress counts,
+      // and so does one that came and went while this one waited (wait_for_partner).
+      if (access == vfs::kO_RDONLY && f.write_opens != seen_write_opens) return true;
+      if (access == vfs::kO_WRONLY && f.read_opens != seen_read_opens) return true;
+      return users(other, access == vfs::kO_RDONLY ? f.held_write : f.held_read) > 0;
+    };
+    if (!partner()) {
+      rt.run_blocking([&] {
+        while (!rt.shutting_down() && !partner()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      });
+    }
+  }
+  std::shared_ptr<vfs::OpenFile> file;
+  if (access == vfs::kO_RDONLY) file = r;
+  else if (access == vfs::kO_WRONLY) file = w;
+  else file = std::make_shared<FifoBothEnds>(r, w);
+  if (access != vfs::kO_WRONLY) r->nonblocking = nonblocking;
+  if (access != vfs::kO_RDONLY) w->nonblocking = nonblocking;
+  return libcore_vfs().install(std::move(file), flags & (vfs::kO_ACCMODE | vfs::kO_NONBLOCK | vfs::kO_APPEND), path);
+}
+
+}  // namespace
+
+std::string new_fifo_identity() {
+  static std::atomic<uint64_t> counter{0};
+  static const uint64_t run = uint64_t(std::chrono::steady_clock::now().time_since_epoch().count());
+  return "fifo:" + std::to_string(run) + ":" + std::to_string(++counter);
+}
+
+int32_t open_path(Runtime& rt, const std::string& path, int32_t flags, uint32_t mode) {
+  vfs::Vfs& v = libcore_vfs();
+  bool excl = (flags & vfs::kO_CREAT) && (flags & vfs::kO_EXCL);
+  if (!excl && !(flags & vfs::kO_NOFOLLOW)) {
+    std::pair<vfs::NodeType, std::string> node;
+    bool found = true;
+    try {
+      node = v.node(path);
+    } catch (const vfs::VfsError&) {
+      found = false;  // open reports it
+    }
+    // The node's own identity (mkfifo's), so that a node made again is a new FIFO.
+    if (found && node.first == vfs::NodeType::kFifo) return open_fifo(rt, path, v.resolve(path) + '|' + node.second, flags);
+  }
+  return v.open(path, flags, mode);
+}
 
 std::optional<int64_t> nio_socket_io(Runtime& rt, int32_t fd, std::span<const std::span<uint8_t>> buffers, bool reading) {
   auto s = socket_of(fd);

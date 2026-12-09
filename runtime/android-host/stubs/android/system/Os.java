@@ -13,6 +13,10 @@ public final class Os {
     throw new RuntimeException("stub");
   }
 
+  public static void mkfifo(String path, int mode) throws ErrnoException {
+    throw new RuntimeException("stub");
+  }
+
   public static void chmod(String path, int mode) throws ErrnoException {
     throw new RuntimeException("stub");
   }

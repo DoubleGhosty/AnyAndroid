@@ -238,6 +238,11 @@ vfs::Vfs& libcore_vfs();
 // host's standard streams, the other descriptors go through the Vfs. Errors
 // are thrown as vfs::VfsError, for the caller to report the way its Java API
 // expects (ErrnoException, UnixException, IOException).
+// open(2) of the Vfs, FIFO nodes included (libcore_net.cpp: they wait, GIL released, for
+// the other end).
+int32_t open_path(rt::Runtime& rt, const std::string& path, int32_t flags, uint32_t mode);
+// The data of a new FIFO node: unique to this process run.
+std::string new_fifo_identity();
 size_t read_fd(int32_t fd, std::span<uint8_t> out);
 size_t write_fd(int32_t fd, std::span<const uint8_t> data);
 vfs::VStat fstat_fd(int32_t fd);

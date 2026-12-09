@@ -229,7 +229,7 @@ void register_unix_native_dispatcher(rt::NativeRegistry& r) {
 
   r.bind(und, "open0", "(JII)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string path = path_from_address(rt, a.i64(0));
-    return rt::ret_int(unix_call(rt, [&] { return the_vfs().open(path, a.i32(2), uint32_t(a.i32(3))); }));
+    return rt::ret_int(unix_call(rt, [&] { return open_path(rt, path, a.i32(2), uint32_t(a.i32(3))); }));
   }, S::kPartial, "système de fichiers virtuel (ADR-005)");
   r.bind(und, "close0", "(I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     int32_t fd = a.i32(0);
@@ -332,7 +332,7 @@ void register_unix_native_dispatcher(rt::NativeRegistry& r) {
   });
   r.bind(und, "openat0", "(IJII)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string path = at_path(rt, a.i32(0), a.i64(1));
-    return rt::ret_int(unix_call(rt, [&] { return the_vfs().open(path, a.i32(3), uint32_t(a.i32(4))); }));
+    return rt::ret_int(unix_call(rt, [&] { return open_path(rt, path, a.i32(3), uint32_t(a.i32(4))); }));
   });
   r.bind(und, "fstatat0", "(IJILsun/nio/fs/UnixFileAttributes;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string path = at_path(rt, a.i32(0), a.i64(1));
@@ -401,18 +401,22 @@ void register_unix_native_dispatcher(rt::NativeRegistry& r) {
     unix_call(rt, [&] { the_vfs().symlink(target, path); });
     return 0;
   });
-  // mknod: a regular file (S_IFREG or no type), as open(O_CREAT|O_EXCL);
-  // devices need CAP_MKNOD, FIFOs a node type the Vfs lacks.
+  // mknod: a regular file (S_IFREG or no type), as open(O_CREAT|O_EXCL), or a
+  // FIFO (S_IFIFO, as mkfifo); devices need CAP_MKNOD.
   r.bind(und, "mknod0", "(JIJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string path = path_from_address(rt, a.i64(0));
     uint32_t mode = uint32_t(a.i32(2)), type = mode & 0170000;
+    if (type == 010000) {
+      unix_call(rt, [&] { the_vfs().mknod(path, vfs::NodeType::kFifo, new_fifo_identity()); });
+      return 0;
+    }
     if (type != 0 && type != 0100000) throw_unix(rt, vfs::kEPERM);
     unix_call(rt, [&] {
       int32_t fd = the_vfs().open(path, vfs::kO_WRONLY | vfs::kO_CREAT | vfs::kO_EXCL, mode & 07777);
       the_vfs().close(fd);
     });
     return 0;
-  }, S::kPartial, "fichiers ordinaires seulement");
+  }, S::kPartial, "fichiers ordinaires et FIFO");
   r.bind(und, "statvfs0", "(JLsun/nio/fs/UnixFileStoreAttributes;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string path = path_from_address(rt, a.i64(0));
     unix_call(rt, [&] { return the_vfs().stat(path); });

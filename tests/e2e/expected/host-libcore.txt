@@ -64,6 +64,7 @@ SAX, attributs gardés : 2 : b:attr=v1, simple=v2
 SAX, XML mal formé : SAXParseException « At line 2, column 7: mismatched tag » ligne 2 colonne 7
 SAX, exception du gestionnaire : SAXException « refusé par le gestionnaire » après <{}a/a> <{}b/b> </b>
 WatchService : LinuxWatchService : ENTRY_CREATE a.txt, ENTRY_MODIFY a.txt, ENTRY_DELETE a.txt, ENTRY_CREATE b.txt, ENTRY_DELETE b.txt ; ENTRY_CREATE sous, ENTRY_DELETE sous ; clé du sous-répertoire valide false, clé du répertoire valide true
+mkfifo : existe true, fichier ordinaire false, écrivain non bloquant sans lecteur : ErrnoException (open failed: ENXIO (No such device or address)), lu « bonjour par le tube », supprimé true
 Character hors ASCII : true true 12 -2 true true true 453 true true 26
 noms de caractères : <control-0000> ; LATIN SMALL LETTER E WITH ACUTE ; 945
 casse selon la langue : İ 1 οδος STRASSE

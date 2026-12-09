@@ -89,6 +89,7 @@ public final class LibcoreProbe {
     finalizers();
     expat();
     watchService();
+    fifos();
     unicode();
     timeZones();
     posix();
@@ -792,6 +793,37 @@ public final class LibcoreProbe {
       Class<?> c = loader.loadClass(className);
       return c.getSimpleName() + " par " + c.getClassLoader().getClass().getSimpleName() + ", même chargeur "
           + (c.getClassLoader() == loader) + ", main " + Arrays.toString(c.getMethod("main", String[].class).getParameterTypes());
+    });
+  }
+
+  // --- FIFOs: mkfifo, then readers and writers of the node waiting for each other --------------
+
+  static void fifos() {
+    check("mkfifo", () -> {
+      File f = scratch("aa-fifo");
+      f.delete();
+      Os.mkfifo(f.getPath(), 0600);
+      String kind = "existe " + f.exists() + ", fichier ordinaire " + f.isFile();
+      String alone = tried(() -> {
+        Os.close(Os.open(f.getPath(), OsConstants.O_WRONLY | OsConstants.O_NONBLOCK, 0));
+        return "ouvert";
+      });
+      Thread writer = new Thread(() -> {
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {  // waits for the reader
+          out.write("bonjour ".getBytes(StandardCharsets.UTF_8));
+          out.write("par le tube".getBytes(StandardCharsets.UTF_8));
+        } catch (java.io.IOException e) {
+          throw new java.io.UncheckedIOException(e);
+        }
+      }, "écrivain");
+      writer.start();
+      String read;
+      try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {  // waits for the writer
+        read = new String(in.readAllBytes(), StandardCharsets.UTF_8);  // ends when the writer closes
+      }
+      writer.join();
+      boolean removed = f.delete();
+      return kind + ", écrivain non bloquant sans lecteur : " + alone + ", lu « " + read + " », supprimé " + removed;
     });
   }
 
