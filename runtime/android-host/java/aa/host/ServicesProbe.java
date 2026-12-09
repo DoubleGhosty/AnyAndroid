@@ -57,6 +57,7 @@ public final class ServicesProbe {
     channels(pkg);
     notifications(pkg);
     accounts(pkg);
+    systemServices(pkg);
     android.os.IUserManager users = android.os.IUserManager.Stub.asInterface(ServiceManager.getService("user"));
     System.out.println("utilisateurs : 0 démarré " + users.isUserRunning(0) + ", déverrouillé " + users.isUserUnlocked(0)
         + " ; 10 démarré " + users.isUserRunning(10) + ", déverrouillé " + users.isUserUnlockingOrUnlocked(10));
@@ -138,6 +139,76 @@ public final class ServicesProbe {
     }
     System.out.println("comptes, sessions : par type et fonctions " + byType + ", suppression " + removal
         + ", fonctions sans authentificateur " + features + ", écouteurs " + listeners);
+  }
+
+  private static String outcome(java.util.concurrent.Callable<Object> body) {
+    try {
+      Object v = body.call();
+      if (v instanceof Object[]) return java.util.Arrays.toString((Object[]) v);
+      if (v instanceof int[]) return java.util.Arrays.toString((int[]) v);
+      return String.valueOf(v);
+    } catch (Throwable t) {
+      return t.getClass().getSimpleName() + " (" + t.getMessage() + ")";
+    }
+  }
+
+  /**
+   * appops, jobscheduler, connectivity, location and deviceidle, called as their managers call
+   * them, for an application that declares none of their permissions (basic-activity).
+   */
+  static void systemServices(String pkg) throws Exception {
+    Object ops = ServiceManager.getService("appops");
+    Class<?> opsClass = Class.forName("com.android.internal.app.IAppOpsService");
+    Method check = opsClass.getMethod("checkOperation", int.class, int.class, String.class);
+    Method note = opsClass.getMethod("noteOperation", int.class, int.class, String.class, String.class, boolean.class,
+        String.class, boolean.class);
+    Method checkPackage = opsClass.getMethod("checkPackage", int.class, String.class);
+    Method setMode = opsClass.getMethod("setMode", int.class, int.class, String.class, int.class);
+    // OP_CAMERA 26 (default MODE_ALLOWED), OP_GET_USAGE_STATS 43 (MODE_DEFAULT), OP_COARSE_LOCATION 0 (MODE_ALLOWED).
+    System.out.println("appops : caméra " + outcome(() -> check.invoke(ops, 26, 10000, pkg)) + ", statistiques "
+        + outcome(() -> check.invoke(ops, 43, 10000, pkg)) + ", noté "
+        + outcome(() -> Reflect.call(note.invoke(ops, 0, 10000, pkg, null, false, null, false), "getOpMode"))
+        + ", noté pour un autre paquet "
+        + outcome(() -> Reflect.call(note.invoke(ops, 0, 10000, "com.absent", null, false, null, false), "getOpMode"))
+        + ", paquet " + outcome(() -> checkPackage.invoke(ops, 10000, pkg)) + ", autre "
+        + outcome(() -> checkPackage.invoke(ops, 10000, "com.absent")) + ", opération 9999 "
+        + outcome(() -> { try { return check.invoke(ops, 9999, 10000, pkg); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } })
+        + ", changement de mode " + outcome(() -> { try { setMode.invoke(ops, 26, 10000, pkg, 1); return "accepté"; } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
+
+    Object jobs = ServiceManager.getService("jobscheduler");
+    Class<?> jobsClass = Class.forName("android.app.job.IJobScheduler");
+    Class<?> jobInfo = Class.forName("android.app.job.JobInfo");
+    Object builder = Class.forName("android.app.job.JobInfo$Builder").getConstructor(int.class, ComponentName.class)
+        .newInstance(7, new ComponentName(pkg, pkg + ".MainActivity"));
+    Object job = Reflect.call(builder, "build");
+    Method schedule = jobsClass.getMethod("schedule", String.class, jobInfo);
+    Method pending = jobsClass.getMethod("getAllPendingJobsInNamespace", String.class);
+    System.out.println("tâches : en attente " + outcome(() -> ((ParceledListSlice<?>) pending.invoke(jobs, (Object) null)).getList().size())
+        + ", une activité comme service "
+        + outcome(() -> { try { return schedule.invoke(jobs, null, job); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } })
+        + ", espace vide "
+        + outcome(() -> { try { return pending.invoke(jobs, " "); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
+
+    Object cm = ServiceManager.getService("connectivity");
+    Class<?> cmClass = Class.forName("android.net.IConnectivityManager");
+    System.out.println("connectivité : proxy " + outcome(() -> cmClass.getMethod("getProxyForNetwork", Class.forName("android.net.Network")).invoke(cm, (Object) null))
+        + ", réseau actif "
+        + outcome(() -> { try { return cmClass.getMethod("getActiveNetwork").invoke(cm); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
+
+    Object lm = ServiceManager.getService("location");
+    Class<?> lmClass = Class.forName("android.location.ILocationManager");
+    System.out.println("position : fournisseurs " + outcome(() -> lmClass.getMethod("getAllProviders").invoke(lm))
+        + ", passif " + outcome(() -> lmClass.getMethod("hasProvider", String.class).invoke(lm, "passive"))
+        + ", activée " + outcome(() -> lmClass.getMethod("isLocationEnabledForUser", int.class).invoke(lm, 0))
+        + ", dernière position "
+        + outcome(() -> { try { return lmClass.getMethod("getLastLocation", String.class, Class.forName("android.location.LastLocationRequest"), String.class, String.class).invoke(lm, "passive", null, pkg, null); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
+
+    Object di = ServiceManager.getService("deviceidle");
+    Class<?> diClass = Class.forName("android.os.IDeviceIdleController");
+    System.out.println("veille : exemptée " + outcome(() -> diClass.getMethod("isPowerSaveWhitelistApp", String.class).invoke(di, pkg))
+        + ", liste complète " + outcome(() -> diClass.getMethod("getFullPowerWhitelist").invoke(di))
+        + ", exemption demandée "
+        + outcome(() -> { try { diClass.getMethod("addPowerSaveWhitelistApp", String.class).invoke(di, pkg); return "acceptée"; } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
   }
 
   /** The notification channels as NotificationManager.createNotificationChannels and getNotificationChannel call them. */

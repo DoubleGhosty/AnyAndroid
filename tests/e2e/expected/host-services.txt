@@ -17,6 +17,11 @@ service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions
@@ -44,6 +49,36 @@ service : LocalServiceManager.checkService2
 comptes : types 0, comptes 0, de com.example 0, ajout refusé (uid=10000, package=com.anyandroid.samples.basic cannot explicitly add accounts of type: com.example), mot de passe refusé (uid 10000 cannot get secrets for accounts of type: com.example), par paquet refusé (getAccountsForPackage() called from unauthorized uid 10000 with uid=10000)
 comptes, sessions : par type et fonctions résultat [], suppression refusée (uid 10000 cannot remove accounts of type: com.example), fonctions sans authentificateur erreur 1 (bind failure), écouteurs retrait de trop refusé (attempt to unregister wrong receiver)
 service : LocalServiceManager.checkService2
+service : AppOpsService.checkOperation
+service : AppOpsService.checkOperation
+service : AppOpsService.noteOperation
+service : AppOpsService.noteOperation
+service : AppOpsService.checkPackage
+service : AppOpsService.checkPackage
+service : AppOpsService.checkOperation
+service : AppOpsService.setMode
+appops : caméra 0, statistiques 3, noté 0, noté pour un autre paquet 2, paquet 0, autre 2, opération 9999 IllegalArgumentException (Bad operation #9999), changement de mode SecurityException (uid 10000 does not have android.permission.MANAGE_APP_OPS_MODES.)
+service : LocalServiceManager.checkService2
+service : JobSchedulerService.getAllPendingJobsInNamespace
+service : JobSchedulerService.schedule
+service : JobSchedulerService.getAllPendingJobsInNamespace
+tâches : en attente 0, une activité comme service IllegalArgumentException (Tried to schedule job for non-existent component: ComponentInfo{com.anyandroid.samples.basic/com.anyandroid.samples.basic.MainActivity}), espace vide IllegalArgumentException (namespace cannot be empty)
+service : LocalServiceManager.checkService2
+service : ConnectivityService.getProxyForNetwork
+service : ConnectivityService.getActiveNetwork
+connectivité : proxy null, réseau actif SecurityException (ConnectivityService: Neither user 10000 nor current process has android.permission.ACCESS_NETWORK_STATE.)
+service : LocalServiceManager.checkService2
+service : LocationService.getAllProviders
+service : LocationService.hasProvider
+service : LocationService.isLocationEnabledForUser
+service : LocationService.getLastLocation
+position : fournisseurs [passive], passif true, activée false, dernière position SecurityException (uid 10000 does not have android.permission.ACCESS_COARSE_LOCATION or android.permission.ACCESS_FINE_LOCATION.)
+service : LocalServiceManager.checkService2
+service : DeviceIdleService.isPowerSaveWhitelistApp
+service : DeviceIdleService.getFullPowerWhitelist
+service : DeviceIdleService.addPowerSaveWhitelistApp
+veille : exemptée false, liste complète [], exemption demandée SecurityException (Neither user 10000 nor current process has android.permission.DEVICE_POWER.)
+service : LocalServiceManager.checkService2
 utilisateurs : 0 démarré true, déverrouillé true ; 10 démarré false, déverrouillé false
 fournisseurs du processus com.anyandroid.samples.basic : 0, d'un autre uid : 0
 service : LocalServiceManager.listServices
@@ -66,4 +101,9 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 165 méthodes dans 22 classes, toutes reconnues
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+surcharges : 235 méthodes dans 27 classes, toutes reconnues

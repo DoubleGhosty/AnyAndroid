@@ -663,6 +663,33 @@ void register_process_binder(rt::NativeRegistry& r) {
          S::kPartial, "gestionnaire de services local d'AnyAndroid (ADR-006)");
 }
 
+// --- android.net.NetworkUtils (libframework-connectivity-jni) ---------------------------------------
+
+// The network the process is bound to (libnetd_client's netIdForProcess, as a net_handle_t): 0
+// while unbound, which NetworkUtils.getBoundNetworkForProcess reports as no network.
+std::atomic<int64_t> g_process_network{0};
+
+void register_network_utils(rt::NativeRegistry& r) {
+  const char* nu = "Landroid/net/NetworkUtils;";
+  // android_net_utils_getBoundNetworkHandleForProcess: getNetworkForProcess().
+  r.bind(nu, "getBoundNetworkHandleForProcess", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
+    return rt::ret_long(g_process_network.load());
+  });
+  // android_setprocnetwork: netd refuses a network it does not know (EINVAL). AnyAndroid has no
+  // netd and the connectivity service reports no network, so only unbinding (0) succeeds.
+  r.bind(nu, "bindProcessToNetworkHandle", "(J)Z", [](Runtime&, NativeArgs& a) -> uint64_t {
+    if (a.i64(0) != 0) return rt::ret_bool(false);
+    g_process_network.store(0);
+    return rt::ret_bool(true);
+  }, S::kPartial, "aucun réseau de netd : seul le retrait de la liaison (0) réussit");
+  r.bind(nu, "bindProcessToNetworkForHostResolution", "(I)Z", [](Runtime&, NativeArgs& a) -> uint64_t {
+    return rt::ret_bool(a.i32(0) == 0);
+  }, S::kPartial, "aucun réseau de netd : seul le retrait de la liaison (0) réussit");
+  // The system image is an x86_64 GSI: the "kernel" AnyAndroid stands for is 64-bit x86.
+  r.bind(nu, "isKernel64Bit", "()Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(true); });
+  r.bind(nu, "isKernelX86", "()Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(true); });
+}
+
 }  // namespace
 
 std::optional<std::string> system_property(const std::string& key) { return property(key); }
@@ -672,6 +699,7 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_message_queue(r);
   register_system_properties(r);
   register_process_binder(r);
+  register_network_utils(r);
   register_parcel_natives(r);
   register_framework_input(r);
   register_framework_motion_event(r);

@@ -5,5 +5,7 @@ public interface XmlPullParser {
 
   String getName();
 
+  void setInput(java.io.Reader in) throws XmlPullParserException;
+
   String getAttributeValue(String namespace, String name);
 }

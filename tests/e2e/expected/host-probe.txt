@@ -1,7 +1,7 @@
 hôte : sdk 37, AnyAndroid
 écouteur : attaché, méthode absente -> null
 lambda : ok
-services : aa.demo -> même objet, absent -> null, liste aa.demo,accessibility,account,activity,activity_task,alarm,audio,content,display,input,input_method,notification,package,permissionmgr,platform_compat,power,shortcut,thermalservice,user,window
+services : aa.demo -> même objet, absent -> null, liste aa.demo,accessibility,account,activity,activity_task,alarm,appops,audio,connectivity,content,deviceidle,display,input,input_method,jobscheduler,location,notification,package,permissionmgr,platform_compat,power,shortcut,thermalservice,user,window
 chargeurs : /data/app/com.anyandroid.samples.hello/base.apk
   Hello -> son PathClassLoader, forName même classe, amorçage ne la voit pas, Probe -> BootClassLoader, entrées com.anyandroid.samples.hello.Hello
 pile : aa.host.Probe.stackTraces, java.lang.IllegalStateException: sonde, at aa.host.Probe.stackTraces(Probe.java:77), supprimées 1
