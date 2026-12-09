@@ -132,7 +132,15 @@ void Runtime::release_gil(VmThread* t) {
   t->gil.unlock();
 }
 
-bool Runtime::park(VmThread* t, std::condition_variable& cv, const std::function<bool()>& pred, int64_t timeout_ms) {
+void Runtime::lock_gil_counted(VmThread* t) {
+  gil_waiters_++;
+  t->gil.lock();
+  gil_waiters_--;
+  gil_generation_++;
+  gil_handoff_.notify_all();
+}
+
+bool Runtime::park(VmThread* t, std::condition_variable_any& cv, const std::function<bool()>& pred, int64_t timeout_ms) {
   if (shutting_down_ && !t->attached) throw ThreadKill{};
   if (pred()) return true;
   // Spill callee-saved registers and record the stack top for the collector.
@@ -140,6 +148,16 @@ bool Runtime::park(VmThread* t, std::condition_variable& cv, const std::function
   volatile char marker = 0;
   t->parked_sp = const_cast<char*>(&marker);
   running_ = nullptr;
+  // The condition variables give the GIL back through this lock: a woken thread
+  // (notified, or its timeout passed) is then counted among the GIL's waiters,
+  // so that a thread running without parking (a busy UI thread) hands the GIL
+  // off at its next safepoints instead of keeping it until it parks itself.
+  struct CountedGil {
+    Runtime* rt;
+    VmThread* t;
+    void lock() { rt->lock_gil_counted(t); }
+    void unlock() { t->gil.unlock(); }
+  } gil{this, t};
   bool ok;
   auto wake = [&] { return shutting_down_.load() || pred(); };
   if (timeout_ms > 0) {
@@ -155,20 +173,20 @@ bool Runtime::park(VmThread* t, std::condition_variable& cv, const std::function
       int64_t left = deadline - clock::monotonic_nanos();
       if (left <= 0) break;
       if (left > 2 * kTickNanos) {
-        cv.wait_for(t->gil, std::chrono::nanoseconds(left - kTickNanos), wake);
+        cv.wait_for(gil, std::chrono::nanoseconds(left - kTickNanos), wake);
         continue;
       }
-      t->gil.unlock();
+      gil.unlock();
       bool slept = clock::precise_sleep(std::min(left, kStepNanos));
-      t->gil.lock();
+      gil.lock();
       if (!slept) {  // no high-resolution timer: the tick it is
-        ok = cv.wait_until(t->gil, std::chrono::steady_clock::now() + std::chrono::nanoseconds(left), wake);
+        ok = cv.wait_until(gil, std::chrono::steady_clock::now() + std::chrono::nanoseconds(left), wake);
         break;
       }
     }
     // A day at most per call: the callers' loops resume longer waits.
   } else {
-    cv.wait(t->gil, wake);
+    cv.wait(gil, wake);
     ok = true;
   }
   running_ = t;

@@ -334,8 +334,8 @@ struct Monitor {
   };
   VmThread* owner = nullptr;
   uint32_t count = 0;
-  std::condition_variable entry;    // threads waiting to acquire
-  std::condition_variable waitset;  // threads in Object.wait()
+  std::condition_variable_any entry;    // threads waiting to acquire
+  std::condition_variable_any waitset;  // threads in Object.wait()
   std::vector<Waiter*> waiters;
 };
 
@@ -369,7 +369,7 @@ struct VmThread {
   // thrown meanwhile has its fields set directly.
   int32_t constructing_exception = 0;
   bool alive = true;
-  std::condition_variable sleep_cv;
+  std::condition_variable_any sleep_cv;
   Monitor* waiting_on = nullptr;
   std::thread os;
   // JNI local references of the native frames of this thread.
@@ -731,7 +731,11 @@ class Runtime {
   void release_gil(VmThread* t);
   // Blocks on `cv` with the GIL released until pred() is true or the timeout
   // (ms, 0 = none) expires; returns pred(). Throws ThreadKill on shutdown.
-  bool park(VmThread* t, std::condition_variable& cv, const std::function<bool()>& pred, int64_t timeout_ms);
+  // The GIL is taken back as acquire_gil does, counted among its waiters.
+  bool park(VmThread* t, std::condition_variable_any& cv, const std::function<bool()>& pred, int64_t timeout_ms);
+  // Takes the GIL for t, counted in gil_waiters_ so that the running thread
+  // hands it off at its next safepoints.
+  void lock_gil_counted(VmThread* t);
   void thread_main(VmThread* t);
   VmThread* attached_thread();  // VmThread of the calling OS thread, if attached
   void detach_current_thread();
@@ -768,12 +772,12 @@ class Runtime {
 
   // Threads.
   std::mutex gil_;
-  std::condition_variable gil_handoff_;
+  std::condition_variable_any gil_handoff_;
   std::atomic<int> gil_waiters_{0};
   uint64_t gil_generation_ = 0;
   VmThread* running_ = nullptr;
   std::vector<std::unique_ptr<VmThread>> threads_;
-  std::condition_variable threads_cv_;  // a started thread ended
+  std::condition_variable_any threads_cv_;  // a started thread ended
   uint32_t next_thread_id_ = 1;
   std::atomic<bool> shutting_down_{false};
   uint64_t instance_id_ = 0;
