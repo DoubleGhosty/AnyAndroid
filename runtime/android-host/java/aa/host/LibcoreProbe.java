@@ -85,6 +85,7 @@ public final class LibcoreProbe {
     threads();
     stacks();
     dexFilesInMemory();
+    permissions();
     unicode();
     timeZones();
     posix();
@@ -788,6 +789,54 @@ public final class LibcoreProbe {
       Class<?> c = loader.loadClass(className);
       return c.getSimpleName() + " par " + c.getClassLoader().getClass().getSimpleName() + ", même chargeur "
           + (c.getClassLoader() == loader) + ", main " + Arrays.toString(c.getMethod("main", String[].class).getParameterTypes());
+    });
+  }
+
+  // --- chmod and the owner's write bit; ART refuses a dex file the application can write ---
+
+  // The result, or the exception's class and message (ErrnoException names the errno).
+  static String tried(Check c) {
+    try {
+      return c.run();
+    } catch (Throwable t) {
+      if (t instanceof java.lang.reflect.InvocationTargetException) t = t.getCause();
+      return t.getClass().getSimpleName() + " (" + t.getMessage() + ")";
+    }
+  }
+
+  static void permissions() {
+    check("setReadOnly, chmod, unlink", () -> {
+      File f = scratch("aa-chmod.txt");
+      f.delete();
+      java.nio.file.Files.write(f.toPath(), "x".getBytes(StandardCharsets.UTF_8));
+      boolean before = f.canWrite();
+      boolean set = f.setReadOnly();
+      boolean after = f.canWrite();
+      String write = tried(() -> { new java.io.FileOutputStream(f, true).close(); return "permise"; });
+      Os.chmod(f.getPath(), 0644);
+      boolean restored = f.canWrite();
+      Os.chmod(f.getPath(), 0444);
+      String access = tried(() -> String.valueOf(Os.access(f.getPath(), OsConstants.W_OK)));
+      boolean removed = f.delete() && !f.exists();
+      return "inscriptible " + before + ", setReadOnly " + set + " puis " + after + ", écriture "
+          + write + ", chmod 644 " + restored + ", access(W_OK) " + access + ", supprimé en lecture seule " + removed;
+    });
+    check("DexClassLoader, DEX inscriptible", () -> {
+      File dex = scratch("aa-dcl.dex");
+      dex.setWritable(true);
+      dex.delete();
+      try (ZipFile zip = new ZipFile("/system/framework/abx.jar")) {
+        java.nio.file.Files.write(dex.toPath(), zip.getInputStream(zip.getEntry("classes.dex")).readAllBytes());
+      }
+      java.lang.reflect.Constructor<?> dcl = Class.forName("dalvik.system.DexClassLoader")
+          .getConstructor(String.class, String.class, String.class, ClassLoader.class);
+      ClassLoader parent = String.class.getClassLoader();
+      String writable = tried(() -> ((ClassLoader) dcl.newInstance(dex.getPath(), null, null, parent))
+          .loadClass("com.android.commands.abx.Abx").getSimpleName());
+      dex.setReadOnly();
+      Class<?> c = ((ClassLoader) dcl.newInstance(dex.getPath(), null, null, parent)).loadClass("com.android.commands.abx.Abx");
+      dex.delete();
+      return "inscriptible : " + writable + " ; lecture seule : " + c.getSimpleName();
     });
   }
 

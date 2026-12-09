@@ -56,6 +56,8 @@ StackWalker : LibcoreProbe, LibcoreProbe.java, type ()String ()Ljava/lang/String
 StackWalker, appelant et lots : appelant LibcoreProbe, 41 cadres de deep, sans RETAIN_CLASS_REFERENCE UnsupportedOperationException, Method.invoke montré true, masqué true
 InMemoryDexClassLoader, tampon du tas : Abx par InMemoryDexClassLoader, même chargeur true, main [class [Ljava.lang.String;]
 InMemoryDexClassLoader, tampon direct : AppWidget par InMemoryDexClassLoader, même chargeur true, main [class [Ljava.lang.String;]
+setReadOnly, chmod, unlink : inscriptible true, setReadOnly true puis false, écriture FileNotFoundException (/data/local/tmp/aa-chmod.txt: open failed: EACCES (Permission denied)), chmod 644 true, access(W_OK) ErrnoException (access failed: EACCES (Permission denied)), supprimé en lecture seule true
+DexClassLoader, DEX inscriptible : inscriptible : SecurityException (Writable dex file '/data/local/tmp/aa-dcl.dex' is not allowed.) ; lecture seule : Abx
 Character hors ASCII : true true 12 -2 true true true 453 true true 26
 noms de caractères : <control-0000> ; LATIN SMALL LETTER E WITH ACUTE ; 945
 casse selon la langue : İ 1 οδος STRASSE

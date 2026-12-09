@@ -13,6 +13,14 @@ public final class Os {
     throw new RuntimeException("stub");
   }
 
+  public static void chmod(String path, int mode) throws ErrnoException {
+    throw new RuntimeException("stub");
+  }
+
+  public static boolean access(String path, int mode) throws ErrnoException {
+    throw new RuntimeException("stub");
+  }
+
   public static void symlink(String oldPath, String newPath) throws ErrnoException {
     throw new RuntimeException("stub");
   }
