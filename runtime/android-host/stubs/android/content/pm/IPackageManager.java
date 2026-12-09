@@ -66,4 +66,8 @@ public interface IPackageManager extends IInterface {
       return this;
     }
   }
+
+  ParceledListSlice queryIntentReceivers(android.content.Intent intent, String resolvedType, long flags, int userId);
+
+  boolean isProtectedBroadcast(String actionName);
 }

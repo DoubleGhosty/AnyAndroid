@@ -225,6 +225,18 @@ if(AA_LIBCORE_DIR)
              --trace-input
              --input "after-frames 1\nsettle 1500\ntap 540 261\nsettle 3000\ntap 540 261\nsettle 3000\ntap 540 261\nsettle 3000\nkey BACK\nsettle 3000\nquit"
              ${S}/two-screens.apk aa.host.ProcessLauncher com.anyandroid.samples.nav)
+      # J10: broadcasts. The activity registers a receiver (priority 10, RECEIVER_NOT_EXPORTED),
+      # the manifest declares another (priority 5), then: a broadcast for its package reaches
+      # both, the registered one first; an implicit one only the registered one (a manifest
+      # receiver of an app targeting 26+ is skipped: "Background execution not allowed");
+      # an ordered one goes from the registered receiver to the manifest one, each adding to
+      # the result, then to its result receiver; a PendingIntent.getBroadcast sent reaches both,
+      # as AlarmManager sends one. The receivers write what they got.
+      aa_e2e(process-broadcast CODE 0 GOLDEN process-broadcast.txt
+        ERROR_MATCH "Background execution not allowed: receiving Intent [{] act=com.anyandroid.samples.broadcast.PING"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 1500\nquit"
+             ${S}/broadcast-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.broadcast)
       # J9: a dialog of the framework (AlertDialog, its Material layout) over the activity:
       # its window centered by the framework's WindowLayout, the Dimmer's black layer of
       # alpha 0.6 (the theme's backgroundDimAmount) below it. Probes: the action bar and the

@@ -335,8 +335,13 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    du framework interrogée par uid grâce au service `platform_compat`) et sa notification est publiée
    par `NotificationService` (publication, mise à jour, annulation, liste, canal absent, drapeau FGS
    réservé aux services ; e2e `host-services` et `process-deskclock-timer-expired`). Les notifications
-   ne s'affichent pas : pas de barre d'état (SystemUI). Restent : les `PendingIntent` d'activité et de
-   diffusion, `registerReceiverWithFeature`, le son. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
+   ne s'affichent pas : pas de barre d'état (SystemUI). **Diffusions** : `BroadcastQueue` (port réduit de
+   `BroadcastController` et `BroadcastQueueImpl` : enregistrement avec RECEIVER_EXPORTED/NOT_EXPORTED,
+   diffusions protégées lues dans le manifeste de framework-res, collantes, ordonnées avec résultat et
+   abandon, récepteurs du manifeste, diffusions implicites refusées aux récepteurs du manifeste,
+   `PendingIntent` de diffusion ; exemple `broadcast-demo`, e2e `process-broadcast`). Le système
+   n'émet encore aucune diffusion (TIME_TICK, BATTERY_CHANGED…). Restent : les `PendingIntent`
+   d'activité, le son. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).
 2. **Fin de G2** (faits et vérifiés par `e2e-host-libcore` : `invoke-custom`, `NativeBN`, ICU par

@@ -28,10 +28,10 @@ import java.util.Objects;
  *
  * <p>Sending (sendIntentSender, PendingIntentRecord.sendInner): a canceled record answers
  * START_CANCELED, FLAG_ONE_SHOT cancels it, the sent intent is a copy of the creator's filled
- * in with the sender's unless FLAG_IMMUTABLE, and a service intent starts the service
- * ({@link ActiveServices}).
+ * in with the sender's unless FLAG_IMMUTABLE, a service intent starts the service
+ * ({@link ActiveServices}), a broadcast intent is broadcast as the creator ({@link BroadcastQueue}).
  *
- * <p>Not done yet: sending an activity or a broadcast pending intent (a warning says so),
+ * <p>Not done yet: sending an activity pending intent (a warning says so),
  * the finished receiver of the sender, allowlist durations and background-start privileges.
  * INTENT_SENDER_ACTIVITY_RESULT (kept by the activity task manager for startActivityForResult)
  * is refused explicitly. Cancel listeners, ActivityOptions of the creator and per-uid
@@ -156,12 +156,15 @@ final class PendingIntentController {
   private final PackageService packages;
   private final AlarmService alarms;
   private final ActiveServices services;
+  private final BroadcastQueue broadcasts;
   private final HashMap<Key, WeakReference<Record>> records = new HashMap<>();
 
-  PendingIntentController(PackageService packages, AlarmService alarms, ActiveServices services) {
+  PendingIntentController(PackageService packages, AlarmService alarms, ActiveServices services,
+      BroadcastQueue broadcasts) {
     this.packages = packages;
     this.alarms = alarms;
     this.services = services;
+    this.broadcasts = broadcasts;
   }
 
   /** PendingIntentRecord.sendInner, for the types this process can serve. */
@@ -193,9 +196,17 @@ final class PendingIntentController {
           System.err.println("W/PendingIntentRecord: Unable to send startService intent: " + e);
         }
         break;
+      case INTENT_SENDER_BROADCAST:
+        try {
+          broadcasts.broadcastIntent(rec.key.packageName, finalIntent, resolvedType, null, code, null, null, null, false,
+              false, rec.uid, 0);
+        } catch (RuntimeException e) {
+          System.err.println("W/PendingIntentRecord: Unable to send startActivity intent: " + e);
+        }
+        break;
       default:
         System.err.println("W/PendingIntentRecord: [AnyAndroid] envoi d'une intention différée de type "
-            + rec.key.type + " non implémenté (activité, diffusion) : " + finalIntent);
+            + rec.key.type + " non implémenté (activité) : " + finalIntent);
         break;
     }
     return START_SUCCESS;

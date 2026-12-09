@@ -8,6 +8,7 @@ public class ResolveInfo {
   public ProviderInfo providerInfo;
   public IntentFilter filter;
   public int match;
+  public int priority;
 
   public ResolveInfo() {}
 }

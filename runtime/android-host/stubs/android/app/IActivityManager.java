@@ -43,6 +43,20 @@ public interface IActivityManager {
 
   void serviceDoneExecuting(android.os.IBinder token, int type, int startId, int res);
 
+  android.content.Intent registerReceiverWithFeature(IApplicationThread caller, String callerPackage,
+      String callingFeatureId, String receiverId, android.content.IIntentReceiver receiver,
+      android.content.IntentFilter filter, String requiredPermission, int userId, int flags);
+
+  void unregisterReceiver(android.content.IIntentReceiver receiver);
+
+  int broadcastIntentWithFeature(IApplicationThread caller, String callingFeatureId, android.content.Intent intent,
+      String resolvedType, android.content.IIntentReceiver resultTo, int resultCode, String resultData,
+      android.os.Bundle map, String[] requiredPermissions, String[] excludedPermissions, String[] excludePackages,
+      int appOp, android.os.Bundle bOptions, boolean serialized, boolean sticky, int userId);
+
+  void finishReceiver(android.os.IBinder caller, int resultCode, String resultData, android.os.Bundle resultExtras,
+      boolean resultAbort, int flags);
+
   void setServiceForeground(android.content.ComponentName className, android.os.IBinder token, int id,
       Notification notification, int flags, int foregroundServiceType);
 

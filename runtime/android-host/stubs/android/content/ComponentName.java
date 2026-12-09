@@ -10,4 +10,8 @@ public final class ComponentName {
   public String getClassName() {
     return null;
   }
+
+  public String flattenToShortString() {
+    throw new RuntimeException("stub");
+  }
 }

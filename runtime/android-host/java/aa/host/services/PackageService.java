@@ -1,5 +1,6 @@
 package aa.host.services;
 
+import aa.host.Reflect;
 import aa.host.SystemServer;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -138,11 +139,16 @@ public final class PackageService extends IPackageManager.Stub {
 
   /** Activities of the application matching the intent: by component, else by intent filter. */
   private List<ResolveInfo> activitiesFor(Intent intent, String resolvedType, long flags, int userId) {
+    return componentsFor(intent, resolvedType, flags, userId, false);
+  }
+
+  /** The activities, or the receivers, of the application matching the intent. */
+  private List<ResolveInfo> componentsFor(Intent intent, String resolvedType, long flags, int userId, boolean receivers) {
     List<ResolveInfo> out = new ArrayList<>();
     if (intent == null) return out;
     ComponentName component = intent.getComponent();
     if (component != null) {
-      ActivityInfo info = getActivityInfo(component, flags, userId);
+      ActivityInfo info = receivers ? getReceiverInfo(component, flags, userId) : getActivityInfo(component, flags, userId);
       if (info != null) {
         ResolveInfo ri = new ResolveInfo();
         ri.activityInfo = info;
@@ -152,7 +158,7 @@ public final class PackageService extends IPackageManager.Stub {
     }
     if (intent.getPackage() != null && !ours(intent.getPackage())) return out;
     String type = resolvedType != null ? resolvedType : intent.getType();
-    for (PackageParser.Activity a : pkg().activities) {
+    for (PackageParser.Activity a : receivers ? pkg().receivers : pkg().activities) {
       if (a.intents == null) continue;
       for (PackageParser.ActivityIntentInfo filter : a.intents) {
         int match = filter.match(
@@ -162,11 +168,57 @@ public final class PackageService extends IPackageManager.Stub {
         ri.activityInfo = PackageParser.generateActivityInfo(a, (int) flags, FrameworkPackageUserState.DEFAULT, userId);
         ri.filter = filter;
         ri.match = match;
+        ri.priority = filter.getPriority();
         out.add(ri);
         break;
       }
     }
     return out;
+  }
+
+  /** ComponentResolver.queryReceivers: the matching receivers, highest priority first. */
+  @Override
+  public ParceledListSlice queryIntentReceivers(Intent intent, String resolvedType, long flags, int userId) {
+    List<ResolveInfo> found = componentsFor(intent, resolvedType, flags, userId, true);
+    found.sort((a, b) -> Integer.compare(b.priority, a.priority));
+    return new ParceledListSlice<>(found);
+  }
+
+  private java.util.Set<String> protectedBroadcasts;
+  /** XmlPullParser.END_DOCUMENT, START_TAG. */
+  private static final int END_DOCUMENT = 1;
+  private static final int START_TAG = 2;
+
+  /**
+   * The &lt;protected-broadcast&gt; actions, which only the system may send: those of the
+   * platform's manifest (/system/framework/framework-res.apk), as PackageManagerService
+   * collects them from the system packages.
+   */
+  @Override
+  public synchronized boolean isProtectedBroadcast(String actionName) {
+    if (protectedBroadcasts == null) {
+      // The <protected-broadcast> elements of the manifest, read as ParsingPackageUtils reads
+      // them (the legacy PackageParser refuses the platform's permissions).
+      java.util.Set<String> set = new java.util.HashSet<>();
+      Object assets = Reflect.callStatic(Reflect.type("android.content.res.ApkAssets"), "loadFromPath",
+          "/system/framework/framework-res.apk");
+      try {
+        org.xmlpull.v1.XmlPullParser parser =
+            (org.xmlpull.v1.XmlPullParser) Reflect.call(assets, "openXml", "AndroidManifest.xml");
+        for (int event = parser.next(); event != END_DOCUMENT; event = parser.next()) {
+          if (event == START_TAG && "protected-broadcast".equals(parser.getName())) {
+            String name = parser.getAttributeValue("http://schemas.android.com/apk/res/android", "name");
+            if (name != null) set.add(name);
+          }
+        }
+      } catch (org.xmlpull.v1.XmlPullParserException | java.io.IOException e) {
+        throw new IllegalStateException("[AnyAndroid] manifeste de framework-res illisible", e);
+      } finally {
+        Reflect.call(assets, "close");
+      }
+      protectedBroadcasts = set;
+    }
+    return actionName != null && protectedBroadcasts.contains(actionName);
   }
 
   @Override

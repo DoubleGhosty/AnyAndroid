@@ -274,6 +274,8 @@ Ce qui passe, avec le vrai code d'Android 17 :
   réveil comptés, sans effet sur le PC), `thermalservice` (vide) et `platform_compat` (règles de
   compatibilité par uid) ; `notification` publie, met à jour, annule et liste les notifications (non
   affichées : pas de barre d'état), dont celle d'un service au premier plan (`startForeground`) ;
+  `activity` porte les diffusions (récepteurs enregistrés et du manifeste, ordonnées, collantes,
+  protégées, `PendingIntent` de diffusion ; e2e `process-broadcast`), sans diffusions du système ;
   `notification` gère aussi les canaux et groupes de canaux (`PreferencesHelper` : création, mise à
   jour où l'importance ne peut que baisser, suppression et restauration, canal par défaut sous
   l'API 26, copies comme après un `Parcel`), et les caches du framework sont invalidés comme par

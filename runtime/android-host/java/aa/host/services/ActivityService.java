@@ -36,6 +36,7 @@ public final class ActivityService extends IActivityManager.Stub {
   private final PackageService packages;
   private final PendingIntentController intentSenders;
   private final ActiveServices services;
+  private final BroadcastQueue broadcasts;
   private ContentProviderHolder settings;
 
   public static void onAttach(AttachHandler handler) {
@@ -70,7 +71,8 @@ public final class ActivityService extends IActivityManager.Stub {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
     this.services = new ActiveServices(packages, notifications);
-    this.intentSenders = new PendingIntentController(packages, alarms, services);
+    this.broadcasts = new BroadcastQueue(packages);
+    this.intentSenders = new PendingIntentController(packages, alarms, services, broadcasts);
   }
 
   /** ActivityManagerService.startService: the checks, then {@link ActiveServices}. */
@@ -99,6 +101,39 @@ public final class ActivityService extends IActivityManager.Stub {
   @Override
   public boolean stopServiceToken(ComponentName className, IBinder token, int startId) {
     return services.stopServiceToken(className, token, startId);
+  }
+
+  // --- Broadcasts (BroadcastController, BroadcastQueueImpl): see {@link BroadcastQueue} ----
+
+  @Override
+  public Intent registerReceiverWithFeature(IApplicationThread caller, String callerPackage, String callingFeatureId,
+      String receiverId, android.content.IIntentReceiver receiver, android.content.IntentFilter filter,
+      String requiredPermission, int userId, int flags) {
+    return broadcasts.registerReceiver(callerPackage, receiver, filter, requiredPermission, Binder.getCallingUid(),
+        flags);
+  }
+
+  @Override
+  public void unregisterReceiver(android.content.IIntentReceiver receiver) {
+    if (receiver != null) broadcasts.unregisterReceiver(receiver);
+  }
+
+  @Override
+  public int broadcastIntentWithFeature(IApplicationThread caller, String callingFeatureId, Intent intent,
+      String resolvedType, android.content.IIntentReceiver resultTo, int resultCode, String resultData, Bundle map,
+      String[] requiredPermissions, String[] excludedPermissions, String[] excludePackages, int appOp, Bundle bOptions,
+      boolean serialized, boolean sticky, int userId) {
+    int uid = Binder.getCallingUid();
+    String[] own = packages.getPackagesForUid(uid);
+    String callerPackage = own != null && own.length > 0 ? own[0] : null;
+    return broadcasts.broadcastIntent(callerPackage, intent, resolvedType, resultTo, resultCode, resultData, map,
+        requiredPermissions, serialized, sticky, uid, userId);
+  }
+
+  @Override
+  public void finishReceiver(IBinder caller, int resultCode, String resultData, Bundle resultExtras,
+      boolean resultAbort, int flags) {
+    broadcasts.finishReceiver(caller, resultCode, resultData, resultExtras, resultAbort);
   }
 
   /** Service.startForeground and stopForeground: see {@link ActiveServices}. */

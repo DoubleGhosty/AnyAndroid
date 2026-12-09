@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.anyandroid.samples.broadcast"
+    android:versionCode="1"
+    android:versionName="1.0">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
+  <application android:label="Diffusions">
+    <activity android:name=".MainActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity>
+    <receiver android:name=".Receiver" android:exported="false">
+      <intent-filter android:priority="5">
+        <action android:name="com.anyandroid.samples.broadcast.PING"/>
+        <action android:name="com.anyandroid.samples.broadcast.ORDER"/>
+        <action android:name="com.anyandroid.samples.broadcast.PENDING"/>
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>
