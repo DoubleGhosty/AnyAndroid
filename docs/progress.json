@@ -2,7 +2,7 @@
   "metadata": {
     "project": "AnyAndroid for Windows",
     "version": "0.1.0",
-    "generated_at": "2026-12-09T10:44:46.428255+00:00",
+    "generated_at": "2026-12-09T12:23:08.568347+00:00",
     "target": "Android natif sur Windows (sans VM ni hyperviseur)"
   },
   "summary": {
@@ -70,10 +70,10 @@
       {
         "id": "G5",
         "name": "Services Google : microG, puis GApps",
-        "description": "À faire",
+        "description": "Démarré, sans pourcentage tant qu'aucun e2e ne le prouve : le service `account` (port réduit d'AccountManagerService, e2e `host-services`) est en place ; microG GmsCore affiche ses réglages et sa section **Google Accounts** (« None », authentificateurs `com.google` et `com.google.work` découverts) et Play Store de microG passe `WorkAppsActivity`, vérifiés à la main le 9 décembre (voir « microG » plus bas). Bloquants : `WebView` (connexion), `bindService` (sessions d'authentificateur), services `connectivity`, `jobscheduler`, `appops`, `location`, `deviceidle`",
         "progress": 0,
         "weight": 20,
-        "status": "À faire",
+        "status": "Démarré, sans pourcentage tant qu'aucun e2e ne le prouve : le service `account` (port réduit d'AccountManagerService, e2e `host-services`) est en place ; microG GmsCore affiche ses réglages et sa section **Google Accounts** (« None », authentificateurs `com.google` et `com.google.work` découverts) et Play Store de microG passe `WorkAppsActivity`, vérifiés à la main le 9 décembre (voir « microG » plus bas). Bloquants : `WebView` (connexion), `bindService` (sessions d'authentificateur), services `connectivity`, `jobscheduler`, `appops`, `location`, `deviceidle`",
         "adr": "ADR-002",
         "state": "pending"
       }
@@ -11758,9 +11758,9 @@
     ]
   },
   "tests": {
-    "total_suites": 50,
-    "passed_suites": 50,
-    "unit_tests": 199,
+    "total_suites": 59,
+    "passed_suites": 59,
+    "unit_tests": 203,
     "e2e_suites": 53,
     "fuzz_suites": 3,
     "percent_core": 100.0,
