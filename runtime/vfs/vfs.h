@@ -86,6 +86,8 @@ class Mount {
   virtual void remove(const std::string& rel, bool directory) { throw VfsError{kEROFS, rel}; }
   virtual void rename(const std::string& from, const std::string& to) { throw VfsError{kEROFS, from}; }
   virtual void set_mtime(const std::string& rel, int64_t seconds) { throw VfsError{kEROFS, rel}; }
+  // chmod(2) of `rel` (links followed by the caller).
+  virtual void chmod(const std::string& rel, uint32_t mode) { throw VfsError{kEROFS, rel}; }
   // A symbolic link, socket or FIFO node at `rel` (a free name, the caller
   // checked) holding `data`: the link's target, an identity for the others.
   virtual void mknod(const std::string& rel, NodeType type, const std::string& data) { throw VfsError{kEROFS, rel}; }
@@ -148,6 +150,12 @@ class Vfs {
   // grants applications no `link` permission on their files.
   void link(std::string_view from, std::string_view to);
   void set_mtime(std::string_view path, int64_t seconds);
+  // chmod(2) and fchmod(2). Of the permission bits only the owner's write bit is kept, for
+  // files of the writable areas (the host's read-only attribute): the process is the owner
+  // of its files, and a file it cannot write is one it made read-only. Directories keep
+  // their mode.
+  void chmod(std::string_view path, uint32_t mode);
+  void fchmod(int32_t fd, uint32_t mode);
   bool writable(std::string_view path);
 
   // File descriptors (3 and above; 0-2 are the standard streams). As in

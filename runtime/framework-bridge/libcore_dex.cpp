@@ -14,6 +14,7 @@
 // alive for opened files are capped.
 #include "framework-bridge/internal.h"
 
+#include <cstdio>
 #include <algorithm>
 #include <cstring>
 #include <map>
@@ -232,6 +233,22 @@ Handle cookie_for(Runtime& rt, std::shared_ptr<DexSet> set) {
 Handle open_dex_file(Runtime& rt, NativeArgs& a) {
   if (a.h(0) == kNull) rt.throw_npe("sourceName");
   std::string path = rt.string_utf8(a.h(0));
+  // ART's isReadOnlyJavaDclChecked (an application uid) and access(W_OK): a dex file the
+  // application can still write is refused once kEnforceReadOnlyJavaDcl applies (target SDK
+  // 34 and above), only logged before.
+  bool writable = false;
+  try {
+    writable = libcore_vfs().writable(path) && (libcore_vfs().stat(path).mode & 0200);
+  } catch (const vfs::VfsError&) {
+  }
+  if (writable) {
+    std::fprintf(stderr, "E/DexFile: Attempt to load writable dex file: %s\n", path.c_str());
+    constexpr uint64_t kEnforceReadOnlyJavaDcl = 218865702;
+    if (rt.call_static("Landroid/compat/Compatibility;", "isChangeEnabled", "(J)Z",
+                       {uint32_t(kEnforceReadOnlyJavaDcl), uint32_t(kEnforceReadOnlyJavaDcl >> 32)})) {
+      rt.throw_new("Ljava/lang/SecurityException;", "Writable dex file '" + path + "' is not allowed.");
+    }
+  }
   std::vector<uint8_t> bytes;
   try {
     bytes = libcore_vfs().read_file(path, kMaxSourceSize);

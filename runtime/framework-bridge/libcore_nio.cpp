@@ -365,22 +365,30 @@ void register_unix_native_dispatcher(rt::NativeRegistry& r) {
     unix_call(rt, [&] { the_vfs().set_mtime(the_vfs().fd_path(fd), a.i64(3) / 1000000); });
     return 0;
   }, S::kPartial, "date de modification à la seconde");
-  // Permissions and owners stay fixed in the Vfs, as with Linux.chmod and
-  // chown; the file must exist. Links are refused as by Linux.link and symlink.
-  for (const char* name : {"chmod0", "chown0", "lchown0"}) {
-    r.bind(und, name, std::string_view(name) == "chmod0" ? "(JI)V" : "(JII)V", [name](Runtime& rt, NativeArgs& a) -> uint64_t {
+  // chmod keeps the owner's write bit (Vfs::chmod), as Linux.chmod; owners stay
+  // fixed, the file must exist. Links are refused as by Linux.link and symlink.
+  r.bind(und, "chmod0", "(JI)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::string path = path_from_address(rt, a.i64(0));
+    unix_call(rt, [&] { the_vfs().chmod(path, uint32_t(a.i32(2))); });
+    return 0;
+  }, S::kPartial, "seul le droit d'écriture du propriétaire est gardé");
+  r.bind(und, "fchmod", "(II)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int32_t fd = a.i32(0);
+    if (!std_fd(fd)) unix_call(rt, [&] { the_vfs().fchmod(fd, uint32_t(a.i32(1))); });
+    return 0;
+  }, S::kPartial, "seul le droit d'écriture du propriétaire est gardé");
+  for (const char* name : {"chown0", "lchown0"}) {
+    r.bind(und, name, "(JII)V", [name](Runtime& rt, NativeArgs& a) -> uint64_t {
       std::string path = path_from_address(rt, a.i64(0));
       unix_call(rt, [&] { the_vfs().stat(path, std::string_view(name) != "lchown0"); });
       return 0;
-    }, S::kStub, "droits fixes dans le système de fichiers virtuel");
+    }, S::kStub, "propriétaires fixes dans le système de fichiers virtuel");
   }
-  for (const char* name : {"fchmod", "fchown"}) {
-    r.bind(und, name, std::string_view(name) == "fchmod" ? "(II)V" : "(III)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-      int32_t fd = a.i32(0);
-      if (!std_fd(fd)) unix_call(rt, [&] { return the_vfs().fstat(fd); });
-      return 0;
-    }, S::kStub, "droits fixes dans le système de fichiers virtuel");
-  }
+  r.bind(und, "fchown", "(III)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int32_t fd = a.i32(0);
+    if (!std_fd(fd)) unix_call(rt, [&] { return the_vfs().fstat(fd); });
+    return 0;
+  }, S::kStub, "propriétaires fixes dans le système de fichiers virtuel");
   // link: EACCES once checked (no `link` permission in Android's SELinux policy).
   r.bind(und, "link0", "(JJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string from = path_from_address(rt, a.i64(0)), to = path_from_address(rt, a.i64(2));
@@ -812,12 +820,12 @@ void register_nio_misc(rt::NativeRegistry& r) {
     if (a.h(0) == kNull) rt.throw_npe({});
     std::string path = rt.string_utf8(a.h(0));
     try {
-      the_vfs().stat(path);
+      the_vfs().chmod(path, uint32_t(a.i32(1)));
       return 0;
     } catch (const vfs::VfsError& e) {
       return rt::ret_int(e.err);
     }
-  }, S::kStub, "droits fixes dans le système de fichiers virtuel");
+  }, S::kPartial, "seul le droit d'écriture du propriétaire est gardé");
   r.bind(fsp, "lockFile0", "(Ljava/lang/String;IZ)[I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (a.h(0) == kNull) rt.throw_npe({});
     std::string path = rt.string_utf8(a.h(0));

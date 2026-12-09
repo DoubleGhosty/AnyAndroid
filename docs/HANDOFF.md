@@ -344,7 +344,10 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    d'activité, le son. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).
-2. **Fin de G2** (faits et vérifiés par `e2e-host-libcore` : `invoke-custom`, `NativeBN`, ICU par
+2. **Fin de G2** (9 décembre : `chmod` garde le droit d'écriture du propriétaire dans le VFS,
+   attribut lecture seule de l'hôte, et `openDexFileNative` refuse un DEX inscriptible comme ART
+   pour une cible ≥ 34 ; **pas encore de test dédié** : à ajouter à `host-libcore`. Restent
+   Expat, `LinuxWatchService`, fils virtuels, `mkfifo`, finaliseurs) (faits et vérifiés par `e2e-host-libcore` : `invoke-custom`, `NativeBN`, ICU par
    ICU4J, `InMemoryDexClassLoader`, piles des fils, `Thread` et `Throwable` sur les champs de
    libcore ; `libcore natives --core` à 0 membre absent atteignable ; liaisons orphelines à 0) :
    réseau, NIO réseau, epoll, AF_UNIX et `SCM_RIGHTS`, liens symboliques, `UnixNativeDispatcher`,

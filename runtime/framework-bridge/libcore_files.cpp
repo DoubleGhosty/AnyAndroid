@@ -422,8 +422,11 @@ void register_linux(rt::NativeRegistry& r) {
     std::string path = path_arg(rt, a.h(1));
     int32_t mode = a.i32(2);
     guarded(rt, "access", [&] {
-      the_vfs().stat(path);
-      if ((mode & 2 /* W_OK */) && !the_vfs().writable(path)) throw vfs::VfsError{vfs::kEROFS, path};
+      vfs::VStat st = the_vfs().stat(path);
+      if (mode & 2 /* W_OK */) {
+        if (!the_vfs().writable(path)) throw vfs::VfsError{vfs::kEROFS, path};
+        if (!(st.mode & 0200)) throw vfs::VfsError{vfs::kEACCES, path};  // the owner's write bit
+      }
     });
     return 1;
   });
@@ -659,23 +662,31 @@ void register_linux(rt::NativeRegistry& r) {
     });
     return 0;
   });
-  // Permissions and owners: the emulated process owns its files; no effect.
+  // chmod: the owner's write bit is kept (Vfs::chmod); the other bits stay fixed.
+  r.bind(lx, "chmod", "(Ljava/lang/String;I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::string path = path_arg(rt, a.h(1));
+    guarded(rt, "chmod", [&] { the_vfs().chmod(path, uint32_t(a.i32(2))); });
+    return 0;
+  }, S::kPartial, "seul le droit d'écriture du propriétaire est gardé");
+  r.bind(lx, "fchmod", "(Ljava/io/FileDescriptor;I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int32_t fd = fd_of(rt, a.h(1));
+    if (fd > 2) guarded(rt, "fchmod", [&] { the_vfs().fchmod(fd, uint32_t(a.i32(2))); });
+    return 0;
+  }, S::kPartial, "seul le droit d'écriture du propriétaire est gardé");
+  // Owners: the emulated process owns its files; no effect.
   for (const auto& [name, sig] : std::initializer_list<std::pair<const char*, const char*>>{
-           {"chmod", "(Ljava/lang/String;I)V"}, {"chown", "(Ljava/lang/String;II)V"}, {"lchown", "(Ljava/lang/String;II)V"}}) {
+           {"chown", "(Ljava/lang/String;II)V"}, {"lchown", "(Ljava/lang/String;II)V"}}) {
     r.bind(lx, name, sig, [name](Runtime& rt, NativeArgs& a) -> uint64_t {
       std::string path = path_arg(rt, a.h(1));
       guarded(rt, name, [&] { the_vfs().stat(path, std::string(name) != "lchown"); });
       return 0;
-    }, S::kStub, "droits fixes dans le système de fichiers virtuel");
+    }, S::kStub, "propriétaires fixes dans le système de fichiers virtuel");
   }
-  for (const auto& [name, sig] : std::initializer_list<std::pair<const char*, const char*>>{
-           {"fchmod", "(Ljava/io/FileDescriptor;I)V"}, {"fchown", "(Ljava/io/FileDescriptor;II)V"}}) {
-    r.bind(lx, name, sig, [name](Runtime& rt, NativeArgs& a) -> uint64_t {
-      int32_t fd = fd_of(rt, a.h(1));
-      if (fd > 2) guarded(rt, name, [&] { the_vfs().fstat(fd); });
-      return 0;
-    }, S::kStub, "droits fixes dans le système de fichiers virtuel");
-  }
+  r.bind(lx, "fchown", "(Ljava/io/FileDescriptor;II)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int32_t fd = fd_of(rt, a.h(1));
+    if (fd > 2) guarded(rt, "fchown", [&] { the_vfs().fstat(fd); });
+    return 0;
+  }, S::kStub, "propriétaires fixes dans le système de fichiers virtuel");
   r.bind(lx, "symlink", "(Ljava/lang/String;Ljava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string target = path_arg(rt, a.h(1)), path = path_arg(rt, a.h(2));
     guarded(rt, "symlink", [&] { the_vfs().symlink(target, path); });
@@ -933,14 +944,32 @@ void register_unix_file_system(rt::NativeRegistry& r) {
       return 0;
     }
   });
+  // UnixFileSystem_md.c: stat, the mode bits changed, chmod (only the owner's write bit is kept).
   r.bind(ufs, "setPermission0", "(Ljava/io/File;IZZ)Z", [file_path](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string path = file_path(rt, a.h(1));
-    return rt::ret_bool(the_vfs().exists(path));
-  }, S::kStub, "droits fixes dans le système de fichiers virtuel");
+    int32_t access = a.i32(2);
+    bool enable = a.z(3), owner_only = a.z(4);
+    uint32_t amode = 0;
+    if (access == 4) amode = owner_only ? 0400 : 0444;       // ACCESS_READ
+    else if (access == 2) amode = owner_only ? 0200 : 0222;  // ACCESS_WRITE
+    else if (access == 1) amode = owner_only ? 0100 : 0111;  // ACCESS_EXECUTE
+    try {
+      uint32_t mode = the_vfs().stat(path).mode & 07777;
+      the_vfs().chmod(path, enable ? (mode | amode) : (mode & ~amode));
+      return 1;
+    } catch (const vfs::VfsError&) {
+      return 0;
+    }
+  }, S::kPartial, "seul le droit d'écriture du propriétaire est gardé");
   r.bind(ufs, "setReadOnly0", "(Ljava/io/File;)Z", [file_path](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string path = file_path(rt, a.h(1));
-    return rt::ret_bool(the_vfs().exists(path));
-  }, S::kStub, "droits fixes dans le système de fichiers virtuel");
+    try {
+      the_vfs().chmod(path, the_vfs().stat(path).mode & 07777 & ~0222u);
+      return 1;
+    } catch (const vfs::VfsError&) {
+      return 0;
+    }
+  }, S::kPartial, "seul le droit d'écriture du propriétaire est gardé");
   r.bind(ufs, "getNameMax0", "(Ljava/lang/String;)J", [](Runtime&, NativeArgs&) -> uint64_t { return 255; });
   r.bind(ufs, "getSpace0", "(Ljava/io/File;I)J", [](Runtime&, NativeArgs&) -> uint64_t {
     return rt::ret_long(int64_t(8) << 30);

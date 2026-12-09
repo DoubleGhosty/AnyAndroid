@@ -532,6 +532,9 @@ void host_unlink(const std::filesystem::path& p, const std::filesystem::path& tr
   swprintf(name, 64, L"%lx-%llx-%x", GetCurrentProcessId(), (unsigned long long)GetTickCount64(), unsigned(++counter));
   std::filesystem::path parked = trash_dir / name;
   if (!MoveFileExW(p.c_str(), parked.c_str(), 0)) throw VfsError{host_errno(GetLastError()), rel};
+  // unlink(2) ignores the file's own mode: a read-only file goes too.
+  DWORD attrs = GetFileAttributesW(parked.c_str());
+  if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & 0x1)) SetFileAttributesW(parked.c_str(), attrs & ~DWORD(0x1));
   DeleteFileW(parked.c_str());
 }
 
@@ -566,7 +569,7 @@ void host_rename(const std::filesystem::path& from, const std::filesystem::path&
 #endif
 
 // Host attributes (FILE_ATTRIBUTE_*) of `p`; 0 when unknown or off Windows.
-constexpr uint32_t kAttrSystem = 0x4, kAttrReparse = 0x400;
+constexpr uint32_t kAttrReadOnly = 0x1, kAttrSystem = 0x4, kAttrReparse = 0x400;
 uint32_t host_attributes(const std::filesystem::path& p) {
 #ifdef _WIN32
   DWORD attrs = GetFileAttributesW(p.c_str());
@@ -626,6 +629,22 @@ class HostMount final : public Mount {
   }
   bool writable() const override { return !read_only_; }
 
+  void chmod(const std::string& rel, uint32_t mode) override {
+    if (read_only_) throw VfsError{kEROFS, rel};
+    auto st = lstat(rel);
+    if (!st) throw VfsError{kENOENT, rel};
+    if (st->type != NodeType::kFile) return;  // directories and nodes keep their mode
+#ifdef _WIN32
+    std::filesystem::path p = host(rel);
+    DWORD attrs = GetFileAttributesW(p.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) throw VfsError{host_errno(GetLastError()), rel};
+    DWORD wanted = (mode & 0200) ? (attrs & ~DWORD(kAttrReadOnly)) : (attrs | kAttrReadOnly);
+    if (wanted != attrs && !SetFileAttributesW(p.c_str(), wanted)) throw VfsError{host_errno(GetLastError()), rel};
+#else
+    (void)mode;
+#endif
+  }
+
   std::optional<VStat> lstat(const std::string& rel) override {
     std::filesystem::path p = host(rel);
     std::error_code ec;
@@ -656,6 +675,8 @@ class HostMount final : public Mount {
     } else {
       v.type = NodeType::kFile;
       v.mode = kIfReg | (read_only_ ? 0644 : 0660);
+      // chmod a-w: the host's read-only attribute (see chmod).
+      if (!read_only_ && (attrs & kAttrReadOnly)) v.mode &= ~0222u;
       v.size = std::filesystem::file_size(p, ec);
     }
     v.ino = std::hash<std::string>{}(rel);
@@ -1181,6 +1202,18 @@ void Vfs::set_mtime(std::string_view path, int64_t seconds) {
   std::string p = resolve(path);
   Located l = locate(p);
   l.mount->set_mtime(l.rel, seconds);
+}
+
+void Vfs::chmod(std::string_view path, uint32_t mode) {
+  std::string p = resolve(path);
+  Located l = locate(p);
+  l.mount->chmod(l.rel, mode);
+}
+
+void Vfs::fchmod(int32_t fd, uint32_t mode) {
+  Fd& e = fd_entry(fd);
+  if (e.path.empty() || e.file->stat().type != NodeType::kFile) return;  // sockets, pipes: no mode to change
+  chmod(e.path, mode);
 }
 
 bool Vfs::writable(std::string_view path) {
