@@ -86,6 +86,7 @@ public final class LibcoreProbe {
     stacks();
     dexFilesInMemory();
     permissions();
+    finalizers();
     unicode();
     timeZones();
     posix();
@@ -789,6 +790,60 @@ public final class LibcoreProbe {
       Class<?> c = loader.loadClass(className);
       return c.getSimpleName() + " par " + c.getClassLoader().getClass().getSimpleName() + ", même chargeur "
           + (c.getClassLoader() == loader) + ", main " + Arrays.toString(c.getMethod("main", String[].class).getParameterTypes());
+    });
+  }
+
+  // --- Finalizers: FinalizerReference.add at allocation, the FinalizerDaemon after a collection -
+
+  static final class Finalizable {
+    static final int COUNT = 20;
+    static final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(COUNT);
+    static volatile Finalizable resurrected;
+    static volatile String thread;
+    final int id;
+    final Object child;
+
+    Finalizable(int id) {
+      this.id = id;
+      this.child = new StringBuilder("enfant ").append(id);
+    }
+
+    @Override
+    protected void finalize() {
+      thread = Thread.currentThread().getName();
+      if (id == 0) resurrected = this;
+      done.countDown();
+      if (id == 1) throw new IllegalStateException("finaliseur qui échoue");  // logged, the daemon goes on
+    }
+  }
+
+  // In a frame of its own: once it returns, only conservative residues can still reach them.
+  static java.lang.ref.WeakReference<Object> makeFinalizables() {
+    java.lang.ref.WeakReference<Object> weak = null;
+    for (int i = 0; i < Finalizable.COUNT; i++) {
+      Finalizable f = new Finalizable(i);
+      if (i == 0) weak = new java.lang.ref.WeakReference<>(f);
+    }
+    return weak;
+  }
+
+  static long scrub(int depth) {
+    long[] filler = new long[16];
+    return depth == 0 ? filler.length : scrub(depth - 1) + filler.length;
+  }
+
+  static void finalizers() {
+    check("finaliseurs", () -> {
+      java.lang.ref.WeakReference<Object> weak = makeFinalizables();
+      scrub(64);
+      for (int i = 0; i < 10 && Finalizable.done.getCount() > 0; i++) {
+        System.gc();
+        Finalizable.done.await(1, java.util.concurrent.TimeUnit.SECONDS);
+      }
+      Finalizable back = Finalizable.resurrected;
+      return (Finalizable.COUNT - Finalizable.done.getCount()) + " sur " + Finalizable.COUNT + " exécutés, fil "
+          + Finalizable.thread + ", référence faible effacée " + (weak.get() == null) + ", ressuscité "
+          + (back == null ? "aucun" : back.id + " avec « " + back.child + " »");
     });
   }
 

@@ -661,6 +661,10 @@ void register_process_binder(rt::NativeRegistry& r) {
          S::kPartial, "gestionnaire de services local d'AnyAndroid (ADR-006)");
   r.bind("Landroid/os/ServiceManagerProxy;", "getNativeServiceManager", "()Landroid/os/IBinder;", service_manager,
          S::kPartial, "gestionnaire de services local d'AnyAndroid (ADR-006)");
+  // Called by BinderInternal.GcWatcher.finalize after each collection: android_util_Binder.cpp
+  // only resets its counters of references created since the last collection (gNumRefsCreated,
+  // gCollectedAtRefs), which the local Binder does not keep.
+  r.bind("Lcom/android/internal/os/BinderInternal;", "handleGc", "()V", noop);
 }
 
 // --- android.net.NetworkUtils (libframework-connectivity-jni) ---------------------------------------

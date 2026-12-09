@@ -5,9 +5,9 @@
 
 | Statut | Signification | Membres |
 |---|---|---|
-| Supportée | comportement testé et documenté pour le périmètre annoncé | 879 |
+| Supportée | comportement testé et documenté pour le périmètre annoncé | 880 |
 | Partielle | chemin courant pris en charge, limites connues | 57 |
-| Stub | API reconnue mais sans effet réel | 23 |
+| Stub | API reconnue mais sans effet réel | 22 |
 | Non supportée | reconnue mais refusée avec une erreur explicite | 18 |
 
 ## `android.app.Activity`
@@ -1065,7 +1065,7 @@ _Aucun membre propre (type déclaré pour la résolution des classes)._
 | `wait()V` | Supportée |  |
 | `wait(J)V` | Supportée |  |
 | `wait(JI)V` | Supportée |  |
-| `finalize()V` | Stub | finaliseurs jamais appelés par le ramasse-miettes |
+| `finalize()V` | Supportée |  |
 
 ## `java.lang.OutOfMemoryError`
 
@@ -1193,7 +1193,7 @@ _Aucun membre propre (type déclaré pour la résolution des classes)._
 | `matches(Ljava/lang/String;)Z` | Supportée |  |
 | `replaceAll(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;` | Supportée |  |
 | `replaceFirst(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;` | Supportée |  |
-| `format(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;` (statique) | Partielle | sous-ensemble des formats (%s %d %x %c %b %f %n), sans Locale |
+| `format(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;` (statique) | Partielle | java.util.Formatter de libcore ; sans libcore, sous-ensemble des formats (%s %d %x %c %b %f %n), sans Locale |
 
 ## `java.lang.StringBuffer`
 

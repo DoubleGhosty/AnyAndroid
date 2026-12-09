@@ -106,28 +106,31 @@ void Runtime::collect_garbage() {
 
   // --- Mark ------------------------------------------------------------------------
   std::vector<Handle> traced;
-  while (!work.empty()) {
-    uint32_t idx = work.back();
-    work.pop_back();
-    Object* o = slots_[idx].obj.get();
-    if (o->klass) {
-      for (uint32_t s : o->klass->ref_slots) {
-        if (s < o->fields.size()) mark(o->fields[s]);
-      }
-      if (auto* a = dynamic_cast<ArrayObject*>(o); a && a->klass->component && !a->klass->component->primitive) {
-        for (uint32_t i = 0; i < a->length; ++i) {
-          Handle h;
-          std::memcpy(&h, &a->data[size_t(i) * 4], 4);
-          mark(h);
+  auto drain = [&] {
+    while (!work.empty()) {
+      uint32_t idx = work.back();
+      work.pop_back();
+      Object* o = slots_[idx].obj.get();
+      if (o->klass) {
+        for (uint32_t s : o->klass->ref_slots) {
+          if (s < o->fields.size()) mark(o->fields[s]);
+        }
+        if (auto* a = dynamic_cast<ArrayObject*>(o); a && a->klass->component && !a->klass->component->primitive) {
+          for (uint32_t i = 0; i < a->length; ++i) {
+            Handle h;
+            std::memcpy(&h, &a->data[size_t(i) * 4], 4);
+            mark(h);
+          }
         }
       }
+      if (o->peer) {
+        traced.clear();
+        o->peer->trace(traced);
+        for (Handle h : traced) mark(h);
+      }
     }
-    if (o->peer) {
-      traced.clear();
-      o->peer->trace(traced);
-      for (Handle h : traced) mark(h);
-    }
-  }
+  };
+  drain();
 
   // --- Weak references, then sweep ----------------------------------------------------
   // As ART's ReferenceProcessor: a weak (or phantom) reference whose referent
@@ -140,6 +143,45 @@ void Runtime::collect_garbage() {
   const Class* ref_cls = loaded_class("Ljava/lang/ref/Reference;");
   const Field* queue_f = ref_cls ? ref_cls->declared_field("queue", "Ljava/lang/ref/ReferenceQueue;") : nullptr;
   const Field* queue_next_f = ref_cls ? ref_cls->declared_field("queueNext", "Ljava/lang/ref/Reference;") : nullptr;
+  auto clear_and_queue = [&](uint32_t i, Object* o, ReferencePeer* ref) {
+    ref->referent = kNull;
+    if (queue_f && queue_next_f && queue_f->slot < o->fields.size() && queue_next_f->slot < o->fields.size() &&
+        o->fields[queue_f->slot] != kNull && o->fields[queue_next_f->slot] == kNull) {
+      cleared_references_.push_back(Handle(i | (uint32_t(slots_[i].gen) << 24)));
+    }
+  };
+  // Finalizers, in ReferenceProcessor::ProcessReferences's order: the soft and weak references
+  // whose referent is unmarked are cleared first; then every FinalizerReference (linked from
+  // FinalizerReference.head, so marked) whose referent is unmarked keeps it, and all it
+  // reaches, alive for the FinalizerDaemon (EnqueueFinalizerReferences): the referent moves to
+  // the zombie field (what FinalizerReference.get returns) and the reference is queued on
+  // FinalizerReference.queue. Phantom references and system weaks are processed afterwards,
+  // against the marks the finalizable objects added.
+  const Class* finalizer_cls = loaded_class("Ljava/lang/ref/FinalizerReference;");
+  const Field* zombie_f = finalizer_cls ? finalizer_cls->declared_field("zombie", "Ljava/lang/Object;") : nullptr;
+  if (zombie_f) {
+    const Class* phantom_cls = loaded_class("Ljava/lang/ref/PhantomReference;");
+    std::vector<uint32_t> finalizable;
+    for (uint32_t i = 1; i < slots_.size(); ++i) {
+      if (!slots_[i].obj || !marks[i]) continue;
+      Object* o = slots_[i].obj.get();
+      auto* ref = o->peer ? dynamic_cast<ReferencePeer*>(o->peer.get()) : nullptr;
+      if (!ref || !ref->weak || ref->referent == kNull || is_live(ref->referent)) continue;
+      if (o->klass == finalizer_cls) {
+        finalizable.push_back(i);
+      } else if (!phantom_cls || !is_assignable(o->klass, phantom_cls)) {
+        clear_and_queue(i, o, ref);
+      }
+    }
+    for (uint32_t i : finalizable) mark(static_cast<ReferencePeer*>(slots_[i].obj->peer.get())->referent);
+    drain();
+    for (uint32_t i : finalizable) {
+      Object* o = slots_[i].obj.get();
+      auto* ref = static_cast<ReferencePeer*>(o->peer.get());
+      if (zombie_f->slot < o->fields.size()) o->fields[zombie_f->slot] = ref->referent;
+      clear_and_queue(i, o, ref);
+    }
+  }
   for (uint32_t i = 1; i < slots_.size(); ++i) {
     if (!slots_[i].obj) continue;
     if (!marks[i]) {
@@ -154,11 +196,7 @@ void Runtime::collect_garbage() {
       continue;
     }
     if (!ref->weak || ref->referent == kNull || is_live(ref->referent)) continue;
-    ref->referent = kNull;
-    if (queue_f && queue_next_f && queue_f->slot < o->fields.size() && queue_next_f->slot < o->fields.size() &&
-        o->fields[queue_f->slot] != kNull && o->fields[queue_next_f->slot] == kNull) {
-      cleared_references_.push_back(Handle(i | (uint32_t(slots_[i].gen) << 24)));
-    }
+    clear_and_queue(i, o, ref);
   }
   for (uint32_t i : dying) {
     if (slots_[i].obj->peer) slots_[i].obj->peer->on_collect(is_live);
@@ -215,7 +253,7 @@ void Runtime::deliver_cleared_references() {
     ~Done() { flag = false; }
   } done{delivering_references_};
   try {
-    start_reference_daemon();  // may allocate and collect: the references are still roots
+    start_daemons();  // may allocate and collect: the references are still roots
     std::vector<Handle> list;
     list.swap(cleared_references_);
     for (size_t i = 0; i < list.size(); ++i) {
@@ -228,27 +266,33 @@ void Runtime::deliver_cleared_references() {
 }
 
 // ART starts all of libcore's daemons with Daemons.start() when the runtime
-// starts. AnyAndroid starts only the ReferenceQueueDaemon, on the first
-// delivery: it has no finalizers (FinalizerDaemon, FinalizerWatchdogDaemon)
-// nor heap tasks (HeapTaskDaemon). Daemons.start() creates zygoteStartLatch
-// before starting the threads, which count it down.
-void Runtime::start_reference_daemon() {
-  if (reference_daemon_started_) return;
-  reference_daemon_started_ = true;
+// starts. AnyAndroid starts the ReferenceQueueDaemon and the FinalizerDaemon
+// on the first delivery (nothing reaches their queues before): not the
+// FinalizerWatchdogDaemon, whose 10 s limit an interpreter can exceed, nor
+// the heap tasks (HeapTaskDaemon). Daemons.start() creates zygoteStartLatch,
+// counted down by each thread, before starting them.
+void Runtime::start_daemons() {
+  if (daemons_started_) return;
+  daemons_started_ = true;
   Class* daemons = lookup_class("Ljava/lang/Daemons;");
-  Class* daemon_cls = lookup_class("Ljava/lang/Daemons$ReferenceQueueDaemon;");
   Class* latch_cls = lookup_class("Ljava/util/concurrent/CountDownLatch;");
-  const Field* latch_f =
+  const Field* start_latch_f =
       daemons ? daemons->declared_field("zygoteStartLatch", "Ljava/util/concurrent/CountDownLatch;") : nullptr;
-  const Field* instance_f =
-      daemon_cls ? daemon_cls->declared_field("INSTANCE", "Ljava/lang/Daemons$ReferenceQueueDaemon;") : nullptr;
-  if (!latch_cls || !latch_f || !instance_f) return;
+  if (!latch_cls || !start_latch_f) return;
+  std::vector<Handle> instances;
+  for (std::string name : {"ReferenceQueueDaemon", "FinalizerDaemon"}) {
+    std::string descriptor = "Ljava/lang/Daemons$" + name + ";";
+    Class* cls = lookup_class(descriptor);
+    const Field* instance_f = cls ? cls->declared_field("INSTANCE", descriptor) : nullptr;
+    if (!instance_f) return;
+    ensure_initialized(cls);
+    instances.push_back(cls->statics.at(instance_f->slot));
+  }
   ensure_initialized(daemons);
-  ensure_initialized(daemon_cls);
   GlobalRef latch(*this, alloc(latch_cls));
-  call_virtual(latch.get(), "<init>", "(I)V", {1});
-  daemons->statics.at(latch_f->slot) = latch.get();
-  call_virtual(daemon_cls->statics.at(instance_f->slot), "start", "()V");
+  call_virtual(latch.get(), "<init>", "(I)V", {uint32_t(instances.size())});
+  daemons->statics.at(start_latch_f->slot) = latch.get();
+  for (Handle daemon : instances) call_virtual(daemon, "start", "()V");
 }
 
 uint64_t Runtime::count_instances(const Class* cls, bool assignable) const {

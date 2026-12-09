@@ -1021,7 +1021,31 @@ Handle Runtime::alloc(Class* cls) {
   }
   o->klass = cls;
   o->fields.assign(cls->instance_slots, 0);
-  return store(std::move(o), 32 + 4 * size_t(cls->instance_slots));
+  Handle h = store(std::move(o), 32 + 4 * size_t(cls->instance_slots));
+  // mirror::Class::Alloc with kCheckAddFinalizer (new-instance, Object.clone, JNI AllocObject,
+  // reflection): an object whose class has a finalizer is registered at once, through the
+  // libcore's FinalizerReference.add, which links it into the list the collector watches.
+  if (boot_mode_ && is_finalizable(cls)) {
+    call_static("Ljava/lang/ref/FinalizerReference;", "add", "(Ljava/lang/Object;)V", {h});
+  }
+  return h;
+}
+
+// ClassLinker::LoadMethod sets kAccClassIsFinalizable on a class declaring finalize()V, except
+// Object (whose finalize is empty) and Enum (whose final finalize keeps enums out) of the boot
+// class path; LinkSuperClass passes the flag to every subclass.
+bool Runtime::is_finalizable(Class* cls) {
+  if (cls->finalizable >= 0) return cls->finalizable != 0;
+  bool finalizable = false;
+  if (cls->super && is_finalizable(cls->super)) {
+    finalizable = true;
+  } else if (cls->declared_method("finalize", "()V")) {
+    // Object is the VM's own class here (core_classes.cpp), not a boot class path one; an
+    // application cannot define either name.
+    finalizable = cls->descriptor != "Ljava/lang/Object;" && cls->descriptor != "Ljava/lang/Enum;";
+  }
+  cls->finalizable = finalizable ? 1 : 0;
+  return finalizable;
 }
 
 Handle Runtime::new_string(std::u16string value) {

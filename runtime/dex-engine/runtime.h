@@ -274,6 +274,7 @@ struct Class {
   bool boot = false;       // defined by the boot class path (libcore mode)
   bool host = false;       // defined by the host DEX, or derived from such a class (ADR-006)
   bool phantom = false;    // unknown interface replaced by an empty one
+  int8_t finalizable = -1; // ART's kAccClassIsFinalizable, computed on first allocation (-1: not yet)
   char primitive = 0;      // 'I', 'Z', ... for primitive classes
   Class* component = nullptr;
   DexCache* dex_cache = nullptr;
@@ -536,6 +537,9 @@ class Runtime {
     return o ? dynamic_cast<P*>(o->peer.get()) : nullptr;
   }
   Handle alloc(Class* cls);
+  // ART's IsFinalizable: the class or a superclass declares finalize()V, except Object and
+  // Enum of the boot class path.
+  bool is_finalizable(Class* cls);
   Handle new_string(std::u16string value);
   // Replaces the characters of a string and keeps ART's `count` field
   // ((length << 1) | uncompressed flag), read directly by libcore, in sync.
@@ -761,9 +765,9 @@ class Runtime {
   // safepoint to be handed to libcore (deliver_cleared_references, gc.cpp).
   std::vector<Handle> cleared_references_;
   bool delivering_references_ = false;
-  bool reference_daemon_started_ = false;
+  bool daemons_started_ = false;
   void deliver_cleared_references();
-  void start_reference_daemon();
+  void start_daemons();
   std::unordered_map<Handle, uint32_t> globals_;
   std::map<size_t, std::function<void(std::vector<Handle>&)>> root_providers_;
   size_t next_root_provider_ = 1;

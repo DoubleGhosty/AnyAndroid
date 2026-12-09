@@ -254,7 +254,8 @@ void register_object(NativeRegistry& r) {
         rt.monitor_wait(a.h(0), a.i64(1) + (a.i32(3) > 0 ? 1 : 0));
         return 0;
       })
-      .stub("finalize", "()V", "finaliseurs jamais appelés par le ramasse-miettes");
+      // Empty, as in libcore: the FinalizerDaemon calls the overriding methods (gc.cpp).
+      .method("finalize", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
 
   r.define_interface("Ljava/lang/Cloneable;");
   r.define_interface("Ljava/io/Serializable;");

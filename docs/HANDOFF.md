@@ -348,14 +348,14 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    attribut lecture seule de l'hôte, et `openDexFileNative` refuse un DEX inscriptible comme ART
    pour une cible ≥ 34 ; vérifiés par `e2e-host-libcore`, lignes « setReadOnly, chmod, unlink »
    et « DexClassLoader, DEX inscriptible ». Restent
-   Expat, `LinuxWatchService`, fils virtuels, `mkfifo`, finaliseurs) (faits et vérifiés par `e2e-host-libcore` : `invoke-custom`, `NativeBN`, ICU par
+   Expat, `LinuxWatchService`, fils virtuels, `mkfifo` ; finaliseurs faits, vérifiés par la ligne
+   « finaliseurs » de `host-libcore`) (faits et vérifiés par `e2e-host-libcore` : `invoke-custom`, `NativeBN`, ICU par
    ICU4J, `InMemoryDexClassLoader`, piles des fils, `Thread` et `Throwable` sur les champs de
    libcore ; `libcore natives --core` à 0 membre absent atteignable ; liaisons orphelines à 0) :
    réseau, NIO réseau, epoll, AF_UNIX et `SCM_RIGHTS`, liens symboliques, `UnixNativeDispatcher`,
    `VMDebug` et `ZygoteHooks` sont faits (e2e `host-net`, `host-nio`, `host-libcore`). Restent
    les 33 natives de `libcore natives --libcore-only` (`Expat` 20, `LinuxWatchService` 8,
-   fils virtuels 4, `mkfifo` 1 ; `StackStreamFactory` et les numéros de ligne sont faits), les
-   finaliseurs, la lecture seule du chargement dynamique de code ; relancer la CI Windows dès
+   fils virtuels 4, `mkfifo` 1 ; `StackStreamFactory` et les numéros de ligne sont faits) ; relancer la CI Windows dès
    que le compte GitHub Actions fonctionne. Après chaque changement de couverture, régénérer
    `docs/compatibility/libcore-natives.txt` (lu par `tools/progress.py`) avec la commande exacte.
 3. **G4 : code natif** : chargeur ELF et bionic. L'[évaluation d'ANDROWIN](evaluations/ANDROWIN.md)
@@ -438,9 +438,13 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
   réellement simulé pendant une exécution et l'exiger dans un test.
 - Le stockage aconfig des APEX (`/metadata/aconfig`) n'est pas servi (message
   `ERROR_PACKAGE_NOT_FOUND: com.android.scheduling.flags`, sans conséquence aujourd'hui).
-- Seul le `ReferenceQueueDaemon` de la libcore est lancé (`gc.cpp`,
-  `start_reference_daemon`) : pas de `finalize()` (pas de `FinalizerDaemon`), pas de tâches du
-  tas. Les `Cleaner` (dont ceux de `NativeAllocationRegistry`) s'exécutent sur ce démon.
+- Seuls le `ReferenceQueueDaemon` et le `FinalizerDaemon` de la libcore sont lancés (`gc.cpp`,
+  `start_daemons`, à la première remise de références) : pas de `FinalizerWatchdogDaemon`, pas
+  de tâches du tas. Les `Cleaner` (dont ceux de `NativeAllocationRegistry`) s'exécutent sur le
+  premier, les `finalize()` sur le second. L'inscription a lieu dans `Runtime::alloc`
+  (`FinalizerReference.add`, comme `mirror::Class::Alloc`) : une native qui alloue un objet
+  finalisable exécute donc du Java ; le ramasse-miettes suit l'ordre de
+  `ReferenceProcessor` (faibles, puis finalisables marqués, puis fantômes).
 
 ## 12. Pour chaque tâche, avant de dire « fait »
 
