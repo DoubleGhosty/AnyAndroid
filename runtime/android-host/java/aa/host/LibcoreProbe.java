@@ -88,6 +88,7 @@ public final class LibcoreProbe {
     permissions();
     finalizers();
     expat();
+    watchService();
     unicode();
     timeZones();
     posix();
@@ -791,6 +792,49 @@ public final class LibcoreProbe {
       Class<?> c = loader.loadClass(className);
       return c.getSimpleName() + " par " + c.getClassLoader().getClass().getSimpleName() + ", même chargeur "
           + (c.getClassLoader() == loader) + ", main " + Arrays.toString(c.getMethod("main", String[].class).getParameterTypes());
+    });
+  }
+
+  // --- WatchService on inotify (sun.nio.fs.LinuxWatchService over the Vfs) -------------------
+
+  static String drain(java.nio.file.WatchService watcher) throws InterruptedException {
+    StringBuilder out = new StringBuilder();
+    java.nio.file.WatchKey key;
+    while ((key = watcher.poll(1, java.util.concurrent.TimeUnit.SECONDS)) != null) {
+      for (java.nio.file.WatchEvent<?> e : key.pollEvents()) {
+        if (out.length() > 0) out.append(", ");
+        out.append(e.kind().name()).append(' ').append(e.context());
+        if (e.count() > 1) out.append(" x").append(e.count());
+      }
+      key.reset();
+    }
+    return out.toString();
+  }
+
+  static void watchService() {
+    check("WatchService", () -> {
+      java.nio.file.Path dir = scratch("aa-watch").toPath();
+      if (java.nio.file.Files.exists(dir)) {
+        try (java.util.stream.Stream<java.nio.file.Path> old = java.nio.file.Files.list(dir)) {
+          for (java.nio.file.Path p : (Iterable<java.nio.file.Path>) old::iterator) java.nio.file.Files.delete(p);
+        }
+      } else {
+        java.nio.file.Files.createDirectory(dir);
+      }
+      try (java.nio.file.WatchService watcher = dir.getFileSystem().newWatchService()) {
+        java.nio.file.WatchKey key = dir.register(watcher, java.nio.file.StandardWatchEventKinds.ENTRY_CREATE,
+            java.nio.file.StandardWatchEventKinds.ENTRY_DELETE, java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY);
+        java.nio.file.Files.write(dir.resolve("a.txt"), "x".getBytes(StandardCharsets.UTF_8));
+        java.nio.file.Files.move(dir.resolve("a.txt"), dir.resolve("b.txt"));
+        java.nio.file.Files.delete(dir.resolve("b.txt"));
+        String files = drain(watcher);
+        java.nio.file.Path sub = java.nio.file.Files.createDirectory(dir.resolve("sous"));
+        java.nio.file.WatchKey subKey = sub.register(watcher, java.nio.file.StandardWatchEventKinds.ENTRY_CREATE);
+        java.nio.file.Files.delete(sub);
+        String dirs = drain(watcher);
+        return watcher.getClass().getSimpleName() + " : " + files + " ; " + dirs + " ; clé du sous-répertoire valide "
+            + subKey.isValid() + ", clé du répertoire valide " + key.isValid();
+      }
     });
   }
 

@@ -348,14 +348,14 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    attribut lecture seule de l'hôte, et `openDexFileNative` refuse un DEX inscriptible comme ART
    pour une cible ≥ 34 ; vérifiés par `e2e-host-libcore`, lignes « setReadOnly, chmod, unlink »
    et « DexClassLoader, DEX inscriptible ». Restent
-   `LinuxWatchService`, fils virtuels, `mkfifo` ; finaliseurs et Expat faits, vérifiés par les lignes
-   « finaliseurs » et « SAX… » de `host-libcore`) (faits et vérifiés par `e2e-host-libcore` : `invoke-custom`, `NativeBN`, ICU par
+   fils virtuels, `mkfifo` ; finaliseurs, Expat et `LinuxWatchService` (inotify émulé par le VFS,
+   `vfs/inotify.h`) faits, vérifiés par les lignes « finaliseurs », « SAX… » et « WatchService » de
+   `host-libcore`) (faits et vérifiés par `e2e-host-libcore` : `invoke-custom`, `NativeBN`, ICU par
    ICU4J, `InMemoryDexClassLoader`, piles des fils, `Thread` et `Throwable` sur les champs de
    libcore ; `libcore natives --core` à 0 membre absent atteignable ; liaisons orphelines à 0) :
    réseau, NIO réseau, epoll, AF_UNIX et `SCM_RIGHTS`, liens symboliques, `UnixNativeDispatcher`,
    `VMDebug` et `ZygoteHooks` sont faits (e2e `host-net`, `host-nio`, `host-libcore`). Restent
-   les 13 natives de `libcore natives --libcore-only` (`LinuxWatchService` 8,
-   fils virtuels 4, `mkfifo` 1 ; `StackStreamFactory` et les numéros de ligne sont faits) ; relancer la CI Windows dès
+   les 5 natives de `libcore natives --libcore-only` (fils virtuels 4, `mkfifo` 1 ; `StackStreamFactory` et les numéros de ligne sont faits) ; relancer la CI Windows dès
    que le compte GitHub Actions fonctionne. Après chaque changement de couverture, régénérer
    `docs/compatibility/libcore-natives.txt` (lu par `tools/progress.py`) avec la commande exacte.
 3. **G4 : code natif** : chargeur ELF et bionic. L'[évaluation d'ANDROWIN](evaluations/ANDROWIN.md)

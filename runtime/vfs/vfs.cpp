@@ -1,6 +1,8 @@
 #define _CRT_RAND_S  // rand_s(): the system's cryptographic generator
 #include "vfs/vfs.h"
 
+#include "vfs/inotify.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -1130,12 +1132,20 @@ void Vfs::mkdir(std::string_view path, uint32_t mode) {
   Located l = locate(p);
   if (l.rel == "/") throw VfsError{kEEXIST, p};
   l.mount->mkdir(l.rel, mode);
+  notify(p, kInCreate, true);
 }
 
+// fsnotify_link_count (IN_ATTRIB, the inode's own watches only), fsnotify_unlink
+// and, the inode's last link gone, fsnotify_inoderemove: IN_DELETE_SELF and IN_IGNORED.
 void Vfs::unlink(std::string_view path) {
   std::string p = resolve(path, false);
   Located l = locate(p);
   l.mount->remove(l.rel, false);
+  for (auto& w : watchers()) {
+    w->event(p, kInAttrib, 0, false, true);
+    w->event(p, kInDelete, 0, false);
+    w->removed(p);
+  }
 }
 
 void Vfs::rmdir(std::string_view path) {
@@ -1143,13 +1153,37 @@ void Vfs::rmdir(std::string_view path) {
   Located l = locate(p);
   if (l.rel == "/") throw VfsError{kEACCES, p};
   l.mount->remove(l.rel, true);
+  for (auto& w : watchers()) w->removed(p);
+  notify(p, kInDelete, true);
 }
 
+// fsnotify_move: IN_MOVED_FROM and IN_MOVED_TO sharing a cookie, IN_MOVE_SELF
+// for the moved inode's watches, which follow it. Open descriptors keep
+// naming their file by its new path.
 void Vfs::rename(std::string_view from, std::string_view to) {
   std::string a = resolve(from, false), b = resolve(to, false);
   Located la = locate(a), lb = locate(b);
   if (la.mount != lb.mount) throw VfsError{kEXDEV, a};
   la.mount->rename(la.rel, lb.rel);
+  if (a == b) return;
+  for (auto& [fd, e] : fds_) {
+    if (e->path == a) {
+      e->path = b;
+    } else if (e->path.size() > a.size() && e->path.compare(0, a.size(), a) == 0 && e->path[a.size()] == '/') {
+      e->path = b + e->path.substr(a.size());
+    }
+  }
+  auto watching = watchers();
+  if (watching.empty()) return;
+  bool dir = is_directory(b);
+  uint32_t cookie = ++next_cookie_;
+  if (cookie == 0) cookie = ++next_cookie_;
+  for (auto& w : watching) {
+    w->event(a, kInMovedFrom, cookie, dir);
+    w->event(b, kInMovedTo, cookie, dir);
+    w->event(a, kInMoveSelf, 0, dir, true);  // the inode's own watches only
+    w->moved(a, b);
+  }
 }
 
 void Vfs::check_new_name(const std::string& p) {
@@ -1168,6 +1202,7 @@ void Vfs::symlink(std::string_view target, std::string_view path) {
   check_new_name(p);
   Located l = locate(p);
   l.mount->mknod(l.rel, NodeType::kSymlink, std::string(target));
+  notify(p, kInCreate, false);
 }
 
 void Vfs::mknod(std::string_view path, NodeType type, std::string_view data) {
@@ -1176,6 +1211,7 @@ void Vfs::mknod(std::string_view path, NodeType type, std::string_view data) {
   check_new_name(p);
   Located l = locate(p);
   l.mount->mknod(l.rel, type, std::string(data));
+  notify(p, kInCreate, false);
 }
 
 std::pair<NodeType, std::string> Vfs::node(std::string_view path) {
@@ -1202,12 +1238,14 @@ void Vfs::set_mtime(std::string_view path, int64_t seconds) {
   std::string p = resolve(path);
   Located l = locate(p);
   l.mount->set_mtime(l.rel, seconds);
+  notify(p, kInAttrib, is_directory(p));
 }
 
 void Vfs::chmod(std::string_view path, uint32_t mode) {
   std::string p = resolve(path);
   Located l = locate(p);
   l.mount->chmod(l.rel, mode);
+  notify(p, kInAttrib, is_directory(p));
 }
 
 void Vfs::fchmod(int32_t fd, uint32_t mode) {
@@ -1231,12 +1269,22 @@ int32_t Vfs::open(std::string_view path, int32_t flags, uint32_t mode) {
     auto st = l.mount->lstat(l.rel);
     if (st && st->type == NodeType::kSymlink) throw VfsError{kELOOP, p};
   }
+  // fsnotify_create for a new name, IN_MODIFY for the truncation of O_TRUNC.
+  bool watching = !inotify_.empty() && !watchers().empty();
+  bool existed = watching && (flags & kO_CREAT) && l.mount->lstat(l.rel).has_value();
   auto entry = std::make_shared<Fd>();
   entry->file = std::shared_ptr<OpenFile>(l.mount->open(l.rel, flags, mode));
   entry->flags = flags;
   entry->path = p;
   int32_t fd = lowest_free_fd();
   fds_[fd] = std::move(entry);
+  if (watching) {
+    if ((flags & kO_CREAT) && !existed) {
+      notify(p, kInCreate, false);
+    } else if ((flags & kO_TRUNC) && (flags & kO_ACCMODE) != kO_RDONLY && !is_directory(p)) {
+      notify(p, kInModify, false);
+    }
+  }
   return fd;
 }
 
@@ -1298,6 +1346,7 @@ size_t Vfs::write(int32_t fd, std::span<const uint8_t> data) {
   if (e.flags & kO_APPEND) e.pos = e.file->stat().size;
   size_t n = e.file->write(e.pos, data);
   e.pos += n;
+  if (n > 0 && !inotify_.empty() && !e.path.empty()) notify(e.path, kInModify, false);  // fsnotify_modify
   return n;
 }
 
@@ -1312,7 +1361,9 @@ size_t Vfs::pwrite(int32_t fd, std::span<const uint8_t> data, uint64_t offset) {
   Fd& e = fd_entry(fd);
   if (!e.file->seekable()) throw VfsError{kESPIPE, e.path};
   if ((e.flags & kO_ACCMODE) == kO_RDONLY) throw VfsError{kEBADF, e.path};
-  return e.file->write(offset, data);
+  size_t n = e.file->write(offset, data);
+  if (n > 0 && !inotify_.empty() && !e.path.empty()) notify(e.path, kInModify, false);
+  return n;
 }
 
 int64_t Vfs::lseek(int32_t fd, int64_t offset, int32_t whence) {
@@ -1336,6 +1387,7 @@ void Vfs::ftruncate(int32_t fd, uint64_t size) {
   Fd& e = fd_entry(fd);
   if ((e.flags & kO_ACCMODE) == kO_RDONLY) throw VfsError{kEINVAL, e.path};
   e.file->truncate(size);
+  if (!inotify_.empty() && !e.path.empty()) notify(e.path, kInModify, false);
 }
 
 void Vfs::fsync(int32_t fd) { fd_entry(fd).file->sync(); }
@@ -1361,6 +1413,60 @@ int32_t Vfs::install_description(std::shared_ptr<void> description) {
 }
 
 std::shared_ptr<OpenFile> Vfs::open_file(int32_t fd) { return fd_entry(fd).file; }
+
+// --- inotify -------------------------------------------------------------------------------------
+
+int32_t Vfs::inotify_init(int32_t flags) {
+  if (flags & ~(kO_NONBLOCK | 02000000)) throw VfsError{kEINVAL, "inotify_init1"};  // IN_NONBLOCK, IN_CLOEXEC
+  auto file = std::make_shared<InotifyFile>();
+  int32_t fd = install(file, kO_RDONLY | (flags & kO_NONBLOCK), {});
+  inotify_.push_back(file);
+  return fd;
+}
+
+std::shared_ptr<InotifyFile> Vfs::inotify(int32_t fd) {
+  auto file = std::dynamic_pointer_cast<InotifyFile>(fd_entry(fd).file);
+  if (!file) throw VfsError{kEINVAL, "inotify"};
+  return file;
+}
+
+// inotify_add_watch: the path must exist (ENOENT), be a directory with
+// IN_ONLYDIR (ENOTDIR); IN_DONT_FOLLOW watches a symbolic link itself.
+int32_t Vfs::inotify_add_watch(int32_t fd, std::string_view path, uint32_t mask) {
+  auto file = inotify(fd);
+  std::string p = resolve(path, !(mask & kInDontFollow));
+  VStat st = stat(p, false);
+  if ((mask & kInOnlyDir) && st.type != NodeType::kDirectory) throw VfsError{kENOTDIR, p};
+  return file->add_watch(p, mask);
+}
+
+void Vfs::inotify_rm_watch(int32_t fd, int32_t wd) { inotify(fd)->rm_watch(wd); }
+
+std::vector<std::shared_ptr<InotifyFile>> Vfs::watchers() {
+  std::vector<std::shared_ptr<InotifyFile>> live;
+  for (auto it = inotify_.begin(); it != inotify_.end();) {
+    if (auto file = it->lock()) {
+      live.push_back(std::move(file));
+      ++it;
+    } else {
+      it = inotify_.erase(it);
+    }
+  }
+  return live;
+}
+
+void Vfs::notify(const std::string& subject, uint32_t event, bool dir, uint32_t cookie) {
+  if (inotify_.empty() || subject.empty() || subject[0] != '/') return;  // sockets and pipes have no path
+  for (auto& w : watchers()) w->event(subject, event, cookie, dir);
+}
+
+bool Vfs::is_directory(const std::string& resolved) {
+  try {
+    return stat(resolved, false).type == NodeType::kDirectory;
+  } catch (const VfsError&) {
+    return false;
+  }
+}
 
 std::vector<uint8_t> Vfs::read_file(std::string_view path, uint64_t max_size) {
   int32_t fd = open(path, kO_RDONLY, 0);

@@ -30,7 +30,7 @@ namespace aa::vfs {
 
 // Linux errno values used by the VFS.
 enum : int32_t {
-  kEPERM = 1, kENOENT = 2, kEIO = 5, kENXIO = 6, kEBADF = 9, kENOMEM = 12, kEACCES = 13, kEBUSY = 16, kEEXIST = 17, kEXDEV = 18, kENOTDIR = 20,
+  kEPERM = 1, kENOENT = 2, kEIO = 5, kENXIO = 6, kEBADF = 9, kEAGAIN = 11, kENOMEM = 12, kEACCES = 13, kEBUSY = 16, kEEXIST = 17, kEXDEV = 18, kENOTDIR = 20,
   kEISDIR = 21, kEINVAL = 22, kEMFILE = 24, kENOTTY = 25, kEFBIG = 27, kENOSPC = 28, kESPIPE = 29,
   kEROFS = 30, kENAMETOOLONG = 36, kENOTEMPTY = 39, kELOOP = 40, kENODATA = 61, kEOPNOTSUPP = 95,
 };
@@ -41,6 +41,8 @@ struct VfsError {
 };
 
 enum class NodeType { kFile, kDirectory, kSymlink, kCharDevice, kSocket, kFifo };
+
+class InotifyFile;  // inotify.h
 
 // Descriptors a process may have open (RLIMIT_NOFILE, 32768 for zygote's
 // children as init.rc sets it): EMFILE beyond.
@@ -190,6 +192,16 @@ class Vfs {
   std::shared_ptr<void> description(int32_t fd);
   int32_t install_description(std::shared_ptr<void> description);
 
+  // inotify(7) (inotify.h): inotify_init1 (flags: O_NONBLOCK, O_CLOEXEC; a read never waits,
+  // EAGAIN when no event is queued, which is what the libcore's only user, the
+  // LinuxWatchService, asks for), inotify_add_watch (IN_ONLYDIR, IN_DONT_FOLLOW, IN_MASK_ADD,
+  // IN_MASK_CREATE) and inotify_rm_watch. EINVAL for a descriptor that is not an inotify one.
+  int32_t inotify_init(int32_t flags);
+  int32_t inotify_add_watch(int32_t fd, std::string_view path, uint32_t mask);
+  void inotify_rm_watch(int32_t fd, int32_t wd);
+  // The inotify instance behind `fd` (EBADF, EINVAL).
+  std::shared_ptr<InotifyFile> inotify(int32_t fd);
+
   // Whole-file helpers (tests, host code).
   std::vector<uint8_t> read_file(std::string_view path, uint64_t max_size = 64u << 20);
   void write_file(std::string_view path, std::span<const uint8_t> data);
@@ -212,9 +224,15 @@ class Vfs {
   void check_new_name(const std::string& resolved);
   Fd& fd_entry(int32_t fd);
   int32_t lowest_free_fd() const;
+  // The inotify instances still open (pruned), for the changes the Vfs makes.
+  std::vector<std::shared_ptr<InotifyFile>> watchers();
+  void notify(const std::string& subject, uint32_t event, bool dir, uint32_t cookie = 0);
+  bool is_directory(const std::string& resolved);
 
   std::map<std::string, std::unique_ptr<Mount>, std::greater<>> mounts_;  // longest prefix first
   std::map<int32_t, std::shared_ptr<Fd>> fds_;
+  std::vector<std::weak_ptr<InotifyFile>> inotify_;
+  uint32_t next_cookie_ = 0;
 };
 
 // Standard layout of an Android process: base layer (system image or a

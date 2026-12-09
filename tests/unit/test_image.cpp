@@ -3,6 +3,7 @@
 // class path extraction. Images are synthesised by small builders below that
 // follow the on-disk formats (mke2fs, mkfs.erofs, libsparse, liblp).
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -20,6 +21,7 @@
 #include "image/lz4.h"
 #include "image/source.h"
 #include "test.h"
+#include "vfs/inotify.h"
 #include "vfs/vfs.h"
 #include "zip_writer.h"
 
@@ -1693,4 +1695,94 @@ TEST(vfs_serves_the_system_image_and_apex_modules) {
   auto local = v->list("/data/local");
   CHECK(std::find(local.begin(), local.end(), "tmp") != local.end());
   std::filesystem::remove_all(root);
+}
+
+// inotify over the Vfs (vfs/inotify.h): struct inotify_event bytes, the
+// events Linux sends for each change and their order.
+TEST(vfs_inotify_events) {
+  auto root = fresh_dir("vfs-inotify");
+  vfs::LayoutOptions lo;
+  lo.data_root = root;
+  lo.package = "com.example.app";
+  auto v = vfs::make_android_vfs(lo);
+  const std::string d = "/data/data/com.example.app";
+  v->mkdir(d + "/w", 0700);
+  v->write_file(d + "/w/vieux", bytes("v"));
+  int32_t in = v->inotify_init(vfs::kO_NONBLOCK);
+  // Decoded events: "wd mask cookie name".
+  auto events = [&] {
+    std::vector<std::string> out;
+    Bytes buf(4096);
+    size_t n = 0;
+    try {
+      n = v->read(in, buf);
+    } catch (const vfs::VfsError& e) {
+      CHECK_EQ(e.err, vfs::kEAGAIN);
+    }
+    for (size_t off = 0; off < n;) {
+      uint32_t h[4];
+      std::memcpy(h, buf.data() + off, 16);
+      std::string name(reinterpret_cast<const char*>(buf.data() + off + 16), h[3]);
+      name = name.c_str();  // zero padded
+      CHECK_EQ(h[3] % 16, 0u);
+      char line[96];
+      std::snprintf(line, sizeof line, "%d %x %s %s", int32_t(h[0]), h[1], h[2] ? "c" : "-", name.c_str());
+      out.push_back(line);
+      off += 16 + h[3];
+    }
+    return out;
+  };
+  CHECK_EQ(vfs_errno([&] { v->inotify_add_watch(in, d + "/absent", vfs::kInCreate); }), vfs::kENOENT);
+  CHECK_EQ(vfs_errno([&] { v->inotify_add_watch(in, d + "/w/vieux", vfs::kInCreate | vfs::kInOnlyDir); }), vfs::kENOTDIR);
+  CHECK_EQ(vfs_errno([&] { v->inotify_add_watch(in, d + "/w", 0); }), vfs::kEINVAL);
+  int32_t wd = v->inotify_add_watch(in, d + "/w", vfs::kInAllEvents);
+  CHECK_EQ(wd, 1);
+  CHECK_EQ(v->inotify_add_watch(in, d + "/w", vfs::kInAllEvents), wd);  // same path, same watch
+  int32_t self = v->inotify_add_watch(in, d + "/w/vieux", vfs::kInAttrib | vfs::kInDeleteSelf | vfs::kInOneShot);
+  CHECK_EQ(self, 2);
+  CHECK(events().empty());
+
+  int32_t fd = v->open(d + "/w/a", vfs::kO_WRONLY | vfs::kO_CREAT | vfs::kO_TRUNC, 0600);
+  v->write(fd, bytes("1"));
+  v->write(fd, bytes("2"));  // identical to the last event queued: merged
+  v->close(fd);
+  v->mkdir(d + "/w/sous", 0700);
+  v->rename(d + "/w/a", d + "/w/b");
+  v->chmod(d + "/w/b", 0600);
+  v->unlink(d + "/w/vieux");  // IN_ATTRIB on its own watch only, IN_ONESHOT: then IN_IGNORED
+  v->rmdir(d + "/w/sous");
+  auto got = events();
+  std::vector<std::string> want = {"1 100 - a", "1 2 - a", "1 40000100 - sous", "1 40 c a", "1 80 c b",
+                                   "1 4 - b", "2 4 - ", "2 8000 - ", "1 200 - vieux", "1 40000200 - sous"};
+  CHECK_EQ(got.size(), want.size());
+  for (size_t i = 0; i < std::min(got.size(), want.size()); ++i) CHECK_EQ(got[i], want[i]);
+
+  // A buffer smaller than the first event: EINVAL; rm_watch queues IN_IGNORED.
+  v->inotify_rm_watch(in, wd);
+  Bytes small(8);
+  CHECK_EQ(vfs_errno([&] { v->read(in, small); }), vfs::kEINVAL);
+  CHECK_EQ(events(), std::vector<std::string>{"1 8000 - "});
+  CHECK_EQ(vfs_errno([&] { v->inotify_rm_watch(in, wd); }), vfs::kEINVAL);
+  CHECK_EQ(vfs_errno([&] { v->inotify_add_watch(fd, d, vfs::kInCreate); }), vfs::kEBADF);
+
+  // Past fs.inotify.max_queued_events, a single IN_Q_OVERFLOW (wd -1).
+  int32_t big = v->inotify_add_watch(in, d + "/w", vfs::kInModify);
+  int32_t w = v->open(d + "/w/b", vfs::kO_RDWR, 0);
+  for (size_t i = 0; i < vfs::InotifyFile::kMaxQueuedEvents + 10; ++i) {
+    v->write(w, bytes("x"));
+    v->inotify_rm_watch(in, big);  // alternate with IN_IGNORED so nothing merges
+    big = v->inotify_add_watch(in, d + "/w", vfs::kInModify);
+  }
+  v->close(w);
+  size_t total = 0;
+  std::string last;
+  for (;;) {
+    auto batch = events();
+    if (batch.empty()) break;
+    total += batch.size();
+    last = batch.back();
+  }
+  CHECK_EQ(total, vfs::InotifyFile::kMaxQueuedEvents + 1);
+  CHECK_EQ(last, std::string("-1 4000 - "));
+  v->close(in);
 }

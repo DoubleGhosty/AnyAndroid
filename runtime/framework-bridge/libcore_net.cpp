@@ -41,6 +41,7 @@
 #include "common/text.h"
 #include "framework-bridge/internal.h"
 #include "framework-bridge/native_memory.h"
+#include "vfs/inotify.h"
 #include "vfs/vfs.h"
 
 // Winsock values older MinGW headers lack.
@@ -3250,6 +3251,107 @@ void register_epoll(rt::NativeRegistry& r) {
   });
 }
 
+// --- sun.nio.fs.LinuxWatchService (LinuxWatchService.c of libcore) ----------------------------
+
+[[noreturn]] void throw_unix_exception(Runtime& rt, int32_t err) {
+  throw rt::JavaThrow{construct(rt, "Lsun/nio/fs/UnixException;", "(I)V", {uint32_t(err)})};
+}
+
+template <typename F>
+auto watch_call(Runtime& rt, F&& f) -> decltype(f()) {
+  try {
+    return f();
+  } catch (const vfs::VfsError& e) {
+    throw_unix_exception(rt, e.err);
+  }
+}
+
+// The watch service's Poller: an inotify instance of the Vfs (inotify.h) and
+// a socketpair to wake it, polled together by poll(2) without a timeout.
+void register_watch_service(rt::NativeRegistry& r) {
+  const char* lws = "Lsun/nio/fs/LinuxWatchService;";
+  r.bind(lws, "eventSize", "()I", [](Runtime&, NativeArgs&) -> uint64_t {
+    return rt::ret_int(int32_t(vfs::InotifyFile::kEventSize));  // sizeof(struct inotify_event)
+  });
+  r.bind(lws, "eventOffsets", "()[I", [](Runtime& rt, NativeArgs&) -> uint64_t {
+    Handle h = rt.new_array("[I", 5);
+    const int32_t offsets[5] = {0, 4, 8, 12, 16};  // wd, mask, cookie, len, name (x86_64)
+    std::memcpy(rt.array(h, "int[]").data.data(), offsets, sizeof offsets);
+    return rt::ret_obj(h);
+  });
+  r.bind(lws, "inotifyInit", "()I", [](Runtime& rt, NativeArgs&) -> uint64_t {
+    return rt::ret_int(watch_call(rt, [] { return libcore_vfs().inotify_init(0); }));
+  }, S::kPartial, "inotify émulé par le système de fichiers virtuel : changements faits par le processus");
+  r.bind(lws, "inotifyAddWatch", "(IJI)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int32_t fd = a.i32(0);
+    std::string path = native_cstring(rt, a.i64(1));
+    uint32_t mask = uint32_t(a.i32(3));
+    return rt::ret_int(watch_call(rt, [&] { return libcore_vfs().inotify_add_watch(fd, path, mask); }));
+  });
+  r.bind(lws, "inotifyRmWatch", "(II)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    watch_call(rt, [&] { libcore_vfs().inotify_rm_watch(a.i32(0), a.i32(1)); });
+    return 0;
+  });
+  // fcntl(F_SETFL) of O_NONBLOCK; errors ignored, as the C code does.
+  r.bind(lws, "configureBlocking", "(IZ)V", [](Runtime&, NativeArgs& a) -> uint64_t {
+    int32_t fd = a.i32(0);
+    vfs::Vfs& v = libcore_vfs();
+    if (fd < 3 || !v.is_open(fd)) return 0;
+    int32_t flags = v.open_flags(fd);
+    if (!a.z(1) && !(flags & vfs::kO_NONBLOCK)) v.set_status_flags(fd, flags | vfs::kO_NONBLOCK);
+    else if (a.z(1) && (flags & vfs::kO_NONBLOCK)) v.set_status_flags(fd, flags & ~vfs::kO_NONBLOCK);
+    return 0;
+  });
+  r.bind(lws, "socketpair", "([I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    Handle sv = a.h(0);
+    if (sv == kNull) rt.throw_npe({});
+    ensure_winsock();
+    auto [one, two] = loopback_pair(SOCK_STREAM);
+    if (one == INVALID_SOCKET) throw_unix_exception(rt, linux_errno(WSAGetLastError()));
+    int32_t fds[2] = {-1, -1};
+    SOCKET handles[2] = {one, two};
+    for (int i = 0; i < 2; ++i) {
+      auto sock = std::make_shared<NetSocket>(handles[i], lx::kAfUnix, lx::kSockStream, 0, AF_INET);
+      if (int32_t err = install_fd(std::move(sock), fds[i])) {
+        if (i == 1) libcore_vfs().close(fds[0]);
+        else closesocket(two);
+        throw_unix_exception(rt, err);
+      }
+    }
+    rt::ArrayObject& arr = rt.array(sv, "int[]");
+    if (arr.length < 2) rt.throw_new("Ljava/lang/ArrayIndexOutOfBoundsException;", "socketpair");
+    std::memcpy(arr.data.data(), fds, sizeof fds);
+    return 0;
+  }, S::kPartial, "AF_UNIX émulé par deux sockets de la boucle locale");
+  // poll({fd1, fd2}, POLLIN, -1): the number of descriptors ready, 0 when the
+  // runtime shuts down (EINTR). The inotify instance is checked between
+  // WSAPolls of the socket of 50 ms, the GIL released.
+  r.bind(lws, "poll", "(II)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::shared_ptr<vfs::InotifyFile> watch;
+    std::shared_ptr<NetSocket> sock;
+    for (int32_t fd : {a.i32(0), a.i32(1)}) {
+      if (fd < 3 || !libcore_vfs().is_open(fd)) continue;  // POLLNVAL, never POLLIN
+      if (auto s = socket_of(fd)) sock = std::move(s);
+      else if (auto f = std::dynamic_pointer_cast<vfs::InotifyFile>(libcore_vfs().open_file(fd))) watch = std::move(f);
+    }
+    int32_t ready = 0;
+    rt.run_blocking([&] {
+      while (!rt.shutting_down()) {
+        ready = (watch && watch->readable()) ? 1 : 0;
+        WSAPOLLFD p{};
+        if (sock) {
+          p.fd = sock->handle();
+          p.events = POLLRDNORM;
+        }
+        if (sock && WSAPoll(&p, 1, ready ? 0 : 50) > 0 && (p.revents & (POLLRDNORM | POLLHUP | POLLERR))) ++ready;
+        if (!sock && !ready) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        if (ready) return;
+      }
+    });
+    return rt::ret_int(ready);
+  });
+}
+
 }  // namespace
 
 std::optional<int64_t> nio_socket_io(Runtime& rt, int32_t fd, std::span<const std::span<uint8_t>> buffers, bool reading) {
@@ -3925,6 +4027,7 @@ void register_libcore_net(rt::NativeRegistry& r) {
 
   register_nio_net(r);
   register_epoll(r);
+  register_watch_service(r);
 
   // SocketInputStream.socketRead0 and SocketOutputStream.socketWrite0
   // (ojluni's SocketInputStream.c, SocketOutputStream.c): at most 64 KiB per
