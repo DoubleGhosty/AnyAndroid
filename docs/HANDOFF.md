@@ -426,10 +426,9 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
   des commits du robot à chaque push (horodatage), une lecture fragile de STATUS.md, du SVG non
   échappé, `progress.json` qui duplique la matrice d'API, et un lien de tableau de bord vers un
   autre compte (`boykopovar`). À corriger en une fois, avec des tests.
-- **Branches distantes** : `origin/save-locale` est à supprimer par le propriétaire ;
-  `worktree-j4-launch-test` et `worktree-j5-looper-driven` (travail d'une autre session, dont le
-  pilote de Looper retiré) sont à archiver ou supprimer après vérification qu'il n'y reste rien
-  d'utile.
+- **Branches distantes** : nettoyées le 9 décembre ; seule `main` reste (`claude/funny-allen-6r5l5g`
+  et `worktree-j4-launch-test` étaient déjà fusionnées ; `worktree-j5-looper-driven`, le pilote de
+  Looper à horloge virtuelle abandonné pour `common/clock.h`, a été supprimée).
 - **Registre d'« honnêteté » à l'exécution** (idée tirée d'ANDROWIN) : consigner ce qui a été
   réellement simulé pendant une exécution et l'exiger dans un test.
 - Le stockage aconfig des APEX (`/metadata/aconfig`) n'est pas servi (message
