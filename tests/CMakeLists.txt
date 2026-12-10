@@ -260,6 +260,13 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nsettle 2000\nquit"
              ${S}/result-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.result)
+      # J10: launch modes and intent flags (ActivityStarter in one task): singleTop delivers
+      # onNewIntent, CLEAR_TOP|SINGLE_TOP finishes what is above, NO_HISTORY finishes the activity
+      # once covered, REORDER_TO_FRONT brings an instance forward, singleTask clears above it.
+      aa_e2e(process-launchmode CODE 0 GOLDEN process-launchmode.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 2500\nquit"
+             ${S}/launchmode-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.launchmode)
       # J9: a dialog of the framework (AlertDialog, its Material layout) over the activity:
       # its window centered by the framework's WindowLayout, the Dimmer's black layer of
       # alpha 0.6 (the theme's backgroundDimAmount) below it. Probes: the action bar and the

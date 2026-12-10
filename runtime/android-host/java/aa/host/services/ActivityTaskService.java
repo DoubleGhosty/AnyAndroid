@@ -29,6 +29,17 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   private static final int PROCESS_STATE_TOP = 2;
   /** ActivityManager.START_INTENT_NOT_RESOLVED, START_CLASS_NOT_FOUND. */
   private static final int START_INTENT_NOT_RESOLVED = -91, START_CLASS_NOT_FOUND = -92;
+  /** ActivityManager.START_SUCCESS, START_DELIVERED_TO_TOP, START_FORWARD_AND_REQUEST_CONFLICT. */
+  private static final int START_SUCCESS = 0, START_DELIVERED_TO_TOP = 3, START_FORWARD_AND_REQUEST_CONFLICT = -93;
+  /** Intent.FLAG_ACTIVITY_*. */
+  private static final int FLAG_ACTIVITY_NO_HISTORY = 0x40000000, FLAG_ACTIVITY_SINGLE_TOP = 0x20000000,
+      FLAG_ACTIVITY_NEW_TASK = 0x10000000, FLAG_ACTIVITY_CLEAR_TOP = 0x04000000,
+      FLAG_ACTIVITY_FORWARD_RESULT = 0x02000000, FLAG_ACTIVITY_REORDER_TO_FRONT = 0x00020000,
+      FLAG_ACTIVITY_CLEAR_TASK = 0x00008000;
+  /** ActivityInfo.LAUNCH_*, FLAG_NO_HISTORY. */
+  private static final int LAUNCH_MULTIPLE = 0, LAUNCH_SINGLE_TOP = 1, LAUNCH_SINGLE_TASK = 2,
+      LAUNCH_SINGLE_INSTANCE = 3, LAUNCH_SINGLE_INSTANCE_PER_TASK = 4, INFO_FLAG_NO_HISTORY = 0x80;
+  private static final int RESULT_CANCELED = 0;
 
   public static final int STATE_INITIALIZING = 0;
   public static final int STATE_STARTED = 1;
@@ -50,6 +61,10 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     int requestCode = -1;
     /** ActivityRecord.results: the ResultInfo waiting for this activity's next resume. */
     java.util.List<Object> results;
+    /** ActivityRecord.newIntents: the ReferrerIntent waiting for this activity's next resume. */
+    java.util.List<Object> newIntents;
+    /** FLAG_ACTIVITY_NO_HISTORY or android:noHistory: finished once something covers it. */
+    boolean noHistory;
 
     ActivityRecord(IBinder token, Intent intent, ActivityInfo info) {
       this.token = token;
@@ -124,25 +139,198 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       // Instrumentation.checkStartActivityResult turns both into ActivityNotFoundException.
       return intent.getComponent() != null ? START_CLASS_NOT_FOUND : START_INTENT_NOT_RESOLVED;
     }
-    IBinder token = new Binder();
-    ActivityRecord next = new ActivityRecord(token, intent, info);
-    // ActivityStarter: a result is wanted (requestCode >= 0) by the activity that started it.
+    int launchFlags = intent.getFlags();
+    // One task: singleInstance and singleInstancePerTask behave as singleTask in it.
+    int launchMode = info.launchMode;
+    boolean singleTaskLike = launchMode == LAUNCH_SINGLE_TASK || launchMode == LAUNCH_SINGLE_INSTANCE
+        || launchMode == LAUNCH_SINGLE_INSTANCE_PER_TASK;
+    // ActivityStarter.executeRequest: who gets the result, FLAG_ACTIVITY_FORWARD_RESULT passing it on.
     ActivityRecord source = resultTo == null ? null : activities.get(resultTo);
-    if (source != null && requestCode >= 0 && !source.finishing) {
-      next.resultTo = source;
-      next.resultWho = resultWho;
-      next.requestCode = requestCode;
+    ActivityRecord resultRecord = null;
+    String who = resultWho;
+    int code = requestCode;
+    if ((launchFlags & FLAG_ACTIVITY_FORWARD_RESULT) != 0 && source != null) {
+      if (requestCode >= 0) return START_FORWARD_AND_REQUEST_CONFLICT;
+      resultRecord = source.resultTo;
+      who = source.resultWho;
+      code = source.requestCode;
+      source.resultTo = null;
+    } else if (source != null && requestCode >= 0 && !source.finishing) {
+      resultRecord = source;
     }
-    ActivityRecord top = stack.peek();
-    activities.put(token, next);
-    stack.push(next);
-
+    ActivityRecord top = topNonFinishing();
+    // deliverToCurrentTopIfNeeded: singleTop on the same activity at the top.
+    if (top != null && sameComponent(top.info, info)
+        && ((launchFlags & FLAG_ACTIVITY_SINGLE_TOP) != 0 || launchMode == LAUNCH_SINGLE_TOP)) {
+      if (resultRecord != null) sendResult(resultRecord, who, code, RESULT_CANCELED, null);
+      deliverNewIntent(top, intent, callingPackage);
+      return START_DELIVERED_TO_TOP;
+    }
+    // complyActivityFlags, in the one task.
+    if ((launchFlags & (FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK))
+        == (FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK)) {
+      // performClearTaskForReuse: every activity of the task goes, then the new one starts.
+      ActivityRecord next = addRecord(intent, info, launchFlags, resultRecord, who, code);
+      for (ActivityRecord r : new java.util.ArrayList<>(stack)) {
+        if (r != next) finishQuietly(r, RESULT_CANCELED, null);
+      }
+      if (!anyResumedOrPausing(next)) launchAndResume(next);
+      return START_SUCCESS;
+    }
+    if ((launchFlags & FLAG_ACTIVITY_CLEAR_TOP) != 0 || singleTaskLike) {
+      ActivityRecord found = findInHistory(info);
+      if (found != null) {
+        // Task.performClearTop: the activities above it finish; a standard activity without
+        // FLAG_ACTIVITY_SINGLE_TOP finishes too and is started again.
+        for (ActivityRecord r : new java.util.ArrayList<>(stack)) {
+          if (r == found) break;
+          if (!r.finishing) finishQuietly(r, RESULT_CANCELED, null);
+        }
+        boolean recreate = launchMode == LAUNCH_MULTIPLE && (launchFlags & FLAG_ACTIVITY_SINGLE_TOP) == 0;
+        if (!recreate) {
+          if (resultRecord != null) sendResult(resultRecord, who, code, RESULT_CANCELED, null);
+          deliverNewIntent(found, intent, callingPackage);
+          if (found.state != STATE_RESUMED && !anyResumedOrPausing(found)) resumeActivity(found);
+          return START_DELIVERED_TO_TOP;
+        }
+        ActivityRecord next = addRecord(intent, info, launchFlags, resultRecord, who, code);
+        finishQuietly(found, RESULT_CANCELED, null);
+        if (!anyResumedOrPausing(next)) launchAndResume(next);
+        return START_SUCCESS;
+      }
+    } else if ((launchFlags & FLAG_ACTIVITY_REORDER_TO_FRONT) != 0) {
+      ActivityRecord found = findInHistory(info);
+      if (found != null) {
+        // Task.moveActivityToFront, then deliverNewIntent.
+        if (found != top) {
+          stack.remove(found);
+          stack.push(found);
+          if (top != null && top.state == STATE_RESUMED) pauseActivity(top, false);
+        }
+        if (resultRecord != null) sendResult(resultRecord, who, code, RESULT_CANCELED, null);
+        deliverNewIntent(found, intent, callingPackage);
+        if (found != top && (top == null || top.state != STATE_RESUMED)) resumeActivity(found);
+        return START_SUCCESS;
+      }
+    }
+    ActivityRecord next = addRecord(intent, info, launchFlags, resultRecord, who, code);
     if (top != null && top.state == STATE_RESUMED) {
       pauseActivity(top, false);
     } else {
       launchAndResume(next);
     }
-    return 0; // START_SUCCESS
+    return START_SUCCESS;
+  }
+
+  /** A new ActivityRecord on top of the task. */
+  private ActivityRecord addRecord(Intent intent, ActivityInfo info, int launchFlags, ActivityRecord resultTo,
+      String resultWho, int requestCode) {
+    ActivityRecord next = new ActivityRecord(new Binder(), intent, info);
+    next.noHistory = (launchFlags & FLAG_ACTIVITY_NO_HISTORY) != 0 || (info.flags & INFO_FLAG_NO_HISTORY) != 0;
+    if (resultTo != null) {
+      next.resultTo = resultTo;
+      next.resultWho = resultWho;
+      next.requestCode = requestCode;
+    }
+    activities.put(next.token, next);
+    stack.push(next);
+    return next;
+  }
+
+  private ActivityRecord topNonFinishing() {
+    for (ActivityRecord r : stack) if (!r.finishing) return r;
+    return null;
+  }
+
+  /** Task.findActivityInHistory: the topmost live instance of the activity. */
+  private ActivityRecord findInHistory(ActivityInfo info) {
+    for (ActivityRecord r : stack) if (!r.finishing && sameComponent(r.info, info)) return r;
+    return null;
+  }
+
+  private static boolean sameComponent(ActivityInfo a, ActivityInfo b) {
+    return a.name.equals(b.name) && a.packageName.equals(b.packageName);
+  }
+
+  /** Whether another activity than `except` is resumed: its pause will start or resume the top. */
+  private boolean anyResumedOrPausing(ActivityRecord except) {
+    for (ActivityRecord r : stack) if (r != except && r.state == STATE_RESUMED) return true;
+    return false;
+  }
+
+  /**
+   * ActivityRecord.finishIfPossible during a start: the result goes to who asked for it; a
+   * resumed activity pauses first (its pause resumes the new top), the others are destroyed
+   * at once, without resuming anything under them.
+   */
+  private void finishQuietly(ActivityRecord rec, int resultCode, Intent resultData) {
+    rec.finishing = true;
+    if (rec.resultTo != null && !rec.resultTo.finishing) {
+      addResult(rec.resultTo, rec.resultWho, rec.requestCode, resultCode, resultData);
+      rec.resultTo = null;
+    }
+    if (rec.state == STATE_RESUMED) {
+      pauseActivity(rec, true);
+      return;
+    }
+    stack.remove(rec);
+    if (rec.state != STATE_STOPPED) stopActivity(rec);
+    destroyActivity(rec);
+  }
+
+  private static void addResult(ActivityRecord to, String who, int requestCode, int resultCode, Intent data) {
+    Object result = Reflect.newInstance(Reflect.type("android.app.ResultInfo"), who, requestCode, resultCode, data,
+        new Binder());
+    if (to.results == null) to.results = new java.util.ArrayList<>();
+    to.results.add(result);
+  }
+
+  /** ActivityRecord.sendResult: at once to a resumed activity, otherwise at its next resume. */
+  private void sendResult(ActivityRecord to, String who, int requestCode, int resultCode, Intent data) {
+    if (to.state == STATE_RESUMED && sApplicationThread != null) {
+      java.util.List<Object> list = new java.util.ArrayList<>();
+      list.add(Reflect.newInstance(Reflect.type("android.app.ResultInfo"), who, requestCode, resultCode, data,
+          new Binder()));
+      schedule(Reflect.newInstance(Reflect.type("android.app.servertransaction.ActivityResultItem"), to.token, list));
+      return;
+    }
+    addResult(to, who, requestCode, resultCode, data);
+  }
+
+  /**
+   * ActivityRecord.deliverNewIntentLocked: onNewIntent at once for a resumed or paused activity
+   * (resumed again after it), otherwise kept for its next resume.
+   */
+  private void deliverNewIntent(ActivityRecord rec, Intent intent, String referrer) {
+    Object ri = Reflect.newInstance(Reflect.type("com.android.internal.content.ReferrerIntent"), new Intent(intent),
+        referrer);
+    if ((rec.state == STATE_RESUMED || rec.state == STATE_PAUSED) && sApplicationThread != null) {
+      java.util.List<Object> list = new java.util.ArrayList<>();
+      list.add(ri);
+      schedule(Reflect.newInstance(Reflect.type("android.app.servertransaction.NewIntentItem"), rec.token, list,
+          rec.state == STATE_RESUMED));
+      return;
+    }
+    if (rec.newIntents == null) rec.newIntents = new java.util.ArrayList<>();
+    rec.newIntents.add(ri);
+  }
+
+  private void schedule(Object item) {
+    Object thread = sApplicationThread;
+    Object transaction = Reflect.newInstance(Reflect.type("android.app.servertransaction.ClientTransaction"), thread);
+    Reflect.call(transaction, "addTransactionItem", item);
+    Reflect.call(thread, "scheduleTransaction", transaction);
+  }
+
+  /** resumeTopActivity for the new top: started when it never ran, resumed otherwise. */
+  private void resumeTop() {
+    ActivityRecord top = stack.peek();
+    if (top == null || top.state == STATE_RESUMED) return;
+    if (top.state == STATE_INITIALIZING) {
+      launchAndResume(top);
+    } else {
+      resumeActivity(top);
+    }
   }
 
   private ActivityInfo resolveActivity(Intent intent) {
@@ -163,10 +351,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       if (rec != null) rec.state = STATE_PAUSED;
       if (rec != null && rec.finishing) {
         stack.remove(rec);
-        ActivityRecord top = stack.peek();
-        if (top != null) {
-          resumeActivity(top);
-        }
+        resumeTop();
         stopActivity(rec);
         destroyActivity(rec);
         if (stack.isEmpty()) {
@@ -177,9 +362,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
         stopActivity(rec);  // the task is behind the home screen: no longer visible
       } else {
         ActivityRecord top = stack.peek();
-        if (top != null && top != rec && top.state == STATE_INITIALIZING) {
-          launchAndResume(top);
-        }
+        if (top != null && top != rec) resumeTop();  // the started, or reordered, activity
       }
     }
   }
@@ -192,13 +375,24 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       // the activities under it are not stopped (they only stop once another one is visible).
       for (ActivityRecord r : rec != null && rec.finishing ? new ArrayDeque<ActivityRecord>() : stack) {
         if (r != rec && r.state == STATE_PAUSED && !r.finishing) {
+          if (r.noHistory) {
+            // TaskFragment: a no-history activity that stops is finished instead.
+            pendingNoHistory.add(r);
+            continue;
+          }
           stopActivity(r);
         }
       }
     }
+    synchronized (this) {
+      for (ActivityRecord r : pendingNoHistory) finishQuietly(r, RESULT_CANCELED, null);
+      pendingNoHistory.clear();
+    }
     Runnable r = onResumed;
     if (r != null) r.run();
   }
+
+  private final java.util.List<ActivityRecord> pendingNoHistory = new java.util.ArrayList<>();
 
   void onActivityStopped(IBinder token) {
     boolean movedToBack;
@@ -256,20 +450,14 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       rec.finishing = true;
       // ActivityRecord.finishActivityResults then addResultLocked on the activity that asked.
       if (rec.resultTo != null && !rec.resultTo.finishing) {
-        Object result = Reflect.newInstance(Reflect.type("android.app.ResultInfo"), rec.resultWho, rec.requestCode,
-            resultCode, resultData, new Binder());
-        if (rec.resultTo.results == null) rec.resultTo.results = new java.util.ArrayList<>();
-        rec.resultTo.results.add(result);
+        addResult(rec.resultTo, rec.resultWho, rec.requestCode, resultCode, resultData);
         rec.resultTo = null;
       }
       if (rec.state == STATE_RESUMED) {
         pauseActivity(rec, true);
       } else {
         stack.remove(rec);
-        ActivityRecord top = stack.peek();
-        if (top != null && top.state != STATE_RESUMED) {
-          resumeActivity(top);
-        }
+        resumeTop();
         stopActivity(rec);
         destroyActivity(rec);
         if (stack.isEmpty()) {
@@ -333,6 +521,12 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
         Reflect.call(transaction, "addTransactionItem", results);
       }
       rec.results = null;
+      if (rec.newIntents != null && !rec.newIntents.isEmpty() && !rec.finishing) {
+        Reflect.call(transaction, "addTransactionItem", Reflect.newInstance(
+            Reflect.type("android.app.servertransaction.NewIntentItem"), rec.token, new java.util.ArrayList<>(rec.newIntents),
+            false));
+      }
+      rec.newIntents = null;
       Reflect.call(transaction, "addTransactionItem", resume);
       Reflect.call(thread, "scheduleTransaction", transaction);
     } catch (Exception e) {

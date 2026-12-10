@@ -286,7 +286,8 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 ## 9. Prochaines étapes, dans l'ordre
 
 1. **J10** : un exemple en Java sur les widgets du framework (listes, `PopupWindow` ;
-   `startActivityForResult` fait le 10 décembre, e2e `process-result`), puis une vraie application de la GSI affichée et utilisable.
+   `startActivityForResult` et modes de lancement faits le 10 décembre, e2e `process-result` et
+   `process-launchmode`), puis une vraie application de la GSI affichée et utilisable.
    **`Music` ne convient plus** : dans l'image d'Android 17 elle n'a aucune activité de
    lancement (seulement `MusicPicker`, qui lit MediaStore, et `AudioPreview`, qui demande le
    moteur média). La cible est **DeskClock** (lanceur, aucune bibliothèque native). État au

@@ -453,8 +453,17 @@ RESUMED dès que sa reprise est programmée (une activité lancée depuis `onRes
 précédente en pause), et une activité fermée dans son `onCreate`, jamais visible, n'arrête pas
 celle d'en dessous. Preuve : e2e `process-result` (exemple `result-demo` : `onActivityResult`
 avec `RESULT_OK` et son extra, puis `RESULT_CANCELED`, chacun avant `onResume`), lancé trois fois.
-Non faits : une seule tâche, sans modes de lancement ni drapeaux d'intention (`singleTop`,
-`CLEAR_TOP`, `FORWARD_RESULT`…).
+**Modes de lancement et drapeaux d'intention** (10 décembre), comme `ActivityStarter` dans une
+seule tâche : `singleTop` et `FLAG_ACTIVITY_SINGLE_TOP` livrent `onNewIntent` à l'activité au
+sommet (`NewIntentItem`, résultat attendu annulé) ; `FLAG_ACTIVITY_CLEAR_TOP` et `singleTask`
+ferment ce qui est au-dessus de l'instance (`performClearTop`), qui reçoit l'intention ou, en mode
+standard sans `SINGLE_TOP`, est recréée ; `NEW_TASK|CLEAR_TASK` vide la tâche ; `REORDER_TO_FRONT`
+ramène l'instance devant ; `NO_HISTORY` (drapeau ou `android:noHistory`) ferme l'activité une fois
+recouverte ; `FORWARD_RESULT` transmet le résultat attendu (`START_FORWARD_AND_REQUEST_CONFLICT`
+avec un `requestCode`). Une intention destinée à une activité arrêtée attend sa reprise. Preuve :
+e2e `process-launchmode` (exemple `launchmode-demo`, chaque cas enchaîné par le code), lancé trois
+fois. Non faits : plusieurs tâches (`singleInstance` et `singleInstancePerTask` se comportent comme
+`singleTask`, `NEW_TASK` seul n'ouvre pas de tâche), `taskAffinity`, documents (`documentLaunchMode`).
 
 **Dialogues vérifiés** : un `AlertDialog` du framework (mise en page Material
 `alert_dialog_material`, coins arrondis, titre, message, boutons) s'ouvre dans sa propre fenêtre,
