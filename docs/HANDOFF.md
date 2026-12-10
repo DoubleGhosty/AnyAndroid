@@ -341,7 +341,9 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    diffusions protégées lues dans le manifeste de framework-res, collantes, ordonnées avec résultat et
    abandon, récepteurs du manifeste, diffusions implicites refusées aux récepteurs du manifeste,
    `PendingIntent` de diffusion ; exemple `broadcast-demo`, e2e `process-broadcast`). Le système
-   n'émet encore aucune diffusion (TIME_TICK, BATTERY_CHANGED…). Les `PendingIntent`
+   émet `BATTERY_CHANGED` (collante, état réel de l'alimentation du PC) et `TIME_TICK` chaque
+   minute (10 décembre, `SystemBroadcasts`) ; pas encore TIME_SET, TIMEZONE_CHANGED,
+   LOCALE_CHANGED, SCREEN_ON/OFF, BOOT_COMPLETED. Les `PendingIntent`
    d'activité sont faits (10 décembre, e2e `process-pending`). Reste : le son. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).

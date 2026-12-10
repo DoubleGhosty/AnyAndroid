@@ -22,6 +22,14 @@ public class Intent {
     throw new RuntimeException("stub");
   }
 
+  public Intent putExtra(String name, boolean value) {
+    throw new RuntimeException("stub");
+  }
+
+  public Intent addFlags(int flags) {
+    throw new RuntimeException("stub");
+  }
+
   public Intent setFlags(int flags) {
     throw new RuntimeException("stub");
   }

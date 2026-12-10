@@ -82,6 +82,9 @@ service : DeviceIdleService.getFullPowerWhitelist
 service : DeviceIdleService.addPowerSaveWhitelistApp
 veille : exemptée false, liste complète [], exemption demandée SecurityException (Neither user 10000 nor current process has android.permission.DEVICE_POWER.)
 service : LocalServiceManager.checkService2
+service : ActivityService.registerReceiverWithFeature
+batterie : android.intent.action.BATTERY_CHANGED, drapeaux 0x60000000, échelle 100, niveau entre 0 et 100 true, clés 19
+service : LocalServiceManager.checkService2
 service : PermissionService.getPermissionInfo
 service : PermissionService.getPermissionInfo
 service : PermissionService.getPermissionInfo

@@ -58,6 +58,7 @@ public final class ServicesProbe {
     notifications(pkg);
     accounts(pkg);
     systemServices(pkg);
+    stickyBattery(pkg);
     permissions(pkg);
     android.os.IUserManager users = android.os.IUserManager.Stub.asInterface(ServiceManager.getService("user"));
     System.out.println("utilisateurs : 0 démarré " + users.isUserRunning(0) + ", déverrouillé " + users.isUserUnlocked(0)
@@ -210,6 +211,26 @@ public final class ServicesProbe {
         + ", liste complète " + outcome(() -> diClass.getMethod("getFullPowerWhitelist").invoke(di))
         + ", exemption demandée "
         + outcome(() -> { try { diClass.getMethod("addPowerSaveWhitelistApp", String.class).invoke(di, pkg); return "acceptée"; } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
+  }
+
+  /**
+   * The sticky ACTION_BATTERY_CHANGED, as registerReceiver(null, filter) returns it. Only what does
+   * not depend on the machine is shown (its level and plug state are the host's).
+   */
+  static void stickyBattery(String pkg) throws Exception {
+    Object am = ServiceManager.getService("activity");
+    android.content.IntentFilter filter = (android.content.IntentFilter) Class.forName("android.content.IntentFilter")
+        .getConstructor(String.class).newInstance("android.intent.action.BATTERY_CHANGED");
+    Method register = Class.forName("android.app.IActivityManager").getMethod("registerReceiverWithFeature",
+        Class.forName("android.app.IApplicationThread"), String.class, String.class, String.class,
+        Class.forName("android.content.IIntentReceiver"), android.content.IntentFilter.class, String.class, int.class,
+        int.class);
+    Intent sticky = (Intent) register.invoke(am, null, pkg, null, null, null, filter, null, 0, 0);
+    Bundle extras = (Bundle) Reflect.call(sticky, "getExtras");
+    int level = extras.getInt("level", -1);
+    System.out.println("batterie : " + sticky.getAction() + ", drapeaux 0x" + Integer.toHexString(sticky.getFlags())
+        + ", échelle " + extras.getInt("scale", -1) + ", niveau entre 0 et 100 " + (level >= 0 && level <= 100)
+        + ", clés " + new java.util.TreeSet<>(extras.keySet()).size());
   }
 
   private static Object unwrap(Method m, Object target, Object... args) throws Exception {

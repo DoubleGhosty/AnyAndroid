@@ -185,6 +185,11 @@ public final class ActivityService extends IActivityManager.Stub {
     broadcasts.broadcastIntent("android", intent, null, null, 0, null, null, null, false, false, SYSTEM_UID, 0);
   }
 
+  /** Context.sendStickyBroadcastAsUser from system_server: kept for later registrations. */
+  void sendStickySystemBroadcast(Intent intent) {
+    broadcasts.broadcastIntent("android", intent, null, null, 0, null, null, null, false, true, SYSTEM_UID, 0);
+  }
+
   @Override
   public void finishReceiver(IBinder caller, int resultCode, String resultData, Bundle resultExtras,
       boolean resultAbort, int flags) {

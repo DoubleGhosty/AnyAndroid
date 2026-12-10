@@ -694,6 +694,25 @@ void register_network_utils(rt::NativeRegistry& r) {
   r.bind(nu, "isKernelX86", "()Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(true); });
 }
 
+// --- The host's power supply, for the "battery" of aa.host.services.SystemBroadcasts -----------------
+
+void register_host_power(rt::NativeRegistry& r) {
+  // GetSystemPowerStatus: {ACLineStatus (0 off, 1 on, 255 unknown), BatteryFlag (128 no battery,
+  // 255 unknown, 8 charging, 4 critical, 2 low, 1 high), BatteryLifePercent (0-100, 255 unknown)}.
+  r.bind("Laa/host/services/SystemBroadcasts;", "nativePowerStatus", "()[I", [](Runtime& rt, NativeArgs&) -> uint64_t {
+    int32_t v[3] = {255, 255, 255};
+    SYSTEM_POWER_STATUS status;
+    if (GetSystemPowerStatus(&status)) {
+      v[0] = status.ACLineStatus;
+      v[1] = status.BatteryFlag;
+      v[2] = status.BatteryLifePercent;
+    }
+    Handle out = rt.new_array("[I", 3);
+    std::memcpy(rt.array(out, "int[]").data.data(), v, sizeof v);
+    return out;
+  });
+}
+
 }  // namespace
 
 std::optional<std::string> system_property(const std::string& key) { return property(key); }
@@ -704,6 +723,7 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_system_properties(r);
   register_process_binder(r);
   register_network_utils(r);
+  register_host_power(r);
   register_parcel_natives(r);
   register_framework_input(r);
   register_framework_motion_event(r);

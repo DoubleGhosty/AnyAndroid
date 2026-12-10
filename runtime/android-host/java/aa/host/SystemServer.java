@@ -62,6 +62,7 @@ public final class SystemServer {
     ServiceManager.addService("notification", notifications);
     ActivityService activity = new ActivityService(packages, alarms, notifications);
     ServiceManager.addService("activity", activity);
+    aa.host.services.SystemBroadcasts.start(activity);
     ServiceManager.addService("account", new AccountService(packages, activity));
     ServiceManager.addService("activity_task", new ActivityTaskService());
     ServiceManager.addService("shortcut", new ShortcutService());
