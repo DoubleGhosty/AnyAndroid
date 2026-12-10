@@ -486,8 +486,12 @@ défilement), portées de `SkiaInterpolator` de HWUI. Preuves : `e2e-process-dia
 voile, la surface du dialogue, son titre et « OUI »), `e2e-process-dialog-answer` (« Réponse :
 oui », plus de voile), `e2e-process-dialog-back` (annulation, puis BACK atteint l'activité), sur
 l'exemple `dialog-demo`, chacun lancé trois fois ; test unitaire
-`graphics_interpolator_follows_skia_interpolator`. Pas encore vérifiés : `PopupWindow` (menus
-déroulants, sous-fenêtres) et les changements de configuration (rotation, recréation).
+`graphics_interpolator_follows_skia_interpolator`. `PopupWindow` vérifié le 10 décembre (e2e
+`process-menu`, exemple `menu-demo`, lancé trois fois) sans rien changer au runtime : un
+`PopupMenu` (sous-fenêtre `APPLICATION_SUB_PANEL`, placée sous son ancrage par
+`PopupWindow.findDropDownPosition`, ou au-dessus s'il n'y a pas la place, comme sur un téléphone)
+où un toucher choisit le deuxième élément, puis le menu d'options dans le débordement de la barre
+d'action. Pas encore vérifiés : les changements de configuration (rotation, recréation).
 
 **À savoir pour la suite** :
 - dans le bac à sable `/data`, `unlink` et `rename` d'un fichier ouvert suivent Linux (nom libéré
@@ -661,7 +665,7 @@ Le plan de G3 est fixé par [ADR-006](adr/ADR-006-demarrage-applications.md) : p
 vrais gestionnaires d'`ActivityThread`.
 
 1. **J10** : une vraie application AOSP affichée et utilisable (d'abord un exemple en Java sur les
-   widgets du framework : listes, `PopupWindow`, `startActivityForResult`, puis `Music` de la
+   widgets du framework : listes, puis `Music` de la
    GSI).
 2. **Fin de G2** (réseau, NIO réseau, AF_UNIX, `UnixNativeDispatcher`, `VMDebug` faits) : les
    natives de libcore : toutes liées (Expat, `LinuxWatchService`, `mkfifo` ; fils virtuels désactivés comme dans Android 17)

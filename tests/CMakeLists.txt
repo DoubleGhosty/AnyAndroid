@@ -276,6 +276,23 @@ if(AA_LIBCORE_DIR)
 settle 3000
 quit"
              ${S}/pending-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.pending)
+      # G3: menus. A PopupMenu (ListPopupWindow in a sub-panel window, placed under its anchor by
+      # PopupWindow.findDropDownPosition) where a touch picks the second item, then the options
+      # menu in the action bar's overflow (its own popup), where a touch picks its item.
+      aa_e2e(process-menu CODE 0 GOLDEN process-menu.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1
+settle 1000
+tap 100 200
+settle 1500
+tap 100 440
+settle 1500
+tap 1030 73
+settle 1500
+tap 700 73
+settle 1500
+quit"
+             ${S}/menu-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.menu)
       # J9: a dialog of the framework (AlertDialog, its Material layout) over the activity:
       # its window centered by the framework's WindowLayout, the Dimmer's black layer of
       # alpha 0.6 (the theme's backgroundDimAmount) below it. Probes: the action bar and the
