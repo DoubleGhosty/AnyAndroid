@@ -15,4 +15,9 @@ public interface IAudioService {
   boolean isHomeSoundEffectEnabled();
   void playSoundEffect(int effectType, int userId);
   void playSoundEffectVolume(int effectType, float volume);
+  int trackPlayer(PlayerBase.PlayerIdCard pic);
+  void playerAttributes(int piid, AudioAttributes attr);
+  void playerEvent(int piid, int event, int[] eventValues);
+  void releasePlayer(int piid);
+  void playerSessionId(int piid, int sessionId);
 }

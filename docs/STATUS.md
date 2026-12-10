@@ -409,7 +409,27 @@ arrière-plan, `onPause` et `onStop` sans `onDestroy` ; sans écran d'accueil à
 processus se termine), chaque test lancé trois fois à
 l'identique ; et deux vrais clics de souris dans la fenêtre Win32 (sous Xvfb) donnent la même
 image. Le clic joue un son (`View.playSoundEffect`) : le service `audio` répond comme
-`AudioService`, sans sortie audio.
+`AudioService` (l'effet sonore du clic n'est pas encore joué).
+
+**Son : `AudioTrack` et la sortie audio** (10 décembre). Un mélangeur comme le `MixerThread`
+d'AudioFlinger (`framework-bridge/audio_flinger.cpp`) : une sortie principale 48 kHz stéréo,
+mélangée par périodes de 10 ms sur son propre fil (conversion en flottant, rééchantillonnage
+linéaire, mono étalé sur les deux voies, volume, écrêtage), vers le périphérique par défaut de
+l'hôte (`waveOut`), ou seulement cadencée sans périphérique. Les natives d'`AudioTrack`
+(`framework_audio_track.cpp`, d'après `android_media_AudioTrack.cpp`) : `MODE_STREAM` (tampon
+circulaire, écriture bloquante qui attend la place, GIL relâché) et `MODE_STATIC` (copie dans le
+tampon depuis son début, boucles, `reloadStaticData`), `stop` qui joue ce qui reste, `pause`,
+`flush`, tête de lecture, marqueur et notifications périodiques livrés par un fil de rappel
+autorisé à appeler Java (`postEventFromNative`), `getMinBufferSize` comme
+`AudioTrack::getMinFrameCount`, sessions et identifiants de lecteurs comme
+`AudioFlinger::newAudioUniqueId`, limites de `system/audio.h` (`AudioSystem`). Le service
+`audio` enregistre les lecteurs comme `PlaybackActivityMonitor` (`trackPlayer`, `playerEvent`,
+`releasePlayer`). `exec --audio-summary` coupe le périphérique et résume chaque piste à la fin
+(trames lues et rendues, crête, somme de contrôle : déterministe). Preuve : e2e `process-sound`
+(exemple `sound-demo` : un la de 441 Hz statique à 22050 Hz mono avec marqueur, puis un créneau
+de 1 kHz en flux stéréo flottant à 48 kHz), lancé trois fois ; joué aussi sur la sortie de l'hôte.
+Non faits : `MediaPlayer` (décodage), `SoundPool`, `ToneGenerator`, plus de deux voies, sortie
+directe ou déchargée, `VolumeShaper`, effets, routage.
 
 **J9 fait : navigation, toasts et dialogues, fenêtres composées comme sur un téléphone.**
 - Le service `notification` de l'hôte (`NotificationService`) reprend la file de

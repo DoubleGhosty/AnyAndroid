@@ -326,6 +326,16 @@ quit"
 settle 3000
 quit"
              ${S}/tasks-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.tasks)
+      # G3: sound. AudioTrack on the AudioFlinger-like mixer (48 kHz stereo): a static 441 Hz
+      # tone at 22050 Hz mono with a marker at its end (resampled), then a stream of a 1 kHz
+      # square wave in stereo float, written blocking, stopped and played to its end. With
+      # --audio-summary nothing reaches the host's device; each track's rendered output is summed up.
+      aa_e2e(process-sound CODE 0 GOLDEN process-sound.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --audio-summary --input "after-frames 1
+settle 2000
+quit"
+             ${S}/sound-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.sound)
       # J9: a dialog of the framework (AlertDialog, its Material layout) over the activity:
       # its window centered by the framework's WindowLayout, the Dimmer's black layer of
       # alpha 0.6 (the theme's backgroundDimAmount) below it. Probes: the action bar and the

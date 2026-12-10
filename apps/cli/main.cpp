@@ -35,6 +35,7 @@
 #include "compat/gaps.h"
 #include "dex-engine/opcodes.h"
 #include "dex-engine/runtime.h"
+#include "framework-bridge/audio_flinger.h"
 #include "framework-bridge/bridge.h"
 #include "headless/headless_backend.h"
 #include "headless/input_script.h"
@@ -105,6 +106,8 @@ void usage() {
       "        sleep MS, settle MS (attend la fin des événements puis MS ms sans nouvelle image),\n"
       "        rotate 0|90|180|270 (tourne l'appareil ; touchers suivants dans l'écran tourné), quit.\n"
       "      --trace-input : écrit sur stdout une ligne par événement d'entrée terminé.\n"
+      "      --audio-summary : aucun son vers la sortie de l'hôte ; à la fin, une ligne par piste\n"
+      "        audio (trames lues et rendues, crête, somme de contrôle).\n"
       "  libcore natives --bootclasspath <dossier> [--libcore-only] [--all] [--core] [--orphans]\n"
       "      Couverture des méthodes natives de la libcore par AnyAndroid ; --core liste les membres\n"
       "      des classes du cœur de la VM référencés mais absents ; --orphans, les liaisons qui ne\n"
@@ -545,6 +548,8 @@ struct FrameCounter {
 
 // `exec --input`: the script runs on its own thread, the events going
 // through the bridge's input dispatcher; `quit` ends the process.
+void print_audio_summary();
+
 void start_input_script(std::vector<backend::InputStep> steps, std::shared_ptr<FrameCounter> frames) {
   std::thread([steps = std::move(steps), frames] {
     backend::InputScriptHooks hooks;
@@ -564,12 +569,18 @@ void start_input_script(std::vector<backend::InputStep> steps, std::shared_ptr<F
       return false;
     };
     hooks.quit = [](int code) {
+      print_audio_summary();
       std::fflush(nullptr);
       ExitProcess(UINT(code));
     };
     hooks.error = [](const std::string& message) { err(message); };
     backend::run_input_script(steps, hooks);
   }).detach();
+}
+
+// --audio-summary: what each track of the output rendered (deterministic, for the e2e tests).
+void print_audio_summary() {
+  for (const std::string& line : bridge::audio::output_summary()) out(line + "\n");
 }
 
 int cmd_exec(const Args& a) {
@@ -702,6 +713,8 @@ int cmd_exec(const Args& a) {
       frames->posted.notify_all();
     });
   }
+  // Sound: the host's default device, or with --audio-summary none and a summary at the end.
+  bridge::audio::configure_output({a.has("--audio-summary")});
   if (a.has("--trace-input")) {
     bridge::set_input_finished_listener([](const bridge::InputFinished& r) {
       std::string outcome = r.dropped ? "abandonné (" + r.reason + ")" : r.handled ? "traité" : "non traité";
