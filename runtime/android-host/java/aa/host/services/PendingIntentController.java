@@ -31,10 +31,13 @@ import java.util.Objects;
  * in with the sender's unless FLAG_IMMUTABLE, a service intent starts the service
  * ({@link ActiveServices}), a broadcast intent is broadcast as the creator ({@link BroadcastQueue}).
  *
- * <p>Not done yet: sending an activity pending intent (a warning says so),
- * the finished receiver of the sender, allowlist durations and background-start privileges.
- * INTENT_SENDER_ACTIVITY_RESULT (kept by the activity task manager for startActivityForResult)
- * is refused explicitly. Cancel listeners, ActivityOptions of the creator and per-uid
+ * An activity intent is started as the creator (startActivityInPackage; several ones,
+ * startActivitiesInPackage, stacked with only the last one shown), with the sender's launch
+ * flags (flagsMask, flagsValues) and result target when startActivityIntentSender sends it; an
+ * activity result intent gives its result to the activity that made it (sendActivityResult).
+ *
+ * <p>Not done yet: the finished receiver of the sender, allowlist durations and
+ * background-start privileges (the application is in front: its starts are allowed). Cancel listeners, ActivityOptions of the creator and per-uid
  * statistics are not kept.
  */
 final class PendingIntentController {
@@ -49,6 +52,8 @@ final class PendingIntentController {
   private static final int START_SUCCESS = 0;
   private static final int START_CANCELED = -96;
   private static final int FILL_IN_DATA = 2;
+  /** Intent.IMMUTABLE_FLAGS: the URI grant flags, which a sender cannot set. */
+  private static final int IMMUTABLE_FLAGS = 0x1 | 0x2 | 0x40 | 0x80;
   /** PendingIntent.FLAG_ONE_SHOT. */
   private static final int FLAG_ONE_SHOT = 1 << 30;
   /** PendingIntent.FLAG_NO_CREATE, FLAG_CANCEL_CURRENT, FLAG_UPDATE_CURRENT, FLAG_IMMUTABLE. */
@@ -169,8 +174,19 @@ final class PendingIntentController {
 
   /** PendingIntentRecord.sendInner, for the types this process can serve. */
   int send(Record rec, int code, Intent intent, String resolvedType) {
+    return send(rec, code, intent, resolvedType, null, null, -1, 0, 0);
+  }
+
+  /**
+   * PendingIntentRecord.sendInner with a result target and the sender's flags (what
+   * startActivityIntentSender passes: Activity.startIntentSenderForResult).
+   */
+  int send(Record rec, int code, Intent intent, String resolvedType, IBinder resultTo, String resultWho,
+      int requestCode, int flagsMask, int flagsValues) {
     if (intent != null) intent.setDefusable(true);
     Intent finalIntent;
+    Intent[] allIntents = null;
+    String[] allResolvedTypes = null;
     synchronized (records) {
       if (rec.canceled) return START_CANCELED;
       if ((rec.key.flags & FLAG_ONE_SHOT) != 0) {
@@ -185,7 +201,25 @@ final class PendingIntentController {
       } else {
         resolvedType = rec.key.requestResolvedType;
       }
+      if (!immutable) {
+        // The sender's launch flags, never the URI grant ones (Intent.IMMUTABLE_FLAGS).
+        flagsMask &= ~IMMUTABLE_FLAGS;
+        flagsValues &= flagsMask;
+        finalIntent.setFlags((finalIntent.getFlags() & ~flagsMask) | flagsValues);
+      }
+      // Several activities (PendingIntent.getActivities): the last one is the filled-in intent.
+      if (rec.key.allIntents != null && rec.key.allIntents.length > 1) {
+        allIntents = new Intent[rec.key.allIntents.length];
+        allResolvedTypes = new String[rec.key.allIntents.length];
+        for (int i = 0; i < allIntents.length; i++) {
+          allIntents[i] = new Intent(rec.key.allIntents[i]);
+          allResolvedTypes[i] = rec.key.allResolvedTypes != null ? rec.key.allResolvedTypes[i] : null;
+        }
+        allIntents[allIntents.length - 1] = finalIntent;
+        allResolvedTypes[allResolvedTypes.length - 1] = resolvedType;
+      }
     }
+    ActivityTaskService tasks = ActivityTaskService.getInstance();
     switch (rec.key.type) {
       case INTENT_SENDER_SERVICE:
       case INTENT_SENDER_FOREGROUND_SERVICE:
@@ -204,9 +238,23 @@ final class PendingIntentController {
           System.err.println("W/PendingIntentRecord: Unable to send startActivity intent: " + e);
         }
         break;
+      case INTENT_SENDER_ACTIVITY:
+        // startActivityInPackage / startActivitiesInPackage, as the creator.
+        try {
+          if (tasks == null) throw new IllegalStateException("no activity task manager");
+          return allIntents != null
+              ? tasks.startActivitiesInPackage(rec.key.packageName, allIntents, allResolvedTypes)
+              : tasks.startActivityInPackage(rec.key.packageName, finalIntent, resolvedType, resultTo, resultWho,
+                  requestCode);
+        } catch (RuntimeException e) {
+          System.err.println("W/PendingIntentRecord: Unable to send startActivity intent: " + e);
+        }
+        break;
+      case INTENT_SENDER_ACTIVITY_RESULT:
+        // ActivityTaskManagerInternal.sendActivityResult to the activity that made it.
+        if (tasks != null) tasks.sendActivityResult(rec.key.activity, rec.key.who, rec.key.requestCode, code, finalIntent);
+        break;
       default:
-        System.err.println("W/PendingIntentRecord: [AnyAndroid] envoi d'une intention différée de type "
-            + rec.key.type + " non implémenté (activité) : " + finalIntent);
         break;
     }
     return START_SUCCESS;
@@ -259,10 +307,6 @@ final class PendingIntentController {
     if (owningUid != 0 && owningUid != SYSTEM_UID && packages.getPackageUid(packageName, 0, USER_OWNER) != owningUid) {
       throw new SecurityException("Permission Denial: getIntentSender() from pid=" + android.os.Process.myPid()
           + ", uid=" + owningUid + " is not allowed to send as package " + packageName);
-    }
-    if (type == INTENT_SENDER_ACTIVITY_RESULT) {
-      throw new UnsupportedOperationException(
-          "[AnyAndroid] PendingIntent de résultat d'activité (INTENT_SENDER_ACTIVITY_RESULT) non implémenté");
     }
     return getIntentSender(type, packageName, featureId, owningUid, user, token, resultWho, requestCode, intents,
         resolvedTypes, flags, bOptions);

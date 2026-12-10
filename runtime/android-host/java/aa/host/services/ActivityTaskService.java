@@ -214,12 +214,72 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       }
     }
     ActivityRecord next = addRecord(intent, info, launchFlags, resultRecord, who, code);
-    if (top != null && top.state == STATE_RESUMED) {
-      pauseActivity(top, false);
+    // startActivityInner then resumeTopActivity: the resumed activity pauses first (it may not be
+    // the one under the new top, after startActivities stacked others).
+    ActivityRecord resumed = null;
+    for (ActivityRecord r : stack) if (r != next && r.state == STATE_RESUMED) resumed = r;
+    if (resumed != null) {
+      pauseActivity(resumed, false);
     } else {
       launchAndResume(next);
     }
     return START_SUCCESS;
+  }
+
+  /** ActivityTaskManagerInternal.startActivityInPackage: a pending intent sent as its creator. */
+  synchronized int startActivityInPackage(String packageName, Intent intent, String resolvedType, IBinder resultTo,
+      String resultWho, int requestCode) {
+    return startActivity(null, packageName, null, intent, resolvedType, resultTo, resultWho, requestCode, 0, null, null);
+  }
+
+  /**
+   * ActivityStartController.startActivities: the intents go on the task in order, only the last
+   * one is started (the others start when it finishes, as the history below it).
+   */
+  synchronized int startActivitiesInPackage(String packageName, Intent[] intents, String[] resolvedTypes) {
+    ActivityInfo[] infos = new ActivityInfo[intents.length];
+    for (int i = 0; i < intents.length; i++) {
+      infos[i] = resolveActivity(intents[i]);
+      if (infos[i] == null) {
+        return intents[i].getComponent() != null ? START_CLASS_NOT_FOUND : START_INTENT_NOT_RESOLVED;
+      }
+    }
+    int firstFlags = intents[0].getFlags();
+    if ((firstFlags & (FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK))
+        == (FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK)) {
+      for (ActivityRecord r : new java.util.ArrayList<>(stack)) {
+        if (r.state != STATE_RESUMED) finishQuietly(r, RESULT_CANCELED, null);
+        else r.finishing = true;  // paused when the last intent starts, then destroyed
+      }
+    }
+    for (int i = 0; i < intents.length - 1; i++) addRecord(intents[i], infos[i], intents[i].getFlags(), null, null, -1);
+    int last = intents.length - 1;
+    return startActivity(null, packageName, null, intents[last], resolvedTypes != null ? resolvedTypes[last] : null,
+        null, null, -1, 0, null, null);
+  }
+
+  /** ActivityTaskManagerInternal.sendActivityResult: an activity result pending intent was sent. */
+  synchronized void sendActivityResult(IBinder token, String resultWho, int requestCode, int resultCode, Intent data) {
+    ActivityRecord r = activities.get(token);
+    if (r != null) sendResult(r, resultWho, requestCode, resultCode, data);
+  }
+
+  /** The pending intents of the activity service, for startActivityIntentSender. */
+  static volatile PendingIntentController sIntentSenders;
+
+  /** ActivityTaskManagerService.startActivityIntentSender: Activity.startIntentSenderForResult. */
+  @Override
+  public int startActivityIntentSender(IApplicationThread caller, android.content.IIntentSender target,
+      IBinder allowlistToken, Intent fillInIntent, String resolvedType, IBinder resultTo, String resultWho,
+      int requestCode, int flagsMask, int flagsValues, Bundle bOptions) {
+    if (fillInIntent != null && fillInIntent.hasFileDescriptors()) {
+      throw new IllegalArgumentException("File descriptors passed in Intent");
+    }
+    if (!(target instanceof PendingIntentController.Record) || sIntentSenders == null) {
+      throw new IllegalArgumentException("Bad PendingIntent object");
+    }
+    return sIntentSenders.send((PendingIntentController.Record) target, 0, fillInIntent, resolvedType, resultTo,
+        resultWho, requestCode, flagsMask, flagsValues);
   }
 
   /** A new ActivityRecord on top of the task. */

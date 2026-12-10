@@ -285,7 +285,7 @@ Ce qui passe, avec le vrai code d'Android 17 :
   `PendingIntent` ou écouteur, prochaine alarme de réveil, alarmes exactes selon la version cible ;
   livraison à l'heure par un fil dédié : un `PendingIntent` de service démarre le service de
   l'application (`ActiveServices` réduit : création, arguments, arrêt), un écouteur reçoit `doAlarm` ;
-  les `PendingIntent` d'activité et de diffusion ne s'envoient pas encore) ; `power` (verrous de
+  un `PendingIntent` de diffusion est diffusé, un `PendingIntent` d'activité ouvre l'activité) ; `power` (verrous de
   réveil comptés, sans effet sur le PC), `thermalservice` (vide) et `platform_compat` (règles de
   compatibilité par uid) ; `notification` publie, met à jour, annule et liste les notifications (non
   affichées : pas de barre d'état), dont celle d'un service au premier plan (`startForeground`) ;
@@ -462,7 +462,17 @@ ramène l'instance devant ; `NO_HISTORY` (drapeau ou `android:noHistory`) ferme 
 recouverte ; `FORWARD_RESULT` transmet le résultat attendu (`START_FORWARD_AND_REQUEST_CONFLICT`
 avec un `requestCode`). Une intention destinée à une activité arrêtée attend sa reprise. Preuve :
 e2e `process-launchmode` (exemple `launchmode-demo`, chaque cas enchaîné par le code), lancé trois
-fois. Non faits : plusieurs tâches (`singleInstance` et `singleInstancePerTask` se comportent comme
+fois. **`PendingIntent` d'activité** (10 décembre), comme `PendingIntentRecord.sendInner` : une
+intention d'activité est lancée comme par son créateur (`startActivityInPackage`), plusieurs
+(`getActivities`) sont empilées et seule la dernière s'affiche, celles d'en dessous démarrant quand
+elle se ferme (`startActivitiesInPackage`) ; les drapeaux de lancement de l'expéditeur s'appliquent
+(jamais ceux d'accès aux URI) ; `startIntentSenderForResult` passe par
+`startActivityIntentSender` et rend le résultat ; une intention de résultat d'activité
+(`INTENT_SENDER_ACTIVITY_RESULT`) livre son résultat à l'activité qui l'a créée ; une alarme peut
+ouvrir une activité. Preuve : e2e `process-pending` (exemple `pending-demo`), lancé cinq fois. Non
+faits : le récepteur de fin de l'expéditeur, les restrictions de démarrage en arrière-plan
+(l'application est toujours devant).
+Non faits : plusieurs tâches (`singleInstance` et `singleInstancePerTask` se comportent comme
 `singleTask`, `NEW_TASK` seul n'ouvre pas de tâche), `taskAffinity`, documents (`documentLaunchMode`).
 
 **Dialogues vérifiés** : un `AlertDialog` du framework (mise en page Material

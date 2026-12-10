@@ -1,0 +1,61 @@
+démarrage : ActivityThread.main
+processus attaché : com.anyandroid.samples.pending
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+cycle : MainActivity.onPause
+activité au premier plan
+cycle : SecondActivity.onCreate
+cycle : SecondActivity.onStart
+cycle : SecondActivity.onResume
+SecondActivity ouverte par l'intention différée 1
+cycle : SecondActivity.onPause
+activité au premier plan
+cycle : MainActivity.onResume
+cycle : SecondActivity.onStop
+cycle : SecondActivity.onDestroy
+cycle : MainActivity.onPause
+activité au premier plan
+cycle : SecondActivity.onCreate
+cycle : SecondActivity.onStart
+cycle : SecondActivity.onResume
+SecondActivity ouverte par l'intention différée 2
+cycle : SecondActivity.onPause
+activité au premier plan
+cycle : ThirdActivity.onCreate
+cycle : ThirdActivity.onStart
+cycle : ThirdActivity.onResume
+ThirdActivity, sous SecondActivity dans getActivities
+cycle : SecondActivity.onStop
+cycle : SecondActivity.onDestroy
+cycle : ThirdActivity.onPause
+activité au premier plan
+cycle : MainActivity.onResume
+cycle : ThirdActivity.onStop
+cycle : ThirdActivity.onDestroy
+cycle : MainActivity.onPause
+activité au premier plan
+cycle : SecondActivity.onCreate
+cycle : SecondActivity.onStart
+cycle : SecondActivity.onResume
+SecondActivity ouverte par l'intention différée 3
+cycle : SecondActivity.onPause
+activité au premier plan
+résultat 99 : code -1, réponse différée
+cycle : MainActivity.onResume
+cycle : SecondActivity.onStop
+cycle : SecondActivity.onDestroy
+activité au premier plan
+cycle : MainActivity.onPause
+cycle : SecondActivity.onCreate
+cycle : SecondActivity.onStart
+cycle : SecondActivity.onResume
+SecondActivity ouverte par l'intention différée 4
+cycle : SecondActivity.onPause
+activité au premier plan
+cycle : MainActivity.onResume
+fin des intentions différées
+cycle : SecondActivity.onStop
+cycle : SecondActivity.onDestroy
+activité au premier plan

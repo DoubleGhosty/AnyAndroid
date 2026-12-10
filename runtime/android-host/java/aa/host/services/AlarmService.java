@@ -35,8 +35,7 @@ import java.util.List;
  * EXTRA_ALARM_COUNT, a listener gets doAlarm with a completion callback. Canceling a pending
  * intent removes its alarms.
  *
- * <p>Not done: sending an activity or broadcast pending intent (the activity service says so),
- * the wake-ups of a sleeping device (the alarms only fire while AnyAndroid runs). No device idle mode, no batching nor app standby
+ * <p>Not done: the wake-ups of a sleeping device (the alarms only fire while AnyAndroid runs). No device idle mode, no batching nor app standby
  * quotas, no wake-ups (an alarm in AnyAndroid would only fire while the application runs).
  */
 public final class AlarmService extends IAlarmManager.Stub {

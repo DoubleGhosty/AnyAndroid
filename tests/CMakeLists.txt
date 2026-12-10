@@ -267,6 +267,15 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nsettle 2500\nquit"
              ${S}/launchmode-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.launchmode)
+      # J10: activity pending intents (PendingIntentRecord.sendInner): getActivity().send(),
+      # getActivities (only the last shown, the first one when it finishes),
+      # startIntentSenderForResult (the result comes back) and an alarm opening an activity.
+      aa_e2e(process-pending CODE 0 GOLDEN process-pending.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1
+settle 3000
+quit"
+             ${S}/pending-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.pending)
       # J9: a dialog of the framework (AlertDialog, its Material layout) over the activity:
       # its window centered by the framework's WindowLayout, the Dimmer's black layer of
       # alpha 0.6 (the theme's backgroundDimAmount) below it. Probes: the action bar and the

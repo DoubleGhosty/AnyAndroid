@@ -341,8 +341,8 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    diffusions protégées lues dans le manifeste de framework-res, collantes, ordonnées avec résultat et
    abandon, récepteurs du manifeste, diffusions implicites refusées aux récepteurs du manifeste,
    `PendingIntent` de diffusion ; exemple `broadcast-demo`, e2e `process-broadcast`). Le système
-   n'émet encore aucune diffusion (TIME_TICK, BATTERY_CHANGED…). Restent : les `PendingIntent`
-   d'activité, le son. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
+   n'émet encore aucune diffusion (TIME_TICK, BATTERY_CHANGED…). Les `PendingIntent`
+   d'activité sont faits (10 décembre, e2e `process-pending`). Reste : le son. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).
 2. **G2 terminée** (10 décembre) : `libcore natives --libcore-only` à 0 native manquante (1003

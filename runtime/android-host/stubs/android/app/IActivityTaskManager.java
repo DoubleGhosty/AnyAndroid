@@ -28,4 +28,8 @@ public interface IActivityTaskManager {
       int flags,
       ProfilerInfo profilerInfo,
       Bundle options);
+
+  int startActivityIntentSender(IApplicationThread caller, android.content.IIntentSender target, IBinder allowlistToken,
+      Intent fillInIntent, String resolvedType, IBinder resultTo, String resultWho, int requestCode, int flagsMask,
+      int flagsValues, Bundle bOptions);
 }

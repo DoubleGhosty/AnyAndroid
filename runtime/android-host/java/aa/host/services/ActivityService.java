@@ -73,6 +73,7 @@ public final class ActivityService extends IActivityManager.Stub {
     this.services = new ActiveServices(packages, notifications);
     this.broadcasts = new BroadcastQueue(packages);
     this.intentSenders = new PendingIntentController(packages, alarms, services, broadcasts);
+    ActivityTaskService.sIntentSenders = intentSenders;
   }
 
   /** ActivityManagerService.startService: the checks, then {@link ActiveServices}. */
