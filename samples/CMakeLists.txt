@@ -35,6 +35,7 @@ aa_sample(dialog-demo)
 aa_sample(broadcast-demo)
 aa_sample(bind-demo)
 aa_sample(accounts-demo)
+aa_sample(result-demo)
 aa_sample(resources-demo)
 aa_sample(net-demo)
 aa_sample(native-lib EXTRA_ARGS

@@ -253,6 +253,13 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nsettle 1500\nquit"
              ${S}/accounts-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.accounts)
+      # J10: startActivityForResult. The result set before finish() reaches onActivityResult of
+      # the activity that asked, before its onResume (ActivityResultItem); an activity that
+      # finishes without setResult gives RESULT_CANCELED and no data.
+      aa_e2e(process-result CODE 0 GOLDEN process-result.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 2000\nquit"
+             ${S}/result-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.result)
       # J9: a dialog of the framework (AlertDialog, its Material layout) over the activity:
       # its window centered by the framework's WindowLayout, the Dimmer's black layer of
       # alpha 0.6 (the theme's backgroundDimAmount) below it. Probes: the action bar and the

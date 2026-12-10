@@ -445,8 +445,16 @@ l'identique ; test unitaire `surface_compositor_walks_the_layer_tree`.
 `START_CLASS_NOT_FOUND` ou `START_INTENT_NOT_RESOLVED` (donc `ActivityNotFoundException`).
 Preuves : `e2e-process-nav` (l'écran de détail et son message) et `e2e-process-nav-back` (retour
 par le bouton puis par BACK, l'écran principal revient), sur l'exemple `two-screens`, chacun lancé
-trois fois. Non faits : une seule tâche, sans modes de lancement ni drapeaux d'intention
-(`singleTop`, `CLEAR_TOP`…), sans `startActivityForResult`.
+trois fois. **`startActivityForResult`** (10 décembre) : l'activité qui demande un résultat
+(`requestCode` ≥ 0) le reçoit comme dans AOSP — `finishActivity` dépose un `ResultInfo`
+(`addResultLocked`), livré par un `ActivityResultItem` avant le `ResumeActivityItem` de sa reprise ;
+sans `setResult`, `RESULT_CANCELED` sans données. Comme `resumeTopActivity`, une activité passe à
+RESUMED dès que sa reprise est programmée (une activité lancée depuis `onResume` met donc bien la
+précédente en pause), et une activité fermée dans son `onCreate`, jamais visible, n'arrête pas
+celle d'en dessous. Preuve : e2e `process-result` (exemple `result-demo` : `onActivityResult`
+avec `RESULT_OK` et son extra, puis `RESULT_CANCELED`, chacun avant `onResume`), lancé trois fois.
+Non faits : une seule tâche, sans modes de lancement ni drapeaux d'intention (`singleTop`,
+`CLEAR_TOP`, `FORWARD_RESULT`…).
 
 **Dialogues vérifiés** : un `AlertDialog` du framework (mise en page Material
 `alert_dialog_material`, coins arrondis, titre, message, boutons) s'ouvre dans sa propre fenêtre,

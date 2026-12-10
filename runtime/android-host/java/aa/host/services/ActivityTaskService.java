@@ -44,6 +44,12 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     public int state = STATE_INITIALIZING;
     public boolean finishing = false;
     boolean launchedFromHome;  // ActivityRecord.LAUNCH_SOURCE_TYPE_HOME: the launcher's own start
+    /** ActivityRecord.resultTo, resultWho, requestCode: who gets this activity's result. */
+    ActivityRecord resultTo;
+    String resultWho;
+    int requestCode = -1;
+    /** ActivityRecord.results: the ResultInfo waiting for this activity's next resume. */
+    java.util.List<Object> results;
 
     ActivityRecord(IBinder token, Intent intent, ActivityInfo info) {
       this.token = token;
@@ -90,7 +96,9 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     if (service == null) return;
     synchronized (service) {
       ActivityRecord rec = new ActivityRecord(token, intent, info);
-      rec.state = STATE_INITIALIZING;
+      // The launcher schedules its launch and resume at once: RESUMED, as resumeTopActivity
+      // sets it when it schedules the resume (not when the client reports it).
+      rec.state = STATE_RESUMED;
       rec.launchedFromHome = true;
       service.stack.push(rec);
       service.activities.put(token, rec);
@@ -118,6 +126,13 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     }
     IBinder token = new Binder();
     ActivityRecord next = new ActivityRecord(token, intent, info);
+    // ActivityStarter: a result is wanted (requestCode >= 0) by the activity that started it.
+    ActivityRecord source = resultTo == null ? null : activities.get(resultTo);
+    if (source != null && requestCode >= 0 && !source.finishing) {
+      next.resultTo = source;
+      next.resultWho = resultWho;
+      next.requestCode = requestCode;
+    }
     ActivityRecord top = stack.peek();
     activities.put(token, next);
     stack.push(next);
@@ -172,8 +187,10 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   void onActivityResumed(IBinder token) {
     synchronized (this) {
       ActivityRecord rec = activities.get(token);
-      if (rec != null) rec.state = STATE_RESUMED;
-      for (ActivityRecord r : stack) {
+      if (rec != null && !rec.finishing) rec.state = STATE_RESUMED;
+      // An activity finishing before it was ever shown (finish() in onCreate) hides nothing:
+      // the activities under it are not stopped (they only stop once another one is visible).
+      for (ActivityRecord r : rec != null && rec.finishing ? new ArrayDeque<ActivityRecord>() : stack) {
         if (r != rec && r.state == STATE_PAUSED && !r.finishing) {
           stopActivity(r);
         }
@@ -231,11 +248,20 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     }
   }
 
-  boolean doFinishActivity(IBinder token) {
+  boolean doFinishActivity(IBinder token, int resultCode, Intent resultData) {
     synchronized (this) {
       ActivityRecord rec = activities.get(token);
       if (rec == null) return false;
+      if (rec.finishing) return true;
       rec.finishing = true;
+      // ActivityRecord.finishActivityResults then addResultLocked on the activity that asked.
+      if (rec.resultTo != null && !rec.resultTo.finishing) {
+        Object result = Reflect.newInstance(Reflect.type("android.app.ResultInfo"), rec.resultWho, rec.requestCode,
+            resultCode, resultData, new Binder());
+        if (rec.resultTo.results == null) rec.resultTo.results = new java.util.ArrayList<>();
+        rec.resultTo.results.add(result);
+        rec.resultTo = null;
+      }
       if (rec.state == STATE_RESUMED) {
         pauseActivity(rec, true);
       } else {
@@ -258,6 +284,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   private void launchAndResume(ActivityRecord rec) {
     Object thread = sApplicationThread;
     if (thread == null) return;
+    rec.state = STATE_RESUMED;  // set when the resume is scheduled, as resumeTopActivity does
     try {
       Object clientController = client;
       Object launch = Reflect.newInstance(Reflect.type("android.app.servertransaction.LaunchActivityItem"),
@@ -294,10 +321,18 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   private void resumeActivity(ActivityRecord rec) {
     Object thread = sApplicationThread;
     if (thread == null) return;
+    rec.state = STATE_RESUMED;  // set when the resume is scheduled, as resumeTopActivity does
     try {
       Object resume = Reflect.newInstance(Reflect.type("android.app.servertransaction.ResumeActivityItem"),
           rec.token, PROCESS_STATE_TOP, false, false);
       Object transaction = Reflect.newInstance(Reflect.type("android.app.servertransaction.ClientTransaction"), thread);
+      // TaskFragment.resumeTopActivity: the pending results first (onActivityResult before onResume).
+      if (rec.results != null && !rec.results.isEmpty() && !rec.finishing) {
+        Object results = Reflect.newInstance(Reflect.type("android.app.servertransaction.ActivityResultItem"),
+            rec.token, new java.util.ArrayList<>(rec.results));
+        Reflect.call(transaction, "addTransactionItem", results);
+      }
+      rec.results = null;
       Reflect.call(transaction, "addTransactionItem", resume);
       Reflect.call(thread, "scheduleTransaction", transaction);
     } catch (Exception e) {
@@ -350,7 +385,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
 
     @Override
     public boolean finishActivity(IBinder token, int resultCode, Intent resultData, int finishTask) {
-      return service.doFinishActivity(token);
+      return service.doFinishActivity(token, resultCode, resultData);
     }
 
     @Override

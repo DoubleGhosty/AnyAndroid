@@ -1,0 +1,21 @@
+démarrage : ActivityThread.main
+processus attaché : com.anyandroid.samples.result
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+cycle : MainActivity.onPause
+activité au premier plan
+cycle : DetailActivity.onCreate
+activité au premier plan
+résultat 42 : code -1, réponse bonjour
+cycle : MainActivity.onResume
+cycle : DetailActivity.onDestroy
+cycle : MainActivity.onPause
+activité au premier plan
+cycle : DetailActivity.onCreate
+activité au premier plan
+résultat 7 : code 0, réponse (aucune donnée)
+cycle : MainActivity.onResume
+cycle : DetailActivity.onDestroy
+activité au premier plan
