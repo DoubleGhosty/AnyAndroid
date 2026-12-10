@@ -255,6 +255,18 @@ void Runtime::safepoint() {
 
 Handle Runtime::current_thread_peer() {
   VmThread* t = running_;
+  if (t && t->current_peer != kNull) return t->current_peer;
+  return carrier_thread_peer();
+}
+
+void Runtime::set_current_thread_peer(Handle thread) {
+  VmThread* t = running_;
+  if (!t) return;
+  t->current_peer = thread == carrier_thread_peer() ? kNull : thread;
+}
+
+Handle Runtime::carrier_thread_peer() {
+  VmThread* t = running_;
   if (!t) return kNull;
   if (t->peer == kNull) {
     Handle h = alloc(find_class("Ljava/lang/Thread;"));

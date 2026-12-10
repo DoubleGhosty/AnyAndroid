@@ -344,19 +344,20 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    d'activité, le son. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).
-2. **Fin de G2** (9 décembre : `chmod` garde le droit d'écriture du propriétaire dans le VFS,
-   attribut lecture seule de l'hôte, et `openDexFileNative` refuse un DEX inscriptible comme ART
-   pour une cible ≥ 34 ; vérifiés par `e2e-host-libcore`, lignes « setReadOnly, chmod, unlink »
-   et « DexClassLoader, DEX inscriptible ». Restent
-   fils virtuels ; finaliseurs, Expat, `LinuxWatchService` (inotify émulé par le VFS,
-   `vfs/inotify.h`) et `mkfifo` (FIFO ouverts par `open_path`, `libcore_net.cpp`) faits, vérifiés par
-   les lignes « finaliseurs », « SAX… », « WatchService » et « mkfifo » de `host-libcore`) (faits et vérifiés par `e2e-host-libcore` : `invoke-custom`, `NativeBN`, ICU par
-   ICU4J, `InMemoryDexClassLoader`, piles des fils, `Thread` et `Throwable` sur les champs de
-   libcore ; `libcore natives --core` à 0 membre absent atteignable ; liaisons orphelines à 0) :
-   réseau, NIO réseau, epoll, AF_UNIX et `SCM_RIGHTS`, liens symboliques, `UnixNativeDispatcher`,
-   `VMDebug` et `ZygoteHooks` sont faits (e2e `host-net`, `host-nio`, `host-libcore`). Restent
-   les 4 natives de `libcore natives --libcore-only` (fils virtuels ; `StackStreamFactory` et les numéros de ligne sont faits) ; relancer la CI Windows dès
-   que le compte GitHub Actions fonctionne. Après chaque changement de couverture, régénérer
+2. **G2 terminée** (10 décembre) : `libcore natives --libcore-only` à 0 native manquante (1003
+   liées). Derniers ajouts, chacun vérifié par une ligne de `e2e-host-libcore` : `chmod` et refus
+   d'un DEX inscriptible (« setReadOnly, chmod, unlink », « DexClassLoader, DEX inscriptible »),
+   finaliseurs sur le vrai `FinalizerDaemon` (« finaliseurs »), SAX sur Expat 2.7.1
+   (`runtime/third_party/expat`, lignes « SAX… »), `WatchService` sur un inotify émulé par le VFS
+   (`vfs/inotify.h`, « WatchService », test unitaire `vfs_inotify_events`), FIFO de `mkfifo`
+   (`open_path`, `libcore_net.cpp`, « mkfifo »). Les fils virtuels sont **désactivés dans
+   Android 17** (drapeau figé `virtual_thread_impl_v1` à `false`, `kIsVirtualThreadEnabled` d'ART) :
+   leurs natives lèvent `InternalError` là où ART avorte, `setCurrentThreadNative` est réelle
+   (« fils virtuels d'Android 17 », « setCurrentThreadNative »). Si une version future active le
+   drapeau, la piste reste un fil de l'hôte par continuation, avec passage de main au `yield`.
+   Limites connues, écrites dans STATUS : TLS de conscrypt (hors G2), `SoftReference` gardées,
+   pas de `FinalizerWatchdogDaemon`, inotify sans `IN_ACCESS`/`IN_OPEN`/`IN_CLOSE_*`, FIFO entre
+   les fils du processus seulement. Après chaque changement de couverture, régénérer
    `docs/compatibility/libcore-natives.txt` (lu par `tools/progress.py`) avec la commande exacte.
 3. **G4 : code natif** : chargeur ELF et bionic. L'[évaluation d'ANDROWIN](evaluations/ANDROWIN.md)
    décrit ntdroid (ART réel dans un processus Windows par interception d'appels système) : c'est

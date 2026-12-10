@@ -90,6 +90,7 @@ public final class LibcoreProbe {
     expat();
     watchService();
     fifos();
+    virtualThreads();
     unicode();
     timeZones();
     posix();
@@ -793,6 +794,39 @@ public final class LibcoreProbe {
       Class<?> c = loader.loadClass(className);
       return c.getSimpleName() + " par " + c.getClassLoader().getClass().getSimpleName() + ", même chargeur "
           + (c.getClassLoader() == loader) + ", main " + Arrays.toString(c.getMethod("main", String[].class).getParameterTypes());
+    });
+  }
+
+  // --- Virtual threads: off in Android 17 (fixed flag virtual_thread_impl_v1) ----------------
+
+  static void virtualThreads() {
+    check("fils virtuels d'Android 17", () -> {
+      Object flag = Class.forName("com.android.art.flags.Flags").getMethod("virtualThreadImplV1").invoke(null);
+      Object supported = Class.forName("jdk.internal.vm.ContinuationSupport").getMethod("isSupported").invoke(null);
+      String start = tried(() -> {
+        Thread t = (Thread) Thread.class.getMethod("startVirtualThread", Runnable.class).invoke(null, (Runnable) () -> {});
+        return t.getClass().getSimpleName();
+      });
+      java.lang.reflect.Method park = Thread.class.getDeclaredMethod("parkVirtualInternal",
+          Class.forName("dalvik.system.VirtualThreadContext"), Class.forName("dalvik.system.VirtualThreadParkedStates"),
+          Class.forName("dalvik.system.VirtualThreadParkingError"));
+      park.setAccessible(true);
+      String parked = tried(() -> String.valueOf(park.invoke(null, null, null, null)));
+      return "virtualThreadImplV1 " + flag + ", continuations " + supported + ", startVirtualThread : " + start
+          + ", parkVirtualInternal : " + parked;
+    });
+    check("setCurrentThreadNative", () -> {
+      Thread carrier = Thread.currentThread();
+      Thread other = new Thread("autre");
+      java.lang.reflect.Method set = Thread.class.getDeclaredMethod("setCurrentThreadNative", Thread.class);
+      java.lang.reflect.Method carrierOf = Thread.class.getDeclaredMethod("currentCarrierThread");
+      set.setAccessible(true);
+      carrierOf.setAccessible(true);
+      set.invoke(null, other);
+      boolean swapped = Thread.currentThread() == other;
+      boolean sameCarrier = carrierOf.invoke(null) == carrier;
+      set.invoke(null, carrier);
+      return "courant remplacé " + swapped + ", porteur inchangé " + sameCarrier + ", rendu " + (Thread.currentThread() == carrier);
     });
   }
 

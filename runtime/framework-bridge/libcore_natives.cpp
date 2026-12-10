@@ -197,6 +197,18 @@ void array_copy(Runtime& rt, Handle src_h, int32_t sp, Handle dst_h, int32_t dp,
   if (len) std::memmove(dst.data.data() + size_t(dp) * dst.width, src.data.data() + size_t(sp) * src.width, size_t(len) * src.width);
 }
 
+// Virtual threads are off in Android 17: ART's kIsVirtualThreadEnabled is the fixed
+// read-only flag com.android.art.flags.virtual_thread_impl_v1, false (as
+// Flags.virtualThreadImplV1() reports it here: ContinuationSupport.isSupported() is false,
+// Thread.ofVirtual() makes a BoundVirtualThread). The natives that need them start with
+// CHECK(kIsVirtualThreadEnabled), which aborts the process; an InternalError here, as the
+// bridge does for the other fatal checks of native code.
+uint64_t virtual_threads_disabled(Runtime& rt, NativeArgs&) {
+  rt.throw_new("Ljava/lang/InternalError;",
+               "[AnyAndroid] Check failed: kIsVirtualThreadEnabled (ART avorte le processus : fils virtuels "
+               "désactivés dans Android 17)");
+}
+
 void register_system(rt::NativeRegistry& r) {
   const char* sys = "Ljava/lang/System;";
   r.bind(sys, "currentTimeMillis", "()J", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_long(unix_millis()); });
@@ -246,7 +258,23 @@ void register_system(rt::NativeRegistry& r) {
   r.bind(th, "currentThread", "()Ljava/lang/Thread;",
          [](Runtime& rt, NativeArgs&) -> uint64_t { return rt.current_thread_peer(); });
   r.bind(th, "currentCarrierThread", "()Ljava/lang/Thread;",
-         [](Runtime& rt, NativeArgs&) -> uint64_t { return rt.current_thread_peer(); });
+         [](Runtime& rt, NativeArgs&) -> uint64_t { return rt.carrier_thread_peer(); });
+  // java_lang_Thread.cc: Thread::SetCurrentPeer; currentCarrierThread() stays the carrier.
+  r.bind(th, "setCurrentThreadNative", "(Ljava/lang/Thread;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    rt.set_current_thread_peer(a.h(0));
+    return 0;
+  });
+  r.bind(th, "parkVirtualInternal",
+         "(Ldalvik/system/VirtualThreadContext;Ldalvik/system/VirtualThreadParkedStates;"
+         "Ldalvik/system/VirtualThreadParkingError;)V",
+         virtual_threads_disabled, S::kUnsupported, "fils virtuels désactivés dans Android 17 (CHECK d'ART)");
+  const char* cont = "Ljdk/internal/vm/Continuation;";
+  r.bind(cont, "doYieldNative",
+         "(Ldalvik/system/VirtualThreadContext;Ldalvik/system/VirtualThreadParkedStates;"
+         "Ldalvik/system/VirtualThreadParkingError;)I",
+         virtual_threads_disabled, S::kUnsupported, "fils virtuels désactivés dans Android 17 (CHECK d'ART)");
+  r.bind(cont, "enterSpecial", "(Ljdk/internal/vm/Continuation;ZZ)V", virtual_threads_disabled, S::kUnsupported,
+         "fils virtuels désactivés dans Android 17 (CHECK d'ART)");
   // Thread_nativeGetStatus (Thread.getState): the Thread.State of the thread
   // as its blocking waits record it.
   r.bind(th, "nativeGetStatus", "(Z)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -297,24 +325,12 @@ void register_system(rt::NativeRegistry& r) {
     // The closer of bound[0] and bound[-1], ties towards the higher priority.
     return rt::ret_int(int32_t(niceness - bound[0] > bound[-1] - niceness ? bound - pm - 1 : bound - pm));
   });
-  // ThreadList::AllocThreadId / ReleaseThreadId for VirtualThreadContext.
-  struct ThinLockIds {
-    std::mutex lock;
-    std::set<int32_t> used;
-  };
-  static auto* ids = new ThinLockIds;  // never destroyed
-  r.bind(th, "acquireThinLockId", "()I", [](Runtime& rt, NativeArgs&) -> uint64_t {
-    std::lock_guard<std::mutex> guard(ids->lock);
-    for (int32_t id = 1; id <= 0xFFFF; ++id) {
-      if (ids->used.insert(id).second) return rt::ret_int(id);
-    }
-    rt.throw_new("Ljava/lang/InternalError;", "[AnyAndroid] plus d'identifiant de verrou léger");
-  });
-  r.bind(th, "releaseThinLockId", "(I)V", [](Runtime&, NativeArgs& a) -> uint64_t {
-    std::lock_guard<std::mutex> guard(ids->lock);
-    ids->used.erase(a.i32(1));
-    return 0;
-  });
+  // ThreadList::AllocThreadId for a VirtualThreadContext: CHECK(kIsVirtualThreadEnabled)
+  // first, as the virtual thread natives below.
+  r.bind(th, "acquireThinLockId", "()I", virtual_threads_disabled, S::kUnsupported,
+         "fils virtuels désactivés dans Android 17 (CHECK d'ART)");
+  r.bind(th, "releaseThinLockId", "(I)V", virtual_threads_disabled, S::kUnsupported,
+         "fils virtuels désactivés dans Android 17 (CHECK d'ART)");
   // java_lang_ref_FinalizerReference.cc (ReferenceProcessor): the referent
   // (Reference.get, which FinalizerReference overrides to return the zombie),
   // and a one-element pending list when the GC has not enqueued the reference.

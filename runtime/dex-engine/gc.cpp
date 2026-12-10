@@ -89,6 +89,7 @@ void Runtime::collect_garbage() {
   volatile char marker = 0;
   for (const auto& t : threads_) {
     mark(t->peer);
+    mark(t->current_peer);
     for (Handle h : t->jni_locals) mark(h);
     for (const Frame& f : t->frames) {
       for (uint32_t i = 0; i < f.nregs; ++i) mark(f.regs[i]);

@@ -348,6 +348,9 @@ struct VmThread {
   uint32_t os_tid = 0;  // the host thread's id (what gettid() reports in it)
   std::string name;
   Handle peer = kNull;  // java.lang.Thread (created lazily for attached threads)
+  // Thread.setCurrentThreadNative (ART's SetCurrentPeer, VirtualThread.mount): what
+  // Thread.currentThread() returns instead of `peer`, the carrier; kNull: the carrier.
+  Handle current_peer = kNull;
   bool daemon = false;
   bool attached = false;
   std::vector<Frame> frames;
@@ -601,7 +604,11 @@ class Runtime {
 
   // --- Threads and monitors ---------------------------------------------------
   VmThread* current_thread() const { return running_; }
+  // Thread.currentThread(): the current peer set by setCurrentThreadNative, else the
+  // carrier's (carrier_thread_peer, Thread.currentCarrierThread()).
   Handle current_thread_peer();
+  Handle carrier_thread_peer();
+  void set_current_thread_peer(Handle thread);
   // Thread.start(): creates a Windows thread that runs `peer.run()`.
   VmThread* start_thread(Handle peer, const std::string& name, bool daemon);
   void monitor_enter(Handle h);
