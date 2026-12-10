@@ -26,6 +26,9 @@
 
 #include "common/text.h"
 #include "framework-bridge/handles.h"
+#include "include/core/SkPath.h"
+#include "include/core/SkPathBuilder.h"
+#include "include/pathops/SkPathOps.h"
 
 namespace aa::bridge {
 
@@ -499,6 +502,48 @@ void set_float(rt::Object& o, const char* name, float v) {
   uint32_t bits;
   std::memcpy(&bits, &v, 4);
   o.fields.at(f->slot) = bits;
+}
+
+// --- Skia's own operations (HWUI's PathWrapper on SkPath and SkPathBuilder) -------------------
+// Arcs, transforms, boolean operations, convexity, rectangles and interpolation are Skia's
+// (the vendored Android 17 copy): the path goes to SkPath and comes back, verbs, points, conic
+// weights and fill type alike (the same encodings as SkPath's).
+
+SkPath to_skia(const PathData& d) {
+  static_assert(sizeof(SkPoint) == sizeof(Pt));
+  return SkPath::Raw({reinterpret_cast<const SkPoint*>(d.points.data()), d.points.size()},
+                     {reinterpret_cast<const SkPathVerb*>(d.verbs.data()), d.verbs.size()}, d.weights,
+                     SkPathFillType(d.fill_type & 3));
+}
+
+// The path data of an SkPath; fLastMoveToIndex as SkPath keeps it (negative after a close).
+void from_skia(PathData& d, const SkPath& p) {
+  auto verbs = p.verbs();
+  auto points = p.points();
+  auto weights = p.conicWeights();
+  if (points.size() > kMaxPoints || verbs.size() > kMaxPoints) throw TooBig{};
+  PathData out;
+  out.verbs.reserve(verbs.size());
+  for (SkPathVerb v : verbs) out.verbs.push_back(uint8_t(v));
+  out.points.reserve(points.size());
+  for (const SkPoint& pt : points) out.points.push_back(Pt{pt.fX, pt.fY});
+  out.weights.assign(weights.begin(), weights.end());
+  out.fill_type = int32_t(p.getFillType());
+  size_t at = 0;
+  int32_t last_move = ~0;
+  for (uint8_t v : out.verbs) {
+    switch (v) {
+      case kMove: last_move = int32_t(at); at += 1; break;
+      case kLine: at += 1; break;
+      case kQuad:
+      case kConic: at += 2; break;
+      case kCubic: at += 3; break;
+      case kClose: if (last_move >= 0) last_move = ~last_move; break;
+    }
+  }
+  out.last_move = last_move;
+  out.generation = 0;
+  d = std::move(out);
 }
 
 // Runs fn(path data, args) under the path's lock; the path is argument 0.
@@ -1286,6 +1331,137 @@ void register_framework_path(rt::NativeRegistry& r) {
     for (Pt& pt : d.points) pt = add(pt, a.f32(2), a.f32(3));
     d.generation = 0;
   }));
+
+  // Arcs (SkPathBuilder::arcTo and addArc), as PathWrapper edits them.
+  r.bind(p, "nArcTo", "(JFFFFFFZ)V", edit([](PathData& d, NativeArgs& a) {
+    SkPathBuilder b(to_skia(d));
+    b.arcTo(SkRect::MakeLTRB(a.f32(2), a.f32(3), a.f32(4), a.f32(5)), a.f32(6), a.f32(7), a.z(8));
+    from_skia(d, b.detach());
+  }));
+  r.bind(p, "nAddArc", "(JFFFFFF)V", edit([](PathData& d, NativeArgs& a) {
+    SkPathBuilder b(to_skia(d));
+    b.addArc(SkRect::MakeLTRB(a.f32(2), a.f32(3), a.f32(4), a.f32(5)), a.f32(6), a.f32(7));
+    from_skia(d, b.detach());
+  }));
+  // PathWrapper::transform: in place, or into dst (SkPath::makeTransform, which turns curves into
+  // conics or splits them under a perspective).
+  r.bind(p, "nTransform", "(JJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    SkMatrix m;
+    m.set9(skmatrix::of(rt, a.i64(2)).data());
+    auto obj = path(rt, a.i64(0));
+    try {
+      std::lock_guard<std::mutex> guard(obj->lock);
+      from_skia(obj->d, to_skia(obj->d).makeTransform(m));
+    } catch (const TooBig&) {
+      rt.throw_new("Ljava/lang/OutOfMemoryError;", "Path : trop de points");
+    }
+    return 0;
+  });
+  r.bind(p, "nTransform", "(JJJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    SkMatrix m;
+    m.set9(skmatrix::of(rt, a.i64(2)).data());
+    auto src = path(rt, a.i64(0));
+    auto dst = path(rt, a.i64(4));
+    SkPath result;
+    {
+      std::lock_guard<std::mutex> guard(src->lock);
+      result = to_skia(src->d).makeTransform(m);
+    }
+    try {
+      std::lock_guard<std::mutex> guard(dst->lock);
+      from_skia(dst->d, result);
+    } catch (const TooBig&) {
+      rt.throw_new("Ljava/lang/OutOfMemoryError;", "Path : trop de points");
+    }
+    return 0;
+  });
+  // Op (PathOps): false, the result untouched, when Skia cannot compute it.
+  r.bind(p, "nOp", "(JJIJ)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int32_t op = a.i32(4);
+    if (op < 0 || op > 4) return rt::ret_bool(false);
+    SkPath one, two;
+    {
+      auto p1 = path(rt, a.i64(0));
+      std::lock_guard<std::mutex> guard(p1->lock);
+      one = to_skia(p1->d);
+    }
+    {
+      auto p2 = path(rt, a.i64(2));
+      std::lock_guard<std::mutex> guard(p2->lock);
+      two = to_skia(p2->d);
+    }
+    std::optional<SkPath> result = Op(one, two, SkPathOp(op));
+    if (!result) return rt::ret_bool(false);
+    auto out = path(rt, a.i64(5));
+    try {
+      std::lock_guard<std::mutex> guard(out->lock);
+      from_skia(out->d, *result);
+    } catch (const TooBig&) {
+      rt.throw_new("Ljava/lang/OutOfMemoryError;", "Path : trop de points");
+    }
+    return rt::ret_bool(true);
+  });
+  r.bind(p, "nIsConvex", "(J)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto obj = path(rt, a.i64(0));
+    std::lock_guard<std::mutex> guard(obj->lock);
+    return rt::ret_bool(to_skia(obj->d).isConvex());
+  });
+  // isRect: the rectangle into the RectF when one is given.
+  r.bind(p, "nIsRect", "(JLandroid/graphics/RectF;)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    SkRect rect = SkRect::MakeEmpty();
+    bool is;
+    {
+      auto obj = path(rt, a.i64(0));
+      std::lock_guard<std::mutex> guard(obj->lock);
+      is = to_skia(obj->d).isRect(&rect);
+    }
+    if (a.h(2) != kNull) {
+      rt::Object& out = rt.nonnull(a.h(2), "rect");
+      set_float(out, "left", rect.fLeft);
+      set_float(out, "top", rect.fTop);
+      set_float(out, "right", rect.fRight);
+      set_float(out, "bottom", rect.fBottom);
+    }
+    return rt::ret_bool(is);
+  });
+  r.bind(p, "nIsInterpolatable", "(JJ)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    SkPath start, end;
+    {
+      auto s = path(rt, a.i64(0));
+      std::lock_guard<std::mutex> guard(s->lock);
+      start = to_skia(s->d);
+    }
+    {
+      auto e = path(rt, a.i64(2));
+      std::lock_guard<std::mutex> guard(e->lock);
+      end = to_skia(e->d);
+    }
+    return rt::ret_bool(start.isInterpolatable(end));
+  });
+  // interpolate: false, the output untouched, for paths that do not match.
+  r.bind(p, "nInterpolate", "(JJFJ)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    SkPath start, end;
+    {
+      auto s = path(rt, a.i64(0));
+      std::lock_guard<std::mutex> guard(s->lock);
+      start = to_skia(s->d);
+    }
+    {
+      auto e = path(rt, a.i64(2));
+      std::lock_guard<std::mutex> guard(e->lock);
+      end = to_skia(e->d);
+    }
+    SkPath out;
+    if (!start.interpolate(end, a.f32(4), &out)) return rt::ret_bool(false);
+    auto dst = path(rt, a.i64(5));
+    try {
+      std::lock_guard<std::mutex> guard(dst->lock);
+      from_skia(dst->d, out);
+    } catch (const TooBig&) {
+      rt.throw_new("Ljava/lang/OutOfMemoryError;", "Path : trop de points");
+    }
+    return rt::ret_bool(true);
+  });
 
   // Shapes (Path.Direction: CW 0, CCW 1).
   r.bind(p, "nAddRect", "(JFFFFI)V", edit([](PathData& d, NativeArgs& a) {

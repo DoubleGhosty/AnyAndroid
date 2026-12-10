@@ -395,6 +395,89 @@ TEST(graphics_path_contours_follow_skpath) {
            std::string("java.lang.IllegalStateException"));
 }
 
+// Arcs, transforms, boolean operations, convexity, rectangles and interpolation: Skia's own
+// (SkPathBuilder, SkPath, PathOps), as HWUI's PathWrapper calls them.
+TEST(graphics_path_skia_operations) {
+  Vm vm;
+  rt::Runtime& rt = *vm.rt;
+  auto make = [&] { return int64_t(call(rt, kPath, "nInit", "()J")); };
+  auto rect = [&](int64_t p, float l, float t, float r, float b) {
+    call(rt, kPath, "nAddRect", "(JFFFFI)V", Args().j(p).f(l).f(t).f(r).f(b).i(0));
+  };
+  const float w = 0.70710677f;  // SK_ScalarRoot2Over2: a quarter circle's conic weight
+
+  // arcTo on an empty path moves to the arc's start: a quarter circle is one conic.
+  int64_t arc = make();
+  call(rt, kPath, "nArcTo", "(JFFFFFFZ)V", Args().j(arc).f(0).f(0).f(100).f(100).f(0).f(90).z(false));
+  Contents c = contents(rt, arc);
+  CHECK(c.verbs == (std::vector<uint8_t>{kMove, kConic}));
+  CHECK(c.coords == (std::vector<float>{100, 50, 100, 100, 50, 100}));
+  CHECK(c.weights == std::vector<float>{w});
+  // A second arcTo of the same oval goes on without a line (its start is the last point).
+  call(rt, kPath, "nArcTo", "(JFFFFFFZ)V", Args().j(arc).f(0).f(0).f(100).f(100).f(90).f(90).z(false));
+  CHECK(contents(rt, arc).verbs == (std::vector<uint8_t>{kMove, kConic, kConic}));
+  // addArc starts a contour of its own.
+  int64_t added = make();
+  call(rt, kPath, "nLineTo", "(JFF)V", Args().j(added).f(5).f(5));
+  call(rt, kPath, "nAddArc", "(JFFFFFF)V", Args().j(added).f(0).f(0).f(100).f(100).f(180).f(90));
+  c = contents(rt, added);
+  CHECK(c.verbs == (std::vector<uint8_t>{kMove, kLine, kMove, kConic}));
+  CHECK(c.coords == (std::vector<float>{0, 0, 5, 5, 0, 50, 0, 0, 50, 0}));
+
+  // transform in place and into another path.
+  const char* mx = "Landroid/graphics/Matrix;";
+  int64_t m = int64_t(call(rt, "Landroid/graphics/Matrix$ExtraNatives;", "nCreate", "(J)J", Args().j(0)));
+  call(rt, mx, "nSetTranslate", "(JFF)V", Args().j(m).f(5).f(7));
+  int64_t square = make();
+  rect(square, 0, 0, 10, 10);
+  int64_t moved = make();
+  call(rt, kPath, "nTransform", "(JJJ)V", Args().j(square).j(m).j(moved));
+  CHECK(contents(rt, moved).coords == (std::vector<float>{5, 7, 15, 7, 15, 17, 5, 17}));
+  CHECK_EQ(contents(rt, square).coords[0], 0.0f);
+  call(rt, kPath, "nTransform", "(JJ)V", Args().j(square).j(m));
+  CHECK_EQ(contents(rt, square).coords[0], 5.0f);
+
+  // isRect, with the rectangle; isConvex.
+  rt::GlobalRef bounds(rt, rt.alloc(rt.find_class("Landroid/graphics/RectF;")));
+  CHECK_EQ(call(rt, kPath, "nIsRect", "(JLandroid/graphics/RectF;)Z", Args().j(square).h(bounds.get())), uint64_t(1));
+  CHECK_EQ(float_field(rt, bounds.get(), "left"), 5.0f);
+  CHECK_EQ(float_field(rt, bounds.get(), "bottom"), 17.0f);
+  CHECK_EQ(call(rt, kPath, "nIsRect", "(JLandroid/graphics/RectF;)Z", Args().j(arc).h(rt::kNull)), uint64_t(0));
+  CHECK_EQ(call(rt, kPath, "nIsConvex", "(J)Z", Args().j(square)), uint64_t(1));
+  int64_t ell = make();
+  call(rt, kPath, "nMoveTo", "(JFF)V", Args().j(ell).f(0).f(0));
+  call(rt, kPath, "nLineTo", "(JFF)V", Args().j(ell).f(10).f(0));
+  call(rt, kPath, "nLineTo", "(JFF)V", Args().j(ell).f(10).f(5));
+  call(rt, kPath, "nLineTo", "(JFF)V", Args().j(ell).f(5).f(5));
+  call(rt, kPath, "nLineTo", "(JFF)V", Args().j(ell).f(5).f(10));
+  call(rt, kPath, "nLineTo", "(JFF)V", Args().j(ell).f(0).f(10));
+  call(rt, kPath, "nClose", "(J)V", Args().j(ell));
+  CHECK_EQ(call(rt, kPath, "nIsConvex", "(J)Z", Args().j(ell)), uint64_t(0));
+
+  // Op (Path.Op: DIFFERENCE 0, INTERSECT 1, UNION 2): two overlapping squares.
+  int64_t a = make(), b = make(), out = make();
+  rect(a, 0, 0, 10, 10);
+  rect(b, 5, 0, 15, 10);
+  CHECK_EQ(call(rt, kPath, "nOp", "(JJIJ)Z", Args().j(a).j(b).i(2).j(out)), uint64_t(1));
+  call(rt, kPath, "nComputeBounds", "(JLandroid/graphics/RectF;)V", Args().j(out).h(bounds.get()));
+  CHECK_EQ(float_field(rt, bounds.get(), "left"), 0.0f);
+  CHECK_EQ(float_field(rt, bounds.get(), "right"), 15.0f);
+  CHECK_EQ(call(rt, kPath, "nOp", "(JJIJ)Z", Args().j(a).j(b).i(1).j(out)), uint64_t(1));
+  CHECK_EQ(call(rt, kPath, "nIsRect", "(JLandroid/graphics/RectF;)Z", Args().j(out).h(bounds.get())), uint64_t(1));
+  CHECK_EQ(float_field(rt, bounds.get(), "left"), 5.0f);
+  CHECK_EQ(float_field(rt, bounds.get(), "right"), 10.0f);
+  CHECK_EQ(call(rt, kPath, "nOp", "(JJIJ)Z", Args().j(a).j(b).i(9).j(out)), uint64_t(0));  // not an op
+
+  // interpolate: SkPath::interpolate (weight 1 is the start path, 0 the end one).
+  int64_t big = make(), mid = make();
+  rect(big, 0, 0, 20, 20);
+  CHECK_EQ(call(rt, kPath, "nIsInterpolatable", "(JJ)Z", Args().j(a).j(big)), uint64_t(1));
+  CHECK_EQ(call(rt, kPath, "nIsInterpolatable", "(JJ)Z", Args().j(a).j(arc)), uint64_t(0));
+  CHECK_EQ(call(rt, kPath, "nInterpolate", "(JJFJ)Z", Args().j(a).j(big).f(0.25f).j(mid)), uint64_t(1));
+  CHECK(contents(rt, mid).coords == (std::vector<float>{0, 0, 17.5f, 0, 17.5f, 17.5f, 0, 17.5f}));
+  CHECK_EQ(call(rt, kPath, "nInterpolate", "(JJFJ)Z", Args().j(a).j(arc).f(0.5f).j(mid)), uint64_t(0));
+}
+
 TEST(graphics_path_shapes_follow_skpath) {
   Vm vm;
   rt::Runtime& rt = *vm.rt;
