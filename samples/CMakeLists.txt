@@ -15,10 +15,23 @@ function(aa_sample name)
     file(GLOB_RECURSE res_files CONFIGURE_DEPENDS ${dir}/res/*.xml)
     set(res_args --res ${dir}/res)
   endif()
+  # assets/: copied into the APK as they are (media files stored, as aapt does).
+  set(asset_args "")
+  set(asset_files "")
+  if(IS_DIRECTORY ${dir}/assets)
+    # A file.ext.hex is file.ext written as hexadecimal text; README.md files are notes.
+    file(GLOB_RECURSE asset_files CONFIGURE_DEPENDS ${dir}/assets/*)
+    list(FILTER asset_files EXCLUDE REGEX "README\\.md$")
+    foreach(f ${asset_files})
+      file(RELATIVE_PATH rel ${dir} ${f})
+      string(REGEX REPLACE "\\.hex$" "" rel "${rel}")
+      list(APPEND asset_args --asset ${f}=${rel})
+    endforeach()
+  endif()
   set(out ${AA_SAMPLES_DIR}/${name}.apk)
   add_custom_command(OUTPUT ${out}
-    COMMAND apkgen build --manifest ${dir}/AndroidManifest.xml --smali ${dir}/smali ${res_args} ${S_EXTRA_ARGS} -o ${out}
-    DEPENDS apkgen ${dir}/AndroidManifest.xml ${smali} ${res_files}
+    COMMAND apkgen build --manifest ${dir}/AndroidManifest.xml --smali ${dir}/smali ${res_args} ${asset_args} ${S_EXTRA_ARGS} -o ${out}
+    DEPENDS apkgen ${dir}/AndroidManifest.xml ${smali} ${res_files} ${asset_files}
     COMMENT "apkgen : ${name}.apk"
     VERBATIM)
   set(outputs ${outputs} ${out} PARENT_SCOPE)

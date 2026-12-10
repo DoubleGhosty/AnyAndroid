@@ -20,6 +20,7 @@
 #       } else {
 #         p.release();
 #         log("fin du SoundPool");
+#         new Mp3Test().run0();   // puis un MP3
 #       }
 #     }
 #
@@ -136,6 +137,9 @@
     invoke-virtual {p1}, Landroid/media/SoundPool;->release()V
     const-string v0, "fin du SoundPool"
     invoke-static {v0}, Lcom/anyandroid/samples/sound/PoolTest;->log(Ljava/lang/String;)V
+    new-instance v0, Lcom/anyandroid/samples/sound/Mp3Test;
+    invoke-direct {v0}, Lcom/anyandroid/samples/sound/Mp3Test;-><init>()V
+    invoke-virtual {v0}, Lcom/anyandroid/samples/sound/Mp3Test;->run0()V
     return-void
 .end method
 

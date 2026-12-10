@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <cctype>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -142,7 +144,41 @@ int cmd_build(const std::vector<std::string>& args, bool dex_only) {
   for (const auto& a : assets) {
     size_t eq = a.find('=');
     if (eq == std::string::npos) throw std::runtime_error("--asset attend <fichier>=<chemin dans l'APK>");
-    zip.add(a.substr(eq + 1), read_file(path_from_utf8(a.substr(0, eq)), 64u << 20));
+    // aapt's kNoCompressExt: media files stay stored, so that AssetManager.openFd can hand them
+    // out as a descriptor of the APK.
+    std::string name = a.substr(eq + 1);
+    static const char* const kNoCompress[] = {".jpg", ".jpeg", ".png", ".gif", ".wav", ".mp2", ".mp3", ".ogg",
+                                              ".aac", ".mpg", ".mpeg", ".mid", ".midi", ".smf", ".jet", ".rtttl",
+                                              ".imy", ".xmf", ".mp4", ".m4a", ".m4v", ".3gp", ".3gpp", ".3g2",
+                                              ".3gpp2", ".amr", ".awb", ".wma", ".wmv", ".webm", ".mkv"};
+    bool stored = false;
+    for (const char* ext : kNoCompress) {
+      size_t n = std::strlen(ext);
+      if (name.size() >= n && name.compare(name.size() - n, n, ext) == 0) stored = true;
+    }
+    std::string source = a.substr(0, eq);
+    std::vector<uint8_t> data = read_file(path_from_utf8(source), 64u << 20);
+    // A ".hex" source is hexadecimal text (whitespace ignored): the repository keeps no binary files.
+    if (source.size() > 4 && source.compare(source.size() - 4, 4, ".hex") == 0) {
+      std::vector<uint8_t> bytes;
+      int high = -1;
+      for (uint8_t c : data) {
+        int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (v < 0) {
+          if (!std::isspace(c)) throw std::runtime_error("caractère non hexadécimal dans " + source);
+          continue;
+        }
+        if (high < 0) {
+          high = v;
+        } else {
+          bytes.push_back(uint8_t(high << 4 | v));
+          high = -1;
+        }
+      }
+      if (high >= 0) throw std::runtime_error("nombre impair de chiffres dans " + source);
+      data = std::move(bytes);
+    }
+    zip.add(name, data, !stored);
   }
   for (const auto& s : stub_libs) {
     size_t colon = s.rfind(':');

@@ -101,7 +101,7 @@ Windows**, sans machine virtuelle, sans hyperviseur et sans noyau Linux invité.
 | J7 — moteur 2D logiciel (dessin des vues dans la `Surface`) | fait pour l'exemple (image vérifiée au pixel) : `SkiaCanvas` de HWUI sur le Skia d'AOSP, effets des `Paint` ; rotations 3D de `RenderNode`, `drawGlyphs` et AGSL ajoutés, pas encore exercés par une vraie application |
 | J8 — fenêtre Win32 et entrées | fait : `exec --window` montre l'écran ; la souris et le clavier passent par un répartiteur d'entrées fidèle à InputDispatcher jusqu'au vrai framework (deux clics changent le libellé, BACK passe la tâche en arrière-plan comme Android 12+ : tests `process-input` et `process-back`) |
 | J9 — navigation, cycle de vie complet, toasts et dialogues | **fait** : toasts (service `notification` fidèle à NotificationManagerService, `ToastPresenter` du framework ; tests `process-toast` et `process-toast-end`) ; **navigation entre activités faite** (`startActivity`, `finish`, BACK, cycle de vie dans l'ordre d'Android ; tests `process-nav` et `process-nav-back`) ; fenêtres composées comme sur un téléphone (cadres par le `WindowLayout` du framework, une couche par fenêtre, arbre de couches façon SurfaceFlinger) ; **dialogues** (`AlertDialog` du framework, voile de `Dimmer`, clic, annulation par BACK, retour du focus ; tests `process-dialog`, `process-dialog-answer` et `process-dialog-back`) |
-| J10 — une vraie application AOSP affichée et utilisable | **en cours** : DeskClock s'affiche et s'utilise (alarmes, chronomètre, minuteur ; e2e `process-deskclock-*`) ; `startActivityForResult`, modes de lancement et `PendingIntent` d'activité faits (e2e `process-result`, `process-launchmode`, `process-pending`), menus (`process-menu`), rotation (`process-rotation`), plusieurs tâches (`process-tasks`) ; `BATTERY_CHANGED` et `TIME_TICK` émis par le système ; son : `AudioTrack` sur un mélangeur à la AudioFlinger et `MediaPlayer` (WAV, Ogg Vorbis) et `SoundPool` (`process-sound`), la sonnerie de DeskClock joue à l'expiration d'un minuteur |
+| J10 — une vraie application AOSP affichée et utilisable | **en cours** : DeskClock s'affiche et s'utilise (alarmes, chronomètre, minuteur ; e2e `process-deskclock-*`) ; `startActivityForResult`, modes de lancement et `PendingIntent` d'activité faits (e2e `process-result`, `process-launchmode`, `process-pending`), menus (`process-menu`), rotation (`process-rotation`), plusieurs tâches (`process-tasks`) ; `BATTERY_CHANGED` et `TIME_TICK` émis par le système ; son : `AudioTrack` sur un mélangeur à la AudioFlinger et `MediaPlayer` (WAV, Ogg Vorbis, MP3) et `SoundPool` (`process-sound`), la sonnerie de DeskClock joue à l'expiration d'un minuteur |
 | G5 — microG | **démarré** : service `account` et sessions d'authentificateur (e2e `host-services`, `process-accounts`), services liés (e2e `process-bind`) ; services `appops`, `connectivity`, `jobscheduler`, `location`, `deviceidle` (e2e `host-services`) ; `getPermissionInfo`, `legacy_permission`, `crossprofileapps`, `uimode`, `netstats` (e2e `host-netstats`) ; exécution des tâches de `jobscheduler` (e2e `process-jobs`) ; réglages, « Google Accounts » et Self-Check complet de GmsCore affichés (à la main) ; bloquant : `WebView` |
 
 ## Limites actuelles
@@ -207,7 +207,7 @@ runtime/dex-engine/       format DEX, opcodes, vérification, runtime, interpré
 runtime/framework-bridge/ API Java/Android implémentées en natif (registre à statuts)
 runtime/lifecycle/        hôte d'application et cycle de vie des activités
 runtime/compat/           verdict de compatibilité, matrice des API, analyse d'écart
-runtime/third_party/      code tiers repris sans modification (miniz, FreeType, HarfBuzz, Skia, SQLite, Expat, Tremolo : « Composants tiers »)
+runtime/third_party/      code tiers repris sans modification (miniz, FreeType, HarfBuzz, Skia, SQLite, Expat, Tremolo, mp3dec : « Composants tiers »)
 backends/windows/         fenêtre Win32 ; backends/headless/ : backend scriptable
 tools/apkgen/             assembleur smali, compilateur AXML et res/ (resources.arsc), écriture ZIP/DEX
 samples/                  APK de démonstration (sources smali, code Java équivalent en commentaire)
@@ -258,6 +258,10 @@ docs/                     ADR, matrice des API, modèle de menace
   (AOSP `external/tremolo`, étiquette `android-17.0.0_r1`), licence BSD : décodage Vorbis du
   `MediaPlayer` (`libvorbisidec`). Sources C sans modification, dans
   [runtime/third_party/tremolo](runtime/third_party/tremolo/README.md) ([licence](runtime/third_party/tremolo/NOTICE)).
+- Le décodeur MP3 de PacketVideo, la copie d'Android 17 (AOSP `frameworks/av`,
+  `media/module/codecs/mp3dec`, étiquette `android-17.0.0_r1`), licence Apache 2.0 : décodage MP3 du
+  `MediaPlayer` et du `SoundPool` (`libstagefright_mp3dec`). Sources sans modification, dans
+  [runtime/third_party/mp3dec](runtime/third_party/mp3dec/README.md) ([licence](runtime/third_party/mp3dec/NOTICE)).
 
 ## Licence et marques
 

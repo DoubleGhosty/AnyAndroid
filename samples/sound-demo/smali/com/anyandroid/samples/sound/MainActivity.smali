@@ -59,6 +59,7 @@
 .implements Landroid/media/AudioTrack$OnPlaybackPositionUpdateListener;
 .source "MainActivity.java"
 
+.field static context:Landroid/content/Context;
 .field attrs:Landroid/media/AudioAttributes;
 .field stream:Landroid/media/AudioTrack;
 
@@ -78,6 +79,7 @@
 .method protected onCreate(Landroid/os/Bundle;)V
     .registers 14
     invoke-super {p0, p1}, Landroid/app/Activity;->onCreate(Landroid/os/Bundle;)V
+    sput-object p0, Lcom/anyandroid/samples/sound/MainActivity;->context:Landroid/content/Context;
     new-instance v0, Landroid/widget/TextView;
     invoke-direct {v0, p0}, Landroid/widget/TextView;-><init>(Landroid/content/Context;)V
     const-string v1, "Son"

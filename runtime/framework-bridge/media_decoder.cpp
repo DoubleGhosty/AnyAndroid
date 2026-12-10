@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include <ivorbisfile.h>
+#include <pvmp3decoder_api.h>
 
 namespace aa::bridge::media {
 
@@ -141,6 +142,104 @@ bool decode_vorbis(std::span<const uint8_t> f, DecodedAudio& out, std::string* e
   return true;
 }
 
+// --- MP3 (MP3Extractor's framing, C2SoftMp3Dec on libstagefright_mp3dec) ------------------------
+
+// The length of the MPEG audio Layer III frame whose header starts at p (GetMPEGAudioFrameSize),
+// with its sampling rate; 0 when it is not one.
+size_t mp3_frame_size(const uint8_t* p, uint32_t* rate) {
+  uint32_t h = uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
+  if ((h & 0xffe00000u) != 0xffe00000u) return 0;
+  uint32_t version = (h >> 19) & 3;  // 0: MPEG 2.5, 2: MPEG 2, 3: MPEG 1
+  uint32_t layer = (h >> 17) & 3;    // 1: Layer III
+  uint32_t bitrate_index = (h >> 12) & 0xf, rate_index = (h >> 10) & 3, padding = (h >> 9) & 1;
+  if (version == 1 || layer != 1 || bitrate_index == 0 || bitrate_index == 15 || rate_index == 3) return 0;
+  static const uint32_t kRates[3] = {44100, 48000, 32000};
+  static const uint32_t kV1[15] = {0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320};
+  static const uint32_t kV2[15] = {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160};
+  uint32_t sr = kRates[rate_index] >> (version == 3 ? 0 : version == 2 ? 1 : 2);
+  uint32_t kbps = version == 3 ? kV1[bitrate_index] : kV2[bitrate_index];
+  *rate = sr;
+  return (version == 3 ? 144000 : 72000) * kbps / sr + padding;
+}
+
+bool decode_mp3(std::span<const uint8_t> f, DecodedAudio& out, std::string* error) {
+  size_t at = 0;
+  // An ID3v2 tag first: its size (syncsafe) and its footer (MP3Extractor's resync).
+  while (f.size() >= at + 10 && std::memcmp(f.data() + at, "ID3", 3) == 0) {
+    size_t size = size_t(f[at + 6] & 0x7f) << 21 | size_t(f[at + 7] & 0x7f) << 14 | size_t(f[at + 8] & 0x7f) << 7 |
+                  size_t(f[at + 9] & 0x7f);
+    at += 10 + size + ((f[at + 5] & 0x10) ? 10 : 0);
+  }
+  std::vector<uint8_t> mem(pvmp3_decoderMemRequirements());
+  tPVMP3DecoderExternal cfg{};
+  cfg.equalizerType = flat;
+  cfg.crcEnabled = false;
+  pvmp3_InitDecoder(&cfg, mem.data());
+  std::vector<int16_t> frame(4608);
+  bool first = true;
+  uint32_t rate = 0, channels = 0;
+  while (at + 4 <= f.size()) {
+    uint32_t frame_rate = 0;
+    size_t size = mp3_frame_size(f.data() + at, &frame_rate);
+    if (size == 0 || at + size > f.size()) {  // not a frame start: resynchronise on the next byte
+      at++;
+      continue;
+    }
+    if (first) {
+      first = false;
+      // A Xing or Info frame carries the stream's table, not audio (MP3Extractor's XINGSeeker).
+      const uint8_t* body = f.data() + at;
+      bool xing = false;
+      for (size_t o : {size_t(13), size_t(21), size_t(36)}) {
+        if (o + 4 <= size && (std::memcmp(body + o, "Xing", 4) == 0 || std::memcmp(body + o, "Info", 4) == 0)) xing = true;
+      }
+      if (xing) {
+        at += size;
+        continue;
+      }
+    }
+    cfg.pInputBuffer = const_cast<uint8_t*>(f.data() + at);
+    cfg.inputBufferCurrentLength = int32_t(f.size() - at);
+    cfg.inputBufferMaxLength = 0;
+    cfg.inputBufferUsedLength = 0;
+    cfg.outputFrameSize = int32_t(frame.size());
+    cfg.pOutputBuffer = frame.data();
+    ERROR_CODE err = pvmp3_framedecoder(&cfg, mem.data());
+    if (err != NO_DECODING_ERROR) {
+      if (err != NO_ENOUGH_MAIN_DATA_ERROR && err != SIDE_INFO_ERROR) {
+        if (out.pcm.empty()) {
+          *error = "flux MP3 invalide (erreur " + std::to_string(int(err)) + ")";
+          return false;
+        }
+        break;  // C2_CORRUPTED: the stream ends here
+      }
+      // Recoverable: the frame plays as silence (C2SoftMp3Dec).
+      uint32_t samples = (cfg.version == 0 ? 1152u : 576u) * std::max<uint32_t>(channels, 1);
+      out.pcm.insert(out.pcm.end(), samples, 0);
+      at += size;
+      continue;
+    }
+    rate = uint32_t(cfg.samplingRate);
+    channels = uint32_t(cfg.num_channels);
+    out.pcm.insert(out.pcm.end(), frame.begin(), frame.begin() + cfg.outputFrameSize);
+    at += cfg.inputBufferUsedLength > 0 ? size_t(cfg.inputBufferUsedLength) : size;
+  }
+  if (rate == 0 || channels == 0) {
+    *error = "aucune trame MP3 décodable";
+    return false;
+  }
+  // kPVMP3DecoderDelay: 529 samples trimmed at the start, as many of silence added at the end.
+  constexpr size_t kDelay = 529;
+  size_t trim = std::min(out.pcm.size(), kDelay * channels);
+  out.pcm.erase(out.pcm.begin(), out.pcm.begin() + long(trim));
+  out.pcm.insert(out.pcm.end(), kDelay * channels, 0);
+  out.pcm.resize(out.pcm.size() - out.pcm.size() % channels);
+  out.sample_rate = rate;
+  out.channels = channels;
+  out.mime = "audio/mpeg";
+  return true;
+}
+
 }  // namespace
 
 bool decode(std::span<const uint8_t> file, DecodedAudio& out, std::string* error) {
@@ -149,8 +248,8 @@ bool decode(std::span<const uint8_t> file, DecodedAudio& out, std::string* error
     return decode_wav(file, out, error);
   }
   if (file.size() >= 4 && std::memcmp(file.data(), "OggS", 4) == 0) return decode_vorbis(file, out, error);
-  if (file.size() >= 3 && (std::memcmp(file.data(), "ID3", 3) == 0 || (file[0] == 0xFF && (file[1] & 0xE0) == 0xE0))) {
-    *error = "MP3 non pris en charge";
+  if (file.size() >= 4 && (std::memcmp(file.data(), "ID3", 3) == 0 || (file[0] == 0xFF && (file[1] & 0xE0) == 0xE0))) {
+    return decode_mp3(file, out, error);
   } else {
     *error = "format de fichier audio non reconnu";
   }

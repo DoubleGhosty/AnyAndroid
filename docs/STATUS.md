@@ -475,7 +475,18 @@ statique à la fréquence du son fois la vitesse, avec ses boucles ; `pause`, `r
 Preuve : e2e `process-sound` (le vrai `Effect_Tick.ogg` de l'image chargé puis joué à double
 vitesse, un second flux de priorité inférieure refusé, un fichier qui n'est pas du son rendu en
 erreur), lancé trois fois. Non faits : identifiants de flux du hachage parfait de `StreamMap`
-(séquentiels ici), formats autres que WAV et Ogg Vorbis.
+(séquentiels ici), formats autres que WAV, Ogg Vorbis et MP3.
+
+**Son : MP3** (10 décembre) : `media_decoder.cpp` découpe le flux comme `MP3Extractor` (balise
+ID3v2 sautée, trames Layer III de MPEG 1, 2 et 2.5, trame Xing/Info écartée) et le décode comme
+`C2SoftMp3Dec` sur le décodeur de PacketVideo d'AOSP (`runtime/third_party/mp3dec`, sans
+modification) : une trame sans ses données principales joue en silence, le retard du décodeur
+(529 échantillons) est retiré au début et rendu en silence à la fin. apkgen stocke sans
+compression les fichiers multimédias des `assets` (liste `kNoCompressExt` d'aapt), ce qu'exige
+`AssetManager.openFd`. Preuve : e2e `process-sound` (un MP3 des assets de l'exemple, 1 s à 440 Hz
+fait par ffmpeg et versionné en hexadécimal : `openFd`, `prepare`, 1044 ms joués jusqu'au bout),
+lancé trois fois. Non faits : retard et remplissage de l'encodeur de la balise LAME, AAC, Opus,
+FLAC.
 
 **J9 fait : navigation, toasts et dialogues, fenêtres composées comme sur un téléphone.**
 - Le service `notification` de l'hôte (`NotificationService`) reprend la file de

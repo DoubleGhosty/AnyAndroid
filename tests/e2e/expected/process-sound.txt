@@ -22,7 +22,11 @@ flux 1
 flux refusé 0
 son 2 chargé, état -2147483648
 fin du SoundPool
+mp3 : 1044 ms
+mp3 joué jusqu'à 1044 ms
+fin du mp3
 sortie audio : piste 1 : 22050 Hz mono, 5512 trames lues, 11999 trames rendues, crête 7984, somme 3b35a71bd2960b7b
 sortie audio : piste 2 : 48000 Hz stéréo, 9600 trames lues, 9600 trames rendues, crête 8192, somme 75b6f4933026a383
 sortie audio : piste 3 : 44100 Hz mono, 6643 trames lues, 7231 trames rendues, crête 9398, somme 89c1ebf8c526ca87
 sortie audio : piste 4 : 96000 Hz stéréo, 4512 trames lues, 2256 trames rendues, crête 5856, somme 2c4ae75bb4ac3352
+sortie audio : piste 5 : 44100 Hz mono, 46080 trames lues, 50156 trames rendues, crête 3894, somme 03fd6ec257b007b7

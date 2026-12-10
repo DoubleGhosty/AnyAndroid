@@ -336,12 +336,14 @@ quit"
       # tone at 22050 Hz mono with a marker at its end (resampled), then a stream of a 1 kHz
       # square wave in stereo float, written blocking, stopped and played to its end; then
       # MediaPlayer on an Ogg Vorbis alarm of the system image (prepareAsync, seekTo, start, the
-      # end) and on a file that is not sound (MEDIA_ERROR 1, -1010). With --audio-summary nothing
+      # end) and on a file that is not sound (MEDIA_ERROR 1, -1010); SoundPool (a sound of the image
+      # loaded and played at twice the speed, a stream refused); an MP3 asset (openFd, prepare,
+      # played to its end). With --audio-summary nothing
       # reaches the host's device; each track's rendered output is summed up.
       aa_e2e(process-sound CODE 0 GOLDEN process-sound.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --audio-summary --input "after-frames 1
-settle 4000
+settle 5000
 quit"
              ${S}/sound-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.sound)
       # G5: jobs run (JobServiceContext): bound with BIND_AUTO_CREATE, startJob, IJobCallback. A
