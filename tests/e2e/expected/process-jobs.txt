@@ -1,0 +1,18 @@
+démarrage : ActivityThread.main
+processus attaché : com.anyandroid.samples.jobs
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+tâche 1 : onStartJob, rien à faire
+tâche 2 : délai de 500 ms respecté true
+tâche 3 en attente, raison 6
+tâche 3 : échéance dépassée true
+travail : premier, livraison 1
+travail : second, livraison 1
+tâche 4 : file vide
+tâche 5 : démarrée, annulée
+tâche 5 arrêtée, raison 1
+tâches en attente : 0
+fin des tâches

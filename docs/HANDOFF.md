@@ -380,8 +380,8 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    (`AccountService.Session`, e2e `process-accounts` ; `apkgen` compile `res/xml`). Restent, dans
    l'ordre (les services `appops`, `connectivity`, `jobscheduler`, `location`, `deviceidle` et
    les fournisseurs de l'application, `getPermissionInfo`, `legacy_permission`,
-   `crossprofileapps`, `uimode` et `netstats` sont faits, e2e `host-services`, `host-netstats`) :
-   l'exécution des tâches, puis la connexion,
+   `crossprofileapps`, `uimode`, `netstats` et l'exécution des tâches sont faits, e2e
+   `host-services`, `host-netstats`, `process-jobs`) : la connexion,
    qui demande une `WebView` ; ensuite les GApps dans les limites du §2.1. Pour relancer microG :
    `exec --bootclasspath <libcore17> --system-image <system.img> --trace-services
    --input "after-frames 1; settle 3000; tap 350 880; settle 3000; quit"

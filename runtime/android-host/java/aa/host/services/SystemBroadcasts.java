@@ -34,6 +34,11 @@ public final class SystemBroadcasts {
 
   private static native int[] nativePowerStatus();
 
+  /** The battery state last sent: plugged, low (for the job constraints, BatteryController). */
+  static volatile boolean sPlugged = true, sLow = false;
+  /** Called when that state changes (JobSchedulerService re-evaluates its jobs). */
+  static volatile Runnable onBatteryChanged;
+
   private final ActivityService activity;
   private int sequence;
   private String lastState;
@@ -103,6 +108,10 @@ public final class SystemBroadcasts {
     String state = present + "/" + plugged + "/" + level + "/" + status + "/" + low;
     if (state.equals(lastState)) return;
     lastState = state;
+    sPlugged = plugged;
+    sLow = low;
+    Runnable changed = onBatteryChanged;
+    if (changed != null) changed.run();
     // getIconLocked: the charging icon while charging, or plugged and full.
     boolean chargeIcon = status == STATUS_CHARGING || (plugged && level >= 100 && present);
     Intent intent = new Intent("android.intent.action.BATTERY_CHANGED");
