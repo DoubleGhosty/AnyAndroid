@@ -41,6 +41,7 @@
 #       log("erreur : " + what + ", " + extra);
 #       mp.release();
 #       log("fin du lecteur");
+#       new PoolTest().run0();  // puis SoundPool
 #       return true;
 #     }
 #   }
@@ -173,6 +174,9 @@
     invoke-virtual {p1}, Landroid/media/MediaPlayer;->release()V
     const-string v0, "fin du lecteur"
     invoke-static {v0}, Lcom/anyandroid/samples/sound/MediaTest;->log(Ljava/lang/String;)V
+    new-instance v0, Lcom/anyandroid/samples/sound/PoolTest;
+    invoke-direct {v0}, Lcom/anyandroid/samples/sound/PoolTest;-><init>()V
+    invoke-virtual {v0}, Lcom/anyandroid/samples/sound/PoolTest;->run0()V
     const/4 v0, 0x1
     return v0
 .end method

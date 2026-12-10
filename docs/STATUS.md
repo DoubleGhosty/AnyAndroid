@@ -464,6 +464,19 @@ fin ; un fichier qui n'est pas du son : `onError(1, -1010)`), lancé trois fois 
 (sa sonnerie Ogg de `res/raw`, en boucle), lancé trois fois. Non faits : MP3, AAC, Opus, FLAC,
 vidéo, sous-titres, flux réseau, DRM, vitesse de lecture ; décodage entier à la préparation.
 
+**Son : `SoundPool`** (10 décembre), d'après `media/jni/soundpool` (SoundManager, Sound,
+StreamManager, Stream) : `load` lit le fichier puis le décode sur un fil à part (au plus 1 Mo de
+PCM 16 bits, comme `kDefaultHeapSize` ; plus de 192 kHz ou de 12 voies : `BAD_VALUE`) et rend
+`SAMPLE_LOADED` avec l'identifiant et l'état ; `play` vérifie ses arguments comme
+`SoundPool::play` et prend un flux comme `StreamManager::queueForPlay` (libre sous `maxStreams`,
+sinon le flux de plus basse priorité non supérieure, arrêté, sinon aucun) ; un flux est une piste
+statique à la fréquence du son fois la vitesse, avec ses boucles ; `pause`, `resume`, `stop`,
+`setVolume`, `setRate`, `setLoop`, `setPriority`, `autoPause`, `autoResume`, `mute`, `unload`.
+Preuve : e2e `process-sound` (le vrai `Effect_Tick.ogg` de l'image chargé puis joué à double
+vitesse, un second flux de priorité inférieure refusé, un fichier qui n'est pas du son rendu en
+erreur), lancé trois fois. Non faits : identifiants de flux du hachage parfait de `StreamMap`
+(séquentiels ici), formats autres que WAV et Ogg Vorbis.
+
 **J9 fait : navigation, toasts et dialogues, fenêtres composées comme sur un téléphone.**
 - Le service `notification` de l'hôte (`NotificationService`) reprend la file de
   NotificationManagerService : un toast à la fois, au plus 5 par paquet, 2 s (`LENGTH_SHORT`) ou

@@ -427,6 +427,11 @@ bool Track::set_loop(uint32_t start, uint32_t end, int32_t count) {
   return true;
 }
 
+void Track::set_sample_rate(uint32_t rate) {
+  std::lock_guard<std::mutex> guard(impl_->lock);
+  if (rate > 0) impl_->p.sample_rate = rate;
+}
+
 void Track::set_volume(float left, float right) {
   std::lock_guard<std::mutex> guard(impl_->lock);
   impl_->volume[0] = left;

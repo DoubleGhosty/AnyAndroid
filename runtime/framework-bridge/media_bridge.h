@@ -10,4 +10,7 @@ void register_framework_media_player(rt::NativeRegistry& r);
 // AudioTrack on the output of audio_flinger.h (framework_audio_track.cpp).
 void register_framework_audio_track(rt::NativeRegistry& r);
 
+// SoundPool on media_decoder.h and audio_flinger.h (framework_sound_pool.cpp).
+void register_framework_sound_pool(rt::NativeRegistry& r);
+
 }  // namespace aa::bridge

@@ -77,6 +77,8 @@ class Track {
   // The next frame to play of the buffer (static) or of the stream.
   uint32_t cursor() const;
   void set_volume(float left, float right);
+  // The source rate the mixer resamples from (AudioTrack::setSampleRate, SoundPool's rate).
+  void set_sample_rate(uint32_t rate);
   void set_marker(uint32_t frame);
   uint32_t marker() const;
   void set_update_period(uint32_t frames);

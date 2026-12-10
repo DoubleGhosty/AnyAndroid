@@ -21,6 +21,7 @@ add_library(aa_bridge STATIC
   framework_vector_drawable.cpp
   framework_media_player.cpp
   framework_audio_track.cpp
+  framework_sound_pool.cpp
   audio_flinger.cpp
   media_decoder.cpp
   framework_velocity_tracker.cpp
