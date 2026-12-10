@@ -20,12 +20,15 @@ namespace aa::backend {
 //   sleep MS         wait MS milliseconds
 //   settle MS        wait for the events sent to be finished, then for MS
 //                    milliseconds without a new frame (the screen has settled)
+//   rotate DEGREES   turns the device to 0, 90, 180 or 270 degrees (as its
+//                    sensor would): later taps are in the rotated display's
+//                    pixels (at 90 and 270, width and height swap)
 //   quit             wait for the events sent to be finished, flush the
 //                    standard streams and end the process (code 0)
 struct InputStep {
-  enum class Kind { kAfterFrames, kTap, kKey, kText, kSleep, kSettle, kQuit };
+  enum class Kind { kAfterFrames, kTap, kKey, kText, kSleep, kSettle, kRotate, kQuit };
   Kind kind = Kind::kQuit;
-  uint64_t count = 0;    // after-frames: frames; sleep, settle: milliseconds
+  uint64_t count = 0;    // after-frames: frames; sleep, settle: milliseconds; rotate: Surface.ROTATION_*
   float x = 0, y = 0;    // tap
   int32_t key_code = 0;  // key
   std::u16string text;   // text

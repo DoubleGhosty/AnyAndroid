@@ -293,6 +293,13 @@ TEST(input_scripts_are_parsed_up_front) {
   CHECK(fails("swipe 1 2", "étape inconnue"));
   CHECK(fails("after-frames 1; text", "étape 2"));
   CHECK(fails(" ; \n", "vide"));
+  // After `rotate 90` the display is 1920 x 1080: taps are checked in its pixels.
+  auto rotated = backend::parse_input_script("rotate 90; tap 1900 100; rotate 0; tap 100 1900", 1080, 1920, &error);
+  CHECK(rotated.has_value());
+  CHECK((*rotated)[0].kind == Kind::kRotate && (*rotated)[0].count == 1u);
+  CHECK((*rotated)[2].kind == Kind::kRotate && (*rotated)[2].count == 0u);
+  CHECK(fails("rotate 90; tap 100 1900", "hors de l'écran (1920x1080)"));
+  CHECK(fails("rotate 45", "angle invalide"));
 }
 
 // The display (1080 x 1920) in a square window: bands on the sides, the

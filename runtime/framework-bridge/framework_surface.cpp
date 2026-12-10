@@ -528,13 +528,14 @@ void present_display() {
     }
     log::debug("compositeur", d);
   }
-  frame.width = kDisplayWidth;
-  frame.height = kDisplayHeight;
+  const int32_t display_w = display_width(), display_h = display_height();
+  frame.width = display_w;
+  frame.height = display_h;
   // A single buffer that covers the display is presented as it is.
   if (items.size() == 1 && items[0].queue && items[0].x == 0 && items[0].y == 0 && items[0].alpha >= 1) {
     auto& q = items[0].queue;
     std::lock_guard<std::mutex> guard(q->lock);
-    if (q->width == kDisplayWidth && q->height == kDisplayHeight) {
+    if (q->width == display_w && q->height == display_h) {
       frame.opaque = opaque_format(q->format);
       frame.pixels = std::make_shared<const std::vector<uint32_t>>(q->pixels->data);
       frame.layer_id = items[0].id;
@@ -543,11 +544,11 @@ void present_display() {
       return;
     }
   }
-  std::vector<uint32_t> pixels(size_t(kDisplayWidth) * size_t(kDisplayHeight), 0);
+  std::vector<uint32_t> pixels(size_t(display_w) * size_t(display_h), 0);
   SkBitmap bitmap;
-  bitmap.installPixels(SkImageInfo::Make(kDisplayWidth, kDisplayHeight, kN32_SkColorType, kPremul_SkAlphaType,
+  bitmap.installPixels(SkImageInfo::Make(display_w, display_h, kN32_SkColorType, kPremul_SkAlphaType,
                                          SkColorSpace::MakeSRGB()),
-                       pixels.data(), size_t(kDisplayWidth) * 4);
+                       pixels.data(), size_t(display_w) * 4);
   SkCanvas canvas(bitmap);
   canvas.clear(SK_ColorBLACK);
   for (const auto& item : items) {

@@ -694,6 +694,28 @@ void register_network_utils(rt::NativeRegistry& r) {
   r.bind(nu, "isKernelX86", "()Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(true); });
 }
 
+// --- The display's rotation, for aa.host.services.DisplayService ----------------------------------
+
+std::atomic<int32_t> g_display_rotation{0};
+std::atomic<int32_t> g_requested_rotation{-1};
+
+void register_display_rotation(rt::NativeRegistry& r) {
+  const char* ds = "Laa/host/services/DisplayService;";
+  r.bind(ds, "nativeSetRotation", "(I)V", [](Runtime&, NativeArgs& a) -> uint64_t {
+    g_display_rotation.store(a.i32(0) & 3);
+    return 0;
+  });
+  // The next rotation the host asked for, or -1 after a short wait without one.
+  r.bind(ds, "nativeNextRotationRequest", "()I", [](Runtime& rt, NativeArgs&) -> uint64_t {
+    for (int i = 0; i < 10; i++) {
+      int32_t requested = g_requested_rotation.exchange(-1);
+      if (requested >= 0) return uint64_t(uint32_t(requested));
+      rt.park_current(false, 20'000'000);  // 20 ms
+    }
+    return uint64_t(uint32_t(-1));
+  });
+}
+
 // --- The host's power supply, for the "battery" of aa.host.services.SystemBroadcasts -----------------
 
 void register_host_power(rt::NativeRegistry& r) {
@@ -715,6 +737,11 @@ void register_host_power(rt::NativeRegistry& r) {
 
 }  // namespace
 
+int32_t display_rotation() { return g_display_rotation.load(); }
+int32_t display_width() { return (g_display_rotation.load() & 1) ? kDisplayHeight : kDisplayWidth; }
+int32_t display_height() { return (g_display_rotation.load() & 1) ? kDisplayWidth : kDisplayHeight; }
+void request_display_rotation(int32_t rotation) { g_requested_rotation.store(rotation & 3); }
+
 std::optional<std::string> system_property(const std::string& key) { return property(key); }
 
 void register_framework_natives(rt::NativeRegistry& r) {
@@ -724,6 +751,7 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_process_binder(r);
   register_network_utils(r);
   register_host_power(r);
+  register_display_rotation(r);
   register_parcel_natives(r);
   register_framework_input(r);
   register_framework_motion_event(r);

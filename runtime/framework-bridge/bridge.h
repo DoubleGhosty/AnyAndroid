@@ -128,6 +128,15 @@ void start_libcore(rt::Runtime& rt);
 // The display, as the host's DisplayService reports it (1080 x 1920 pixels at
 // 420 dpi).
 constexpr int32_t kDisplayWidth = 1080, kDisplayHeight = 1920, kDisplayDensityDpi = 420;
+// The display's rotation (Surface.ROTATION_0 to ROTATION_270), as the host's
+// DisplayService sets it (DisplayRotation): at 90 or 270 the logical display is
+// kDisplayHeight x kDisplayWidth, and so are the composed frames.
+int32_t display_rotation();
+int32_t display_width();
+int32_t display_height();
+// Asks the window manager to rotate the display (the input script's `rotate`,
+// like a sensor change): DisplayService picks it up on its own thread.
+void request_display_rotation(int32_t rotation);
 // A frame of the display: the windows' layers composed as SurfaceFlinger
 // does, presented when a buffer is posted (Surface.unlockCanvasAndPost) or a
 // transaction changes what shows. width x height pixels, RGBA bytes

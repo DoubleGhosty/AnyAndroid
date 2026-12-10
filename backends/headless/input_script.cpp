@@ -104,12 +104,19 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     if (!n) return "durée invalide : " + std::string(w[1]);
     out.kind = InputStep::Kind::kSettle;
     out.count = *n;
+  } else if (command == "rotate") {
+    if (!expect_args(1)) return "attendu « rotate DEGRÉS »";
+    if (w[1] != "0" && w[1] != "90" && w[1] != "180" && w[1] != "270") {
+      return "angle invalide : " + std::string(w[1]) + " (attendu 0, 90, 180 ou 270)";
+    }
+    out.kind = InputStep::Kind::kRotate;
+    out.count = uint64_t(std::stoi(std::string(w[1])) / 90);
   } else if (command == "quit") {
     if (!expect_args(0)) return "« quit » ne prend pas d'argument";
     out.kind = InputStep::Kind::kQuit;
   } else {
     return "étape inconnue « " + std::string(command) +
-           " » (attendu after-frames, tap, key, text, sleep, settle ou quit)";
+           " » (attendu after-frames, tap, key, text, sleep, settle, rotate ou quit)";
   }
   return {};
 }
@@ -119,6 +126,7 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
 std::optional<std::vector<InputStep>> parse_input_script(std::string_view script, int32_t width, int32_t height,
                                                          std::string* error) {
   std::vector<InputStep> steps;
+  int32_t rotation = 0;  // taps after a rotate are in the rotated display's pixels
   size_t index = 0;
   size_t start = 0;
   while (start <= script.size()) {
@@ -131,7 +139,8 @@ std::optional<std::vector<InputStep>> parse_input_script(std::string_view script
       std::string_view step = raw.substr(first, last - first + 1);
       index++;
       InputStep s;
-      std::string why = parse_step(step, width, height, s);
+      std::string why = parse_step(step, (rotation & 1) ? height : width, (rotation & 1) ? width : height, s);
+      if (why.empty() && s.kind == InputStep::Kind::kRotate) rotation = int32_t(s.count);
       if (!why.empty()) {
         *error = "script d'entrée, étape " + std::to_string(index) + " « " + std::string(step) + " » : " + why;
         return std::nullopt;
@@ -181,6 +190,9 @@ void run_input_script(const std::vector<InputStep>& steps, const InputScriptHook
           hooks.quit(1);
           return;
         }
+        break;
+      case InputStep::Kind::kRotate:
+        bridge::request_display_rotation(int32_t(s.count));
         break;
       case InputStep::Kind::kQuit:
         if (!bridge::wait_for_input_idle(kQuitIdleTimeoutMs)) {

@@ -1,0 +1,48 @@
+démarrage : ActivityThread.main
+processus attaché : com.anyandroid.samples.rotation
+application : android.app.Application
+cycle : MainActivity.onCreate
+MainActivity.onCreate : portrait 411x731 dp, rotation 0, relances 0
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+cycle : MainActivity.onPause
+cycle : MainActivity.onStop
+cycle : MainActivity.onDestroy
+MainActivity.onDestroy
+cycle : MainActivity.onCreate
+MainActivity.onCreate : paysage 731x411 dp, rotation 1, relances 1
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+cycle : MainActivity.onPause
+cycle : HandlesActivity.onCreate
+HandlesActivity.onCreate : paysage 731x411 dp, rotation 1
+cycle : HandlesActivity.onStart
+cycle : HandlesActivity.onResume
+cycle : MainActivity.onStop
+activité au premier plan
+HandlesActivity.onConfigurationChanged : portrait 411x731 dp, rotation 0
+cycle : HandlesActivity.onPause
+cycle : LandscapeActivity.onCreate
+LandscapeActivity.onCreate : paysage 731x411 dp, rotation 1
+cycle : LandscapeActivity.onStart
+cycle : LandscapeActivity.onResume
+cycle : HandlesActivity.onStop
+activité au premier plan
+cycle : LandscapeActivity.onPause
+cycle : HandlesActivity.onStart
+cycle : HandlesActivity.onResume
+cycle : LandscapeActivity.onStop
+cycle : LandscapeActivity.onDestroy
+activité au premier plan
+cycle : HandlesActivity.onPause
+cycle : MainActivity.onDestroy
+MainActivity.onDestroy
+cycle : MainActivity.onCreate
+MainActivity.onCreate : portrait 411x731 dp, rotation 0, relances 2
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+cycle : HandlesActivity.onStop
+cycle : HandlesActivity.onDestroy
+activité au premier plan

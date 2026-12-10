@@ -10,6 +10,8 @@ import android.view.DisplayInfo;
 /**
  * The "display" service (ADR-006 J4): a single built-in display (display 0), portrait
  * 1080×1920 at 420 dpi and 60 Hz, filled in as LogicalDisplay.updateLocked fills it on a phone.
+ * It turns (G3): at ROTATION_90 or ROTATION_270 its logical size is 1920×1080, as
+ * LogicalDisplay swaps it for DisplayRotation's rotation; the modes keep the panel's size.
  */
 public final class DisplayService extends IDisplayManager.Stub {
   static final int WIDTH = 1080;
@@ -18,8 +20,72 @@ public final class DisplayService extends IDisplayManager.Stub {
   private static final float REFRESH_RATE = 60f;
   private static final int MODE_ID = 1;
 
+  /** The display's rotation (Surface.ROTATION_0 to ROTATION_270), set by the window manager. */
+  private static volatile int rotation;
+  private static volatile DisplayService sInstance;
+
+  private static native void nativeSetRotation(int rotation);
+  private static native int nativeNextRotationRequest();
+
   public DisplayService() {
     super(LocalPermissionEnforcer.INSTANCE);
+    sInstance = this;
+  }
+
+  public static int rotation() {
+    return rotation;
+  }
+
+  /** The logical size, the panel's turned by the rotation. */
+  public static int width() {
+    return (rotation & 1) != 0 ? HEIGHT : WIDTH;
+  }
+
+  public static int height() {
+    return (rotation & 1) != 0 ? WIDTH : HEIGHT;
+  }
+
+  /**
+   * DisplayRotation.updateRotationUnchecked then LogicalDisplay: the new rotation, the
+   * compositor's frames at the new size, then DisplayManagerService's
+   * EVENT_DISPLAY_BASIC_CHANGED to the processes (DisplayManagerGlobal drops its DisplayInfo).
+   */
+  static void setRotation(int r) {
+    r &= 3;
+    if (r == rotation) return;
+    rotation = r;
+    nativeSetRotation(r);
+    DisplayService self = sInstance;
+    if (self == null) return;
+    java.util.List<android.hardware.display.IDisplayManagerCallback> list;
+    synchronized (self.callbacks) {
+      list = new java.util.ArrayList<>(self.callbacks);
+    }
+    for (android.hardware.display.IDisplayManagerCallback c : list) {
+      try {
+        c.onDisplayEvent(Display.DEFAULT_DISPLAY, EVENT_DISPLAY_BASIC_CHANGED);
+      } catch (android.os.RemoteException e) {
+        // a local callback does not throw
+      }
+    }
+  }
+
+  /** DisplayManagerGlobal.EVENT_DISPLAY_BASIC_CHANGED. */
+  private static final int EVENT_DISPLAY_BASIC_CHANGED = 1 << 2;
+
+  /**
+   * The device's sensor, for the host: the input script's `rotate` (or a host's window) asks for a
+   * rotation, which goes to the window manager as WindowOrientationListener.onProposedRotationChanged.
+   */
+  public static void startSensor() {
+    Thread t = new Thread(() -> {
+      while (true) {
+        int r = nativeNextRotationRequest();
+        if (r >= 0) ActivityTaskService.onSensorRotation(r);
+      }
+    }, "OrientationSensor");
+    t.setDaemon(true);
+    t.start();
   }
 
   @Override
@@ -30,8 +96,9 @@ public final class DisplayService extends IDisplayManager.Stub {
     info.displayId = Display.DEFAULT_DISPLAY;
     info.name = "AnyAndroid";
     info.uniqueId = "local:0";
-    info.logicalWidth = info.appWidth = WIDTH;
-    info.logicalHeight = info.appHeight = HEIGHT;
+    info.logicalWidth = info.appWidth = width();
+    info.logicalHeight = info.appHeight = height();
+    info.rotation = rotation;
     // Over both orientations (no system bars, so the whole display).
     info.smallestNominalAppWidth = info.smallestNominalAppHeight = Math.min(WIDTH, HEIGHT);
     info.largestNominalAppWidth = info.largestNominalAppHeight = Math.max(WIDTH, HEIGHT);
@@ -87,13 +154,13 @@ public final class DisplayService extends IDisplayManager.Stub {
 
   /**
    * DisplayContent.computeScreenConfiguration and computeScreenAppConfiguration (android-17.0.0_r1)
-   * for this display without decor insets, rotation 0, a touchscreen and no hardware keyboard nor
+   * for this display without decor insets, at its rotation, a touchscreen and no hardware keyboard nor
    * navigation (PhoneWindowManager.adjustConfigurationLw hides them), uiMode of a phone by day
    * (UiModeManagerService), font scale 1.
    */
   private static void computeScreenConfiguration(Object config) {
     float density = DENSITY_DPI / 160f;  // DisplayMetrics.DENSITY_DEFAULT
-    int widthDp = (int) (WIDTH / density + 0.5f), heightDp = (int) (HEIGHT / density + 0.5f);
+    int widthDp = (int) (width() / density + 0.5f), heightDp = (int) (height() / density + 0.5f);
     Reflect.set(config, "screenWidthDp", widthDp);
     Reflect.set(config, "screenHeightDp", heightDp);
     Reflect.set(config, "compatScreenWidthDp", widthDp);  // mCompatibleScreenScale 1
@@ -131,17 +198,17 @@ public final class DisplayService extends IDisplayManager.Stub {
   private static final int TOUCHSCREEN_FINGER = 3, KEYBOARD_NOKEYS = 1, NAVIGATION_NONAV = 1;
   private static final int KEYBOARDHIDDEN_NO = 1, HARDKEYBOARDHIDDEN_YES = 2, NAVIGATIONHIDDEN_YES = 2;
 
-  /** Bounds, application and maximum bounds of the display, full screen, standard activity, no rotation. */
+  /** Bounds, application and maximum bounds of the display, full screen, standard activity, its rotation. */
   public static void fillWindowConfiguration(Object configuration) {
-    Rect display = new Rect(0, 0, WIDTH, HEIGHT);
+    Rect display = new Rect(0, 0, width(), height());
     Object window = Reflect.get(configuration, "windowConfiguration");
     Reflect.call(window, "setBounds", display);
     Reflect.call(window, "setAppBounds", display);
     Reflect.call(window, "setMaxBounds", display);
     Reflect.call(window, "setWindowingMode", WINDOWING_MODE_FULLSCREEN);
     Reflect.call(window, "setActivityType", ACTIVITY_TYPE_STANDARD);
-    Reflect.call(window, "setRotation", 0);
-    Reflect.call(window, "setDisplayRotation", 0);
+    Reflect.call(window, "setRotation", rotation);
+    Reflect.call(window, "setDisplayRotation", rotation);
   }
 
   /** WindowConfiguration.WINDOWING_MODE_FULLSCREEN and ACTIVITY_TYPE_STANDARD. */

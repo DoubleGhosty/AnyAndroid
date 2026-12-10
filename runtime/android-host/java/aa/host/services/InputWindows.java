@@ -123,7 +123,7 @@ public final class InputWindows {
     InputChannel[] channels = new InputChannel[n];
     String[] names = new String[n];
     int[] values = new int[n * 12];
-    int width = DisplayService.WIDTH, height = DisplayService.HEIGHT;
+    int width = DisplayService.width(), height = DisplayService.height();
     for (int i = 0; i < n; i++) {
       Window w = order.get(n - 1 - i);  // from the top
       channels[i] = w.channel;

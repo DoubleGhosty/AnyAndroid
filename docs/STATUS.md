@@ -491,7 +491,24 @@ l'exemple `dialog-demo`, chacun lancé trois fois ; test unitaire
 `PopupMenu` (sous-fenêtre `APPLICATION_SUB_PANEL`, placée sous son ancrage par
 `PopupWindow.findDropDownPosition`, ou au-dessus s'il n'y a pas la place, comme sur un téléphone)
 où un toucher choisit le deuxième élément, puis le menu d'options dans le débordement de la barre
-d'action. Pas encore vérifiés : les changements de configuration (rotation, recréation).
+d'action.
+
+**Rotation et changements de configuration** (10 décembre), comme `DisplayRotation` et
+`ActivityRecord.ensureActivityConfiguration` : l'écran tourne quand le capteur le propose (étape
+`rotate 0|90|180|270` du script d'entrée) ou pour l'orientation demandée par l'activité du dessus
+(`android:screenOrientation`, `setRequestedOrientation`, règles de
+`DisplayRotation.rotationForOrientation` d'un téléphone portrait sans `config_allowAllRotations`).
+Alors l'écran logique passe en 1920×1080 (`DisplayInfo`, configuration, images composées à la
+nouvelle taille), les processus reçoivent `EVENT_DISPLAY_BASIC_CHANGED` et
+`ConfigurationChangeItem`, l'activité du dessus est relancée (`ActivityRelaunchItem` puis reprise,
+état sauvegardé rendu) ou, si elle déclare ces changements (`android:configChanges`,
+`getRealConfigChanged`), reçoit `onConfigurationChanged` (`ActivityConfigurationChangeItem`), et
+ses fenêtres leurs nouveaux cadres (`IWindow.resized`) ; une activité arrêtée reçoit les siens en
+revenant (relancée avec sa reprise). Preuves : e2e `process-rotation` (exemple `rotation-demo`),
+lancé trois fois ; test unitaire `input_scripts_are_parsed_up_front` (`rotate`, touchers dans
+l'écran tourné). Non faits : les activités translucides (seule celle du dessus est tenue pour
+visible), la fenêtre Windows qui ne change pas de forme (l'image paysage y est encadrée de
+bandes), les autres changements (langue, taille de police, mode nuit).
 
 **À savoir pour la suite** :
 - dans le bac à sable `/data`, `unlink` et `rename` d'un fichier ouvert suivent Linux (nom libéré

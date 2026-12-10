@@ -65,11 +65,16 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     java.util.List<Object> newIntents;
     /** FLAG_ACTIVITY_NO_HISTORY or android:noHistory: finished once something covers it. */
     boolean noHistory;
+    /** ActivityRecord.mOrientation: android:screenOrientation, then setRequestedOrientation. */
+    int requestedOrientation;
+    /** The configuration last sent to the client (getLastReportedConfiguration); null before launch. */
+    Object lastConfig;
 
     ActivityRecord(IBinder token, Intent intent, ActivityInfo info) {
       this.token = token;
       this.intent = intent;
       this.info = info;
+      this.requestedOrientation = info.screenOrientation;
     }
   }
 
@@ -117,6 +122,10 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       rec.launchedFromHome = true;
       service.stack.push(rec);
       service.activities.put(token, rec);
+      // The display turns to the activity's orientation before its launch (the caller builds
+      // the launch's configuration after this).
+      service.updateRotation();
+      rec.lastConfig = DisplayService.displayConfiguration();
     }
   }
 
@@ -533,10 +542,12 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     Object thread = sApplicationThread;
     if (thread == null) return;
     rec.state = STATE_RESUMED;  // set when the resume is scheduled, as resumeTopActivity does
+    updateRotation();  // ensureVisibilityAndConfig: the display turns before the launch
+    rec.lastConfig = DisplayService.displayConfiguration();
     try {
       Object clientController = client;
       Object launch = Reflect.newInstance(Reflect.type("android.app.servertransaction.LaunchActivityItem"),
-          rec.token, rec.intent, 0, rec.info, DisplayService.displayConfiguration(),
+          rec.token, rec.intent, 0, rec.info, rec.lastConfig,
           Reflect.newInstance(Reflect.type("android.content.res.Configuration")),
           0, null, null, PROCESS_STATE_TOP, null, null, null, null, null, true, null,
           new Binder(), clientController, new Binder(), false, null, new Binder(),
@@ -570,6 +581,10 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     Object thread = sApplicationThread;
     if (thread == null) return;
     rec.state = STATE_RESUMED;  // set when the resume is scheduled, as resumeTopActivity does
+    // resumeTopActivity: the display turns to its orientation, then ensureActivityConfiguration
+    // (a relaunch carries the resume, the pending results and intents).
+    updateRotation();
+    if (ensureConfiguration(rec)) return;
     try {
       Object resume = Reflect.newInstance(Reflect.type("android.app.servertransaction.ResumeActivityItem"),
           rec.token, PROCESS_STATE_TOP, false, false);
@@ -621,6 +636,158 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     }
   }
 
+  // --- Rotation and configuration changes (G3) ---------------------------------------------------
+
+  /** ActivityInfo.SCREEN_ORIENTATION_*. */
+  private static final int SO_LANDSCAPE = 0, SO_PORTRAIT = 1, SO_NOSENSOR = 5, SO_SENSOR_LANDSCAPE = 6,
+      SO_SENSOR_PORTRAIT = 7, SO_REVERSE_LANDSCAPE = 8, SO_REVERSE_PORTRAIT = 9, SO_FULL_SENSOR = 10,
+      SO_USER_LANDSCAPE = 11, SO_USER_PORTRAIT = 12, SO_FULL_USER = 13, SO_LOCKED = 14;
+  /** ActivityInfo.CONFIG_WINDOW_CONFIGURATION, CONFIG_RESOURCES_UNUSED. */
+  private static final int CONFIG_WINDOW_CONFIGURATION = 0x20000000, CONFIG_RESOURCES_UNUSED = 0x08000000;
+
+  /** The rotation the sensor proposes (the input script's `rotate`). */
+  private int sensorRotation;
+
+  /** WindowOrientationListener.onProposedRotationChanged: the device was turned. */
+  static void onSensorRotation(int rotation) {
+    ActivityTaskService service = sInstance;
+    if (service == null) return;
+    synchronized (service) {
+      service.sensorRotation = rotation & 3;
+      service.updateRotation();
+    }
+  }
+
+  /**
+   * DisplayRotation.rotationForOrientation (android-17.0.0_r1) for the top activity's requested
+   * orientation, a phone whose natural orientation is portrait, without config_allowAllRotations
+   * (upside down only for the full-sensor orientations).
+   */
+  private int rotationForOrientation(int orientation, int current) {
+    int sensor = sensorRotation;
+    switch (orientation) {
+      case SO_LANDSCAPE:
+      case SO_USER_LANDSCAPE:
+        return 1;
+      case SO_PORTRAIT:
+      case SO_USER_PORTRAIT:
+        return 0;
+      case SO_REVERSE_LANDSCAPE:
+        return 3;
+      case SO_REVERSE_PORTRAIT:
+        return 2;
+      case SO_SENSOR_LANDSCAPE:
+        return (sensor & 1) != 0 ? sensor : ((current & 1) != 0 ? current : 1);
+      case SO_SENSOR_PORTRAIT:
+        return (sensor & 1) == 0 ? sensor : ((current & 1) == 0 ? current : 0);
+      case SO_NOSENSOR:
+        return 0;
+      case SO_LOCKED:
+        return current;
+      case SO_FULL_SENSOR:
+      case SO_FULL_USER:
+        return sensor;
+      default:  // unspecified, user, behind, sensor: the sensor's, except upside down
+        return sensor == 2 ? current : sensor;
+    }
+  }
+
+  /**
+   * DisplayContent.updateRotationAndSendNewConfigIfChanged: the rotation for the top activity's
+   * orientation; when it changes, the display turns, the process gets the new global
+   * configuration (ConfigurationChangeItem), the top activity its own (relaunch or
+   * onConfigurationChanged), and the other windows their new frames (IWindow.resized). The
+   * activities below get theirs when they come back (resumeActivity).
+   */
+  private void updateRotation() {
+    ActivityRecord top = topNonFinishing();
+    int current = DisplayService.rotation();
+    int rotation = rotationForOrientation(top != null ? top.requestedOrientation : -1, current);
+    if (rotation == current) return;
+    DisplayService.setRotation(rotation);
+    Object thread = sApplicationThread;
+    if (thread == null) return;
+    schedule(Reflect.newInstance(Reflect.type("android.app.servertransaction.ConfigurationChangeItem"),
+        DisplayService.displayConfiguration(), 0));
+    // ensureActivityConfiguration skips the activities that will not be visible (shouldBeVisible):
+    // with one full-screen task, all but the top one (translucent activities are not modelled).
+    boolean relaunched = top != null && top.lastConfig != null && ensureConfiguration(top);
+    if (top != null && !relaunched) WindowService.reportResized(top.token);
+  }
+
+  /** The window configuration of a full-screen activity, its merged override configuration. */
+  private static Object overrideConfiguration() {
+    Object override = Reflect.newInstance(Reflect.type("android.content.res.Configuration"));
+    DisplayService.fillWindowConfiguration(override);
+    return override;
+  }
+
+  /**
+   * ActivityRecord.ensureActivityConfiguration: nothing when the configuration did not change;
+   * a relaunch (ActivityRelaunchItem, then the resume or the pause) when a change is not one
+   * the activity handles (android:configChanges, getRealConfigChanged); otherwise
+   * ActivityConfigurationChangeItem (onConfigurationChanged). True for a relaunch.
+   */
+  private boolean ensureConfiguration(ActivityRecord rec) {
+    if (rec.lastConfig == null || sApplicationThread == null) return false;
+    Object config = DisplayService.displayConfiguration();
+    int changes = (Integer) Reflect.call(rec.lastConfig, "diff", config) & ~CONFIG_WINDOW_CONFIGURATION;
+    if (changes == 0) return false;
+    rec.lastConfig = config;
+    int handled = rec.info.getRealConfigChanged();
+    if ((handled & CONFIG_RESOURCES_UNUSED) == 0 && (changes & ~handled) != 0) {
+      relaunch(rec, changes);
+      return true;
+    }
+    schedule(Reflect.newInstance(Reflect.type("android.app.servertransaction.ActivityConfigurationChangeItem"),
+        rec.token, overrideConfiguration(), Reflect.newInstance(Reflect.type("android.window.ActivityWindowInfo")),
+        0));
+    return false;
+  }
+
+  /**
+   * ActivityRecord.relaunchActivityLocked without keeping the window (preserveWindow false: the
+   * client removes it and the new activity adds its own): the results and new intents waiting
+   * go with a relaunch that resumes.
+   */
+  private void relaunch(ActivityRecord rec, int changes) {
+    Object thread = sApplicationThread;
+    boolean andResume = rec.state == STATE_RESUMED;
+    java.util.List<Object> results = andResume && rec.results != null ? new java.util.ArrayList<>(rec.results) : null;
+    java.util.List<Object> intents = andResume && rec.newIntents != null ? new java.util.ArrayList<>(rec.newIntents) : null;
+    if (andResume) {
+      rec.results = null;
+      rec.newIntents = null;
+    }
+    Object merged = Reflect.newInstance(Reflect.type("android.util.MergedConfiguration"), rec.lastConfig,
+        overrideConfiguration());
+    Object item = Reflect.newInstance(Reflect.type("android.app.servertransaction.ActivityRelaunchItem"), rec.token,
+        results, intents, changes, merged, false, Reflect.newInstance(Reflect.type("android.window.ActivityWindowInfo")),
+        0);
+    Object lifecycle = andResume
+        ? Reflect.newInstance(Reflect.type("android.app.servertransaction.ResumeActivityItem"), rec.token,
+            PROCESS_STATE_TOP, true, false)
+        : Reflect.newInstance(Reflect.type("android.app.servertransaction.PauseActivityItem"), rec.token, false,
+            false, false, false);
+    Object transaction = Reflect.newInstance(Reflect.type("android.app.servertransaction.ClientTransaction"), thread);
+    Reflect.call(transaction, "addTransactionItem", item);
+    Reflect.call(transaction, "addTransactionItem", lifecycle);
+    Reflect.call(thread, "scheduleTransaction", transaction);
+  }
+
+  /** ActivityClientController.setRequestedOrientation: the top activity's turns the display. */
+  synchronized void setRequestedOrientation(IBinder token, int orientation) {
+    ActivityRecord rec = activities.get(token);
+    if (rec == null || rec.requestedOrientation == orientation) return;
+    rec.requestedOrientation = orientation;
+    if (rec == topNonFinishing()) updateRotation();
+  }
+
+  synchronized int getRequestedOrientation(IBinder token) {
+    ActivityRecord rec = activities.get(token);
+    return rec != null ? rec.requestedOrientation : -1;
+  }
+
   /** The per-activity calls of android.app.ActivityClient. */
   static final class ActivityClient extends IActivityClientController.Stub {
     private final ActivityTaskService service;
@@ -656,6 +823,16 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     @Override
     public void activityDestroyed(IBinder token) {
       service.onActivityDestroyed(token);
+    }
+
+    @Override
+    public void setRequestedOrientation(IBinder token, int requestedOrientation) {
+      service.setRequestedOrientation(token, requestedOrientation);
+    }
+
+    @Override
+    public int getRequestedOrientation(IBinder token) {
+      return service.getRequestedOrientation(token);
     }
 
     /**

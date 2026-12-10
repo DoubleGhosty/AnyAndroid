@@ -293,6 +293,28 @@ tap 700 73
 settle 1500
 quit"
              ${S}/menu-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.menu)
+      # G3: rotation. The input script turns the device (rotate, as the sensor would): an
+      # activity without configChanges is relaunched (its saved state comes back), one with
+      # configChanges gets onConfigurationChanged, one with screenOrientation="landscape" turns
+      # the display before its launch, and a stopped one is relaunched when it comes back.
+      aa_e2e(process-rotation CODE 0 GOLDEN process-rotation.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1
+settle 1000
+rotate 90
+settle 1500
+tap 500 500
+settle 1500
+rotate 0
+settle 1500
+tap 500 900
+settle 1500
+key BACK
+settle 1500
+key BACK
+settle 1500
+quit"
+             ${S}/rotation-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.rotation)
       # J9: a dialog of the framework (AlertDialog, its Material layout) over the activity:
       # its window centered by the framework's WindowLayout, the Dimmer's black layer of
       # alpha 0.6 (the theme's backgroundDimAmount) below it. Probes: the action bar and the

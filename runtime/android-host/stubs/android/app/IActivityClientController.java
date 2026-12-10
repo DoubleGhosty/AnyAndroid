@@ -28,5 +28,9 @@ public interface IActivityClientController {
 
   void activityDestroyed(IBinder token);
 
+  void setRequestedOrientation(IBinder token, int requestedOrientation);
+
+  int getRequestedOrientation(IBinder token);
+
   void onBackPressed(IBinder token, IRequestFinishCallback callback);
 }

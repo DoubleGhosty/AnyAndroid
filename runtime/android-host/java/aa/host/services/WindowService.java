@@ -37,7 +37,40 @@ public final class WindowService extends IWindowManager.Stub {
 
   @Override
   public IWindowSession openSession(IWindowSessionCallback callback) {
-    return new WindowSession();
+    WindowSession session = new WindowSession();
+    synchronized (SESSIONS) {
+      SESSIONS.add(session);
+    }
+    return session;
+  }
+
+  private static final List<WindowSession> SESSIONS = new ArrayList<>();
+
+  /**
+   * WindowState.reportResized after the display turned (DisplayContent.sendNewConfiguration):
+   * the visible windows, those of the top activity and their sub-windows, get their new frames
+   * and configuration (IWindow.resized, WindowStateResizeItem's call); their client lays them
+   * out again (relayout), which places their layers and input frames. Hidden windows get theirs
+   * from their relayout when they show again; a relaunched activity's are removed by its client.
+   */
+  static void reportResized(IBinder activity) {
+    List<WindowRecord> records = new ArrayList<>();
+    synchronized (SESSIONS) {
+      for (WindowSession s : SESSIONS) {
+        synchronized (s.windows) {
+          records.addAll(s.windows.values());
+        }
+      }
+    }
+    for (WindowRecord rec : records) {
+      WindowRecord root = rec;
+      while (root.parent != null) root = root.parent;
+      if (root.attrs.token != activity) continue;
+      WindowRelayoutResult result = (WindowRelayoutResult) Reflect.newInstance(
+          Reflect.type("android.view.WindowRelayoutResult"));
+      layoutWindow(rec, result);
+      Reflect.call(rec.window, "resized", result, true, true, Display.DEFAULT_DISPLAY, false, false);
+    }
   }
 
   @Override
@@ -253,7 +286,7 @@ public final class WindowService extends IWindowManager.Stub {
    * a display without bars nor cutout, in full screen; then the configuration of the window.
    */
   private static void layoutWindow(WindowRecord rec, WindowRelayoutResult out) {
-    Rect display = new Rect(0, 0, DisplayService.WIDTH, DisplayService.HEIGHT);
+    Rect display = new Rect(0, 0, DisplayService.width(), DisplayService.height());
     out.insetsState.setDisplayFrame(display);
     Rect cutoutSafe = new Rect();
     out.insetsState.getDisplayCutoutSafe(cutoutSafe);
