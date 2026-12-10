@@ -147,6 +147,12 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-net CODE 0 GOLDEN host-net.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/net-demo.apk aa.host.NetProbe)
+      # G3: the "netstats" service (TrafficStats, NetworkStatsManager) on the traffic counted by the
+      # bridge's sockets: a datagram to the loopback is not counted, one to TEST-NET-1 is (64
+      # bytes, one packet); no interface known.
+      aa_e2e(host-netstats CODE 0 GOLDEN host-netstats.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/net-demo.apk aa.host.ServicesProbe com.anyandroid.samples.net netstats)
       # G2: libcore's NIO channels (pipes, socket and datagram channels, the poll selector).
       aa_e2e(host-nio CODE 0 GOLDEN host-nio.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

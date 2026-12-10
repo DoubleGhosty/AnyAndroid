@@ -32,6 +32,11 @@ public final class ServicesProbe {
 
   public static void main(String[] args) throws Exception {
     String pkg = args[0];
+    // "netstats": only the traffic counts, for an application holding INTERNET (net-demo).
+    if (args.length > 1 && args[1].equals("netstats")) {
+      netstats();
+      return;
+    }
     IPackageManager pm = ActivityThread.getPackageManager();
     ApplicationInfo ai = pm.getApplicationInfo(pkg, 0, 0);
     System.out.println("application : " + ai.packageName + ", uid " + ai.uid + ", cible " + ai.targetSdkVersion
@@ -217,6 +222,30 @@ public final class ServicesProbe {
    * The sticky ACTION_BATTERY_CHANGED, as registerReceiver(null, filter) returns it. Only what does
    * not depend on the machine is shown (its level and plug state are the host's).
    */
+  /**
+   * The "netstats" service: a datagram to the loopback is not counted, one to TEST-NET-1
+   * (192.0.2.1, documentation addresses, never routed) is: 64 bytes, one packet. No interface.
+   */
+  static void netstats() throws Exception {
+    Object ns = ServiceManager.getService("netstats");
+    Method total = ns.getClass().getMethod("getTotalStats");
+    Method iface = ns.getClass().getMethod("getIfaceStats", String.class);
+    java.net.DatagramSocket socket = new java.net.DatagramSocket();
+    byte[] data = new byte[64];
+    Object before = total.invoke(ns);
+    socket.send(new java.net.DatagramPacket(data, data.length, java.net.InetAddress.getByName("127.0.0.1"), 9));
+    Object afterLoopback = total.invoke(ns);
+    socket.send(new java.net.DatagramPacket(data, data.length, java.net.InetAddress.getByName("192.0.2.1"), 9));
+    Object after = total.invoke(ns);
+    socket.close();
+    long tx0 = (Long) Reflect.get(before, "txBytes"), tx1 = (Long) Reflect.get(afterLoopback, "txBytes");
+    long tx2 = (Long) Reflect.get(after, "txBytes");
+    long p0 = (Long) Reflect.get(before, "txPackets"), p2 = (Long) Reflect.get(after, "txPackets");
+    System.out.println("netstats : boucle locale +" + (tx1 - tx0) + " octets, 192.0.2.1 +" + (tx2 - tx1)
+        + " octets et +" + (p2 - p0) + " paquet, interface wlan0 " + iface.invoke(ns, "wlan0")
+        + ", interfaces mobiles " + ((String[]) ns.getClass().getMethod("getMobileIfaces").invoke(ns)).length);
+  }
+
   static void stickyBattery(String pkg) throws Exception {
     Object am = ServiceManager.getService("activity");
     android.content.IntentFilter filter = (android.content.IntentFilter) Class.forName("android.content.IntentFilter")

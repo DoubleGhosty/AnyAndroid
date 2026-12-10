@@ -73,6 +73,7 @@ public final class SystemServer {
     ServiceManager.addService("platform_compat", new PlatformCompatService(packages));
     ServiceManager.addService("appops", new aa.host.services.AppOpsService(packages));
     ServiceManager.addService("connectivity", new aa.host.services.ConnectivityService(packages));
+    ServiceManager.addService("netstats", new aa.host.services.NetworkStatsService());
     ServiceManager.addService("jobscheduler", new aa.host.services.JobSchedulerService(packages));
     ServiceManager.addService("location", new aa.host.services.LocationService(packages));
     ServiceManager.addService("deviceidle", new aa.host.services.DeviceIdleService(packages));

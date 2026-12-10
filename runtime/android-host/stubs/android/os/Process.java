@@ -4,4 +4,8 @@ public class Process {
   public static final int myPid() {
     throw new RuntimeException("stub");
   }
+
+  public static final int myUid() {
+    throw new RuntimeException("stub");
+  }
 }

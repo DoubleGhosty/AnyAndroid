@@ -281,6 +281,8 @@ class NetSocket final : public vfs::OpenFile {
   };
   std::weak_ptr<NetSocket> unix_peer_socket;
   uint64_t tx_bytes = 0, rx_bytes = 0;
+  // Whether the connected peer is a loopback address (-1: not known yet), for the traffic count.
+  std::atomic<int> loopback_peer{-1};
   std::deque<Passed> inbox, outbox;
 
  private:
@@ -290,6 +292,63 @@ class NetSocket final : public vfs::OpenFile {
   }
   SOCKET handle_;
 };
+
+// --- Traffic accounting (netstats) -------------------------------------------------------------
+// What netd's eBPF program counts for the UID of the process (bpf_traffic / netd.c of
+// android-17.0.0_r1): the traffic of its internet sockets, loopback never counted. Bytes are the
+// payloads the sockets send and receive (the kernel also counts IP and transport headers);
+// packets are one per datagram, and one per 1448 bytes of a stream (the MSS of a 1500-byte MTU
+// with TCP timestamps): estimates, Winsock does not report segments.
+
+struct Traffic {
+  std::atomic<uint64_t> rx_bytes{0}, rx_packets{0}, tx_bytes{0}, tx_packets{0};
+};
+
+Traffic& traffic() {
+  static auto* t = new Traffic();
+  return *t;
+}
+
+bool loopback_address(const sockaddr* sa) {
+  if (!sa) return false;
+  if (sa->sa_family == AF_INET) {
+    return (ntohl(reinterpret_cast<const sockaddr_in*>(sa)->sin_addr.s_addr) >> 24) == 127;
+  }
+  if (sa->sa_family == AF_INET6) {
+    const auto* a6 = reinterpret_cast<const sockaddr_in6*>(sa);
+    const uint8_t* b = a6->sin6_addr.s6_addr;
+    static const uint8_t kLoop[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    if (std::memcmp(b, kLoop, 16) == 0) return true;
+    static const uint8_t kMapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    return std::memcmp(b, kMapped, 12) == 0 && b[12] == 127;
+  }
+  return false;
+}
+
+// Counts `n` bytes sent or received by an internet socket, to or from `peer` (the connected peer
+// when null).
+void account(NetSocket& s, bool rx, int64_t n, const sockaddr* peer) {
+  if (n <= 0 || (s.family != lx::kAfInet && s.family != lx::kAfInet6) || s.pipe != NetSocket::Pipe::kNone) return;
+  bool loop;
+  if (peer) {
+    loop = loopback_address(peer);
+  } else {
+    int known = s.loopback_peer.load();
+    if (known < 0) {
+      sockaddr_storage ss{};
+      int len = sizeof ss;
+      if (getpeername(s.handle(), reinterpret_cast<sockaddr*>(&ss), &len) != 0) return;  // not connected
+      known = loopback_address(reinterpret_cast<sockaddr*>(&ss)) ? 1 : 0;
+      s.loopback_peer.store(known);
+    }
+    loop = known == 1;
+  }
+  if (loop) return;
+  uint64_t packets = s.type == lx::kSockStream ? (uint64_t(n) + 1447) / 1448 : 1;
+  Traffic& t = traffic();
+  (rx ? t.rx_bytes : t.tx_bytes) += uint64_t(n);
+  (rx ? t.rx_packets : t.tx_packets) += packets;
+}
 
 std::shared_ptr<NetSocket> socket_of(int32_t fd) {
   vfs::Vfs& v = libcore_vfs();
@@ -1823,6 +1882,8 @@ int64_t recv_into(NetSocket& s, WSABUF* bufs, DWORD count, int flags, sockaddr_s
       if (passed) *passed = std::move(files);
     }
     n -= int64_t(kTicketSize);
+  } else if (!peek) {
+    account(s, true, n, name && name_len && *name_len > 0 ? name : nullptr);
   }
   return n;
 }
@@ -1878,6 +1939,7 @@ int64_t send_from(Runtime* rt, NetSocket& s, const WSABUF* bufs, DWORD count, in
     WSASetLastError(err);
     return -1;
   }
+  if (!unix_socket) account(s, false, int64_t(sent), to ? reinterpret_cast<const sockaddr*>(&to->ss) : nullptr);
   return unix_socket ? std::max<int64_t>(int64_t(sent) - int64_t(kTicketSize), 0) : int64_t(sent);
 }
 
@@ -2919,7 +2981,8 @@ void register_nio_net(rt::NativeRegistry& r) {
         ss_len = sizeof ss;
         int got = recvfrom(s->handle(), reinterpret_cast<char*>(buf.data()), int(buf.size()), 0,
                            reinterpret_cast<sockaddr*>(&ss), &ss_len);
-        if (got == SOCKET_ERROR && WSAGetLastError() == WSAEMSGSIZE) return int64_t(buf.size());  // cut, as Linux
+        if (got == SOCKET_ERROR && WSAGetLastError() == WSAEMSGSIZE) got = int(buf.size());  // cut, as Linux
+        if (got > 0) account(*s, true, got, reinterpret_cast<sockaddr*>(&ss));
         return got;
       });
       if (n == kIosThrown && err == lx::kECONNREFUSED && !connected) continue;
@@ -2962,8 +3025,10 @@ void register_nio_net(rt::NativeRegistry& r) {
     Endpoint to = nio_endpoint(rt, *s, a.h(6), a.i32(7), a.i32(1) != 0);
     int32_t err = 0;
     int64_t n = nio_call(rt, *s, fd, POLLWRNORM, true, err, [&]() -> int64_t {
-      return sendto(s->handle(), reinterpret_cast<const char*>(buf.data()), int(buf.size()), 0,
-                    reinterpret_cast<const sockaddr*>(&to.ss), to.len);
+      int sent = sendto(s->handle(), reinterpret_cast<const char*>(buf.data()), int(buf.size()), 0,
+                        reinterpret_cast<const sockaddr*>(&to.ss), to.len);
+      if (sent > 0) account(*s, false, sent, reinterpret_cast<const sockaddr*>(&to.ss));
+      return sent;
     });
     if (n == kIosThrown) {
       if (err == lx::kECONNREFUSED) throw_port_unreachable(rt);
@@ -3495,6 +3560,17 @@ std::optional<int64_t> nio_socket_io(Runtime& rt, int32_t fd, std::span<const st
 }
 
 void register_libcore_net(rt::NativeRegistry& r) {
+  // The counters of the traffic accounting, for the host's "netstats" service (what
+  // NetworkStatsService reads from the eBPF maps): rxBytes, rxPackets, txBytes, txPackets.
+  r.bind("Laa/host/services/NetworkStatsService;", "nativeTrafficCounters", "()[J",
+         [](Runtime& rt, NativeArgs&) -> uint64_t {
+           Traffic& t = traffic();
+           int64_t v[4] = {int64_t(t.rx_bytes.load()), int64_t(t.rx_packets.load()), int64_t(t.tx_bytes.load()),
+                           int64_t(t.tx_packets.load())};
+           Handle out = rt.new_array("[J", 4);
+           std::memcpy(rt.array(out, "long[]").data.data(), v, sizeof v);
+           return rt::ret_obj(out);
+         });
   const char* lxc = "Llibcore/io/Linux;";  // instance methods: argument 0 is the Linux object
   r.bind(lxc, "socket", "(III)Ljava/io/FileDescriptor;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     int32_t domain = a.i32(1), type = a.i32(2), protocol = a.i32(3);
@@ -4181,7 +4257,9 @@ void register_libcore_net(rt::NativeRegistry& r) {
              }
            }
            auto [n, err] = stream_io(rt, *s, fd_of(rt, a.h(1)), POLLRDNORM, false, [&]() -> int64_t {
-             return recv(s->handle(), reinterpret_cast<char*>(buf.data()), int(buf.size()), 0);
+             int got = recv(s->handle(), reinterpret_cast<char*>(buf.data()), int(buf.size()), 0);
+             if (got > 0) account(*s, true, got, nullptr);
+             return got;
            });
            if (n >= 0) return rt::ret_int(int32_t(n));
            switch (err) {
@@ -4200,7 +4278,9 @@ void register_libcore_net(rt::NativeRegistry& r) {
            while (done < buf.size()) {
              int chunk = int(std::min<size_t>(buf.size() - done, 65536));
              auto [n, err] = stream_io(rt, *s, fd_of(rt, a.h(1)), POLLWRNORM, true, [&]() -> int64_t {
-               return send(s->handle(), reinterpret_cast<const char*>(buf.data() + done), chunk, 0);
+               int sent = send(s->handle(), reinterpret_cast<const char*>(buf.data() + done), chunk, 0);
+               if (sent > 0) account(*s, false, sent, nullptr);
+               return sent;
              });
              if (n < 0) {
                if (err == lx::kECONNRESET) throw_net(rt, "Lsun/net/ConnectionResetException;", "Connection reset");
