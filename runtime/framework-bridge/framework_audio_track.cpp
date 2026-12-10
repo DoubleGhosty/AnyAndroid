@@ -57,13 +57,9 @@ HandleTable<TrackEntry>& tracks() {
   return *t;
 }
 
-// AudioFlinger::newAudioUniqueId: one counter per use, from AUDIO_UNIQUE_ID_USE_MAX (8) by steps
-// of 8, the use in the low bits (AUDIO_UNIQUE_ID_USE_SESSION 1, _CLIENT 7).
-constexpr int kUseSession = 1, kUseClient = 7;
-int32_t new_unique_id(int use) {
-  static std::atomic<int32_t> next[8] = {8, 8, 8, 8, 8, 8, 8, 8};
-  return next[use].fetch_add(8) | use;
-}
+using audio::kUseClient;
+using audio::kUseSession;
+using audio::new_unique_id;
 
 int32_t new_session() { return new_unique_id(kUseSession); }
 
@@ -148,6 +144,10 @@ int32_t stream_for_usage(int32_t usage) {
       return 10;
     case 13:  // ASSISTANCE_SONIFICATION
       return 1;  // STREAM_SYSTEM
+    case 16:  // ASSISTANT
+      return 11;  // STREAM_ASSISTANT
+    case 17:  // CALL_ASSISTANT
+      return 0;
     default:
       return 3;  // STREAM_MUSIC
   }
@@ -290,6 +290,47 @@ void register_framework_audio_track(rt::NativeRegistry& r) {
          [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(new_unique_id(kUseClient)); });
   r.bind(as, "newAudioRecorderId", "()I",
          [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(new_unique_id(kUseClient)); });
+
+  // AudioSystem::getAttributesForStreamType: the attributes of the first group of the product
+  // strategy of the stream, in AudioPolicyManager's default engine configuration
+  // (audio_policy_engine_default_stream_volumes / product_strategies): the usage of the stream.
+  r.bind("Landroid/media/audiopolicy/AudioProductStrategy;", "native_get_audio_attributes_for_legacy_stream",
+         "(ILandroid/media/AudioAttributes$Builder;)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           static const int32_t kUsageForStream[] = {
+               2,   // VOICE_CALL: USAGE_VOICE_COMMUNICATION
+               13,  // SYSTEM: USAGE_ASSISTANCE_SONIFICATION
+               6,   // RING: USAGE_NOTIFICATION_RINGTONE
+               1,   // MUSIC: USAGE_MEDIA
+               4,   // ALARM: USAGE_ALARM
+               5,   // NOTIFICATION: USAGE_NOTIFICATION
+               2,   // BLUETOOTH_SCO: USAGE_VOICE_COMMUNICATION
+               13,  // ENFORCED_AUDIBLE: USAGE_ASSISTANCE_SONIFICATION
+               3,   // DTMF: USAGE_VOICE_COMMUNICATION_SIGNALLING
+               0,   // TTS: USAGE_UNKNOWN (flag BEACON)
+               11,  // ACCESSIBILITY: USAGE_ASSISTANCE_ACCESSIBILITY
+               16,  // ASSISTANT: USAGE_ASSISTANT
+           };
+           int32_t stream = a.i32(0);
+           Handle builder = a.h(1);
+           if (builder == kNull) return rt::ret_int(kBadValue);
+           if (stream < 0 || stream >= int32_t(std::size(kUsageForStream))) return rt::ret_int(kBadValue);
+           rt.call_virtual(builder, "setUsage", "(I)Landroid/media/AudioAttributes$Builder;",
+                           {uint32_t(kUsageForStream[stream])});
+           return rt::ret_int(kSuccess);
+         });
+
+  // AudioSystem::getStreamTypeForAttributes: the stream of the strategy the attributes match;
+  // the enforced-audible, SCO and beacon flags first, then the usage.
+  r.bind("Landroid/media/audiopolicy/AudioProductStrategy;", "native_get_legacy_stream_for_audio_attributes",
+         "(Landroid/media/AudioAttributes;)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           Handle attributes = a.h(0);
+           if (attributes == kNull) return rt::ret_int(3);  // AUDIO_STREAM_MUSIC
+           int32_t flags = int_field(rt, attributes, "mFlags");
+           if (flags & 0x1) return rt::ret_int(7);  // FLAG_AUDIBILITY_ENFORCED: STREAM_SYSTEM_ENFORCED
+           if (flags & 0x4) return rt::ret_int(6);  // FLAG_SCO: STREAM_BLUETOOTH_SCO
+           if (flags & 0x8) return rt::ret_int(9);  // FLAG_BEACON: STREAM_TTS
+           return rt::ret_int(stream_for_usage(int_field(rt, attributes, "mUsage")));
+         });
 
   const char* at = "Landroid/media/AudioTrack;";
   r.bind(at, "native_setup",

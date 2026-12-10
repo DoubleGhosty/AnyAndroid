@@ -22,6 +22,7 @@ add_library(aa_bridge STATIC
   framework_media_player.cpp
   framework_audio_track.cpp
   audio_flinger.cpp
+  media_decoder.cpp
   framework_velocity_tracker.cpp
   input_dispatcher.cpp
   input_routing.cpp
@@ -51,7 +52,7 @@ add_library(aa_bridge STATIC
   native_memory.cpp
   skia_bridge.cpp
   text_services.cpp)
-target_link_libraries(aa_bridge PRIVATE aa_expat aa_miniz aa_regex aa_skia aa_sqlite)
+target_link_libraries(aa_bridge PRIVATE aa_expat aa_miniz aa_regex aa_skia aa_sqlite aa_tremolo)
 if(WIN32)
   target_link_libraries(aa_bridge PRIVATE ws2_32 iphlpapi winmm)  # winmm: waveOut (audio_flinger.cpp)  # sockets and interfaces of libcore (libcore_net.cpp)
 endif()

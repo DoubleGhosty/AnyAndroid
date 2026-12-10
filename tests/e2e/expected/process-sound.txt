@@ -11,5 +11,12 @@ marqueur atteint : tête à 5512
 flux : 19200 échantillons écrits
 flux joué : tête à 9600, état 1
 fin du son
+préparé : 250 ms, en lecture false
+déplacé à 100 ms
+en lecture true
+lecture terminée à 250 ms
+erreur : 1, -1010
+fin du lecteur
 sortie audio : piste 1 : 22050 Hz mono, 5512 trames lues, 11999 trames rendues, crête 7984, somme 3b35a71bd2960b7b
 sortie audio : piste 2 : 48000 Hz stéréo, 9600 trames lues, 9600 trames rendues, crête 8192, somme 75b6f4933026a383
+sortie audio : piste 3 : 44100 Hz mono, 6643 trames lues, 7231 trames rendues, crête 9398, somme 89c1ebf8c526ca87

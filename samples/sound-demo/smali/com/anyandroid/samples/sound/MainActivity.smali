@@ -49,6 +49,7 @@
 #       log("flux joué : tête à " + head + ", état " + stream.getPlayState());
 #       stream.release();
 #       log("fin du son");
+#       new MediaTest().run();  // puis MediaPlayer
 #       return true;
 #     }
 #   }
@@ -287,6 +288,9 @@
     invoke-virtual {v0}, Landroid/media/AudioTrack;->release()V
     const-string v2, "fin du son"
     invoke-static {v2}, Lcom/anyandroid/samples/sound/MainActivity;->log(Ljava/lang/String;)V
+    new-instance v2, Lcom/anyandroid/samples/sound/MediaTest;
+    invoke-direct {v2}, Lcom/anyandroid/samples/sound/MediaTest;-><init>()V
+    invoke-virtual {v2}, Lcom/anyandroid/samples/sound/MediaTest;->run()V
     const/4 v1, 0x1
     return v1
 .end method

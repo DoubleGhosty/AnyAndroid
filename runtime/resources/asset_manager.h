@@ -39,6 +39,13 @@ class ApkAssets {
   const LoadedArsc* table() const { return table_.get(); }
   // Archive entry ("res/layout/main.xml", "assets/data.txt"), nullopt if absent.
   std::optional<std::vector<uint8_t>> open(std::string_view entry) const;
+  // Where an entry lies in the archive file: stored (not compressed), from `offset`, `length`
+  // bytes (what AssetManager2::OpenNonAssetFd hands out as a descriptor of the APK).
+  struct EntrySpan {
+    bool stored = false;
+    uint64_t offset = 0, length = 0;
+  };
+  std::optional<EntrySpan> locate(std::string_view entry) const;
   // Names directly under `dir` ("assets/fonts"), files and directories.
   std::vector<std::string> list(std::string_view dir) const;
 
@@ -106,6 +113,13 @@ class AssetManager {
   // that has it). `out_cookie` receives the APK used.
   std::optional<std::vector<uint8_t>> open_non_asset(std::string_view path, int32_t cookie, int32_t* out_cookie) const;
   std::optional<std::vector<uint8_t>> open_asset(std::string_view name, int32_t* out_cookie) const;
+  // As open_non_asset, but where the file lies: the APK's path and the entry's span in it.
+  struct Located {
+    std::string apk_path;
+    ApkAssets::EntrySpan span;
+    int32_t cookie = -1;
+  };
+  std::optional<Located> locate_non_asset(std::string_view path, int32_t cookie) const;
   std::vector<std::string> list_assets(std::string_view dir) const;
 
  private:

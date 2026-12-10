@@ -346,8 +346,9 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    émet `BATTERY_CHANGED` (collante, état réel de l'alimentation du PC) et `TIME_TICK` chaque
    minute (10 décembre, `SystemBroadcasts`) ; pas encore TIME_SET, TIMEZONE_CHANGED,
    LOCALE_CHANGED, SCREEN_ON/OFF, BOOT_COMPLETED. Les `PendingIntent`
-   d'activité sont faits (10 décembre, e2e `process-pending`). Son : `AudioTrack` et la sortie audio faits
-   (10 décembre, e2e `process-sound`) ; reste `MediaPlayer` (décodage). Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
+   d'activité sont faits (10 décembre, e2e `process-pending`). Son : `AudioTrack`, la sortie audio et `MediaPlayer`
+   (WAV, Ogg Vorbis) faits (10 décembre, e2e `process-sound`) ; la sonnerie de DeskClock joue
+   (e2e `process-deskclock-timer-expired`). Restent : `SoundPool`, MP3/AAC. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).
 2. **G2 terminée** (10 décembre) : `libcore natives --libcore-only` à 0 native manquante (1003

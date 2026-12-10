@@ -543,14 +543,41 @@ void register_asset_files(rt::NativeRegistry& r) {
     std::string name = rt.string_utf8(a.h(3));
     return uint64_t(open_stream(rt, m->am.open_non_asset(name, a.i32(2) > 0 ? a.i32(2) - 1 : -1, nullptr), name));
   });
-  auto no_fd = [](Runtime& rt, NativeArgs&) -> uint64_t {
-    rt.throw_new("Ljava/io/FileNotFoundException;",
-                 "This file can not be opened as a file descriptor; it is probably compressed");
+  // AssetManager2::OpenNonAssetFd: a stored entry is a descriptor of its APK with the entry's
+  // offset and length (out_offsets); a compressed one cannot be (FileNotFoundException).
+  auto open_fd = [](Runtime& rt, Handle out_offsets, const res::AssetManager& am, const std::string& path,
+                    int32_t cookie) -> uint64_t {
+    auto where = am.locate_non_asset(path, cookie);
+    if (!where) file_not_found(rt, path);
+    if (!where->span.stored) {
+      rt.throw_new("Ljava/io/FileNotFoundException;",
+                   "This file can not be opened as a file descriptor; it is probably compressed");
+    }
+    int32_t fd;
+    try {
+      fd = libcore_vfs().open(where->apk_path, 0 /* O_RDONLY */, 0);
+    } catch (const vfs::VfsError&) {
+      file_not_found(rt, path);
+    }
+    rt::ArrayObject& offsets = rt.array(out_offsets, "long[]");
+    if (offsets.length < 2) rt.throw_new("Ljava/lang/IllegalArgumentException;", "outOffsets");
+    int64_t values[2] = {int64_t(where->span.offset), int64_t(where->span.length)};
+    std::memcpy(offsets.data.data(), values, sizeof values);
+    Handle java_fd = construct(rt, "Ljava/io/FileDescriptor;", "()V", {});
+    rt::Field* f = find_field(rt.class_of(java_fd), "descriptor", "I");
+    rt.object(java_fd)->fields.at(f->slot) = uint32_t(fd);
+    return rt::ret_obj(construct(rt, "Landroid/os/ParcelFileDescriptor;", "(Ljava/io/FileDescriptor;)V", {java_fd}));
   };
-  r.bind(c, "nativeOpenAssetFd", "(JLjava/lang/String;[J)Landroid/os/ParcelFileDescriptor;", no_fd, S::kStub,
-         "pas de descripteur sur une entrée d'APK");
-  r.bind(c, "nativeOpenNonAssetFd", "(JILjava/lang/String;[J)Landroid/os/ParcelFileDescriptor;", no_fd, S::kStub,
-         "pas de descripteur sur une entrée d'APK");
+  r.bind(c, "nativeOpenAssetFd", "(JLjava/lang/String;[J)Landroid/os/ParcelFileDescriptor;",
+         [open_fd](Runtime& rt, NativeArgs& a) -> uint64_t {
+           auto m = manager(rt, a.i64(0));
+           return open_fd(rt, a.h(3), m->am, "assets/" + rt.string_utf8(a.h(2)), -1);
+         });
+  r.bind(c, "nativeOpenNonAssetFd", "(JILjava/lang/String;[J)Landroid/os/ParcelFileDescriptor;",
+         [open_fd](Runtime& rt, NativeArgs& a) -> uint64_t {
+           auto m = manager(rt, a.i64(0));
+           return open_fd(rt, a.h(4), m->am, rt.string_utf8(a.h(3)), a.i32(2) > 0 ? a.i32(2) - 1 : -1);
+         });
   r.bind(c, "nativeOpenXmlAsset", "(JILjava/lang/String;)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto m = manager(rt, a.i64(0));
     std::string name = rt.string_utf8(a.h(3));

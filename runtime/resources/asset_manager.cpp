@@ -84,6 +84,13 @@ std::optional<std::vector<uint8_t>> ApkAssets::open(std::string_view entry) cons
   return zip_->read(*e);
 }
 
+std::optional<ApkAssets::EntrySpan> ApkAssets::locate(std::string_view entry) const {
+  if (!zip_) return std::nullopt;
+  const apk::ZipEntry* e = zip_->find(entry);
+  if (!e || e->unsafe_name) return std::nullopt;
+  return EntrySpan{e->method == 0, e->data_offset, e->method == 0 ? e->uncompressed_size : e->compressed_size};
+}
+
 std::vector<std::string> ApkAssets::list(std::string_view dir) const {
   std::set<std::string> names;
   if (!zip_) return {};
@@ -426,6 +433,14 @@ std::optional<std::vector<uint8_t>> AssetManager::open_non_asset(std::string_vie
       if (out_cookie) *out_cookie = int32_t(i);
       return data;
     }
+  }
+  return std::nullopt;
+}
+
+std::optional<AssetManager::Located> AssetManager::locate_non_asset(std::string_view path, int32_t cookie) const {
+  for (size_t i = apks_.size(); i-- > 0;) {
+    if (cookie >= 0 && size_t(cookie) != i) continue;
+    if (auto span = apks_[i]->locate(path)) return Located{apks_[i]->path(), *span, int32_t(i)};
   }
   return std::nullopt;
 }

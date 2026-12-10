@@ -397,6 +397,26 @@ bool Track::set_position(uint32_t frame) {
   return true;
 }
 
+bool Track::seek(uint32_t frame) {
+  Impl& t = *impl_;
+  std::lock_guard<std::mutex> guard(t.lock);
+  if (!t.p.is_static) return false;
+  t.cursor = std::min<size_t>(frame, t.written);
+  t.frac = 0;
+  t.end_reported = false;
+  return true;
+}
+
+uint32_t Track::cursor() const {
+  std::lock_guard<std::mutex> guard(impl_->lock);
+  return uint32_t(impl_->p.is_static ? impl_->cursor : impl_->consumed);
+}
+
+int32_t new_unique_id(int use) {
+  static std::atomic<int32_t> next[8] = {8, 8, 8, 8, 8, 8, 8, 8};
+  return next[use & 7].fetch_add(8) | (use & 7);
+}
+
 bool Track::set_loop(uint32_t start, uint32_t end, int32_t count) {
   Impl& t = *impl_;
   std::lock_guard<std::mutex> guard(t.lock);

@@ -328,12 +328,14 @@ quit"
              ${S}/tasks-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.tasks)
       # G3: sound. AudioTrack on the AudioFlinger-like mixer (48 kHz stereo): a static 441 Hz
       # tone at 22050 Hz mono with a marker at its end (resampled), then a stream of a 1 kHz
-      # square wave in stereo float, written blocking, stopped and played to its end. With
-      # --audio-summary nothing reaches the host's device; each track's rendered output is summed up.
+      # square wave in stereo float, written blocking, stopped and played to its end; then
+      # MediaPlayer on an Ogg Vorbis alarm of the system image (prepareAsync, seekTo, start, the
+      # end) and on a file that is not sound (MEDIA_ERROR 1, -1010). With --audio-summary nothing
+      # reaches the host's device; each track's rendered output is summed up.
       aa_e2e(process-sound CODE 0 GOLDEN process-sound.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --audio-summary --input "after-frames 1
-settle 2000
+settle 4000
 quit"
              ${S}/sound-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.sound)
       # J9: a dialog of the framework (AlertDialog, its Material layout) over the activity:
@@ -462,18 +464,20 @@ quit"
       # J10, usage: a 5 s timer expires. DeskClock asked AlarmManager to start its TimerService
       # at the end (PendingIntent.getService); the alarm service delivers it on time, the
       # pending intent starts the service (scheduleCreateService, scheduleServiceArgs), which
-      # expires the timer and takes a wake lock to ring (no sound: no media server). Probes: the
+      # expires the timer, takes a wake lock and rings: its ringtone (res/raw, Ogg Vorbis 48 kHz
+      # stereo, opened as a descriptor of the APK) plays in a loop on MediaPlayer, the summary
+      # shows its track with frames rendered (how many depends on timing). Probes: the
       # white square of stop (the red between pause's bars otherwise), the D of DELETE; the ring
       # of an expired timer blinks, and the minus of the overtime only shows after a second
       # (later under a loaded parallel ctest): neither is probed. The
       # trace shows the wake lock then startForeground; the log shows the notification of the
       # foreground service posted on DeskClock's timer channel (not displayed: no status bar).
       aa_e2e(process-deskclock-timer-expired CODE 0
-        MATCH "service : PowerService.acquireWakeLock.*service : ActivityService.setServiceForeground"
+        MATCH "service : PowerService.acquireWakeLock.*service : ActivityService.setServiceForeground.*sortie audio : piste [0-9]+ : 48000 Hz stéréo, [1-9][0-9]* trames lues, [1-9][0-9]* trames rendues"
         ERROR_MATCH "notification publiée 0[|]com.android.deskclock[|][0-9]+[|]null[|]10000 [(]canal TimerModelNotification, service au premier plan[)]"
         FRAME 1080x1920 "540,1805,#FFFFFF" "527,1805,#FFFFFF" "553,1805,#FFFFFF" "152,1795,#FFFFFF"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-             --trace-services
+             --trace-services --audio-summary
              --input "after-frames 1\nsettle 2000\ntap 608 100\nsettle 3000\ntap 540 900\nsettle 2000\ntap 540 1805\nsleep 8000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)
       set_tests_properties(e2e-process-deskclock-timer-expired PROPERTIES FIXTURES_REQUIRED gsi-apps)

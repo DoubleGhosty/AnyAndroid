@@ -4,7 +4,7 @@
 
 namespace aa::bridge {
 
-// MediaPlayer without a media server: built and released as on Android, no source accepted.
+// MediaPlayer with its player in this process (framework_media_player.cpp): WAV and Ogg Vorbis.
 void register_framework_media_player(rt::NativeRegistry& r);
 
 // AudioTrack on the output of audio_flinger.h (framework_audio_track.cpp).

@@ -69,4 +69,59 @@ public final class AudioService extends IAudioService.Stub {
 
   @Override
   public void playerSessionId(int piid, int sessionId) {}
+
+  /** AudioManager.AUDIOFOCUS_REQUEST_GRANTED. */
+  private static final int AUDIOFOCUS_REQUEST_GRANTED = 1;
+
+  /**
+   * MediaFocusControl.requestAudioFocus: granted, the process being the only one that asks
+   * (no other focus owner to notify of a loss).
+   */
+  @Override
+  public int requestAudioFocus(android.media.AudioAttributes aa, int durationHint, android.os.IBinder cb,
+      android.media.IAudioFocusDispatcher fd, String clientId, String callingPackageName, String attributionTag,
+      int flags, android.media.audiopolicy.IAudioPolicyCallback pcb, int sdk, android.os.IBinder token) {
+    return AUDIOFOCUS_REQUEST_GRANTED;
+  }
+
+  @Override
+  public int abandonAudioFocus(android.media.IAudioFocusDispatcher fd, String clientId,
+      android.media.AudioAttributes aa, String callingPackageName, android.os.IBinder token) {
+    return AUDIOFOCUS_REQUEST_GRANTED;
+  }
+
+  /** AudioService.MAX_STREAM_VOLUME and MIN_STREAM_VOLUME, by stream type (phone defaults). */
+  private static final int[] MAX_STREAM_VOLUME = {5, 7, 7, 15, 7, 7, 15, 7, 15, 15, 15, 15};
+  private static final int[] MIN_STREAM_VOLUME = {1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0};
+
+  private static int clampStream(int streamType) {
+    if (streamType < 0 || streamType >= MAX_STREAM_VOLUME.length) {
+      throw new IllegalArgumentException("Bad stream type " + streamType);
+    }
+    return streamType;
+  }
+
+  /** The stream's volume index: AudioSystem.DEFAULT_STREAM_VOLUME until a volume is set. */
+  @Override
+  public int getStreamVolume(int streamType) {
+    int[] defaults = (int[]) aa.host.Reflect.getStatic(aa.host.Reflect.type("android.media.AudioSystem"),
+        "DEFAULT_STREAM_VOLUME");
+    return defaults[clampStream(streamType)];
+  }
+
+  @Override
+  public int getStreamMaxVolume(int streamType) {
+    return MAX_STREAM_VOLUME[clampStream(streamType)];
+  }
+
+  @Override
+  public int getStreamMinVolume(int streamType) {
+    return MIN_STREAM_VOLUME[clampStream(streamType)];
+  }
+
+  /** Registered by SystemUI on a phone: none here, Ringtone plays with a local player. */
+  @Override
+  public android.media.IRingtonePlayer getRingtonePlayer() {
+    return null;
+  }
 }

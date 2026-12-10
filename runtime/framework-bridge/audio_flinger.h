@@ -72,6 +72,10 @@ class Track {
   bool reload_static();
   bool set_position(uint32_t frame);
   bool set_loop(uint32_t start, uint32_t end, int32_t count);
+  // Static tracks, in any state (MediaPlayer's seekTo): the next frame to play.
+  bool seek(uint32_t frame);
+  // The next frame to play of the buffer (static) or of the stream.
+  uint32_t cursor() const;
   void set_volume(float left, float right);
   void set_marker(uint32_t frame);
   uint32_t marker() const;
@@ -95,6 +99,10 @@ class Track {
 
 // A new track on the primary output (AudioFlinger::createTrack); the mixer starts with the first.
 std::shared_ptr<Track> create_track(const TrackParams& params);
+// AudioFlinger::newAudioUniqueId: one counter per use, from AUDIO_UNIQUE_ID_USE_MAX (8) by steps
+// of 8, the use in the low bits (AUDIO_UNIQUE_ID_USE_SESSION 1, _CLIENT 7).
+constexpr int kUseSession = 1, kUseClient = 7;
+int32_t new_unique_id(int use);
 // The track leaves the output (AudioTrack's destructor): its summary is kept for the e2e tests.
 void release_track(const std::shared_ptr<Track>& track);
 
