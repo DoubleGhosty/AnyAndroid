@@ -472,8 +472,21 @@ elle se ferme (`startActivitiesInPackage`) ; les drapeaux de lancement de l'exp�
 ouvrir une activité. Preuve : e2e `process-pending` (exemple `pending-demo`), lancé cinq fois. Non
 faits : le récepteur de fin de l'expéditeur, les restrictions de démarrage en arrière-plan
 (l'application est toujours devant).
-Non faits : plusieurs tâches (`singleInstance` et `singleInstancePerTask` se comportent comme
-`singleTask`, `NEW_TASK` seul n'ouvre pas de tâche), `taskAffinity`, documents (`documentLaunchMode`).
+
+**Plusieurs tâches** (10 décembre), comme `ActivityStarter` (`computeLaunchingTaskFlags`,
+`getReusableTask`, `recycleTask`) et `Task` : chaque activité appartient à une tâche (id, affinité
+de sa racine) ; l'historique global garde les tâches d'un seul bloc, de devant à derrière.
+`FLAG_ACTIVITY_NEW_TASK` (forcé sans activité source, depuis une `singleInstance`, et pour
+`singleTask`/`singleInstance`) va dans la tâche de même affinité (`android:taskAffinity`, le
+paquet par défaut), ramenée devant, ou en ouvre une ; relancer la racine d'une tâche avec la même
+intention ne fait que la ramener ; `singleInstance` a sa tâche à elle seule ;
+`FLAG_ACTIVITY_MULTIPLE_TASK` ; un résultat demandé d'une tâche à une autre est annulé aussitôt.
+`moveTaskToBack` fait revenir la tâche suivante, une tâche vidée laisse place à celle de
+derrière ; `getTaskId`, `isTaskRoot`, `isTopOfTask`, `getRunningTasks` (`getTasks`) et
+`moveTaskToFront`. Preuve : e2e `process-tasks` (exemple `tasks-demo`), lancé trois fois ; les
+e2e d'activités existants inchangés. Non faits : `singleInstancePerTask` (traitée comme
+`singleTask`), documents (`documentLaunchMode`, récents), `allowTaskReparenting`,
+`clearTaskOnLaunch`, `FLAG_ACTIVITY_LAUNCH_ADJACENT`.
 
 **Dialogues vérifiés** : un `AlertDialog` du framework (mise en page Material
 `alert_dialog_material`, coins arrondis, titre, message, boutons) s'ouvre dans sa propre fenêtre,

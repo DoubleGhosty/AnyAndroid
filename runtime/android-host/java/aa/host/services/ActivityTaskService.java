@@ -22,8 +22,9 @@ import java.util.Map;
 
 /**
  * The "activity_task" service (ADR-006 J4, J9): the activity task manager.
- * Manages the activity backstack, lifecycle transitions (pause, stop, resume, destroy),
- * and client callbacks through {@link ActivityClient}.
+ * Manages the activity backstack, its tasks (G3: affinity, NEW_TASK, singleInstance),
+ * lifecycle transitions (pause, stop, resume, destroy), and client callbacks through
+ * {@link ActivityClient}.
  */
 public final class ActivityTaskService extends IActivityTaskManager.Stub {
   private static final int PROCESS_STATE_TOP = 2;
@@ -69,6 +70,10 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     int requestedOrientation;
     /** The configuration last sent to the client (getLastReportedConfiguration); null before launch. */
     Object lastConfig;
+    /** Its task (ActivityRecord.task). */
+    Task task;
+    /** A pause was scheduled and not reported yet (state PAUSING). */
+    boolean pausing;
 
     ActivityRecord(IBinder token, Intent intent, ActivityInfo info) {
       this.token = token;
@@ -87,7 +92,8 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   /** The task went behind the home screen (BACK on its root activity); there is no home here. */
   public static volatile Runnable onTaskMovedToBack;
 
-  private final Deque<ActivityRecord> stack = new ArrayDeque<>();  // the single task, top first
+  // The history of all tasks, top first: each task's activities are one run of it.
+  private final Deque<ActivityRecord> stack = new ArrayDeque<>();
   private boolean movingToBack;
   private final Map<IBinder, ActivityRecord> activities = new HashMap<>();
   private final ActivityClient client = new ActivityClient(this);
@@ -120,6 +126,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       // sets it when it schedules the resume (not when the client reports it).
       rec.state = STATE_RESUMED;
       rec.launchedFromHome = true;
+      rec.task = service.new Task(affinityOf(info), info.launchMode == LAUNCH_SINGLE_INSTANCE);
       service.stack.push(rec);
       service.activities.put(token, rec);
       // The display turns to the activity's orientation before its launch (the caller builds
@@ -149,7 +156,6 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       return intent.getComponent() != null ? START_CLASS_NOT_FOUND : START_INTENT_NOT_RESOLVED;
     }
     int launchFlags = intent.getFlags();
-    // One task: singleInstance and singleInstancePerTask behave as singleTask in it.
     int launchMode = info.launchMode;
     boolean singleTaskLike = launchMode == LAUNCH_SINGLE_TASK || launchMode == LAUNCH_SINGLE_INSTANCE
         || launchMode == LAUNCH_SINGLE_INSTANCE_PER_TASK;
@@ -167,72 +173,211 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     } else if (source != null && requestCode >= 0 && !source.finishing) {
       resultRecord = source;
     }
+    // computeLaunchingTaskFlags: no source activity (a pending intent, a context), a
+    // singleInstance source, or a singleTask/singleInstance activity: a new task is asked for.
+    if (source == null || source.task.singleInstance || singleTaskLike) launchFlags |= FLAG_ACTIVITY_NEW_TASK;
+    // The task it goes into: getReusableTask with FLAG_ACTIVITY_NEW_TASK, else the source's.
+    Task target;
+    if ((launchFlags & FLAG_ACTIVITY_NEW_TASK) != 0) {
+      target = reusableTask(info, launchFlags);
+    } else {
+      target = source != null ? source.task : frontTask();
+    }
+    // sendNewTaskResultRequestIfNeeded: a result across tasks is cancelled at once.
+    if (resultRecord != null && (target == null || target != resultRecord.task)) {
+      sendResult(resultRecord, who, code, RESULT_CANCELED, null);
+      resultRecord = null;
+    }
+    if (target != null && target != frontTask()) bringTaskToFront(target);
+    // recycleTask: the reused task's root started again with the same intent only brings it to front.
+    if (target != null && (launchFlags & FLAG_ACTIVITY_NEW_TASK) != 0 && !singleTaskLike
+        && (launchFlags & (FLAG_ACTIVITY_CLEAR_TASK | FLAG_ACTIVITY_CLEAR_TOP)) == 0) {
+      ActivityRecord root = target.root();
+      ActivityRecord taskTop = target.top();
+      boolean singleTop = (launchFlags & FLAG_ACTIVITY_SINGLE_TOP) != 0 || launchMode == LAUNCH_SINGLE_TOP;
+      if (root != null && sameComponent(root.info, info) && intent.filterEquals(root.intent)
+          && !(singleTop && taskTop != null && sameComponent(taskTop.info, info))) {
+        switchTop();
+        return START_TASK_TO_FRONT;
+      }
+    }
     ActivityRecord top = topNonFinishing();
     // deliverToCurrentTopIfNeeded: singleTop on the same activity at the top.
-    if (top != null && sameComponent(top.info, info)
+    if (top != null && target != null && top.task == target && sameComponent(top.info, info)
         && ((launchFlags & FLAG_ACTIVITY_SINGLE_TOP) != 0 || launchMode == LAUNCH_SINGLE_TOP)) {
       if (resultRecord != null) sendResult(resultRecord, who, code, RESULT_CANCELED, null);
       deliverNewIntent(top, intent, callingPackage);
+      switchTop();
       return START_DELIVERED_TO_TOP;
     }
-    // complyActivityFlags, in the one task.
-    if ((launchFlags & (FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK))
+    // complyActivityFlags, in the target task.
+    if (target != null && (launchFlags & (FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK))
         == (FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK)) {
       // performClearTaskForReuse: every activity of the task goes, then the new one starts.
-      ActivityRecord next = addRecord(intent, info, launchFlags, resultRecord, who, code);
+      ActivityRecord next = addRecord(intent, info, launchFlags, resultRecord, who, code, target);
       for (ActivityRecord r : new java.util.ArrayList<>(stack)) {
-        if (r != next) finishQuietly(r, RESULT_CANCELED, null);
+        if (r != next && r.task == target) finishQuietly(r, RESULT_CANCELED, null);
       }
-      if (!anyResumedOrPausing(next)) launchAndResume(next);
+      switchTop();
       return START_SUCCESS;
     }
-    if ((launchFlags & FLAG_ACTIVITY_CLEAR_TOP) != 0 || singleTaskLike) {
-      ActivityRecord found = findInHistory(info);
+    if (target != null && ((launchFlags & FLAG_ACTIVITY_CLEAR_TOP) != 0 || singleTaskLike)) {
+      ActivityRecord found = findInHistory(info, target);
       if (found != null) {
         // Task.performClearTop: the activities above it finish; a standard activity without
         // FLAG_ACTIVITY_SINGLE_TOP finishes too and is started again.
         for (ActivityRecord r : new java.util.ArrayList<>(stack)) {
           if (r == found) break;
-          if (!r.finishing) finishQuietly(r, RESULT_CANCELED, null);
+          if (!r.finishing && r.task == target) finishQuietly(r, RESULT_CANCELED, null);
         }
         boolean recreate = launchMode == LAUNCH_MULTIPLE && (launchFlags & FLAG_ACTIVITY_SINGLE_TOP) == 0;
         if (!recreate) {
           if (resultRecord != null) sendResult(resultRecord, who, code, RESULT_CANCELED, null);
           deliverNewIntent(found, intent, callingPackage);
-          if (found.state != STATE_RESUMED && !anyResumedOrPausing(found)) resumeActivity(found);
+          switchTop();
           return START_DELIVERED_TO_TOP;
         }
-        ActivityRecord next = addRecord(intent, info, launchFlags, resultRecord, who, code);
+        ActivityRecord next = addRecord(intent, info, launchFlags, resultRecord, who, code, target);
         finishQuietly(found, RESULT_CANCELED, null);
-        if (!anyResumedOrPausing(next)) launchAndResume(next);
+        switchTop();
         return START_SUCCESS;
       }
-    } else if ((launchFlags & FLAG_ACTIVITY_REORDER_TO_FRONT) != 0) {
-      ActivityRecord found = findInHistory(info);
+    } else if (target != null && (launchFlags & FLAG_ACTIVITY_REORDER_TO_FRONT) != 0) {
+      ActivityRecord found = findInHistory(info, target);
       if (found != null) {
         // Task.moveActivityToFront, then deliverNewIntent.
-        if (found != top) {
+        if (found != stack.peek()) {
           stack.remove(found);
           stack.push(found);
-          if (top != null && top.state == STATE_RESUMED) pauseActivity(top, false);
         }
+        // The resumed activity's pause is scheduled before the new intent (resumeTopActivity
+        // after moveActivityToFront); without one, the intent waits for the resume.
+        boolean pauseFirst = false;
+        for (ActivityRecord r : stack) if (r != found && r.state == STATE_RESUMED) pauseFirst = true;
+        if (pauseFirst) switchTop();
         if (resultRecord != null) sendResult(resultRecord, who, code, RESULT_CANCELED, null);
         deliverNewIntent(found, intent, callingPackage);
-        if (found != top && (top == null || top.state != STATE_RESUMED)) resumeActivity(found);
+        if (!pauseFirst) switchTop();
         return START_SUCCESS;
       }
     }
-    ActivityRecord next = addRecord(intent, info, launchFlags, resultRecord, who, code);
-    // startActivityInner then resumeTopActivity: the resumed activity pauses first (it may not be
-    // the one under the new top, after startActivities stacked others).
-    ActivityRecord resumed = null;
-    for (ActivityRecord r : stack) if (r != next && r.state == STATE_RESUMED) resumed = r;
-    if (resumed != null) {
-      pauseActivity(resumed, false);
-    } else {
-      launchAndResume(next);
-    }
+    addRecord(intent, info, launchFlags, resultRecord, who, code, target);
+    switchTop();
     return START_SUCCESS;
+  }
+
+  /**
+   * resumeTopActivity after the history changed: the activity still resumed elsewhere pauses
+   * first (its pause resumes the new top); with none, the top starts or resumes at once.
+   */
+  private void switchTop() {
+    ActivityRecord top = stack.peek();
+    if (top == null || top.state == STATE_RESUMED && !top.pausing) return;
+    for (ActivityRecord r : stack) {
+      if (r == top || r.state != STATE_RESUMED) continue;
+      if (!r.pausing) pauseActivity(r, r.finishing);
+      return;  // its pause resumes the top
+    }
+    resumeTop();
+  }
+
+  // --- Tasks (G3) --------------------------------------------------------------------------------
+
+  /**
+   * A task (Task, android-17.0.0_r1): its id, the affinity of its root (rootAffinity), and
+   * whether its root is a singleInstance activity (nothing else ever goes in it). Its activities
+   * are a contiguous run of {@link #stack}, the tasks' z-order.
+   */
+  final class Task {
+    final int taskId;
+    final String rootAffinity;
+    final boolean singleInstance;
+
+    Task(String affinity, boolean singleInstance) {
+      this.taskId = nextTaskId++;
+      this.rootAffinity = affinity;
+      this.singleInstance = singleInstance;
+    }
+
+    /** The bottom live activity (getRootActivity). */
+    ActivityRecord root() {
+      ActivityRecord root = null;
+      for (ActivityRecord r : stack) if (r.task == this && !r.finishing) root = r;
+      return root;
+    }
+
+    ActivityRecord top() {
+      for (ActivityRecord r : stack) if (r.task == this && !r.finishing) return r;
+      return null;
+    }
+
+    int size() {
+      int n = 0;
+      for (ActivityRecord r : stack) if (r.task == this && !r.finishing) n++;
+      return n;
+    }
+  }
+
+  /** Task ids, as ActivityTaskSupervisor.getNextTaskIdForUser hands them out. */
+  private int nextTaskId = 1;
+
+  private Task frontTask() {
+    ActivityRecord top = topNonFinishing();
+    return top != null ? top.task : null;
+  }
+
+  /** The tasks from the front, each once. */
+  private java.util.List<Task> tasksInOrder() {
+    java.util.List<Task> tasks = new java.util.ArrayList<>();
+    for (ActivityRecord r : stack) if (!r.finishing && !tasks.contains(r.task)) tasks.add(r.task);
+    return tasks;
+  }
+
+  /** Intent.FLAG_ACTIVITY_MULTIPLE_TASK; ActivityManager.START_TASK_TO_FRONT. */
+  private static final int FLAG_ACTIVITY_MULTIPLE_TASK = 0x08000000, START_TASK_TO_FRONT = 2;
+
+  /**
+   * ActivityStarter.getReusableTask: a singleInstance activity's own task (its instance), or
+   * the task whose root affinity is the activity's (RootWindowContainer.findTask), never a
+   * singleInstance one; none with FLAG_ACTIVITY_MULTIPLE_TASK for an ordinary activity.
+   */
+  private Task reusableTask(ActivityInfo info, int launchFlags) {
+    if (info.launchMode == LAUNCH_SINGLE_INSTANCE) {
+      for (Task t : tasksInOrder()) {
+        ActivityRecord root = t.root();
+        if (t.singleInstance && root != null && sameComponent(root.info, info)) return t;
+      }
+      return null;
+    }
+    boolean singleTaskLike = info.launchMode == LAUNCH_SINGLE_TASK
+        || info.launchMode == LAUNCH_SINGLE_INSTANCE_PER_TASK;
+    if ((launchFlags & FLAG_ACTIVITY_MULTIPLE_TASK) != 0 && !singleTaskLike) return null;
+    String affinity = affinityOf(info);
+    for (Task t : tasksInOrder()) {
+      if (!t.singleInstance && affinity != null && affinity.equals(t.rootAffinity)) return t;
+    }
+    return null;
+  }
+
+  /** ActivityInfo.taskAffinity: the package's name unless android:taskAffinity says otherwise. */
+  private static String affinityOf(ActivityInfo info) {
+    return info.taskAffinity != null ? info.taskAffinity : info.packageName;
+  }
+
+  /** Task.moveToFront: its activities, in their order, go on top of the history. */
+  private void bringTaskToFront(Task task) {
+    java.util.List<ActivityRecord> mine = new java.util.ArrayList<>();
+    for (ActivityRecord r : stack) if (r.task == task) mine.add(r);
+    stack.removeAll(mine);
+    for (int i = mine.size() - 1; i >= 0; i--) stack.push(mine.get(i));
+  }
+
+  /** Task.moveToBack: its activities, in their order, go under all the others. */
+  private void sendTaskToBack(Task task) {
+    java.util.List<ActivityRecord> mine = new java.util.ArrayList<>();
+    for (ActivityRecord r : stack) if (r.task == task) mine.add(r);
+    stack.removeAll(mine);
+    for (ActivityRecord r : mine) stack.addLast(r);
   }
 
   /** ActivityTaskManagerInternal.startActivityInPackage: a pending intent sent as its creator. */
@@ -253,15 +398,21 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
         return intents[i].getComponent() != null ? START_CLASS_NOT_FOUND : START_INTENT_NOT_RESOLVED;
       }
     }
-    int firstFlags = intents[0].getFlags();
-    if ((firstFlags & (FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK))
-        == (FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK)) {
+    // Without a source activity the first intent asks for a new task (computeLaunchingTaskFlags):
+    // the task of its affinity, or a new one; the others go on top of it, in it.
+    int firstFlags = intents[0].getFlags() | FLAG_ACTIVITY_NEW_TASK;
+    Task target = reusableTask(infos[0], firstFlags);
+    if (target != null && target != frontTask()) bringTaskToFront(target);
+    if (target != null && (firstFlags & FLAG_ACTIVITY_CLEAR_TASK) != 0) {
       for (ActivityRecord r : new java.util.ArrayList<>(stack)) {
+        if (r.task != target) continue;
         if (r.state != STATE_RESUMED) finishQuietly(r, RESULT_CANCELED, null);
         else r.finishing = true;  // paused when the last intent starts, then destroyed
       }
     }
-    for (int i = 0; i < intents.length - 1; i++) addRecord(intents[i], infos[i], intents[i].getFlags(), null, null, -1);
+    for (int i = 0; i < intents.length - 1; i++) {
+      target = addRecord(intents[i], infos[i], intents[i].getFlags(), null, null, -1, target).task;
+    }
     int last = intents.length - 1;
     return startActivity(null, packageName, null, intents[last], resolvedTypes != null ? resolvedTypes[last] : null,
         null, null, -1, 0, null, null);
@@ -291,10 +442,13 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
         resultWho, requestCode, flagsMask, flagsValues);
   }
 
-  /** A new ActivityRecord on top of the task. */
+  /** A new ActivityRecord on top of its task (a new one when null), the task in front. */
   private ActivityRecord addRecord(Intent intent, ActivityInfo info, int launchFlags, ActivityRecord resultTo,
-      String resultWho, int requestCode) {
+      String resultWho, int requestCode, Task task) {
     ActivityRecord next = new ActivityRecord(new Binder(), intent, info);
+    if (task == null) task = new Task(affinityOf(info), info.launchMode == LAUNCH_SINGLE_INSTANCE);
+    if (task != frontTask() && !stack.isEmpty()) bringTaskToFront(task);
+    next.task = task;
     next.noHistory = (launchFlags & FLAG_ACTIVITY_NO_HISTORY) != 0 || (info.flags & INFO_FLAG_NO_HISTORY) != 0;
     if (resultTo != null) {
       next.resultTo = resultTo;
@@ -311,9 +465,9 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     return null;
   }
 
-  /** Task.findActivityInHistory: the topmost live instance of the activity. */
-  private ActivityRecord findInHistory(ActivityInfo info) {
-    for (ActivityRecord r : stack) if (!r.finishing && sameComponent(r.info, info)) return r;
+  /** Task.findActivityInHistory: the topmost live instance of the activity in the task. */
+  private ActivityRecord findInHistory(ActivityInfo info, Task task) {
+    for (ActivityRecord r : stack) if (!r.finishing && r.task == task && sameComponent(r.info, info)) return r;
     return null;
   }
 
@@ -417,7 +571,10 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   void onActivityPaused(IBinder token) {
     synchronized (this) {
       ActivityRecord rec = activities.get(token);
-      if (rec != null) rec.state = STATE_PAUSED;
+      if (rec != null) {
+        rec.state = STATE_PAUSED;
+        rec.pausing = false;
+      }
       if (rec != null && rec.finishing) {
         stack.remove(rec);
         resumeTop();
@@ -482,8 +639,9 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
    */
   private synchronized boolean shouldMoveTaskToBack(IBinder token) {
     ActivityRecord r = activities.get(token);
-    ActivityRecord root = stack.peekLast();
-    return r != null && r == root && stack.peek() == r && root.launchedFromHome && isMainIntent(root.intent);
+    if (r == null) return false;
+    ActivityRecord root = r.task.root();
+    return r == root && r.task.top() == r && root.launchedFromHome && isMainIntent(root.intent);
   }
 
   /** ActivityRecord.isMainIntent. */
@@ -493,10 +651,18 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
         && intent.getData() == null && intent.getType() == null;
   }
 
-  /** moveActivityTaskToBackInner: the home screen comes in front, the activity pauses then stops. */
+  /**
+   * moveActivityTaskToBackInner: the task goes under the others, the next one resumes; when it
+   * is the only one, the home screen comes in front, the activity pauses then stops.
+   */
   private synchronized void moveTaskToBack(IBinder token) {
     ActivityRecord rec = activities.get(token);
     if (rec == null || movingToBack) return;
+    if (tasksInOrder().size() > 1) {
+      sendTaskToBack(rec.task);
+      switchTop();
+      return;
+    }
     movingToBack = true;
     if (rec.state == STATE_RESUMED) {
       pauseActivity(rec, false);
@@ -566,6 +732,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   private void pauseActivity(ActivityRecord rec, boolean finished) {
     Object thread = sApplicationThread;
     if (thread == null) return;
+    rec.pausing = true;
     try {
       Object pause = Reflect.newInstance(Reflect.type("android.app.servertransaction.PauseActivityItem"),
           rec.token, finished, false, false, false);
@@ -788,6 +955,56 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     return rec != null ? rec.requestedOrientation : -1;
   }
 
+  synchronized int taskForActivity(IBinder token, boolean onlyRoot) {
+    ActivityRecord r = activities.get(token);
+    if (r == null || r.task == null) return -1;
+    if (onlyRoot && r.task.root() != r) return -1;
+    return r.task.taskId;
+  }
+
+  synchronized boolean isTopOfTask(IBinder token) {
+    ActivityRecord r = activities.get(token);
+    return r != null && r.task != null && r.task.top() == r;
+  }
+
+  /**
+   * ActivityTaskManagerService.getTasks (ActivityManager.getRunningTasks): the tasks from the
+   * front, as RunningTaskInfo (id, base and top activity, number of activities, visible).
+   */
+  @Override
+  public synchronized java.util.List<ActivityManager.RunningTaskInfo> getTasks(int maxNum,
+      boolean filterOnlyVisibleRecents, boolean keepIntentExtra, int displayId) {
+    java.util.List<ActivityManager.RunningTaskInfo> list = new java.util.ArrayList<>();
+    Task front = frontTask();
+    for (Task t : tasksInOrder()) {
+      if (list.size() >= maxNum) break;
+      ActivityRecord root = t.root(), top = t.top();
+      ActivityManager.RunningTaskInfo info = (ActivityManager.RunningTaskInfo) Reflect.newInstance(
+          Reflect.type("android.app.ActivityManager$RunningTaskInfo"));
+      Reflect.set(info, "taskId", t.taskId);
+      Reflect.set(info, "baseActivity", new ComponentName(root.info.packageName, root.info.name));
+      Reflect.set(info, "topActivity", new ComponentName(top.info.packageName, top.info.name));
+      Reflect.set(info, "baseIntent", new Intent(root.intent));
+      Reflect.set(info, "numActivities", t.size());
+      Reflect.set(info, "isRunning", true);
+      Reflect.set(info, "isVisible", t == front);
+      list.add(info);
+    }
+    return list;
+  }
+
+  /** ActivityManager.moveTaskToFront: the task comes in front, its top resumes. */
+  @Override
+  public synchronized void moveTaskToFront(IApplicationThread caller, String callingPackage, int taskId, int flags,
+      Bundle options) {
+    for (Task t : tasksInOrder()) {
+      if (t.taskId != taskId) continue;
+      if (t != frontTask()) bringTaskToFront(t);
+      switchTop();
+      return;
+    }
+  }
+
   /** The per-activity calls of android.app.ActivityClient. */
   static final class ActivityClient extends IActivityClientController.Stub {
     private final ActivityTaskService service;
@@ -823,6 +1040,25 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     @Override
     public void activityDestroyed(IBinder token) {
       service.onActivityDestroyed(token);
+    }
+
+    /** ActivityClientController.getTaskForActivity: its task's id; -1 for onlyRoot when not the root. */
+    @Override
+    public int getTaskForActivity(IBinder token, boolean onlyRoot) {
+      return service.taskForActivity(token, onlyRoot);
+    }
+
+    @Override
+    public boolean isTopOfTask(IBinder token) {
+      return service.isTopOfTask(token);
+    }
+
+    /** Activity.moveTaskToBack: only from the root unless nonRoot. */
+    @Override
+    public boolean moveActivityTaskToBack(IBinder token, boolean nonRoot) {
+      if (!nonRoot && service.taskForActivity(token, true) == -1) return false;
+      service.moveTaskToBack(token);
+      return true;
     }
 
     @Override

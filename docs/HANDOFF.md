@@ -254,8 +254,9 @@ Fait et vérifié (voir STATUS.md pour le détail) :
   `shouldMoveTaskToBack`. Dialogues vérifiés (`AlertDialog`, voile, clic, BACK, focus ; e2e
   `process-dialog`, `-answer`, `-back` sur l'exemple `dialog-demo`) ; natives `Interpolator`
   (`framework_interpolator.cpp`, port de `SkiaInterpolator`). Popups,
-  `startActivityForResult`, modes de lancement, rotation et changements de configuration faits le
-  10 décembre (e2e `process-menu`, `process-result`, `process-launchmode`, `process-rotation`).
+  `startActivityForResult`, modes de lancement, rotation et changements de configuration, plusieurs
+  tâches faits le 10 décembre (e2e `process-menu`, `process-result`, `process-launchmode`,
+  `process-rotation`, `process-tasks`).
 - **Densité** : la configuration globale est calculée comme
   `DisplayContent.computeScreenConfiguration` (`DisplayService.computeScreenConfiguration` :
   420 dpi, 411 × 731 dp, écran tactile, sans clavier physique) et `ro.sf.lcd_density` vaut 420.

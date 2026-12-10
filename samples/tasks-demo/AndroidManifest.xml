@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.anyandroid.samples.tasks"
+    android:versionCode="1"
+    android:versionName="1.0">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
+  <application android:label="Tâches">
+    <activity android:name=".MainActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity>
+    <activity android:name=".OtherActivity" android:taskAffinity="com.anyandroid.samples.tasks.autre"/>
+    <activity android:name=".NextActivity"/>
+    <activity android:name=".SoloActivity" android:launchMode="singleInstance"/>
+  </application>
+</manifest>

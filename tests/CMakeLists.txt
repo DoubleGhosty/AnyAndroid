@@ -315,6 +315,17 @@ key BACK
 settle 1500
 quit"
              ${S}/rotation-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.rotation)
+      # G3: several tasks. A different taskAffinity with FLAG_ACTIVITY_NEW_TASK makes a new task,
+      # an activity started from it goes in it, a singleInstance one gets its own, what it starts
+      # goes to the task of its affinity (brought to front), moveTaskToBack brings the next task,
+      # and a task emptied by finish() gives way to the one behind; getTaskId, isTaskRoot and
+      # getRunningTasks at each step.
+      aa_e2e(process-tasks CODE 0 GOLDEN process-tasks.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1
+settle 3000
+quit"
+             ${S}/tasks-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.tasks)
       # J9: a dialog of the framework (AlertDialog, its Material layout) over the activity:
       # its window centered by the framework's WindowLayout, the Dimmer's black layer of
       # alpha 0.6 (the theme's backgroundDimAmount) below it. Probes: the action bar and the

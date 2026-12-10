@@ -32,5 +32,11 @@ public interface IActivityClientController {
 
   int getRequestedOrientation(IBinder token);
 
+  int getTaskForActivity(IBinder token, boolean onlyRoot);
+
+  boolean isTopOfTask(IBinder token);
+
+  boolean moveActivityTaskToBack(IBinder token, boolean nonRoot);
+
   void onBackPressed(IBinder token, IRequestFinishCallback callback);
 }

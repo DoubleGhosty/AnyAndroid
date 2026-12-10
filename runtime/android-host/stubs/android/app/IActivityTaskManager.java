@@ -16,6 +16,11 @@ public interface IActivityTaskManager {
 
   IActivityClientController getActivityClientController();
 
+  java.util.List<ActivityManager.RunningTaskInfo> getTasks(int maxNum, boolean filterOnlyVisibleRecents,
+      boolean keepIntentExtra, int displayId);
+
+  void moveTaskToFront(IApplicationThread caller, String callingPackage, int taskId, int flags, Bundle options);
+
   int startActivity(
       IApplicationThread caller,
       String callingPackage,

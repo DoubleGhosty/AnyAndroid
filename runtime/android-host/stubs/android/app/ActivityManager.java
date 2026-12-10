@@ -3,6 +3,8 @@ package android.app;
 public class ActivityManager {
   public static class TaskDescription {}
 
+  public static class RunningTaskInfo {}
+
   public static final class PendingIntentInfo {
     public PendingIntentInfo(String creatorPackage, int creatorUid, boolean immutable, int intentSenderType) {}
 

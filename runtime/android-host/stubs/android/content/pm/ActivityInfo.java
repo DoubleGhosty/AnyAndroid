@@ -5,6 +5,7 @@ public class ActivityInfo extends ComponentInfo {
   public int launchMode;
   public int flags;
   public int screenOrientation;
+  public String taskAffinity;
 
   public int getRealConfigChanged() {
     return 0;
