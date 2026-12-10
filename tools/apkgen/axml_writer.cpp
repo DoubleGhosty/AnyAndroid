@@ -46,7 +46,8 @@ bool is_integer(const std::string& v) {
   return std::all_of(v.begin() + long(i), v.end(), [](char c) { return c >= '0' && c <= '9'; });
 }
 
-// Enum values of the framework attributes AnyAndroid's layouts use.
+// Enum values of the framework attributes AnyAndroid's layouts and manifests use (values of
+// framework-res's attrs: launchMode's from <attr name="launchMode">).
 std::optional<uint32_t> enum_value(const std::string& attr, const std::string& v) {
   if (attr == "layout_width" || attr == "layout_height") {
     if (v == "match_parent" || v == "fill_parent") return 0xFFFFFFFFu;
@@ -54,6 +55,12 @@ std::optional<uint32_t> enum_value(const std::string& attr, const std::string& v
   } else if (attr == "orientation") {
     if (v == "horizontal") return 0;
     if (v == "vertical") return 1;
+  } else if (attr == "launchMode") {
+    if (v == "standard") return 0;
+    if (v == "singleTop") return 1;
+    if (v == "singleTask") return 2;
+    if (v == "singleInstance") return 3;
+    if (v == "singleInstancePerTask") return 4;
   } else if (attr == "visibility") {
     if (v == "visible") return 0;
     if (v == "invisible") return 1;

@@ -32,7 +32,7 @@ constexpr AttrId kAndroidAttrs[] = {
     {"inputType", 0x01010220},   {"onClick", 0x0101026f},        {"targetSdkVersion", 0x01010270},
     {"maxSdkVersion", 0x01010271}, {"glEsVersion", 0x01010281},  {"required", 0x0101028e},
     {"accountType", 0x0101028f}, {"smallIcon", 0x0101029e},      {"accountPreferences", 0x0101029f},
-    {"customTokens", 0x0101033b},
+    {"customTokens", 0x0101033b}, {"launchMode", 0x0101001d},   {"noHistory", 0x0101022d},
 };
 
 }  // namespace
