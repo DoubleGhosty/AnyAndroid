@@ -55,6 +55,16 @@ public final class ServicesProbe {
         IPackageManager.class.getMethod("getInstallerPackageName", String.class).invoke(pm, pkg);
     System.out.println("inconnus : " + pm.getApplicationInfo("com.absent", 0, 0) + ", uid "
         + pm.getPackageUid("com.absent", 0, 0) + ", installeur " + installer);
+    // setComponentEnabledSetting: a disabled activity is no longer resolved, until reset.
+    ComponentName launcherName = new ComponentName(pkg, ri.activityInfo.name);
+    IPackageManager.class.getMethod("setComponentEnabledSetting", ComponentName.class, int.class, int.class,
+        int.class, String.class).invoke(pm, launcherName, 2, 1, 0, pkg);
+    ResolveInfo disabled = pm.resolveIntent(launcher, null, 0, 0);
+    int state = pm.getComponentEnabledSetting(launcherName, 0);
+    IPackageManager.class.getMethod("setComponentEnabledSetting", ComponentName.class, int.class, int.class,
+        int.class, String.class).invoke(pm, launcherName, 0, 1, 0, pkg);
+    System.out.println("composant désactivé : état " + state + ", résolu " + (disabled != null) + ", puis état "
+        + pm.getComponentEnabledSetting(launcherName, 0) + ", résolu " + (pm.resolveIntent(launcher, null, 0, 0) != null));
     settings(pkg);
     content(pkg);
     alarms(pkg);

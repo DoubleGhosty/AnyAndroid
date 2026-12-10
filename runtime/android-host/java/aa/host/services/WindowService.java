@@ -46,6 +46,31 @@ public final class WindowService extends IWindowManager.Stub {
 
   private static final List<WindowSession> SESSIONS = new ArrayList<>();
 
+  /** WindowState.mWindowId. */
+  private static final class WindowId extends android.view.IWindowId.Stub {
+    private final IBinder window;
+    private final List<android.view.IWindowFocusObserver> observers = new ArrayList<>();
+
+    WindowId(IBinder window) {
+      this.window = window;
+    }
+
+    @Override
+    public boolean isFocused() {
+      return InputWindows.isFocused(window);
+    }
+
+    @Override
+    public synchronized void registerFocusObserver(android.view.IWindowFocusObserver observer) {
+      observers.add(observer);
+    }
+
+    @Override
+    public synchronized void unregisterFocusObserver(android.view.IWindowFocusObserver observer) {
+      observers.remove(observer);
+    }
+  }
+
   /**
    * WindowState.reportResized after the display turned (DisplayContent.sendNewConfiguration):
    * the visible windows, those of the top activity and their sub-windows, get their new frames
@@ -158,6 +183,38 @@ public final class WindowService extends IWindowManager.Stub {
         SurfaceControl surfaceControl) {
       relayout(window, attrs, requestedWidth, requestedHeight, viewVisibility, flags, seq, lastSyncSeqId,
           surfaceControl, null);
+    }
+
+    /**
+     * WindowManagerService.finishDrawingWindow: the client drew the window; its post-draw
+     * transaction (the layers it changes once drawn) is applied.
+     */
+    public void finishDrawing(IWindow window, SurfaceControl.Transaction postDrawTransaction, int seqId) {
+      if (postDrawTransaction != null) postDrawTransaction.apply();
+    }
+
+    /**
+     * setOnBackInvokedCallbackInfo: the window's top back callback, which the system's back
+     * gesture would call. BACK arrives here as a key event (KEYCODE_BACK), which ViewRootImpl
+     * hands to the same callbacks: the information is kept, nothing else needs it.
+     */
+    public void setOnBackInvokedCallbackInfo(IWindow window, android.window.OnBackInvokedCallbackInfo callbackInfo) {
+      synchronized (backCallbacks) {
+        if (callbackInfo == null) backCallbacks.remove(window.asBinder()); else backCallbacks.put(window.asBinder(), callbackInfo);
+      }
+    }
+
+    private final Map<IBinder, Object> backCallbacks = new HashMap<>();
+
+    /**
+     * getWindowId: the window's WindowState.mWindowId, whose isFocused says whether the window
+     * has the focus. Focus observers are kept; focus changes are not reported to them.
+     */
+    public android.view.IWindowId getWindowId(IBinder window) {
+      synchronized (windows) {
+        if (!windows.containsKey(window)) return null;
+      }
+      return new WindowId(window);
     }
 
     /** The window goes away with its layers (and its sub-windows'), and its input channel (J8). */

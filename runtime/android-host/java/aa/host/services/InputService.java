@@ -15,6 +15,29 @@ public final class InputService extends IInputManager.Stub {
 
   private InputDevice virtualKeyboard;
 
+  /**
+   * InputManagerService.getVelocityTrackerStrategy: the "persist.input.velocitytracker.strategy"
+   * property, unset on a phone: empty, so VelocityTracker takes its default strategy.
+   */
+  public String getVelocityTrackerStrategy() {
+    return "";
+  }
+
+  /** The registered listener (one per process, as InputManagerService keeps them). */
+  private android.hardware.input.IInputDevicesChangedListener devicesListener;
+
+  /**
+   * registerInputDevicesChangedListener: the devices never change here (a touchscreen and a
+   * keyboard), so the listener is kept and never called.
+   */
+  public synchronized void registerInputDevicesChangedListener(android.hardware.input.IInputDevicesChangedListener listener) {
+    if (listener == null) throw new IllegalArgumentException("listener must not be null");
+    if (devicesListener != null) {
+      throw new SecurityException("The calling process has already registered an InputDevicesChangedListener.");
+    }
+    devicesListener = listener;
+  }
+
   public InputService() {
     super(LocalPermissionEnforcer.INSTANCE);
   }

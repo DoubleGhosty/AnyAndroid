@@ -182,32 +182,164 @@ public final class PackageService extends IPackageManager.Stub {
         pkg(), null, (int) flags, 0L, 0L, Collections.emptySet(), FrameworkPackageUserState.DEFAULT, userId);
   }
 
+  // --- Enabled state (PackageManagerService.setEnabledSettings, PackageUserStateUtils.isEnabled) ---
+
+  /** PackageManager.COMPONENT_ENABLED_STATE_*. */
+  private static final int STATE_DEFAULT = 0, STATE_ENABLED = 1, STATE_DISABLED = 2, STATE_DISABLED_USER = 3,
+      STATE_DISABLED_UNTIL_USED = 4;
+  /** PackageManager.MATCH_DISABLED_COMPONENTS, MATCH_DISABLED_UNTIL_USED_COMPONENTS. */
+  private static final long MATCH_DISABLED_COMPONENTS = 0x200, MATCH_DISABLED_UNTIL_USED_COMPONENTS = 0x8000;
+  /** The states set by setComponentEnabledSetting, and the application's. */
+  private final java.util.Map<String, Integer> componentStates = new java.util.HashMap<>();
+  private int applicationState = STATE_DEFAULT;
+
+  /**
+   * PackageUserStateUtils.isEnabled: an explicit state wins; by default the component follows
+   * the application's state and its android:enabled.
+   */
+  private synchronized boolean isEnabled(android.content.pm.ComponentInfo info, String className, long flags) {
+    if ((flags & MATCH_DISABLED_COMPONENTS) != 0) return true;
+    int state = componentStates.getOrDefault(className, STATE_DEFAULT);
+    if (state == STATE_ENABLED) return true;
+    if (state == STATE_DISABLED_UNTIL_USED) return (flags & MATCH_DISABLED_UNTIL_USED_COMPONENTS) != 0;
+    if (state != STATE_DEFAULT) return false;
+    if (applicationState == STATE_DISABLED || applicationState == STATE_DISABLED_USER) return false;
+    if (applicationState == STATE_DISABLED_UNTIL_USED) return (flags & MATCH_DISABLED_UNTIL_USED_COMPONENTS) != 0;
+    return (Boolean) Reflect.get(info, "enabled");
+  }
+
+  private <T extends android.content.pm.ComponentInfo> T visible(T info, String className, long flags) {
+    return info != null && isEnabled(info, className, flags) ? info : null;
+  }
+
   @Override
   public ActivityInfo getActivityInfo(ComponentName className, long flags, int userId) {
     if (className == null || !ours(className.getPackageName())) return null;
     PackageParser.Activity a = find(pkg().activities, className);
-    return a == null ? null : PackageParser.generateActivityInfo(a, (int) flags, FrameworkPackageUserState.DEFAULT, userId);
+    return a == null ? null : visible(PackageParser.generateActivityInfo(a, (int) flags, FrameworkPackageUserState.DEFAULT, userId),
+        a.className, flags);
   }
 
   @Override
   public ActivityInfo getReceiverInfo(ComponentName className, long flags, int userId) {
     if (className == null || !ours(className.getPackageName())) return null;
     PackageParser.Activity a = find(pkg().receivers, className);
-    return a == null ? null : PackageParser.generateActivityInfo(a, (int) flags, FrameworkPackageUserState.DEFAULT, userId);
+    return a == null ? null : visible(PackageParser.generateActivityInfo(a, (int) flags, FrameworkPackageUserState.DEFAULT, userId),
+        a.className, flags);
   }
 
   @Override
   public ServiceInfo getServiceInfo(ComponentName className, long flags, int userId) {
     if (className == null || !ours(className.getPackageName())) return null;
     PackageParser.Service s = find(pkg().services, className);
-    return s == null ? null : PackageParser.generateServiceInfo(s, (int) flags, FrameworkPackageUserState.DEFAULT, userId);
+    return s == null ? null : visible(PackageParser.generateServiceInfo(s, (int) flags, FrameworkPackageUserState.DEFAULT, userId),
+        s.className, flags);
   }
 
   @Override
   public ProviderInfo getProviderInfo(ComponentName className, long flags, int userId) {
     if (className == null || !ours(className.getPackageName())) return null;
     PackageParser.Provider p = find(pkg().providers, className);
-    return p == null ? null : PackageParser.generateProviderInfo(p, (int) flags, FrameworkPackageUserState.DEFAULT, userId);
+    return p == null ? null : visible(PackageParser.generateProviderInfo(p, (int) flags, FrameworkPackageUserState.DEFAULT, userId),
+        p.className, flags);
+  }
+
+  /** Whether the component exists in the application (any kind). */
+  private boolean hasComponent(String className) {
+    PackageParser.Package p = pkg();
+    ComponentName cn = new ComponentName(p.packageName, className);
+    return find(p.activities, cn) != null || find(p.receivers, cn) != null || find(p.services, cn) != null
+        || find(p.providers, cn) != null;
+  }
+
+  /**
+   * PackageManagerService.setEnabledSettings for one component: the application itself or a
+   * holder of CHANGE_COMPONENT_ENABLED_STATE, an existing component, DEFAULT, ENABLED or
+   * DISABLED only. Not done: the ACTION_PACKAGE_CHANGED broadcast.
+   */
+  public void setComponentEnabledSetting(ComponentName componentName, int newState, int flags, int userId,
+      String callingPackage) {
+    if (newState != STATE_DEFAULT && newState != STATE_ENABLED && newState != STATE_DISABLED) {
+      throw new IllegalArgumentException("Invalid new component state: " + newState);
+    }
+    String pkgName = componentName.getPackageName();
+    enforceEnabledSettingCaller(pkgName);
+    if (!ours(pkgName)) throw new IllegalArgumentException("Unknown package: " + pkgName);
+    String className = componentName.getClassName();
+    if (!hasComponent(className)) {
+      throw new IllegalArgumentException("Component class " + className + " does not exist in " + pkgName);
+    }
+    synchronized (this) {
+      if (newState == STATE_DEFAULT) componentStates.remove(className); else componentStates.put(className, newState);
+    }
+  }
+
+  /** setEnabledSettings for the application: any of the five states. */
+  public void setApplicationEnabledSetting(String packageName, int newState, int flags, int userId,
+      String callingPackage) {
+    if (newState < STATE_DEFAULT || newState > STATE_DISABLED_UNTIL_USED) {
+      throw new IllegalArgumentException("Invalid new component state: " + newState);
+    }
+    enforceEnabledSettingCaller(packageName);
+    if (!ours(packageName)) throw new IllegalArgumentException("Unknown package: " + packageName);
+    synchronized (this) {
+      applicationState = newState;
+    }
+  }
+
+  private void enforceEnabledSettingCaller(String packageName) {
+    int uid = android.os.Binder.getCallingUid();
+    boolean own = ours(packageName) && uid == SystemServer.APP_UID;
+    if (!own && uid != 1000 && checkUidPermission("android.permission.CHANGE_COMPONENT_ENABLED_STATE", uid)
+        != PERMISSION_GRANTED) {
+      throw new SecurityException("Attempt to change component state; pid=" + android.os.Binder.getCallingPid()
+          + ", uid=" + uid + ", package=" + packageName);
+    }
+  }
+
+  /** ComputerEngine.queryIntentContentProviders: the providers whose intent filters match. */
+  public ParceledListSlice queryIntentContentProviders(Intent intent, String resolvedType, long flags, int userId) {
+    List<ResolveInfo> out = new ArrayList<>();
+    if (intent == null) return new ParceledListSlice<>(out);
+    ComponentName component = intent.getComponent();
+    if (component != null) {
+      ProviderInfo info = getProviderInfo(component, flags, userId);
+      if (info != null) {
+        ResolveInfo ri = new ResolveInfo();
+        ri.providerInfo = info;
+        out.add(ri);
+      }
+      return new ParceledListSlice<>(out);
+    }
+    if (intent.getPackage() != null && !ours(intent.getPackage())) return new ParceledListSlice<>(out);
+    String type = resolvedType != null ? resolvedType : intent.getType();
+    for (PackageParser.Provider p : pkg().providers) {
+      if (p.intents == null) continue;
+      for (PackageParser.ProviderIntentInfo filter : p.intents) {
+        int match = filter.match(
+            intent.getAction(), type, intent.getScheme(), intent.getData(), intent.getCategories(), "AnyAndroid");
+        if (match < 0) continue;
+        ProviderInfo info = visible(PackageParser.generateProviderInfo(p, (int) flags, FrameworkPackageUserState.DEFAULT,
+            userId), p.className, flags);
+        if (info == null) break;
+        ResolveInfo ri = new ResolveInfo();
+        ri.providerInfo = info;
+        ri.filter = filter;
+        ri.match = match;
+        ri.priority = filter.getPriority();
+        out.add(ri);
+        break;
+      }
+    }
+    return new ParceledListSlice<>(out);
+  }
+
+  /**
+   * The SDK sandbox package: PackageManagerService resolves it among the system packages
+   * (SdkSandboxService); this device has none, so null as when the sandbox is absent.
+   */
+  public String getSdkSandboxPackageName() {
+    return null;
   }
 
   /**
@@ -258,8 +390,11 @@ public final class PackageService extends IPackageManager.Stub {
         int match = filter.match(
             intent.getAction(), type, intent.getScheme(), intent.getData(), intent.getCategories(), "AnyAndroid");
         if (match < 0) continue;
+        ActivityInfo info = visible(PackageParser.generateActivityInfo(a, (int) flags,
+            FrameworkPackageUserState.DEFAULT, userId), a.className, flags);
+        if (info == null) break;
         ResolveInfo ri = new ResolveInfo();
-        ri.activityInfo = PackageParser.generateActivityInfo(a, (int) flags, FrameworkPackageUserState.DEFAULT, userId);
+        ri.activityInfo = info;
         ri.filter = filter;
         ri.match = match;
         ri.priority = filter.getPriority();
@@ -380,14 +515,19 @@ public final class PackageService extends IPackageManager.Stub {
     return ours(packageName);
   }
 
+  /** getComponentEnabledSetting: the state set, DEFAULT otherwise; unknown component: IllegalArgumentException. */
   @Override
-  public int getComponentEnabledSetting(ComponentName componentName, int userId) {
-    return 0;  // COMPONENT_ENABLED_STATE_DEFAULT
+  public synchronized int getComponentEnabledSetting(ComponentName componentName, int userId) {
+    if (componentName == null || !ours(componentName.getPackageName()) || !hasComponent(componentName.getClassName())) {
+      throw new IllegalArgumentException("Unknown component: " + componentName);
+    }
+    return componentStates.getOrDefault(componentName.getClassName(), STATE_DEFAULT);
   }
 
   @Override
-  public int getApplicationEnabledSetting(String packageName, int userId) {
-    return 0;  // COMPONENT_ENABLED_STATE_DEFAULT
+  public synchronized int getApplicationEnabledSetting(String packageName, int userId) {
+    if (!ours(packageName)) throw new IllegalArgumentException("Unknown package: " + packageName);
+    return applicationState;
   }
 
   @Override

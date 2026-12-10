@@ -118,6 +118,14 @@ public final class DisplayService extends IDisplayManager.Stub {
     return info;
   }
 
+  /**
+   * getOverlaySupport: what SurfaceFlinger's hardware composer supports for overlays; the
+   * composition here is in software, with no overlay (null, as without a composer HAL).
+   */
+  public android.hardware.OverlayProperties getOverlaySupport() {
+    return null;
+  }
+
   @Override
   public int[] getDisplayIds(boolean includeDisabled) {
     return new int[] {Display.DEFAULT_DISPLAY};

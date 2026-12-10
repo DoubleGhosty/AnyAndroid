@@ -60,6 +60,25 @@ public final class ActivityService extends IActivityManager.Stub {
   @Override
   public void reportOptimizationInfo(android.os.IBinder app, String compilerFilter, String compilationReason) {}
 
+  /**
+   * finishAttachApplication: the application finished binding (bindApplication's end);
+   * ActivityManagerService records the timestamp of the start. Nothing waits on it here.
+   */
+  public void finishAttachApplication(long startSeq, long timestamp) {}
+
+  /**
+   * getHistoricalProcessExitReasons (AppExitInfoTracker): the caller's own package only; the
+   * device keeps no record of earlier runs, so the history is empty.
+   */
+  public android.content.pm.ParceledListSlice getHistoricalProcessExitReasons(String packageName, int pid,
+      int maxNum, int userId) {
+    int uid = android.os.Binder.getCallingUid();
+    if (packageName != null && uid != 1000 && packages.getPackageUid(packageName, 0, userId) != uid) {
+      throw new SecurityException("Calling uid " + uid + " doesn't own package " + packageName);
+    }
+    return new android.content.pm.ParceledListSlice<>(new java.util.ArrayList<>());
+  }
+
   /** ActivityThread.attach: the process announces itself; the launcher takes it from there. */
   @Override
   public void attachApplication(IApplicationThread app, long startSeq) {

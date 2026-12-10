@@ -74,6 +74,8 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     Task task;
     /** A pause was scheduled and not reported yet (state PAUSING). */
     boolean pausing;
+    /** ActivityRecord.mSizeConfigurations: what reportSizeConfigurations gave. */
+    Object sizeConfigurations;
 
     ActivityRecord(IBinder token, Intent intent, ActivityInfo info) {
       this.token = token;
@@ -898,7 +900,11 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   private boolean ensureConfiguration(ActivityRecord rec) {
     if (rec.lastConfig == null || sApplicationThread == null) return false;
     Object config = DisplayService.displayConfiguration();
-    int changes = (Integer) Reflect.call(rec.lastConfig, "diff", config) & ~CONFIG_WINDOW_CONFIGURATION;
+    int changes = (Integer) Reflect.call(rec.lastConfig, "diff", config);
+    // getConfigurationChanges: size changes that cross none of the activity's buckets do not count.
+    changes = (Integer) Reflect.callStatic(Reflect.type("android.window.SizeConfigurationBuckets"), "filterDiff",
+        changes, rec.lastConfig, config, rec.sizeConfigurations);
+    changes &= ~CONFIG_WINDOW_CONFIGURATION;
     if (changes == 0) return false;
     rec.lastConfig = config;
     int handled = rec.info.getRealConfigChanged();
@@ -948,6 +954,11 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     if (rec == null || rec.requestedOrientation == orientation) return;
     rec.requestedOrientation = orientation;
     if (rec == topNonFinishing()) updateRotation();
+  }
+
+  synchronized void reportSizeConfigurations(IBinder token, Object buckets) {
+    ActivityRecord rec = activities.get(token);
+    if (rec != null) rec.sizeConfigurations = buckets;
   }
 
   synchronized int getRequestedOrientation(IBinder token) {
@@ -1060,6 +1071,18 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       service.moveTaskToBack(token);
       return true;
     }
+
+    /** ActivityClientController.reportSizeConfigurations: the size buckets of the activity's resources. */
+    public void reportSizeConfigurations(IBinder token, android.window.SizeConfigurationBuckets sizeConfigurations) {
+      service.reportSizeConfigurations(token, sizeConfigurations);
+    }
+
+    /**
+     * activityIdle: the activity's main thread went idle after its resume. ActivityTaskSupervisor
+     * then stops and finishes what waited for it; here pauses and stops are driven by the reports
+     * of the client already, so nothing waits on idle.
+     */
+    public void activityIdle(IBinder token, android.content.res.Configuration config, boolean stopProfiling) {}
 
     @Override
     public void setRequestedOrientation(IBinder token, int requestedOrientation) {

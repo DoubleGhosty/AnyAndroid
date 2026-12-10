@@ -94,6 +94,16 @@ public final class InputWindows {
   }
 
   /** The windows from the bottom up: top-level windows by layer then order, sub-windows around. */
+  /** Whether the window has the focus: the topmost visible window that is focusable. */
+  public static synchronized boolean isFocused(IBinder client) {
+    List<Window> order = zOrder();
+    for (int i = order.size() - 1; i >= 0; i--) {
+      Window w = order.get(i);
+      if (w.visibility == VISIBLE && (w.flags & FLAG_NOT_FOCUSABLE) == 0) return w.client == client;
+    }
+    return false;
+  }
+
   private static List<Window> zOrder() {
     List<Window> top = new ArrayList<>();
     Map<IBinder, List<Window>> children = new LinkedHashMap<>();
