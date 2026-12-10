@@ -2,13 +2,13 @@
   "metadata": {
     "project": "AnyAndroid for Windows",
     "version": "0.1.0",
-    "generated_at": "2026-12-09T20:26:12.744056+00:00",
+    "generated_at": "2026-12-10T08:53:38.644122+00:00",
     "target": "Android natif sur Windows (sans VM ni hyperviseur)"
   },
   "summary": {
-    "overall_percent": 50.0,
+    "overall_percent": 51.0,
     "bridge_percent": 90.1,
-    "libcore_percent": 99.6,
+    "libcore_percent": 100.0,
     "dalvik_percent": 100.0,
     "total_classes": 140,
     "total_members": 977,
@@ -40,12 +40,12 @@
       {
         "id": "G2",
         "name": "Vraie libcore d'AOSP (Android 17)",
-        "description": "NIO.2 et `FileChannel` sur VFS, `java.util.zip`, condensés conscrypt et `SecureRandom`, mémoire native émulée, références mises en file et `Cleaner` exécutés comme dans ART (ADR-004). **Réseau** sur Winsock : sockets TCP/UDP de `java.net`, résolution de noms (fichier `hosts` de l'image puis résolveur de l'hôte, refus sans la permission INTERNET comme Android), NIO réseau (`SocketChannel`, `ServerSocketChannel`, `DatagramChannel`, sélecteur `EPoll`, tubes, canaux asynchrones), interfaces (`getifaddrs`), `sendmsg`/`recvmsg` ; **AF_UNIX** (flux, datagrammes, `SOCK_SEQPACKET`, noms abstraits et chemins, `socketpair`, `SCM_RIGHTS`) ; **liens symboliques** dans les zones inscriptibles et `link` refusé comme le fait la politique SELinux d'Android 17 ; **piles d'appels comme ART 17** : fichier et ligne lus dans le `debug_info` des DEX (`Thread.java:2849`, vérifié par un décodeur indépendant), `dex-id-<sha1>` et le pc sans information de débogage, `StackWalker` (`StackStreamFactory`, lots, `getCallerClass`, cadres de réflexion). Vérifié sur la vraie libcore : e2e `host-libcore` (100 lignes : E/S scatter-gather, POSIX résiduel, `MethodHandle` porté d'ART, `invoke-custom`, réflexion par les vraies classes de libcore, annotations, `Proxy`, `VerifyAccess`, fuseaux horaires, `NativeBN`, ICU4J, sérialisation, `InMemoryDexClassLoader`, `chmod` et `setReadOnly` (EACCES, `unlink` d'un fichier en lecture seule), refus d'un DEX inscriptible par `DexClassLoader` (`SecurityException` d'ART, accepté une fois en lecture seule), piles des fils, utilisateurs bionic, NIO.2 de `sun.nio.fs`, `VMDebug`, AF_UNIX, `SCM_RIGHTS`, numéros de ligne, `StackWalker`…), `host-net` (10 lignes) et `host-nio` (10 lignes). `libcore natives --libcore-only` : 999 natives liées sur 1035 (+24 remplacées par le cœur de la VM, 1 inatteignable, 7 sans implémentation dans Android 17), **4 manquantes** ; 0 liaison orpheline. **SAX sur Expat 2.7.1** (la copie d'AOSP, `runtime/third_party/expat`) : les 20 natives d'`ExpatParser` et d'`ExpatAttributes` portées de libcore, vérifiées par 4 lignes de `host-libcore` (espaces de noms, attributs par indice, nom qualifié et URI, DTD, instruction de traitement, commentaire, CDATA, entité interne, entité externe résolue par un `EntityResolver`, message d'erreur d'Expat avec ligne et colonne, exception d'un gestionnaire propagée). **`WatchService` sur inotify** : le système de fichiers virtuel émule inotify(7) (`vfs/inotify.h`) pour les changements que fait le processus (création, écriture, troncature, attributs, suppression, renommage avec cookie, `IN_DELETE_SELF`, `IN_MOVE_SELF`, `IN_IGNORED`, fusion des événements identiques, `IN_Q_OVERFLOW` au-delà de 16384) ; les 8 natives de `LinuxWatchService` sont branchées, vérifiées par la ligne « WatchService » de `host-libcore` et le test unitaire `vfs_inotify_events`. Limites : ni `IN_ACCESS`, `IN_OPEN`, `IN_CLOSE_*`, ni changements faits par d'autres programmes de l'hôte ; une lecture bloquante d'inotify rend `EAGAIN`. **FIFO** : `Os.mkfifo` et `mknod` avec `S_IFIFO` créent un nœud du VFS ; tous les ouvrants d'un nœud partagent un tube (paire de sockets de la boucle locale, comme `pipe`) ; comme `fifo_open` de Linux, la lecture attend un écrivain et l'écriture un lecteur (GIL relâché, compteurs d'ouvertures de `fs/pipe.c`), `O_NONBLOCK` n'attend pas (`ENXIO` pour un écrivain sans lecteur), `O_RDWR` jamais ; fin de fichier quand le dernier écrivain ferme. Vérifié par la ligne « mkfifo » de `host-libcore`. Limites : entre les fils du processus seulement ; un lecteur resté seul garde son tube terminé. Reste : fils virtuels (`Thread` et `Continuation`, 4). Hors G2 (chantier « réseau et TLS » de l'ADR-002) : le TLS de conscrypt",
-        "progress": 98,
+        "description": "Terminé le 10 décembre : 0 native de libcore manquante. NIO.2 et `FileChannel` sur VFS, `java.util.zip`, condensés conscrypt et `SecureRandom`, mémoire native émulée, références mises en file et `Cleaner` exécutés comme dans ART (ADR-004). **Réseau** sur Winsock : sockets TCP/UDP de `java.net`, résolution de noms (fichier `hosts` de l'image puis résolveur de l'hôte, refus sans la permission INTERNET comme Android), NIO réseau (`SocketChannel`, `ServerSocketChannel`, `DatagramChannel`, sélecteur `EPoll`, tubes, canaux asynchrones), interfaces (`getifaddrs`), `sendmsg`/`recvmsg` ; **AF_UNIX** (flux, datagrammes, `SOCK_SEQPACKET`, noms abstraits et chemins, `socketpair`, `SCM_RIGHTS`) ; **liens symboliques** dans les zones inscriptibles et `link` refusé comme le fait la politique SELinux d'Android 17 ; **piles d'appels comme ART 17** : fichier et ligne lus dans le `debug_info` des DEX (`Thread.java:2849`, vérifié par un décodeur indépendant), `dex-id-<sha1>` et le pc sans information de débogage, `StackWalker` (`StackStreamFactory`, lots, `getCallerClass`, cadres de réflexion). Vérifié sur la vraie libcore : e2e `host-libcore` (102 lignes : E/S scatter-gather, POSIX résiduel, `MethodHandle` porté d'ART, `invoke-custom`, réflexion par les vraies classes de libcore, annotations, `Proxy`, `VerifyAccess`, fuseaux horaires, `NativeBN`, ICU4J, sérialisation, `InMemoryDexClassLoader`, `chmod` et `setReadOnly` (EACCES, `unlink` d'un fichier en lecture seule), refus d'un DEX inscriptible par `DexClassLoader` (`SecurityException` d'ART, accepté une fois en lecture seule), piles des fils, utilisateurs bionic, NIO.2 de `sun.nio.fs`, `VMDebug`, AF_UNIX, `SCM_RIGHTS`, numéros de ligne, `StackWalker`…), `host-net` (10 lignes) et `host-nio` (10 lignes). `libcore natives --libcore-only` : 1003 natives liées sur 1035 (+24 remplacées par le cœur de la VM, 1 inatteignable, 7 sans implémentation dans Android 17), **0 manquante** ; 0 liaison orpheline. **SAX sur Expat 2.7.1** (la copie d'AOSP, `runtime/third_party/expat`) : les 20 natives d'`ExpatParser` et d'`ExpatAttributes` portées de libcore, vérifiées par 4 lignes de `host-libcore` (espaces de noms, attributs par indice, nom qualifié et URI, DTD, instruction de traitement, commentaire, CDATA, entité interne, entité externe résolue par un `EntityResolver`, message d'erreur d'Expat avec ligne et colonne, exception d'un gestionnaire propagée). **`WatchService` sur inotify** : le système de fichiers virtuel émule inotify(7) (`vfs/inotify.h`) pour les changements que fait le processus (création, écriture, troncature, attributs, suppression, renommage avec cookie, `IN_DELETE_SELF`, `IN_MOVE_SELF`, `IN_IGNORED`, fusion des événements identiques, `IN_Q_OVERFLOW` au-delà de 16384) ; les 8 natives de `LinuxWatchService` sont branchées, vérifiées par la ligne « WatchService » de `host-libcore` et le test unitaire `vfs_inotify_events`. Limites : ni `IN_ACCESS`, `IN_OPEN`, `IN_CLOSE_*`, ni changements faits par d'autres programmes de l'hôte ; une lecture bloquante d'inotify rend `EAGAIN`. **FIFO** : `Os.mkfifo` et `mknod` avec `S_IFIFO` créent un nœud du VFS ; tous les ouvrants d'un nœud partagent un tube (paire de sockets de la boucle locale, comme `pipe`) ; comme `fifo_open` de Linux, la lecture attend un écrivain et l'écriture un lecteur (GIL relâché, compteurs d'ouvertures de `fs/pipe.c`), `O_NONBLOCK` n'attend pas (`ENXIO` pour un écrivain sans lecteur), `O_RDWR` jamais ; fin de fichier quand le dernier écrivain ferme. Vérifié par la ligne « mkfifo » de `host-libcore`. Limites : entre les fils du processus seulement ; un lecteur resté seul garde son tube terminé. **Fils virtuels** : désactivés dans Android 17, comme sur un téléphone. Le drapeau figé `com.android.art.flags.virtual_thread_impl_v1` vaut `false` (lu dans le vrai `framework`) : `ContinuationSupport.isSupported()` est faux, `Thread.startVirtualThread` lève le `NullPointerException` d'Android 17 (`BoundVirtualThread` sans groupe), et `parkVirtualInternal`, `Continuation.doYieldNative`, `enterSpecial`, `acquireThinLockId` et `releaseThinLockId` lèvent `InternalError` là où ART fait avorter le processus (`CHECK(kIsVirtualThreadEnabled)`) ; `setCurrentThreadNative` remplace le fil courant sans changer le porteur, comme `SetCurrentPeer`. Vérifié par les lignes « fils virtuels d'Android 17 » et « setCurrentThreadNative » de `host-libcore`. Hors G2 (chantier « réseau et TLS » de l'ADR-002) : le TLS de conscrypt",
+        "progress": 100,
         "weight": 10,
-        "status": "NIO.2 et `FileChannel` sur VFS, `java.util.zip`, condensés conscrypt et `SecureRandom`, mémoire native émulée, références mises en file et `Cleaner` exécutés comme dans ART (ADR-004). **Réseau** sur Winsock : sockets TCP/UDP de `java.net`, résolution de noms (fichier `hosts` de l'image puis résolveur de l'hôte, refus sans la permission INTERNET comme Android), NIO réseau (`SocketChannel`, `ServerSocketChannel`, `DatagramChannel`, sélecteur `EPoll`, tubes, canaux asynchrones), interfaces (`getifaddrs`), `sendmsg`/`recvmsg` ; **AF_UNIX** (flux, datagrammes, `SOCK_SEQPACKET`, noms abstraits et chemins, `socketpair`, `SCM_RIGHTS`) ; **liens symboliques** dans les zones inscriptibles et `link` refusé comme le fait la politique SELinux d'Android 17 ; **piles d'appels comme ART 17** : fichier et ligne lus dans le `debug_info` des DEX (`Thread.java:2849`, vérifié par un décodeur indépendant), `dex-id-<sha1>` et le pc sans information de débogage, `StackWalker` (`StackStreamFactory`, lots, `getCallerClass`, cadres de réflexion). Vérifié sur la vraie libcore : e2e `host-libcore` (100 lignes : E/S scatter-gather, POSIX résiduel, `MethodHandle` porté d'ART, `invoke-custom`, réflexion par les vraies classes de libcore, annotations, `Proxy`, `VerifyAccess`, fuseaux horaires, `NativeBN`, ICU4J, sérialisation, `InMemoryDexClassLoader`, `chmod` et `setReadOnly` (EACCES, `unlink` d'un fichier en lecture seule), refus d'un DEX inscriptible par `DexClassLoader` (`SecurityException` d'ART, accepté une fois en lecture seule), piles des fils, utilisateurs bionic, NIO.2 de `sun.nio.fs`, `VMDebug`, AF_UNIX, `SCM_RIGHTS`, numéros de ligne, `StackWalker`…), `host-net` (10 lignes) et `host-nio` (10 lignes). `libcore natives --libcore-only` : 999 natives liées sur 1035 (+24 remplacées par le cœur de la VM, 1 inatteignable, 7 sans implémentation dans Android 17), **4 manquantes** ; 0 liaison orpheline. **SAX sur Expat 2.7.1** (la copie d'AOSP, `runtime/third_party/expat`) : les 20 natives d'`ExpatParser` et d'`ExpatAttributes` portées de libcore, vérifiées par 4 lignes de `host-libcore` (espaces de noms, attributs par indice, nom qualifié et URI, DTD, instruction de traitement, commentaire, CDATA, entité interne, entité externe résolue par un `EntityResolver`, message d'erreur d'Expat avec ligne et colonne, exception d'un gestionnaire propagée). **`WatchService` sur inotify** : le système de fichiers virtuel émule inotify(7) (`vfs/inotify.h`) pour les changements que fait le processus (création, écriture, troncature, attributs, suppression, renommage avec cookie, `IN_DELETE_SELF`, `IN_MOVE_SELF`, `IN_IGNORED`, fusion des événements identiques, `IN_Q_OVERFLOW` au-delà de 16384) ; les 8 natives de `LinuxWatchService` sont branchées, vérifiées par la ligne « WatchService » de `host-libcore` et le test unitaire `vfs_inotify_events`. Limites : ni `IN_ACCESS`, `IN_OPEN`, `IN_CLOSE_*`, ni changements faits par d'autres programmes de l'hôte ; une lecture bloquante d'inotify rend `EAGAIN`. **FIFO** : `Os.mkfifo` et `mknod` avec `S_IFIFO` créent un nœud du VFS ; tous les ouvrants d'un nœud partagent un tube (paire de sockets de la boucle locale, comme `pipe`) ; comme `fifo_open` de Linux, la lecture attend un écrivain et l'écriture un lecteur (GIL relâché, compteurs d'ouvertures de `fs/pipe.c`), `O_NONBLOCK` n'attend pas (`ENXIO` pour un écrivain sans lecteur), `O_RDWR` jamais ; fin de fichier quand le dernier écrivain ferme. Vérifié par la ligne « mkfifo » de `host-libcore`. Limites : entre les fils du processus seulement ; un lecteur resté seul garde son tube terminé. Reste : fils virtuels (`Thread` et `Continuation`, 4). Hors G2 (chantier « réseau et TLS » de l'ADR-002) : le TLS de conscrypt",
+        "status": "Terminé le 10 décembre : 0 native de libcore manquante. NIO.2 et `FileChannel` sur VFS, `java.util.zip`, condensés conscrypt et `SecureRandom`, mémoire native émulée, références mises en file et `Cleaner` exécutés comme dans ART (ADR-004). **Réseau** sur Winsock : sockets TCP/UDP de `java.net`, résolution de noms (fichier `hosts` de l'image puis résolveur de l'hôte, refus sans la permission INTERNET comme Android), NIO réseau (`SocketChannel`, `ServerSocketChannel`, `DatagramChannel`, sélecteur `EPoll`, tubes, canaux asynchrones), interfaces (`getifaddrs`), `sendmsg`/`recvmsg` ; **AF_UNIX** (flux, datagrammes, `SOCK_SEQPACKET`, noms abstraits et chemins, `socketpair`, `SCM_RIGHTS`) ; **liens symboliques** dans les zones inscriptibles et `link` refusé comme le fait la politique SELinux d'Android 17 ; **piles d'appels comme ART 17** : fichier et ligne lus dans le `debug_info` des DEX (`Thread.java:2849`, vérifié par un décodeur indépendant), `dex-id-<sha1>` et le pc sans information de débogage, `StackWalker` (`StackStreamFactory`, lots, `getCallerClass`, cadres de réflexion). Vérifié sur la vraie libcore : e2e `host-libcore` (102 lignes : E/S scatter-gather, POSIX résiduel, `MethodHandle` porté d'ART, `invoke-custom`, réflexion par les vraies classes de libcore, annotations, `Proxy`, `VerifyAccess`, fuseaux horaires, `NativeBN`, ICU4J, sérialisation, `InMemoryDexClassLoader`, `chmod` et `setReadOnly` (EACCES, `unlink` d'un fichier en lecture seule), refus d'un DEX inscriptible par `DexClassLoader` (`SecurityException` d'ART, accepté une fois en lecture seule), piles des fils, utilisateurs bionic, NIO.2 de `sun.nio.fs`, `VMDebug`, AF_UNIX, `SCM_RIGHTS`, numéros de ligne, `StackWalker`…), `host-net` (10 lignes) et `host-nio` (10 lignes). `libcore natives --libcore-only` : 1003 natives liées sur 1035 (+24 remplacées par le cœur de la VM, 1 inatteignable, 7 sans implémentation dans Android 17), **0 manquante** ; 0 liaison orpheline. **SAX sur Expat 2.7.1** (la copie d'AOSP, `runtime/third_party/expat`) : les 20 natives d'`ExpatParser` et d'`ExpatAttributes` portées de libcore, vérifiées par 4 lignes de `host-libcore` (espaces de noms, attributs par indice, nom qualifié et URI, DTD, instruction de traitement, commentaire, CDATA, entité interne, entité externe résolue par un `EntityResolver`, message d'erreur d'Expat avec ligne et colonne, exception d'un gestionnaire propagée). **`WatchService` sur inotify** : le système de fichiers virtuel émule inotify(7) (`vfs/inotify.h`) pour les changements que fait le processus (création, écriture, troncature, attributs, suppression, renommage avec cookie, `IN_DELETE_SELF`, `IN_MOVE_SELF`, `IN_IGNORED`, fusion des événements identiques, `IN_Q_OVERFLOW` au-delà de 16384) ; les 8 natives de `LinuxWatchService` sont branchées, vérifiées par la ligne « WatchService » de `host-libcore` et le test unitaire `vfs_inotify_events`. Limites : ni `IN_ACCESS`, `IN_OPEN`, `IN_CLOSE_*`, ni changements faits par d'autres programmes de l'hôte ; une lecture bloquante d'inotify rend `EAGAIN`. **FIFO** : `Os.mkfifo` et `mknod` avec `S_IFIFO` créent un nœud du VFS ; tous les ouvrants d'un nœud partagent un tube (paire de sockets de la boucle locale, comme `pipe`) ; comme `fifo_open` de Linux, la lecture attend un écrivain et l'écriture un lecteur (GIL relâché, compteurs d'ouvertures de `fs/pipe.c`), `O_NONBLOCK` n'attend pas (`ENXIO` pour un écrivain sans lecteur), `O_RDWR` jamais ; fin de fichier quand le dernier écrivain ferme. Vérifié par la ligne « mkfifo » de `host-libcore`. Limites : entre les fils du processus seulement ; un lecteur resté seul garde son tube terminé. **Fils virtuels** : désactivés dans Android 17, comme sur un téléphone. Le drapeau figé `com.android.art.flags.virtual_thread_impl_v1` vaut `false` (lu dans le vrai `framework`) : `ContinuationSupport.isSupported()` est faux, `Thread.startVirtualThread` lève le `NullPointerException` d'Android 17 (`BoundVirtualThread` sans groupe), et `parkVirtualInternal`, `Continuation.doYieldNative`, `enterSpecial`, `acquireThinLockId` et `releaseThinLockId` lèvent `InternalError` là où ART fait avorter le processus (`CHECK(kIsVirtualThreadEnabled)`) ; `setCurrentThreadNative` remplace le fil courant sans changer le porteur, comme `SetCurrentPeer`. Vérifié par les lignes « fils virtuels d'Android 17 » et « setCurrentThreadNative » de `host-libcore`. Hors G2 (chantier « réseau et TLS » de l'ADR-002) : le TLS de conscrypt",
         "adr": "ADR-004",
-        "state": "in_progress"
+        "state": "completed"
       },
       {
         "id": "G3",
@@ -78,7 +78,7 @@
         "state": "pending"
       }
     ],
-    "overall_percent": 50.0
+    "overall_percent": 51.0
   },
   "bridge": {
     "classes": {
@@ -11593,17 +11593,17 @@
   },
   "libcore": {
     "total": 1035,
-    "linked": 999,
+    "linked": 1003,
     "vm_core": 24,
-    "done": 1031,
-    "missing": 4,
-    "percent": 99.6,
+    "done": 1035,
+    "missing": 0,
+    "percent": 100.0,
     "modules": [
       {
         "name": "core-oj.jar",
-        "done": 581,
+        "done": 585,
         "total": 615,
-        "percent": 94.5
+        "percent": 95.1
       },
       {
         "name": "core-libart.jar",
@@ -11636,16 +11636,7 @@
         "percent": 100.0
       }
     ],
-    "top_missing": [
-      {
-        "class": "java.lang.Thread",
-        "missing": 2
-      },
-      {
-        "class": "jdk.internal.vm.Continuation",
-        "missing": 2
-      }
-    ]
+    "top_missing": []
   },
   "dalvik": {
     "done": 256,
@@ -11744,7 +11735,7 @@
   "tests": {
     "total_suites": 61,
     "passed_suites": 61,
-    "unit_tests": 203,
+    "unit_tests": 204,
     "e2e_suites": 55,
     "fuzz_suites": 3,
     "percent_core": 100.0,
