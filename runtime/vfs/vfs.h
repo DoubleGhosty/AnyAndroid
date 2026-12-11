@@ -256,6 +256,10 @@ struct LayoutOptions {
   std::string package = "exec";
   // Files of /data/app/<package> (base.apk), served read-only from memory.
   std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> app_files;
+  // The application's x86_64 native libraries (libfoo.so -> bytes), served read-only from memory
+  // at /data/app/<package>/lib/x86_64, the nativeLibraryDir where the package manager extracts
+  // them on a phone.
+  std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> native_libs;
 };
 std::shared_ptr<Vfs> make_android_vfs(const LayoutOptions& options);
 

@@ -1582,6 +1582,7 @@ std::shared_ptr<Vfs> make_android_vfs(const LayoutOptions& o) {
   }
   std::filesystem::path app = o.data_root / encode_host_name(o.package);
   if (!o.app_files.empty()) vfs->mount("/data/app/" + o.package, memory_mount(o.app_files));
+  if (!o.native_libs.empty()) vfs->mount("/data/app/" + o.package + "/lib/x86_64", memory_mount(o.native_libs));
   vfs->mount("/data/data/" + o.package, host_mount(app / "data", false));
   vfs->mount("/data/user/0/" + o.package, host_mount(app / "data", false));
   vfs->mount("/data/user_de/0/" + o.package, host_mount(app / "data_de", false));

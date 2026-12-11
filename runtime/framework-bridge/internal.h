@@ -241,6 +241,9 @@ void register_resource_natives(rt::NativeRegistry& r);
 std::optional<std::string> system_property(const std::string& key);
 // File system of the emulated process (/dev only when none is configured).
 vfs::Vfs& libcore_vfs();
+// Runtime.nativeLoad of an application's .so (native_libraries.cpp, G4-J6): loads `path` (a VFS
+// path) and its dependencies on the bionic shims, runs JNI_OnLoad; "" or the error ART reports.
+std::string load_native_library(rt::Runtime& rt, const std::string& path);
 
 // Descriptor I/O of the emulated process (libcore_files.cpp): 0-2 are the
 // host's standard streams, the other descriptors go through the Vfs. Errors

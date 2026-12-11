@@ -421,16 +421,22 @@ void register_system(rt::NativeRegistry& r) {
   const char* run = "Ljava/lang/Runtime;";
   r.bind(run, "nativeExit", "(I)V", [](Runtime&, NativeArgs& a) -> uint64_t { throw rt::ExitRequest{a.i32(0)}; });
   // Runtime.nativeLoad: libjavacrypto (conscrypt's JNI, compiled into AnyAndroid on BoringSSL)
-  // runs its JNI_OnLoad, which registers NativeCrypto's natives; other .so files are not loaded
-  // yet (G4) and succeed without effect.
+  // runs its JNI_OnLoad, which registers NativeCrypto's natives. An application's .so (a path
+  // under /data: its nativeLibraryDir) is loaded by the ELF Linker on the bionic shims (G4,
+  // native_libraries.cpp). The platform's own libraries (libstats_jni, libandroid_runtime...: a
+  // bare name or a path of the system partitions) have their natives in the bridge and succeed
+  // without effect. The result is null or the message of the UnsatisfiedLinkError
+  // Runtime.loadLibrary0 throws.
   r.bind(run, "nativeLoad", "(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/lang/Class;)Ljava/lang/String;",
          [](Runtime& rt, NativeArgs& a) -> uint64_t {
            std::string name = a.h(0) == kNull ? std::string() : rt.string_utf8(a.h(0));
            if (name.ends_with("libjavacrypto.so")) {
              return load_javacrypto(rt) ? kNull : rt.new_string_utf8("JNI_OnLoad de libjavacrypto a échoué");
            }
-           return kNull;
-         }, S::kPartial, "libjavacrypto (conscrypt) chargée ; autres .so simulées (G4)");
+           if (!name.starts_with("/data/")) return kNull;
+           std::string error = load_native_library(rt, name);
+           return error.empty() ? kNull : rt.new_string_utf8(error);
+         }, S::kPartial, "bibliothèques x86_64 sur les shims bionic (G4) ; un seul espace de noms");
   r.bind(run, "freeMemory", "()J", [](Runtime& rt, NativeArgs&) -> uint64_t {
     return rt::ret_long(int64_t(rt.options().max_objects - std::min(rt.options().max_objects, rt.object_count())) * 64);
   }, S::kPartial, "estimation à partir du plafond d'objets");

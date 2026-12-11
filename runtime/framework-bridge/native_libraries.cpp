@@ -1,0 +1,177 @@
+// The application's native libraries (G4-J6, ADR-009): Runtime.nativeLoad loads a .so of the
+// process's file system with the ELF Linker (runtime/elf) on the bionic shims (runtime/bionic),
+// calls its JNI_OnLoad, and the runtime binds a native method RegisterNatives left unbound to the
+// .so's Java_ symbol on its first call. After ART at android-17.0.0_r1
+// (runtime/jni/java_vm_ext.cc: LoadNativeLibrary, FindNativeMethod; libdexfile's MangleForJni):
+// same symbol names, same JNI_OnLoad checks, same messages.
+// Simplified: one namespace for the process (ART keeps one per class loader, and looks a method up
+// only in its loader's libraries); a DT_NEEDED is searched in the directories of the libraries
+// already loaded (the application's lib/<abi>), not among /system's libraries.
+
+#include <algorithm>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+
+#include "bionic/bionic.h"
+#include "common/log.h"
+#include "common/text.h"
+#include "dex-engine/dex_file.h"
+#include "dex-engine/jni.h"
+#include "elf/elf_loader.h"
+#include "framework-bridge/internal.h"
+#include "vfs/vfs.h"
+
+namespace aa::bridge {
+
+namespace {
+
+struct Libraries {
+  std::unique_ptr<elf::Linker> linker;
+  std::vector<std::string> dirs;          // where DT_NEEDED names are searched
+  std::map<std::string, bool> on_load;    // path -> JNI_OnLoad succeeded
+};
+
+Libraries& libraries() {
+  static Libraries l;
+  return l;
+}
+
+std::string dir_of(const std::string& path) {
+  size_t slash = path.rfind('/');
+  return slash == std::string::npos ? std::string() : path.substr(0, slash);
+}
+
+// The bytes of a library: a path of the VFS, or a DT_NEEDED name searched in the known directories.
+std::vector<uint8_t> open_library(const std::string& name) {
+  vfs::Vfs& v = libcore_vfs();
+  auto read = [&](const std::string& path) -> std::vector<uint8_t> {
+    try {
+      return v.read_file(path, 256u << 20);
+    } catch (const std::exception&) {
+      return {};
+    }
+  };
+  if (name.find('/') != std::string::npos) return read(name);
+  for (const std::string& d : libraries().dirs) {
+    std::vector<uint8_t> bytes = read(d + "/" + name);
+    if (!bytes.empty()) return bytes;
+  }
+  return {};
+}
+
+elf::Linker& linker(rt::Runtime& rt) {
+  Libraries& l = libraries();
+  if (!l.linker) {
+    l.linker = std::make_unique<elf::Linker>(&open_library, [](std::string_view sym) { return bionic::lookup(sym); },
+                                             [](std::string_view name) { return bionic::is_system_library(name); });
+    bionic::Process p;
+    p.vfs = &libcore_vfs();
+    p.linker = l.linker.get();
+    // The GIL guards the VFS and the Linker; native code runs without it (invoke_jni).
+    p.locked = [&rt](const std::function<void()>& work) {
+      rt::NativeAccess access(rt);
+      work();
+    };
+    bionic::attach(std::move(p));
+  }
+  return *l.linker;
+}
+
+// libdexfile's MangleForJni.
+std::string mangle(std::string_view s) {
+  std::string out;
+  std::u16string units = text::utf8_to_utf16(s);
+  for (char16_t ch : units) {
+    if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
+      out += char(ch);
+    } else if (ch == '.' || ch == '/') {
+      out += "_";
+    } else if (ch == '_') {
+      out += "_1";
+    } else if (ch == ';') {
+      out += "_2";
+    } else if (ch == '[') {
+      out += "_3";
+    } else {
+      char buf[8];
+      std::snprintf(buf, sizeof(buf), "_0%04x", unsigned(ch));
+      out += buf;
+    }
+  }
+  return out;
+}
+
+// ART's PrettyMethod: "java.lang.String com.example.Foo.bar(int, java.lang.String)".
+std::string pretty(const rt::Method* m) {
+  std::vector<std::string> params;
+  std::string ret;
+  dex::split_signature(m->signature, params, ret);
+  std::string s = text::descriptor_to_java(ret) + " " + text::descriptor_to_java(m->owner->descriptor) + "." + m->name + "(";
+  for (size_t i = 0; i < params.size(); ++i) s += (i ? ", " : "") + text::descriptor_to_java(params[i]);
+  return s + ")";
+}
+
+void* find_native_method(rt::Runtime&, rt::Method* m, std::string& detail) {
+  const std::string& d = m->owner->descriptor;
+  std::string short_name = "Java_" + mangle(std::string_view(d).substr(1, d.size() - 2)) + "_" + mangle(m->name);
+  std::string params = m->signature.substr(1, m->signature.find(')') - 1);
+  std::string long_name = short_name + "__" + mangle(params);
+  Libraries& l = libraries();
+  if (l.linker) {
+    for (const auto& lib : l.linker->libraries()) {
+      if (void* p = lib->symbol(short_name)) return p;
+      if (void* p = lib->symbol(long_name)) return p;
+    }
+  }
+  detail = "No implementation found for " + pretty(m) + " (tried " + short_name + " and " + long_name +
+           ") - is the library loaded, e.g. System.loadLibrary?";
+  return nullptr;
+}
+
+}  // namespace
+
+std::string load_native_library(rt::Runtime& rt, const std::string& path) {
+  static bool resolver_set = false;
+  if (!resolver_set) {
+    rt.set_native_method_resolver(&find_native_method);
+    resolver_set = true;
+  }
+  Libraries& l = libraries();
+  if (auto it = l.on_load.find(path); it != l.on_load.end()) {
+    return it->second ? std::string() : "JNI_OnLoad failed on a previous attempt to load \"" + path + "\"";
+  }
+  elf::Library* lib = nullptr;
+  std::string dir = dir_of(path);
+  bool added_dir = false;
+  if (!dir.empty() && std::find(l.dirs.begin(), l.dirs.end(), dir) == l.dirs.end()) {
+    l.dirs.push_back(dir);
+    added_dir = true;
+  }
+  try {
+    lib = &linker(rt).load(path);
+  } catch (const std::exception& e) {
+    if (added_dir) l.dirs.pop_back();
+    return std::string("dlopen failed: ") + e.what();
+  }
+  log::debug("jni", "bibliothèque native chargée : " + path);
+  bool ok = true;
+  std::string error;
+  if (void* sym = lib->symbol("JNI_OnLoad")) {
+    using OnLoad = jint(JNI_ABI*)(JavaVM*, void*);
+    jint version = reinterpret_cast<OnLoad>(sym)(rt::java_vm(rt), nullptr);
+    if (version == JNI_ERR) {
+      ok = false;
+      error = "JNI_ERR returned from JNI_OnLoad in \"" + path + "\"";
+    } else if (version != JNI_VERSION_1_2 && version != JNI_VERSION_1_4 && version != JNI_VERSION_1_6) {
+      ok = false;
+      error = "Bad JNI version returned from JNI_OnLoad in \"" + path + "\": " + std::to_string(version);
+    }
+  }
+  l.on_load[path] = ok;
+  return error;
+}
+
+}  // namespace aa::bridge

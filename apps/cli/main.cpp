@@ -609,6 +609,7 @@ int cmd_exec(const Args& a) {
   // In libcore mode the file is also served as /data/app/<package>/base.apk,
   // the class path of the system class loader (ADR-006 J2).
   std::shared_ptr<const std::vector<uint8_t>> app_bytes;
+  std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> native_libs;  // lib/x86_64
   try {
     auto bytes = read_file(path_from_utf8(file), 512u << 20);
     if (a.has("--bootclasspath")) app_bytes = std::make_shared<const std::vector<uint8_t>>(bytes);
@@ -629,7 +630,17 @@ int cmd_exec(const Args& a) {
         bridge::libcore_config().internet =
             std::find(perms.begin(), perms.end(), "android.permission.INTERNET") != perms.end();
       }
-      if (!apk->native_libs.empty()) log::warn("compat", "bibliothèques natives présentes : elles ne seront pas chargées");
+      // The x86_64 libraries are served at /data/app/<package>/lib/x86_64 (G4); the others
+      // (arm64-v8a, armeabi-v7a, x86) cannot run yet.
+      for (const auto& lib : apk->native_libs) {
+        std::string name = lib.path.substr(lib.path.rfind('/') + 1);
+        if (lib.abi == "x86_64" && lib.path == "lib/x86_64/" + name && apk->zip) {
+          native_libs[name] = std::make_shared<const std::vector<uint8_t>>(apk->zip->read(lib.path));
+        }
+      }
+      if (!apk->native_libs.empty() && native_libs.empty()) {
+        log::warn("compat", "bibliothèques natives présentes, aucune pour x86_64 : elles ne seront pas chargées");
+      }
     }
   } catch (const std::exception& e) {
     err("fichier illisible : " + std::string(e.what()));
@@ -743,6 +754,7 @@ int cmd_exec(const Args& a) {
       vfs::LayoutOptions lo;
       lo.package = package;
       lo.app_files["base.apk"] = app_bytes;
+      lo.native_libs = native_libs;
       fs::path bcp_dir = path_from_utf8(a.get("--bootclasspath"));
       if (a.has("--system-image")) {
         image::OpenedImage img = image::open_image(path_from_utf8(a.get("--system-image")));
