@@ -205,6 +205,20 @@ if(AA_LIBCORE_DIR)
               "300,300,#D6D7D7" "495,332,#30323A" "540,1000,#EDEDF6"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --until-resumed)
+      # G4 (J6, J7): native-lib's real lib/x86_64/libnative.so, served at its nativeLibraryDir
+      # (/data/app/<package>/lib/x86_64) and loaded by System.loadLibrary through the real
+      # framework and libcore (BaseDexClassLoader.findLibrary, Runtime.nativeLoad) on the bionic
+      # shims. JNI_OnLoad registers add() (RegisterNatives) and logs through liblog;
+      # stringFromJNI() is bound to its Java_ symbol on its first call, formats with snprintf, and
+      # writes then reads back a file of its data directory (the file shims take the GIL back:
+      # native code runs without it).
+      # Probes: the action bar, strokes of the "4" and of the "2" of "42" (add(40, 2)), the
+      # background after the text and below it.
+      aa_e2e(process-native-lib CODE 0 MATCH "activité au premier plan"
+        ERROR_MATCH "I/native-lib: JNI_OnLoad : 1 méthode enregistrée.*I/native-lib: fichier : 24 octets relus \\(Bonjour du code natif : \\)"
+        FRAME 1080x1920 "540,70,#1A1B20" "390,165,#787A84" "414,170,#787A84" "1000,175,#EDEDF6" "540,500,#EDEDF6"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/native-lib.apk aa.host.ProcessLauncher com.anyandroid.samples.nativelib --until-resumed)
       # J8 (input scripts: steps on separate lines, ';' being CMake's list
       # separator): two taps on the button reach View.onClick through the input
       # dispatcher; the label reads "Clics : 2" (the "2": ink on its base at
