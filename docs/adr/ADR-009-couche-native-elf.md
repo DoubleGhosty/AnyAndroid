@@ -62,6 +62,23 @@
 (`Library`, `Linker`) plutôt que les fichiers séparés prévus ci-dessous ; s'y ajoutent les
 relocations empaquetées d'Android (`APS2`) et `RELR`, que lld produit par défaut pour Android.
 
+J5 fait le 11 décembre (`runtime/bionic`, environ 390 symboles) : `libc` (tas, chaînes, ctype,
+conversions en `long` de 64 bits, `qsort`/`bsearch` avec comparateur System V, environnement,
+`arc4random`, `__cxa_atexit`/`__cxa_finalize`, descripteurs et `struct stat` x86_64 sur le VFS,
+flux `FILE` et famille `printf`, `pthread` mutex/cond/once/clés, horloges sur `common/clock.h`,
+`errno` aux valeurs Linux, variantes FORTIFY), `libm`, `libdl` (sur le `Linker`) et `liblog`.
+Constantes et messages repris de bionic et liblog à `android-17.0.0_r1` (initialiseurs de mutex,
+`RTLD_*`, textes de `strerror` générés depuis `bionic_errdefs.h`, messages FORTIFY,
+`__android_log_assert`). Écarts au plan ci-dessous : le tas est celui de l'hôte (pas d'arène
+bornée), liblog écrit vers un puits fourni par le processus (logcat sur stderr par défaut), et un
+`DT_NEEDED` vers `libc.so`, `libm.so`, `libdl.so` ou `liblog.so` n'ouvre aucun fichier : le
+`Linker` le satisfait par les shims (`HostLibrary`). Les `va_list` du `.so` sont lues à la main
+(`SysvVaList`) ; le `long double` d'Android x86_64 est un binaire128, réduit en `double` pour
+l'affichage. Prouvé par les tests unitaires `bionic_*` sur `libaa_bionictest.so` (clang et lld,
+`x86_64-linux-android26`, `DT_NEEDED` vers les quatre bibliothèques système), pas encore sur le
+vrai framework. Restent hors de J5 : `pthread_create`, signaux, sockets, `mmap`, locale et
+caractères larges, `scanf`, TLS ELF et `%fs` (le protecteur de pile lit `%fs:0x28` : J8).
+
 - **G4-J1** : Parseur ELF-64 et validation de structure (`elf_types.h`, `elf_reader.h`/`.cpp`).
 - **G4-J2** : Projection mémoire et gestion des segments `PT_LOAD` (`elf_image.h`/`.cpp`).
 - **G4-J3** : Moteur de réallocations dynamiques x86_64 (`elf_reloc.h`/`.cpp`).

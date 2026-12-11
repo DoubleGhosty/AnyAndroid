@@ -209,6 +209,7 @@ runtime/image/            images Android : sparse, super, ext4, EROFS/LZ4, APEX,
 runtime/vfs/              système de fichiers virtuel du processus Android (montages, bac à sable)
 runtime/dex-engine/       format DEX, opcodes, vérification, runtime, interpréteur, classes de base
 runtime/elf/              chargeur ELF-64 x86_64 des bibliothèques .so (G4, ADR-009)
+runtime/bionic/           shims libc, libm, libdl et liblog des bibliothèques .so (G4-J5)
 runtime/framework-bridge/ API Java/Android implémentées en natif (registre à statuts)
 runtime/lifecycle/        hôte d'application et cycle de vie des activités
 runtime/compat/           verdict de compatibilité, matrice des API, analyse d'écart
