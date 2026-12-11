@@ -214,6 +214,10 @@ std::vector<uint8_t> parcel_read_byte_vector(rt::Runtime& rt, rt::Handle parcel,
 void parcel_write_byte_vector(rt::Runtime& rt, rt::Handle parcel, const std::vector<uint8_t>& v);
 // KeyCharacterMap, KeyEvent (framework_input.cpp), registered by register_framework_natives.
 void register_framework_input(rt::NativeRegistry& r);
+// The packages of the system image (framework_packages.cpp), for the host's PackageService.
+void register_framework_packages(rt::NativeRegistry& r);
+// android.os.Debug memory natives on the host's memory (framework_debug.cpp).
+void register_framework_debug(rt::NativeRegistry& r);
 // MotionEvent (framework_motion_event.cpp), registered by register_framework_natives.
 void register_framework_motion_event(rt::NativeRegistry& r);
 class MotionEvent;

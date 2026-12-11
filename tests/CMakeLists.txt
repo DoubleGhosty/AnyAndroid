@@ -425,6 +425,35 @@ quit"
                /system/product/app/Calendar/Calendar.apk --output ${CMAKE_CURRENT_BINARY_DIR}/gsi/Calendar.apk)
       set_tests_properties(e2e-gsi-calendar PROPERTIES FIXTURES_SETUP gsi-apps)
       set(calendar ${CMAKE_CURRENT_BINARY_DIR}/gsi/Calendar.apk aa.host.ProcessLauncher com.android.calendar)
+      # J3: applications of the GSI whose data is in the provider of another system package,
+      # here run in the application's process (ActivityService.systemProvider): ContactsProvider
+      # for Contacts and Dialer, with its own uid, data directory and Application (calls to the
+      # services carry its uid: Binder.getCallingUid from the Java stack).
+      foreach(app Contacts Dialer)
+        add_test(NAME e2e-gsi-${app} COMMAND ${CLI} image cat ${AA_SYSTEM_IMAGE}
+                 /system/product/priv-app/${app}/${app}.apk --output ${CMAKE_CURRENT_BINARY_DIR}/gsi/${app}.apk)
+        set_tests_properties(e2e-gsi-${app} PROPERTIES FIXTURES_SETUP gsi-apps)
+      endforeach()
+      # Contacts on its ContactsProvider (created in the process, its database made by its
+      # ContactsDatabaseHelper, PHONEBOOK collation): the empty list. Probes: the blue toolbar
+      # and a line of its menu icon, the grey disc of the empty state's book, a stroke of "Your
+      # contacts list is empty", the background, and the pink floating button with its white "+".
+      aa_e2e(process-contacts CODE 0 MATCH "activité au premier plan"
+        FRAME 1080x1920 "600,70,#2A56C6" "73,60,#FFFFFF" "540,600,#E0E0E0" "276,1093,#6E6E6E" "700,1500,#EFEFEF"
+              "930,1805,#F50057" "964,1805,#FFFFFF"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 4000\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/Contacts.apk aa.host.ProcessLauncher com.android.contacts)
+      set_tests_properties(e2e-process-contacts PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # Dialer (its FileProvider read through resolveContentProvider, ContactsProvider in the
+      # process): the favorites tab. Probes: the blue bar and the white search field, the
+      # background, the selected star of Favorites, the pink dial pad button.
+      aa_e2e(process-dialer CODE 0 MATCH "activité au premier plan"
+        FRAME 1080x1920 "540,10,#2A56C6" "540,85,#FFFFFF" "540,1000,#FAFAFA" "179,1823,#2A56C6" "964,1690,#F50057"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 4000\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/Dialer.apk aa.host.ProcessLauncher com.android.dialer)
+      set_tests_properties(e2e-process-dialer PROPERTIES FIXTURES_REQUIRED gsi-apps)
       aa_e2e(process-calendar CODE 0
         FRAME 1080x1920 "700,60,#DDDDDD" "52,66,#666666" "130,1000,#DDDDDD" "570,450,#DDDDDD" "570,497,#333333"
               "570,1000,#FFFFFF" "900,1000,#FFFFFF"

@@ -166,7 +166,9 @@ final class BroadcastQueue {
   /** BroadcastController.registerReceiverWithFeature: the first matching sticky intent, or null. */
   Intent registerReceiver(String callerPackage, IIntentReceiver receiver, IntentFilter filter, String permission,
       int callingUid, int flags) {
-    if (callerPackage != null && !isSystem(callingUid) && packages.getPackageUid(callerPackage, 0, 0) != callingUid) {
+    // BroadcastController: the caller's package must be one of its process's (getPkgList); here
+    // the application's and those of the system providers running in its process.
+    if (callerPackage != null && !isSystem(callingUid) && !packages.isRunningHere(callerPackage)) {
       throw new SecurityException("Given caller package " + callerPackage + " is not running in process "
           + android.os.Process.myPid());
     }

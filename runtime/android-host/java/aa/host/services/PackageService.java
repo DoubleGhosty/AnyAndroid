@@ -21,8 +21,12 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * The "package" service (ADR-006 J3): the one installed application, parsed from its APK by the
- * framework's own PackageParser on first use. Other packages are unknown (null, -1).
+ * The "package" service (ADR-006 J3): the installed application, parsed from its APK by the
+ * framework's own PackageParser on first use, and the packages of the system image
+ * (InitAppsHelper's scan of the app and priv-app directories), indexed natively by package name
+ * and provider authorities and parsed the same way when first needed. A system package gets
+ * its own uid (from 10001, by its order in the index), distinct from the application's, so that
+ * its providers check the application's permissions. Other packages are unknown (null, -1).
  */
 public final class PackageService extends IPackageManager.Stub {
   private static final int PERMISSION_GRANTED = 0;
@@ -67,6 +71,105 @@ public final class PackageService extends IPackageManager.Stub {
     return packageName != null && packageName.equals(pkg().packageName);
   }
 
+  // --- Packages of the system image ------------------------------------------------------
+
+  /** "package\tAPK path\tauthorities" for each package of the image (framework_packages.cpp). */
+  private static native String[] nativeSystemPackages();
+
+  /** installd's data directories of a system package (/data/user/0/&lt;package&gt;...) in the sandbox. */
+  static native boolean nativeMountPackageData(String packageName);
+
+  /** The packages whose code runs in the process (ProcessRecord.getPkgList): the application's first. */
+  private final java.util.Set<String> running = new java.util.LinkedHashSet<>();
+
+  synchronized void markRunning(String packageName) {
+    running.add(packageName);
+  }
+
+  /** Whether the package's code runs in this process (the application or a system provider's). */
+  synchronized boolean isRunningHere(String packageName) {
+    return ours(packageName) || running.contains(packageName);
+  }
+
+  /** Binder calls made by code of that class loader carry that uid (a system package's). */
+  static native void nativeRegisterCodeUid(ClassLoader loader, int uid);
+
+  /** ApplicationInfo.FLAG_SYSTEM, PRIVATE_FLAG_PRIVILEGED. */
+  private static final int FLAG_SYSTEM = 0x1, PRIVATE_FLAG_PRIVILEGED = 1 << 3;
+  /** The first uid given to a system package (FIRST_APPLICATION_UID is the application's). */
+  private static final int FIRST_SYSTEM_PACKAGE_UID = SystemServer.APP_UID + 1;
+
+  private String[][] systemIndex;
+  private final java.util.Map<String, PackageParser.Package> systemPackages = new java.util.HashMap<>();
+
+  private synchronized String[][] systemIndex() {
+    if (systemIndex == null) {
+      String[] lines = nativeSystemPackages();
+      systemIndex = new String[lines.length][];
+      for (int i = 0; i < lines.length; i++) systemIndex[i] = lines[i].split("\t", -1);
+    }
+    return systemIndex;
+  }
+
+  private int systemIndexOf(String packageName) {
+    String[][] index = systemIndex();
+    for (int i = 0; i < index.length; i++) if (index[i][0].equals(packageName)) return i;
+    return -1;
+  }
+
+  /** The uid of a system package (from 10001), or -1. */
+  int systemPackageUid(String packageName) {
+    int i = packageName == null || ours(packageName) ? -1 : systemIndexOf(packageName);
+    return i < 0 ? -1 : FIRST_SYSTEM_PACKAGE_UID + i;
+  }
+
+  /** The package of the system image with that name, parsed on first use (null if absent). */
+  synchronized PackageParser.Package systemPackage(String packageName) {
+    if (packageName == null || ours(packageName)) return null;
+    PackageParser.Package cached = systemPackages.get(packageName);
+    if (cached != null) return cached;
+    int i = systemIndexOf(packageName);
+    if (i < 0) return null;
+    String apk = systemIndex()[i][1];
+    try {
+      PackageParser.Package p = new PackageParser().parsePackage(new File(apk), 0);
+      // What PackageManagerService completes for a system package: uid, paths, flags,
+      // process names, data directories of user 0.
+      ApplicationInfo ai = p.applicationInfo;
+      ai.uid = FIRST_SYSTEM_PACKAGE_UID + i;
+      ai.sourceDir = apk;
+      ai.publicSourceDir = apk;
+      ai.nativeLibraryDir = new File(new File(apk).getParentFile(), "lib/x86_64").getPath();
+      ai.flags |= FLAG_SYSTEM;
+      if (apk.contains("/priv-app/")) Reflect.set(ai, "privateFlags", (Integer) Reflect.get(ai, "privateFlags") | PRIVATE_FLAG_PRIVILEGED);
+      if (ai.processName == null) ai.processName = p.packageName;
+      for (PackageParser.Activity a : p.activities) if (a.info.processName == null) a.info.processName = ai.processName;
+      for (PackageParser.Activity r : p.receivers) if (r.info.processName == null) r.info.processName = ai.processName;
+      for (PackageParser.Service sv : p.services) if (sv.info.processName == null) sv.info.processName = ai.processName;
+      for (PackageParser.Provider pr : p.providers) if (pr.info.processName == null) pr.info.processName = ai.processName;
+      ai.initForUser(0);
+      systemPackages.put(packageName, p);
+      return p;
+    } catch (PackageParser.PackageParserException e) {
+      System.err.println("W/PackageManager: [AnyAndroid] paquet système illisible : " + apk + " : " + e);
+      return null;
+    }
+  }
+
+  /** The system package declaring the authority (authorities separated by ';'), or null. */
+  private String systemPackageForAuthority(String authority) {
+    for (String[] e : systemIndex()) {
+      if (e.length < 3 || e[2].isEmpty()) continue;
+      for (String a : e[2].split(";")) if (a.equals(authority)) return e[0];
+    }
+    return null;
+  }
+
+  /** The parsed package of that name: the application's or one of the image (null if unknown). */
+  private PackageParser.Package anyPackage(String packageName) {
+    return ours(packageName) ? pkg() : systemPackage(packageName);
+  }
+
   /** The package name of the one installed application. */
   String packageName() {
     return pkg().packageName;
@@ -100,7 +203,16 @@ public final class PackageService extends IPackageManager.Stub {
    */
   ProviderInfo providerForAuthority(String authority, long flags) {
     if (authority == null) return null;
-    for (PackageParser.Provider p : pkg().providers) {
+    PackageParser.Package owner = pkg();
+    boolean declared = false;
+    for (PackageParser.Provider p : owner.providers) {
+      if (p.info.authority != null && java.util.Arrays.asList(p.info.authority.split(";")).contains(authority)) declared = true;
+    }
+    if (!declared) {
+      owner = systemPackage(systemPackageForAuthority(authority));
+      if (owner == null) return null;
+    }
+    for (PackageParser.Provider p : owner.providers) {
       String authorities = p.info.authority;
       if (authorities == null) continue;
       for (String a : authorities.split(";")) {
@@ -110,6 +222,17 @@ public final class PackageService extends IPackageManager.Stub {
       }
     }
     return null;
+  }
+
+  /**
+   * ComputerEngine.resolveContentProvider: the provider declaring the authority (the
+   * application's, else a system package's), with the flags asked (GET_META_DATA for a
+   * FileProvider's paths), unless disabled.
+   */
+  public ProviderInfo resolveContentProvider(String name, long flags, int userId) {
+    ProviderInfo info = providerForAuthority(name, flags);
+    if (info == null) return null;
+    return ours(info.packageName) ? visible(info, info.name, flags) : info;
   }
 
   /** The &lt;permission&gt; elements of the application's manifest, as PackageParser read them. */
@@ -171,15 +294,17 @@ public final class PackageService extends IPackageManager.Stub {
   @Override
   public ApplicationInfo getApplicationInfo(String packageName, long flags, int userId) {
     if ("android".equals(packageName)) return platformApplicationInfo();
-    if (!ours(packageName)) return null;
-    return PackageParser.generateApplicationInfo(pkg(), (int) flags, FrameworkPackageUserState.DEFAULT, userId);
+    PackageParser.Package p = anyPackage(packageName);
+    if (p == null) return null;
+    return PackageParser.generateApplicationInfo(p, (int) flags, FrameworkPackageUserState.DEFAULT, userId);
   }
 
   @Override
   public PackageInfo getPackageInfo(String packageName, long flags, int userId) {
-    if (!ours(packageName)) return null;
+    PackageParser.Package p = anyPackage(packageName);
+    if (p == null) return null;
     return PackageParser.generatePackageInfo(
-        pkg(), null, (int) flags, 0L, 0L, Collections.emptySet(), FrameworkPackageUserState.DEFAULT, userId);
+        p, null, (int) flags, 0L, 0L, Collections.emptySet(), FrameworkPackageUserState.DEFAULT, userId);
   }
 
   // --- Enabled state (PackageManagerService.setEnabledSettings, PackageUserStateUtils.isEnabled) ---
@@ -470,29 +595,40 @@ public final class PackageService extends IPackageManager.Stub {
 
   @Override
   public int getPackageUid(String packageName, long flags, int userId) {
-    return ours(packageName) ? SystemServer.APP_UID : -1;
+    return ours(packageName) ? SystemServer.APP_UID : systemPackageUid(packageName);
   }
 
   @Override
   public String[] getPackagesForUid(int uid) {
-    return uid == SystemServer.APP_UID ? new String[] {pkg().packageName} : null;
+    String name = getNameForUid(uid);
+    return name == null ? null : new String[] {name};
   }
 
   @Override
   public String getNameForUid(int uid) {
-    return uid == SystemServer.APP_UID ? pkg().packageName : null;
+    if (uid == SystemServer.APP_UID) return pkg().packageName;
+    int i = uid - FIRST_SYSTEM_PACKAGE_UID;
+    String[][] index = systemIndex();
+    return i >= 0 && i < index.length ? index[i][0] : null;
   }
 
   /** Permissions the manifest requests are granted; AnyAndroid has no permission prompt yet. */
   @Override
   public int checkPermission(String permName, String pkgName, int userId) {
-    if (!ours(pkgName) || pkg().requestedPermissions == null) return PERMISSION_DENIED;
-    return pkg().requestedPermissions.contains(permName) ? PERMISSION_GRANTED : PERMISSION_DENIED;
+    PackageParser.Package p = anyPackage(pkgName);
+    if (p == null || p.requestedPermissions == null) return PERMISSION_DENIED;
+    return p.requestedPermissions.contains(permName) ? PERMISSION_GRANTED : PERMISSION_DENIED;
   }
 
+  /**
+   * The application's requested permissions are granted (no prompt yet); a system package, run
+   * here only for its providers, holds what it requests, as the platform grants its privileged
+   * and signature permissions to the image's packages.
+   */
   @Override
   public int checkUidPermission(String permName, int uid) {
-    return uid == SystemServer.APP_UID ? checkPermission(permName, pkg().packageName, 0) : PERMISSION_DENIED;
+    String name = getNameForUid(uid);
+    return name == null ? PERMISSION_DENIED : checkPermission(permName, name, 0);
   }
 
   @Override
@@ -512,7 +648,7 @@ public final class PackageService extends IPackageManager.Stub {
 
   @Override
   public boolean isPackageAvailable(String packageName, int userId) {
-    return ours(packageName);
+    return ours(packageName) || systemPackageUid(packageName) != -1;
   }
 
   /** getComponentEnabledSetting: the state set, DEFAULT otherwise; unknown component: IllegalArgumentException. */

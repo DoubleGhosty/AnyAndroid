@@ -7,7 +7,15 @@ import android.os.IUserManager;
  * started and unlocked for as long as the application runs. Other users do not exist.
  */
 public final class UserService extends IUserManager.Stub {
-  public UserService() {}
+  private final PackageService packages;
+
+  public UserService(PackageService packages) {
+    this.packages = packages;
+  }
+
+  private boolean holds(String permission, int uid) {
+    return uid == 0 || uid == 1000 || packages.checkUidPermission(permission, uid) == 0;
+  }
 
   /** UserManagerService.isUserRunning: only user 0 runs. */
   @Override
@@ -24,5 +32,44 @@ public final class UserService extends IUserManager.Stub {
   @Override
   public boolean isUserUnlockingOrUnlocked(int userId) {
     return userId == 0;
+  }
+
+  /**
+   * UserManagerService.getUserPropertiesCopy: user 0, of type FULL_SYSTEM, has that type's
+   * default properties (UserTypeFactory sets none: UserProperties.Builder's defaults), copied for
+   * a caller that is not SYSTEM_UID and holds neither MANAGE_USERS nor QUERY_USERS. Another user
+   * does not exist.
+   */
+  public android.content.pm.UserProperties getUserPropertiesCopy(int userId) {
+    if (userId != 0) throw new IllegalArgumentException("Cannot access properties for user " + userId);
+    Class<?> type = aa.host.Reflect.type("android.content.pm.UserProperties");
+    Object defaults = aa.host.Reflect.call(aa.host.Reflect.newInstance(aa.host.Reflect.type("android.content.pm.UserProperties$Builder")), "build");
+    // What the caller may see: everything for SYSTEM_UID, then MANAGE_USERS (or CREATE_USERS),
+    // QUERY_USERS (UserManagerService.hasManageUsersPermission, hasQueryUsersPermission).
+    int caller = android.os.Binder.getCallingUid();
+    boolean manage = holds("android.permission.MANAGE_USERS", caller) || holds("android.permission.CREATE_USERS", caller);
+    boolean query = manage || holds("android.permission.QUERY_USERS", caller);
+    try {
+      // The user's own properties: new UserProperties(the type's defaults), as UserData holds them.
+      Object original = type.getDeclaredConstructor(type).newInstance(defaults);
+      return (android.content.pm.UserProperties) type.getDeclaredConstructor(type, boolean.class, boolean.class, boolean.class)
+          .newInstance(original, caller == 1000, manage, query);
+    } catch (ReflectiveOperationException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /** getProfileIds: user 0 has no profile; its group is itself (it is enabled). */
+  public int[] getProfileIds(int userId, boolean enabledOnly) {
+    return userId == 0 ? new int[] {0} : new int[0];
+  }
+
+  public int[] getProfileIdsExcludingHidden(int userId, boolean enabledOnly) {
+    return getProfileIds(userId, enabledOnly);
+  }
+
+  /** getProfileType: "" for a user that is not a profile, null for an unknown user. */
+  public String getProfileType(int userId) {
+    return userId == 0 ? "" : null;
   }
 }

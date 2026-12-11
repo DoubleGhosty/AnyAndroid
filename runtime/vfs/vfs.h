@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -126,6 +127,11 @@ std::string decode_host_name(std::string_view name);
 class Vfs {
  public:
   void mount(const std::string& prefix, std::unique_ptr<Mount> m);
+  // The data directories of another package whose code runs in this process (a system
+  // provider: /data/data, /data/user/0 and /data/user_de/0/<package>), as installd creates them,
+  // under the application's host area (packages/<package>). False without a sandbox layout or
+  // for an invalid package name; mounting twice is harmless.
+  bool mount_package_data(const std::string& package);
 
   // Absolute, normalised path ("." and ".." resolved lexically).
   static std::string normalize(std::string_view path, std::string_view cwd = "/");
@@ -230,6 +236,10 @@ class Vfs {
   bool is_directory(const std::string& resolved);
 
   std::map<std::string, std::unique_ptr<Mount>, std::greater<>> mounts_;  // longest prefix first
+  // Mounts are added while the process runs (mount_package_data): lookups share, mount excludes.
+  mutable std::shared_mutex mounts_lock_;
+  std::filesystem::path packages_root_;  // host directory of other packages' data (make_android_vfs)
+  friend std::shared_ptr<Vfs> make_android_vfs(const struct LayoutOptions& options);
   std::map<int32_t, std::shared_ptr<Fd>> fds_;
   std::vector<std::weak_ptr<InotifyFile>> inotify_;
   uint32_t next_cookie_ = 0;

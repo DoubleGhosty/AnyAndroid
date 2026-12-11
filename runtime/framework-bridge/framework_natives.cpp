@@ -10,6 +10,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <vector>
@@ -512,6 +513,66 @@ void register_system_properties(rt::NativeRegistry& r) {
 
 constexpr int32_t kAppUid = 10000;
 
+// Binder calling identity (IPCThreadState). Calls between the application, the host's services
+// and the providers of system packages are direct Java calls in one process, so the identity a
+// transaction would carry is read from the Java stack: the nearest binder boundary (a method of
+// a host service, aa.host.services, or of ContentProvider$Transport), then the code that called
+// across it, whose uid is its class loader's (a system package's loader, registered by the
+// host's PackageService; any other application code is the application's). Boot classes and
+// host classes are transparent. Without a boundary, the uid of the code running (as the
+// thread's own identity outside a transaction). clearCallingIdentity sets the thread's identity
+// to that code's own uid until restoreCallingIdentity, for the frames of that transaction only:
+// a boundary crossed later (above the depth of the clear) starts again from its caller, as a
+// new transaction does.
+std::mutex g_code_uid_lock;
+std::map<Handle, int32_t> g_code_uids;  // class loader -> uid
+std::vector<rt::GlobalRef>* g_code_loaders = nullptr;
+thread_local int32_t t_cleared_uid = -1;  // -1: not cleared
+thread_local uint32_t t_cleared_depth = 0;  // frames on the stack when it was cleared
+
+int32_t frame_owner(const rt::Frame& f) {
+  const rt::Class* c = f.method ? f.method->owner : nullptr;
+  if (!c || c->boot || c->framework || c->host) return -1;
+  Handle loader = c->dex_cache ? c->dex_cache->loader : kNull;
+  std::lock_guard<std::mutex> guard(g_code_uid_lock);
+  auto it = g_code_uids.find(loader);
+  return it == g_code_uids.end() ? kAppUid : it->second;
+}
+
+bool frame_is_boundary(const rt::Frame& f) {
+  const rt::Class* c = f.method ? f.method->owner : nullptr;
+  if (!c) return false;
+  return c->descriptor.rfind("Laa/host/services/", 0) == 0 || c->descriptor == "Landroid/content/ContentProvider$Transport;";
+}
+
+// The uid of the code running at the top of the stack (`from` frames down), or the application's.
+int32_t running_uid(const std::vector<rt::Frame>& frames, size_t from) {
+  for (size_t i = from; i-- > 0;) {
+    int32_t owner = frame_owner(frames[i]);
+    if (owner >= 0) return owner;
+  }
+  return kAppUid;
+}
+
+int32_t calling_uid(Runtime& rt) {
+  rt::VmThread* t = rt.current_thread();
+  if (!t) return t_cleared_uid >= 0 ? t_cleared_uid : kAppUid;
+  const std::vector<rt::Frame>& frames = t->frames;
+  size_t boundary = frames.size();
+  for (size_t i = frames.size(); i-- > 0;) {
+    if (frame_is_boundary(frames[i])) {
+      boundary = i;
+      break;
+    }
+  }
+  bool in_transaction = boundary < frames.size();
+  // A cleared identity holds in the frames of the one that cleared it, below any later boundary.
+  if (t_cleared_uid >= 0 && frames.size() >= t_cleared_depth && (!in_transaction || boundary < t_cleared_depth)) {
+    return t_cleared_uid;
+  }
+  return in_transaction ? running_uid(frames, boundary) : running_uid(frames, frames.size());
+}
+
 // ADR-006: the process's service manager is AnyAndroid's host object
 // aa.host.services.LocalServiceManager, created once. ServiceManager reaches it
 // through BinderInternal.getContextObject / ServiceManagerProxy.getNativeServiceManager,
@@ -625,12 +686,34 @@ void register_process_binder(rt::NativeRegistry& r) {
          S::kStub, "pas de profilage du tas natif");
 
   const char* binder = "Landroid/os/Binder;";
-  r.bind(binder, "getCallingUid", "()I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(kAppUid); });
+  r.bind(binder, "getCallingUid", "()I", [](Runtime& rt, NativeArgs&) -> uint64_t { return rt::ret_int(calling_uid(rt)); });
   r.bind(binder, "getCallingPid", "()I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(int32_t(GetCurrentProcessId())); });
-  r.bind(binder, "clearCallingIdentity", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
-    return rt::ret_long((int64_t(kAppUid) << 32) | int64_t(GetCurrentProcessId()));
+  // The token is the identity in force, (uid << 32) | pid, as IPCThreadState's: clearing twice
+  // without a change gives the same token (Looper compares them). restoreCallingIdentity puts
+  // that identity back for the frames of its caller.
+  r.bind(binder, "clearCallingIdentity", "()J", [](Runtime& rt, NativeArgs&) -> uint64_t {
+    int64_t token = (int64_t(calling_uid(rt)) << 32) | int64_t(GetCurrentProcessId());
+    rt::VmThread* t = rt.current_thread();
+    t_cleared_uid = t ? running_uid(t->frames, t->frames.size()) : kAppUid;
+    t_cleared_depth = t ? uint32_t(t->frames.size()) : 0;
+    return rt::ret_long(token);
   });
-  r.bind(binder, "restoreCallingIdentity", "(J)V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
+  r.bind(binder, "restoreCallingIdentity", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    rt::VmThread* t = rt.current_thread();
+    t_cleared_uid = int32_t(uint64_t(a.i64(0)) >> 32);
+    t_cleared_depth = t ? uint32_t(t->frames.size()) : 0;
+    return 0;
+  });
+  // The host's PackageService: the class loader of a system package whose code runs here.
+  r.bind("Laa/host/services/PackageService;", "nativeRegisterCodeUid", "(Ljava/lang/ClassLoader;I)V",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           if (a.h(0) == kNull) rt.throw_npe("loader");
+           std::lock_guard<std::mutex> guard(g_code_uid_lock);
+           if (!g_code_loaders) g_code_loaders = new std::vector<rt::GlobalRef>();
+           g_code_loaders->emplace_back(rt, a.h(0));  // kept for the process's life
+           g_code_uids[a.h(0)] = a.i32(1);
+           return 0;
+         });
   r.bind(binder, "hasExplicitIdentity", "()Z", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(binder, "getCallingWorkSourceUid", "()I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(-1); });
   r.bind(binder, "clearCallingWorkSource", "()J", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
@@ -754,6 +837,8 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_display_rotation(r);
   register_parcel_natives(r);
   register_framework_input(r);
+  register_framework_packages(r);
+  register_framework_debug(r);
   register_framework_motion_event(r);
   register_resource_natives(r);
   register_framework_sqlite(r);

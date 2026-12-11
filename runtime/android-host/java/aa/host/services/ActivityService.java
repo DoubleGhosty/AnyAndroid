@@ -266,9 +266,16 @@ public final class ActivityService extends IActivityManager.Stub {
   }
 
   @Override
-  public synchronized ContentProviderHolder getContentProvider(
+  public ContentProviderHolder getContentProvider(
       IApplicationThread caller, String callingPackage, String name, int userId, boolean stable) {
+    // Not under the service's monitor: a provider's onCreate may start threads that acquire
+    // other providers while it runs (ContactsProvider2), as AMS waits for a publication
+    // without holding its lock.
     if (!SettingsProvider.AUTHORITY.equals(name)) return applicationProvider(name);
+    return settingsProvider();
+  }
+
+  private synchronized ContentProviderHolder settingsProvider() {
     if (settings == null) {
       ProviderInfo info = new ProviderInfo();
       info.authority = SettingsProvider.AUTHORITY;
@@ -280,6 +287,7 @@ public final class ActivityService extends IActivityManager.Stub {
       info.applicationInfo.uid = SYSTEM_UID;
       ContentProviderHolder holder = new ContentProviderHolder(info);
       SettingsProvider provider = new SettingsProvider();
+      settingsProvider = provider;
       // As ActivityThread.installProvider: a context, the authority, then onCreate. The provider
       // of system_server runs with the system context (ContentProvider.Transport reads its user).
       provider.attachInfo(android.app.ActivityThread.currentSystemContext(), info);
@@ -288,6 +296,176 @@ public final class ActivityService extends IActivityManager.Stub {
       settings = holder;
     }
     return settings;
+  }
+
+  /** Providers of system packages created in this process, by authority. */
+  private final java.util.Map<String, ContentProviderHolder> systemProviders = new java.util.HashMap<>();
+
+  /**
+   * A provider of a package of the system image (ContactsProvider, CalendarProvider...). On a
+   * phone it runs in its own process; AnyAndroid has one process, so it runs in the
+   * application's, in a context of its package (createPackageContext with its code: its own
+   * class loader, resources and data directory), as ActivityThread.installProvider would build
+   * it. ContentProvider.attachInfo takes the process's uid as the provider's (mMyUid): it is set
+   * back to the package's own uid, so that ContentProvider.Transport checks the application's
+   * permissions on each call as it does across processes. Before that, AMS's
+   * checkContentProviderPermission at acquisition: the provider must be exported and the
+   * application must hold its read or write permission (or a path permission's).
+   */
+  private ContentProviderHolder systemProvider(ProviderInfo info) {
+    String first = info.authority.split(";")[0];
+    Object lock;
+    synchronized (systemProviders) {
+      ContentProviderHolder cached = systemProviders.get(first);
+      if (cached != null) return cached;
+      lock = providerLocks.computeIfAbsent(first, k -> new Object());
+    }
+    // One creation per provider; other providers are created meanwhile.
+    synchronized (lock) {
+      synchronized (systemProviders) {
+        ContentProviderHolder cached = systemProviders.get(first);
+        if (cached != null) return cached;
+      }
+      ContentProviderHolder created = createSystemProvider(info);
+      callPendingOnCreate();
+      if (created != null) {
+        synchronized (systemProviders) {
+          for (String a : info.authority.split(";")) systemProviders.put(a, created);
+        }
+      }
+      return created;
+    }
+  }
+
+  private final java.util.Map<String, Object> providerLocks = new java.util.HashMap<>();
+
+  private ContentProviderHolder createSystemProvider(ProviderInfo info) {
+    checkProviderPermission(info);
+    Object app = aa.host.Reflect.callStatic(aa.host.Reflect.type("android.app.ActivityThread"), "currentApplication");
+    if (app == null) return null;
+    PackageService.nativeMountPackageData(info.packageName);
+    android.content.ContentProvider provider;
+    try {
+      Object context = packageApplication(info);
+      ClassLoader loader = (ClassLoader) aa.host.Reflect.call(context, "getClassLoader");
+      provider = (android.content.ContentProvider) loader.loadClass(info.name).getDeclaredConstructor().newInstance();
+      provider.attachInfo((android.content.Context) context, info);
+    } catch (ReflectiveOperationException e) {
+      System.err.println("W/ActivityManager: [AnyAndroid] fournisseur " + info.name + " de " + info.packageName
+          + " impossible à créer : " + e);
+      return null;
+    }
+    aa.host.Reflect.set(provider, "mMyUid", info.applicationInfo.uid);
+    ContentProviderHolder holder = new ContentProviderHolder(info);
+    holder.provider = provider.getIContentProvider();
+    holder.noReleaseNeeded = true;
+    return holder;
+  }
+
+  /** The Application of each system package whose providers run here, by package. */
+  private final java.util.Map<String, Object> packageApplications = new java.util.HashMap<>();
+
+  /**
+   * The Application of a system package, as its own process would make it
+   * (ActivityThread.handleBindApplication): its LoadedApk (ActivityThread.getPackageInfo with
+   * its code; CONTEXT_IGNORE_SECURITY since its uid is not the application's), then
+   * LoadedApk.makeApplicationInner, whose context carries the package's own name (a context of
+   * createPackageContext keeps the application's as its op package). Its code calls the
+   * services with its uid (framework_natives.cpp) and is in the process's package list.
+   * Application.onCreate is called when its first provider has been created, as
+   * handleBindApplication calls it after installContentProviders.
+   */
+  private synchronized Object packageApplication(ProviderInfo info) throws ReflectiveOperationException {
+    Object app = packageApplications.get(info.packageName);
+    if (app != null) return app;
+    Class<?> threadType = aa.host.Reflect.type("android.app.ActivityThread");
+    Object thread = aa.host.Reflect.callStatic(threadType, "currentActivityThread");
+    Class<?> compatType = aa.host.Reflect.type("android.content.res.CompatibilityInfo");
+    Object compat = aa.host.Reflect.getStatic(compatType, "DEFAULT_COMPATIBILITY_INFO");
+    Object loadedApk = threadType.getMethod("getPackageInfo", android.content.pm.ApplicationInfo.class, compatType, int.class)
+        .invoke(thread, info.applicationInfo, compat, 1 | 2);  // CONTEXT_INCLUDE_CODE | CONTEXT_IGNORE_SECURITY
+    unshareIdentityCaches();
+    ClassLoader loader = (ClassLoader) aa.host.Reflect.call(loadedApk, "getClassLoader");
+    // Its code calls the services with its own uid (Binder.getCallingUid, framework_natives.cpp).
+    PackageService.nativeRegisterCodeUid(loader, info.applicationInfo.uid);
+    packages.markRunning(info.packageName);
+    app = loadedApk.getClass().getMethod("makeApplicationInner", boolean.class, aa.host.Reflect.type("android.app.Instrumentation"))
+        .invoke(loadedApk, false, null);
+    packageApplications.put(info.packageName, app);
+    pendingOnCreate.add(app);
+    return app;
+  }
+
+  /** Applications of system packages whose onCreate is due once their first provider exists. */
+  private final java.util.List<Object> pendingOnCreate = new java.util.ArrayList<>();
+
+  private void callPendingOnCreate() {
+    Object[] due;
+    synchronized (this) {
+      due = pendingOnCreate.toArray();
+      pendingOnCreate.clear();
+    }
+    for (Object app : due) aa.host.Reflect.call(app, "onCreate");
+  }
+
+  private static boolean identityCachesUnshared;
+
+  /**
+   * Caches of the framework that a process keeps for its own identity, keyed by the Binder
+   * caller (UserManager's UserProperties, by calling uid): with a system package's code running
+   * here too, two identities would share one process's cache, so it is turned off (each lookup
+   * asks the service), as IpcDataCache.disableForCurrentProcess does.
+   */
+  private static synchronized void unshareIdentityCaches() {
+    if (identityCachesUnshared) return;
+    identityCachesUnshared = true;
+    // By name: the caches made later (UserManagerCache creates them on first use) are disabled too.
+    // The cache's name: IpcDataCache.Config(32, "system_server", "user_manager_user_properties_from_query",
+    // "UserPropertiesFromQuery") in UserManagerCache.
+    aa.host.Reflect.callStatic(aa.host.Reflect.type("android.app.PropertyInvalidatedCache"), "disableForCurrentProcess",
+        "UserPropertiesFromQuery");
+    Object cache = aa.host.Reflect.getStatic(aa.host.Reflect.type("android.os.UserManagerCache"), "sUserPropertiesFromQuery");
+    if (cache != null) aa.host.Reflect.call(cache, "disableForCurrentProcess");
+  }
+
+  /** ContentProviderHelper.checkContentProviderPermission, for the application's uid. */
+  private void checkProviderPermission(ProviderInfo info) {
+    int uid = aa.host.SystemServer.APP_UID;
+    if (!info.exported) {
+      throw new SecurityException("Permission Denial: opening provider " + info.name + " from (uid=" + uid
+          + ") that is not exported from UID " + info.applicationInfo.uid);
+    }
+    String read = info.readPermission, write = info.writePermission;
+    if (read == null && write == null) return;
+    if (read != null && packages.checkUidPermission(read, uid) == 0) return;
+    if (write != null && packages.checkUidPermission(write, uid) == 0) return;
+    if (info.pathPermissions != null) {
+      for (android.content.pm.PathPermission pp : info.pathPermissions) {
+        if (pp.getReadPermission() != null && packages.checkUidPermission(pp.getReadPermission(), uid) == 0) return;
+        if (pp.getWritePermission() != null && packages.checkUidPermission(pp.getWritePermission(), uid) == 0) return;
+      }
+    }
+    throw new SecurityException("Permission Denial: opening provider " + info.name + " from (uid=" + uid
+        + ") requires " + read + " or " + write);
+  }
+
+  /** The object of the settings provider, once created by getContentProvider. */
+  private SettingsProvider settingsProvider;
+
+  /**
+   * ContentProviderHelper.getMimeTypeFilterAsync, for ContentResolver.getType on a provider the
+   * process has not installed: the settings provider answers its type (key "result",
+   * ContentResolver.REMOTE_CALLBACK_RESULT); a provider of another package does not run here,
+   * so the caller gets Bundle.EMPTY, as AMS sends when the provider is not visible to it (the
+   * type is then null, without waiting for ContentResolver's 20 s timeout).
+   */
+  public void getMimeTypeFilterAsync(android.net.Uri uri, int userId, android.os.RemoteCallback resultCallback) {
+    android.os.Bundle result = new android.os.Bundle();
+    if (uri != null && SettingsProvider.AUTHORITY.equals(uri.getAuthority())) {
+      getContentProvider(null, null, SettingsProvider.AUTHORITY, userId, true);
+      result.putString("result", settingsProvider.getType(uri));
+    }
+    resultCallback.sendResult(result);
   }
 
   /** Providers the process has published (ContentProviderHelper.publishContentProviders), by authority. */
@@ -318,6 +496,7 @@ public final class ActivityService extends IActivityManager.Stub {
   private ContentProviderHolder applicationProvider(String name) {
     ProviderInfo info = packages.providerForAuthority(name, 0x400 | 0x800);  // STOCK_PM_FLAGS | GET_URI_PERMISSION_PATTERNS
     if (info == null) return null;
+    if (!info.packageName.equals(packages.packageName())) return systemProvider(info);
     String processName = info.applicationInfo == null ? null : info.applicationInfo.processName;
     if (!info.multiprocess && info.processName != null && !info.processName.equals(processName)) {
       System.err.println("W/ActivityManager: [AnyAndroid] fournisseur " + name + " du processus " + info.processName

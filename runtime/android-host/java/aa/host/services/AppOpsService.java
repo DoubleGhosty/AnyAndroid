@@ -43,7 +43,8 @@ public final class AppOpsService extends com.android.internal.app.IAppOpsService
   private boolean owns(int uid, String packageName) {
     if (packageName == null) return false;
     if (uid == SYSTEM_UID || uid == 0) return "android".equals(packageName) || packages.getPackageUid(packageName, 0, 0) != -1;
-    return uid == SystemServer.APP_UID && packages.getPackageUid(packageName, 0, 0) == uid;
+    // The application's package, or a system package (its own uid) whose providers run here.
+    return uid >= SystemServer.APP_UID && packages.getPackageUid(packageName, 0, 0) == uid;
   }
 
   private int mode(int op, boolean raw) {

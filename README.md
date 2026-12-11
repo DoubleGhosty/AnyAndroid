@@ -113,7 +113,9 @@ natives ELF (JNI est prêt, le chargement des `.so` arrive en G4), pas de `WebVi
 encore de connexion à un compte Google dans microG), Binder local seulement (pas de transactions entre processus) et
 services système encore partiels, annotations limitées aux annotations système (classes
 internes), pas de parallélisme du code Java (verrou global), rendu limité aux contrôles standard
-en mode pont, un seul processus. L'ADR-002 détaille le chemin vers les GApps.
+en mode pont, un seul processus (les fournisseurs des paquets système, ContactsProvider ou
+CalendarProvider, y tournent avec leur propre uid ; pas encore les activités d'autres paquets, et
+une seule classe par nom dans le processus). L'ADR-002 détaille le chemin vers les GApps.
 
 ## Construire
 

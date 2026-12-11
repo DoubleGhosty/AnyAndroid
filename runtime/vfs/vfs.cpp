@@ -4,6 +4,7 @@
 #include "vfs/inotify.h"
 
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <cstdlib>
 #include <chrono>
@@ -997,7 +998,27 @@ std::unique_ptr<Mount> dev_mount() { return std::make_unique<DevMount>(); }
 
 // --- Vfs ---------------------------------------------------------------------------------------
 
-void Vfs::mount(const std::string& prefix, std::unique_ptr<Mount> m) { mounts_[normalize(prefix)] = std::move(m); }
+void Vfs::mount(const std::string& prefix, std::unique_ptr<Mount> m) {
+  std::string key = normalize(prefix);
+  std::unique_lock<std::shared_mutex> guard(mounts_lock_);
+  mounts_[key] = std::move(m);
+}
+
+bool Vfs::mount_package_data(const std::string& package) {
+  if (packages_root_.empty() || package.empty() || package.size() > 255) return false;
+  for (char c : package) {
+    if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '_') return false;
+  }
+  {
+    std::shared_lock<std::shared_mutex> guard(mounts_lock_);
+    if (mounts_.count("/data/user/0/" + package)) return true;
+  }
+  std::filesystem::path dir = packages_root_ / encode_host_name(package);
+  mount("/data/data/" + package, host_mount(dir / "data", false));
+  mount("/data/user/0/" + package, host_mount(dir / "data", false));
+  mount("/data/user_de/0/" + package, host_mount(dir / "data_de", false));
+  return true;
+}
 
 std::string Vfs::normalize(std::string_view path, std::string_view cwd) {
   if (path.find('\0') != std::string_view::npos) throw VfsError{kEINVAL, "NUL dans un chemin"};
@@ -1022,6 +1043,7 @@ Vfs::Located Vfs::locate(const std::string& p) {
   Mount* best = nullptr;
   size_t best_len = 0;
   std::string prefix;
+  std::shared_lock<std::shared_mutex> guard(mounts_lock_);
   for (auto& [pre, m] : mounts_) {
     bool match = pre == "/" || p == pre || (p.size() > pre.size() && p.compare(0, pre.size(), pre) == 0 && p[pre.size()] == '/');
     if (match && (best == nullptr || pre.size() > best_len)) {
@@ -1065,6 +1087,7 @@ std::string Vfs::resolve(std::string_view path, bool follow_last) {
 }
 
 bool Vfs::mount_ancestor(const std::string& p) const {
+  std::shared_lock<std::shared_mutex> guard(mounts_lock_);
   for (const auto& [pre, m] : mounts_) {
     if (pre != "/" && pre.size() > p.size() && pre.compare(0, p.size(), p) == 0 && (p == "/" || pre[p.size()] == '/')) {
       return true;
@@ -1116,6 +1139,7 @@ std::vector<std::string> Vfs::list(std::string_view path) {
     if (e.err != kENOENT || !mount_ancestor(p)) throw;
   }
   // Mount points appear in their parent directory.
+  std::shared_lock<std::shared_mutex> guard(mounts_lock_);
   for (const auto& [pre, m] : mounts_) {
     if (pre == "/" || pre == p) continue;
     size_t slash = pre.find_last_of('/');
@@ -1561,6 +1585,7 @@ std::shared_ptr<Vfs> make_android_vfs(const LayoutOptions& o) {
   vfs->mount("/data/data/" + o.package, host_mount(app / "data", false));
   vfs->mount("/data/user/0/" + o.package, host_mount(app / "data", false));
   vfs->mount("/data/user_de/0/" + o.package, host_mount(app / "data_de", false));
+  vfs->packages_root_ = app / "packages";
   vfs->mount("/data/local/tmp", host_mount(app / "tmp", false));
   // State of the local system services (settings), per application like the rest.
   vfs->mount("/data/system", host_mount(app / "system", false));

@@ -402,7 +402,9 @@ int collate(void* data, int len_a, const void* a, int len_b, const void* b) {
 
 void collator_destroy(void* data) { delete static_cast<JavaCollator*>(data); }
 
-int register_collator(Runtime& rt, sqlite3* db, const char* name, const std::string& locale) {
+// `primary`: ucol_setAttribute(UCOL_STRENGTH, UCOL_PRIMARY), as register_localized_collators
+// does for LOCALIZED and PHONEBOOK (letters compare equal whatever their accents and case).
+int register_collator(Runtime& rt, sqlite3* db, const char* name, const std::string& locale, bool primary = false) {
   // ucol_open(NULL) for UNICODE: the default locale.
   Handle loc = locale.empty()
                    ? Handle(rt.call_static("Landroid/icu/util/ULocale;", "getDefault", "()Landroid/icu/util/ULocale;"))
@@ -411,6 +413,7 @@ int register_collator(Runtime& rt, sqlite3* db, const char* name, const std::str
   rt::GlobalRef keep(rt, loc);
   Handle col = Handle(rt.call_static("Landroid/icu/text/Collator;", "getInstance",
                                      "(Landroid/icu/util/ULocale;)Landroid/icu/text/Collator;", {loc}));
+  if (primary) rt.call_virtual(col, "setStrength", "(I)V", {0});  // Collator.PRIMARY
   auto* c = new JavaCollator{rt::GlobalRef(rt, col)};
   return sqlite3_create_collation_v2(db, name, SQLITE_UTF8, c, collate, collator_destroy);
 }
@@ -856,8 +859,10 @@ void register_framework_sqlite(rt::NativeRegistry& r) {
     SqliteScope scope(rt);
     auto c = connection(rt, a.i64(0));
     std::string locale = text::utf16_to_utf8(java_string(rt, a.h(2)));
-    // register_localized_collators: LOCALIZED for the locale (_TOKENIZE and PHONEBOOK are not ported).
-    if (register_collator(rt, c->db, "LOCALIZED", locale) != SQLITE_OK) throw_sqlite3(rt, c->db);
+    // register_localized_collators: LOCALIZED and PHONEBOOK, the locale's collator at primary
+    // strength (_TOKENIZE is compiled out of Android's sqlite3_android.cpp).
+    if (register_collator(rt, c->db, "LOCALIZED", locale, true) != SQLITE_OK) throw_sqlite3(rt, c->db);
+    if (register_collator(rt, c->db, "PHONEBOOK", locale, true) != SQLITE_OK) throw_sqlite3(rt, c->db);
     return 0;
   });
   r.bind(sc, "nativePrepareStatement", "(JLjava/lang/String;)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {

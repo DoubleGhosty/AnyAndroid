@@ -57,7 +57,7 @@ public final class SystemServer {
     AlarmService alarms = new AlarmService(packages);
     ServiceManager.addService("alarm", alarms);
     ServiceManager.addService("audio", new AudioService());
-    ServiceManager.addService("content", new ContentService());
+    ServiceManager.addService("content", new ContentService(packages));
     NotificationService notifications = new NotificationService(packages);
     ServiceManager.addService("notification", notifications);
     ActivityService activity = new ActivityService(packages, alarms, notifications);
@@ -67,7 +67,7 @@ public final class SystemServer {
     ServiceManager.addService("account", new AccountService(packages, activity));
     ServiceManager.addService("activity_task", new ActivityTaskService());
     ServiceManager.addService("shortcut", new ShortcutService());
-    ServiceManager.addService("user", new UserService());
+    ServiceManager.addService("user", new UserService(packages));
     ServiceManager.addService("power", new PowerService(packages));
     ServiceManager.addService("thermalservice", new ThermalService());
     ServiceManager.addService("platform_compat", new PlatformCompatService(packages));

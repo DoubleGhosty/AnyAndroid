@@ -152,7 +152,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       ProfilerInfo profilerInfo,
       Bundle options) {
     if (intent == null) return START_INTENT_NOT_RESOLVED;
-    ActivityInfo info = resolveActivity(intent);
+    ActivityInfo info = resolveActivity(intent, resolvedType);
     if (info == null) {
       // Instrumentation.checkStartActivityResult turns both into ActivityNotFoundException.
       return intent.getComponent() != null ? START_CLASS_NOT_FOUND : START_INTENT_NOT_RESOLVED;
@@ -395,7 +395,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   synchronized int startActivitiesInPackage(String packageName, Intent[] intents, String[] resolvedTypes) {
     ActivityInfo[] infos = new ActivityInfo[intents.length];
     for (int i = 0; i < intents.length; i++) {
-      infos[i] = resolveActivity(intents[i]);
+      infos[i] = resolveActivity(intents[i], resolvedTypes != null ? resolvedTypes[i] : null);
       if (infos[i] == null) {
         return intents[i].getComponent() != null ? START_CLASS_NOT_FOUND : START_INTENT_NOT_RESOLVED;
       }
@@ -558,13 +558,18 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     }
   }
 
-  private ActivityInfo resolveActivity(Intent intent) {
+  /**
+   * The activity an intent starts: its component, else the one resolved with the intent's MIME
+   * type (resolvedType, computed by Instrumentation through the content provider of its data, as
+   * ActivityStarter passes it to PackageManagerService.resolveIntent).
+   */
+  private ActivityInfo resolveActivity(Intent intent, String resolvedType) {
     ComponentName cn = intent.getComponent();
     if (cn != null && sPackageService != null) {
       return sPackageService.getActivityInfo(cn, 0, 0);
     }
     if (sPackageService != null) {
-      android.content.pm.ResolveInfo ri = sPackageService.resolveIntent(intent, null, 0, 0);
+      android.content.pm.ResolveInfo ri = sPackageService.resolveIntent(intent, resolvedType, 0, 0);
       if (ri != null) return ri.activityInfo;
     }
     return null;

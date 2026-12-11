@@ -29,8 +29,12 @@ import java.util.Objects;
  *       packages do not run here, and refusing their URIs would break applications that observe
  *       them on a phone ("Failed to find provider" is also what AOSP tolerates below API 26);
  *   <li>observers live in this process: no linkToDeath, no leak detector;
- *   <li>no sync adapters and no content cache (getCache, putCache): those methods are not
- *       implemented and answer a neutral value, as the trace of the services shows.
+ *   <li>sync adapters are the application's (SyncAdaptersCache over its services) and their
+ *       settings are kept for the run (SyncStorageEngine writes them to accounts.xml); requested
+ *       syncs are not run (SyncManager would bind the adapter's service): nothing is ever
+ *       active or pending;
+ *   <li>the content cache (putCache, getCache) is kept per package and user, as ContentService
+ *       does, without the package-removal receiver.
  * </ul>
  */
 public final class ContentService extends IContentService.Stub {
@@ -43,9 +47,271 @@ public final class ContentService extends IContentService.Stub {
   private static final int NOTIFY_SKIP_NOTIFY_FOR_DESCENDANTS = 1 << 1;
 
   private final ObserverNode root = new ObserverNode("");
+  private final PackageService packages;
 
-  public ContentService() {
+  public ContentService(PackageService packages) {
     super(LocalPermissionEnforcer.INSTANCE);
+    this.packages = packages;
+  }
+
+  // --- Sync adapters (SyncAdaptersCache) and their settings (SyncStorageEngine) -------------
+
+  private static final String SYNC_ADAPTER_INTENT = "android.content.SyncAdapter";
+  private static final String SYNC_ADAPTER_META_DATA = "android.content.SyncAdapter";
+  private static final String SYNC_ADAPTER_TAG = "sync-adapter";
+  /** SyncStorageEngine.AuthorityInfo.NOT_SYNCABLE and NOT_INITIALIZED. */
+  private static final int NOT_SYNCABLE = 0;
+  private static final int NOT_INITIALIZED = -1;
+
+  private List<android.content.SyncAdapterType> syncAdapters;
+  /** SyncStorageEngine's mMasterSyncAutomatically (config_syncstorageengine_masterSyncAutomatically: true). */
+  private boolean masterSync = true;
+  /** AuthorityInfo.enabled and syncable, by "account type/name/authority". */
+  private final Map<String, Boolean> syncAutomatically = new java.util.HashMap<>();
+  private final Map<String, Integer> syncable = new java.util.HashMap<>();
+  private final List<android.content.ISyncStatusObserver> statusListeners = new ArrayList<>();
+  /** ContentService.mCache: by user, then package, then URI. */
+  private final Map<String, android.os.Bundle> cache = new java.util.HashMap<>();
+
+  /**
+   * RegisteredServicesCache.generateServicesMap and SyncAdaptersCache.parseServiceAttributes: the
+   * &lt;sync-adapter&gt; of each service of the application answering android.content.SyncAdapter.
+   * Read with the running application's resources; before it is bound, nothing is cached.
+   */
+  private synchronized List<android.content.SyncAdapterType> syncAdapters() {
+    if (syncAdapters != null) return syncAdapters;
+    List<android.content.pm.ServiceInfo> services = packages.servicesForAction(SYNC_ADAPTER_INTENT);
+    List<android.content.SyncAdapterType> out = new ArrayList<>();
+    if (services.isEmpty()) {
+      syncAdapters = out;
+      return out;
+    }
+    Object app = aa.host.Reflect.callStatic(aa.host.Reflect.type("android.app.ActivityThread"), "currentApplication");
+    if (app == null) return out;
+    Object res = aa.host.Reflect.call(app, "getResources");
+    Object system = aa.host.Reflect.callStatic(aa.host.Reflect.type("android.content.res.Resources"), "getSystem");
+    // com.android.internal.R.styleable.SyncAdapter, read by attribute id.
+    String[] names = {"contentAuthority", "accountType", "userVisible", "supportsUploading", "isAlwaysSyncable",
+        "allowParallelSyncs", "settingsActivity"};
+    int[] ids = new int[names.length];
+    for (int i = 0; i < names.length; i++) {
+      ids[i] = (Integer) aa.host.Reflect.call(system, "getIdentifier", names[i], "attr", "android");
+    }
+    int[] sorted = ids.clone();
+    java.util.Arrays.sort(sorted);
+    for (android.content.pm.ServiceInfo si : services) {
+      if (si.metaData == null || !si.metaData.containsKey(SYNC_ADAPTER_META_DATA)) continue;
+      int xml = si.metaData.getInt(SYNC_ADAPTER_META_DATA);
+      if (xml == 0) continue;
+      org.xmlpull.v1.XmlPullParser parser = (org.xmlpull.v1.XmlPullParser) aa.host.Reflect.call(res, "getXml", xml);
+      try {
+        int event = parser.next();
+        while (event != 1 /* END_DOCUMENT */ && event != 2 /* START_TAG */) {
+          event = parser.next();
+        }
+        if (!SYNC_ADAPTER_TAG.equals(parser.getName())) {
+          System.err.println("W/PackageManager: Meta-data does not start with " + SYNC_ADAPTER_TAG + " tag");
+          continue;
+        }
+        Object sa = aa.host.Reflect.call(res, "obtainAttributes", parser, sorted);
+        try {
+          String authority = (String) aa.host.Reflect.call(sa, "getString", at(sorted, ids[0]));
+          String accountType = (String) aa.host.Reflect.call(sa, "getString", at(sorted, ids[1]));
+          if (authority == null || authority.isEmpty() || accountType == null || accountType.isEmpty()) continue;
+          out.add(new android.content.SyncAdapterType(authority, accountType,
+              (Boolean) aa.host.Reflect.call(sa, "getBoolean", at(sorted, ids[2]), true),
+              (Boolean) aa.host.Reflect.call(sa, "getBoolean", at(sorted, ids[3]), true),
+              (Boolean) aa.host.Reflect.call(sa, "getBoolean", at(sorted, ids[4]), false),
+              (Boolean) aa.host.Reflect.call(sa, "getBoolean", at(sorted, ids[5]), false),
+              (String) aa.host.Reflect.call(sa, "getString", at(sorted, ids[6])), si.packageName));
+        } finally {
+          aa.host.Reflect.call(sa, "recycle");
+        }
+      } catch (org.xmlpull.v1.XmlPullParserException | java.io.IOException e) {
+        System.err.println("W/PackageManager: Unable to load resources for pacakge " + si.packageName + ": " + e);
+      } finally {
+        aa.host.Reflect.call(parser, "close");
+      }
+    }
+    syncAdapters = out;
+    return out;
+  }
+
+  private static int at(int[] sorted, int id) {
+    return java.util.Arrays.binarySearch(sorted, id);
+  }
+
+  private android.content.SyncAdapterType adapter(String accountType, String authority) {
+    for (android.content.SyncAdapterType t : syncAdapters()) {
+      if (t.authority.equals(authority) && t.accountType.equals(accountType)) return t;
+    }
+    return null;
+  }
+
+  private static String key(android.accounts.Account account, String authority) {
+    return account.type + "/" + account.name + "/" + authority;
+  }
+
+  public android.content.SyncAdapterType[] getSyncAdapterTypes() {
+    return getSyncAdapterTypesAsUser(USER_OWNER);
+  }
+
+  public android.content.SyncAdapterType[] getSyncAdapterTypesAsUser(int userId) {
+    return syncAdapters().toArray(new android.content.SyncAdapterType[0]);
+  }
+
+  public String[] getSyncAdapterPackagesForAuthorityAsUser(String authority, int userId) {
+    List<String> out = new ArrayList<>();
+    for (android.content.SyncAdapterType t : syncAdapters()) {
+      if (t.authority.equals(authority) && !out.contains(t.getPackageName())) out.add(t.getPackageName());
+    }
+    return out.toArray(new String[0]);
+  }
+
+  public String getSyncAdapterPackageAsUser(String accountType, String authority, int userId) {
+    android.content.SyncAdapterType t = adapter(accountType, authority);
+    return t == null ? null : t.getPackageName();
+  }
+
+  public boolean getMasterSyncAutomatically() {
+    return masterSync;
+  }
+
+  public boolean getMasterSyncAutomaticallyAsUser(int userId) {
+    return masterSync;
+  }
+
+  public void setMasterSyncAutomatically(boolean flag) {
+    masterSync = flag;
+  }
+
+  public void setMasterSyncAutomaticallyAsUser(boolean flag, int userId) {
+    masterSync = flag;
+  }
+
+  /** SyncStorageEngine.getSyncAutomatically: false until set (SYNC_ENABLED_DEFAULT). */
+  public boolean getSyncAutomatically(android.accounts.Account account, String providerName) {
+    return getSyncAutomaticallyAsUser(account, providerName, USER_OWNER);
+  }
+
+  public synchronized boolean getSyncAutomaticallyAsUser(android.accounts.Account account, String providerName,
+      int userId) {
+    if (account == null || providerName == null) return false;
+    return syncAutomatically.getOrDefault(key(account, providerName), false);
+  }
+
+  public void setSyncAutomatically(android.accounts.Account account, String providerName, boolean sync) {
+    setSyncAutomaticallyAsUser(account, providerName, sync, USER_OWNER);
+  }
+
+  public synchronized void setSyncAutomaticallyAsUser(android.accounts.Account account, String providerName,
+      boolean sync, int userId) {
+    if (account == null || providerName == null) throw new IllegalArgumentException("Account and authority must be non-null");
+    syncAutomatically.put(key(account, providerName), sync);
+  }
+
+  /**
+   * SyncManager.computeSyncable: not syncable without an adapter for the account type and
+   * authority; otherwise the value set, or 1 for an adapter always syncable, else
+   * NOT_INITIALIZED.
+   */
+  public int getIsSyncable(android.accounts.Account account, String providerName) {
+    return getIsSyncableAsUser(account, providerName, USER_OWNER);
+  }
+
+  public synchronized int getIsSyncableAsUser(android.accounts.Account account, String providerName, int userId) {
+    if (account == null || providerName == null) return NOT_SYNCABLE;
+    android.content.SyncAdapterType t = adapter(account.type, providerName);
+    if (t == null) return NOT_SYNCABLE;
+    Integer set = syncable.get(key(account, providerName));
+    if (set != null) return set;
+    return t.isAlwaysSyncable() ? 1 : NOT_INITIALIZED;
+  }
+
+  public void setIsSyncable(android.accounts.Account account, String providerName, int syncable) {
+    setIsSyncableAsUser(account, providerName, syncable, USER_OWNER);
+  }
+
+  public synchronized void setIsSyncableAsUser(android.accounts.Account account, String providerName, int value,
+      int userId) {
+    if (account == null || providerName == null) throw new IllegalArgumentException("Account and authority must be non-null");
+    syncable.put(key(account, providerName), value > 1 ? 1 : value < -1 ? NOT_INITIALIZED : value);
+  }
+
+  /** Requested syncs are accepted and not run (no SyncManager): nothing becomes active. */
+  public void requestSync(android.accounts.Account account, String authority, android.os.Bundle extras,
+      String callingPackage) {}
+
+  public void sync(android.content.SyncRequest request, String callingPackage) {}
+
+  public void syncAsUser(android.content.SyncRequest request, int userId, String callingPackage) {}
+
+  public void cancelSync(android.accounts.Account account, String authority, android.content.ComponentName cname) {}
+
+  public void cancelSyncAsUser(android.accounts.Account account, String authority, android.content.ComponentName cname,
+      int userId) {}
+
+  public void cancelRequest(android.content.SyncRequest request) {}
+
+  public List getPeriodicSyncs(android.accounts.Account account, String providerName,
+      android.content.ComponentName cname) {
+    return new ArrayList<>();
+  }
+
+  public void addPeriodicSync(android.accounts.Account account, String providerName, android.os.Bundle extras,
+      long pollFrequency) {}
+
+  public void removePeriodicSync(android.accounts.Account account, String providerName, android.os.Bundle extras) {}
+
+  public List getCurrentSyncs() {
+    return new ArrayList<>();
+  }
+
+  public List getCurrentSyncsAsUser(int userId) {
+    return new ArrayList<>();
+  }
+
+  public boolean isSyncActive(android.accounts.Account account, String authority, android.content.ComponentName cname) {
+    return false;
+  }
+
+  public boolean isSyncPending(android.accounts.Account account, String authority, android.content.ComponentName cname) {
+    return false;
+  }
+
+  public boolean isSyncPendingAsUser(android.accounts.Account account, String authority,
+      android.content.ComponentName cname, int userId) {
+    return false;
+  }
+
+  /** No sync has run: SyncStorageEngine.getStatusByAuthority finds no status. */
+  public android.content.SyncStatusInfo getSyncStatus(android.accounts.Account account, String authority,
+      android.content.ComponentName cname) {
+    return null;
+  }
+
+  public android.content.SyncStatusInfo getSyncStatusAsUser(android.accounts.Account account, String authority,
+      android.content.ComponentName cname, int userId) {
+    return null;
+  }
+
+  public synchronized void addStatusChangeListener(int mask, android.content.ISyncStatusObserver callback) {
+    if (callback != null) statusListeners.add(callback);
+  }
+
+  public synchronized void removeStatusChangeListener(android.content.ISyncStatusObserver callback) {
+    statusListeners.remove(callback);
+  }
+
+  /** ContentService.putCache: a null value removes the entry. */
+  public synchronized void putCache(String packageName, Uri key, android.os.Bundle value, int userId) {
+    String k = userId + "/" + packageName + "/" + key;
+    if (value == null) cache.remove(k);
+    else cache.put(k, value);
+  }
+
+  public synchronized android.os.Bundle getCache(String packageName, Uri key, int userId) {
+    return cache.get(userId + "/" + packageName + "/" + key);
   }
 
   @Override
