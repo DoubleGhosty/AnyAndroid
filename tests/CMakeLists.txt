@@ -1,3 +1,4 @@
+add_subdirectory(native/elf)
 add_executable(aa_unit_tests
   unit/test_main.cpp
   unit/test_common.cpp
@@ -17,10 +18,13 @@ add_executable(aa_unit_tests
   unit/test_resources.cpp
   unit/test_res_compiler.cpp
   unit/test_skia.cpp
-  unit/test_text.cpp)
+  unit/test_text.cpp
+  unit/test_elf.cpp)
 target_include_directories(aa_unit_tests PRIVATE unit)
 target_link_libraries(aa_unit_tests PRIVATE aa_tooling aa_bridge aa_dex aa_apk aa_image aa_vfs aa_regex aa_text aa_skia
-                      aa_backend_headless)
+                      aa_backend_headless aa_elf)
+target_compile_definitions(aa_unit_tests PRIVATE AA_ELF_TEST_DIR="${AA_ELF_TEST_DIR}")
+add_dependencies(aa_unit_tests aa_elf_test_libs)
 add_test(NAME unit COMMAND aa_unit_tests)
 # Every HandleTable has its own kind tag (framework-bridge/handles.h).
 add_test(NAME handle-kinds COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}

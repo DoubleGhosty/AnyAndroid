@@ -1,0 +1,584 @@
+#include "elf/elf_loader.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cstring>
+#include <deque>
+#include <set>
+
+namespace aa::elf {
+
+namespace {
+
+// --- ELF-64 structures (System V gABI, x86_64 psABI) --------------------------------------------
+
+struct Ehdr {
+  uint8_t ident[16];
+  uint16_t type, machine;
+  uint32_t version;
+  uint64_t entry, phoff, shoff;
+  uint32_t flags;
+  uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
+};
+struct Phdr {
+  uint32_t type, flags;
+  uint64_t offset, vaddr, paddr, filesz, memsz, align;
+};
+struct Dyn {
+  int64_t tag;
+  uint64_t val;
+};
+struct ElfSym {
+  uint32_t name;
+  uint8_t info, other;
+  uint16_t shndx;
+  uint64_t value, size;
+};
+struct Rela {
+  uint64_t offset, info;
+  int64_t addend;
+};
+static_assert(sizeof(Ehdr) == 64 && sizeof(Phdr) == 56 && sizeof(Dyn) == 16 && sizeof(ElfSym) == 24 && sizeof(Rela) == 24);
+
+constexpr uint16_t kEtDyn = 3, kEmX8664 = 62;
+constexpr uint32_t kPtLoad = 1, kPtDynamic = 2, kPtTls = 7, kPtGnuRelro = 0x6474e552;
+constexpr uint32_t kPfX = 1, kPfW = 2;
+constexpr int64_t kDtNull = 0, kDtNeeded = 1, kDtPltRelSz = 2, kDtHash = 4, kDtStrTab = 5, kDtSymTab = 6, kDtRela = 7,
+                  kDtRelaSz = 8, kDtRelaEnt = 9, kDtStrSz = 10, kDtSymEnt = 11, kDtInit = 12, kDtFini = 13,
+                  kDtSoname = 14, kDtRel = 17, kDtPltRel = 20, kDtTextRel = 22, kDtJmpRel = 23, kDtInitArray = 25,
+                  kDtFiniArray = 26, kDtInitArraySz = 27, kDtFiniArraySz = 28, kDtRelrSz = 35, kDtRelr = 36,
+                  kDtGnuHash = 0x6ffffef5, kDtAndroidRel = 0x6000000f, kDtAndroidRela = 0x60000011,
+                  kDtAndroidRelaSz = 0x60000012, kDtAndroidRelr = 0x6fffe000, kDtAndroidRelrSz = 0x6fffe001;
+constexpr uint32_t kRNone = 0, kR64 = 1, kRCopy = 5, kRGlobDat = 6, kRJumpSlot = 7, kRRelative = 8,
+                   kRDtpMod64 = 16, kRDtpOff64 = 17, kRTpOff64 = 18, kRIRelative = 37;
+constexpr uint8_t kStbLocal = 0, kStbGlobal = 1, kStbWeak = 2, kSttGnuIfunc = 10;
+constexpr uint64_t kPage = 4096;
+
+uint64_t page_floor(uint64_t v) { return v & ~(kPage - 1); }
+uint64_t page_ceil(uint64_t v) { return (v + kPage - 1) & ~(kPage - 1); }
+
+[[noreturn]] void fail(const std::string& name, const std::string& what) { throw LoadError("\"" + name + "\" : " + what); }
+
+struct FileView {
+  std::span<const uint8_t> data;
+  std::string name;
+  template <typename T>
+  T read(uint64_t offset) const {
+    if (offset > data.size() || sizeof(T) > data.size() - offset) fail(name, "fichier tronqué");
+    T v;
+    std::memcpy(&v, data.data() + offset, sizeof(T));
+    return v;
+  }
+};
+
+// Header and program headers, checked.
+struct Parsed {
+  Ehdr eh;
+  std::vector<Phdr> ph;
+};
+
+Parsed parse(const FileView& f) {
+  Parsed p;
+  if (f.data.size() < sizeof(Ehdr) || std::memcmp(f.data.data(), "\x7f" "ELF", 4) != 0) fail(f.name, "pas un fichier ELF");
+  p.eh = f.read<Ehdr>(0);
+  if (p.eh.ident[4] != 2) fail(f.name, "ELF 32 bits (classe " + std::to_string(p.eh.ident[4]) + "), ELF 64 bits attendu");
+  if (p.eh.ident[5] != 1) fail(f.name, "ELF gros-boutiste, petit-boutiste attendu");
+  if (p.eh.machine != kEmX8664) {
+    fail(f.name, "machine ELF " + std::to_string(p.eh.machine) + " (x86_64, 62, attendue : ARM et AArch64 ne sont pas exécutés)");
+  }
+  if (p.eh.type != kEtDyn) fail(f.name, "type ELF " + std::to_string(p.eh.type) + ", bibliothèque partagée (ET_DYN) attendue");
+  if (p.eh.phentsize != sizeof(Phdr) || p.eh.phnum == 0) fail(f.name, "en-têtes de programme invalides");
+  for (uint16_t i = 0; i < p.eh.phnum; ++i) p.ph.push_back(f.read<Phdr>(p.eh.phoff + uint64_t(i) * sizeof(Phdr)));
+  return p;
+}
+
+// File offset of a virtual address, through the PT_LOAD segments (nullopt-like: UINT64_MAX).
+uint64_t file_offset(const Parsed& p, uint64_t vaddr) {
+  for (const Phdr& ph : p.ph) {
+    if (ph.type == kPtLoad && vaddr >= ph.vaddr && vaddr < ph.vaddr + ph.filesz) return ph.offset + (vaddr - ph.vaddr);
+  }
+  return UINT64_MAX;
+}
+
+// SLEB128 stream of Android's packed relocations.
+struct Sleb {
+  const uint8_t* p;
+  const uint8_t* end;
+  const std::string& name;
+  int64_t next() {
+    uint64_t v = 0;
+    unsigned shift = 0;
+    uint8_t b;
+    do {
+      if (p >= end) fail(name, "relocations empaquetées tronquées");
+      b = *p++;
+      if (shift < 64) v |= uint64_t(b & 0x7f) << shift;
+      shift += 7;
+    } while (b & 0x80);
+    if (shift < 64 && (b & 0x40)) v |= ~uint64_t(0) << shift;
+    return int64_t(v);
+  }
+};
+
+uint32_t gnu_hash(std::string_view s) {
+  uint32_t h = 5381;
+  for (unsigned char c : s) h = h * 33 + c;
+  return h;
+}
+
+uint32_t sysv_hash(std::string_view s) {
+  uint32_t h = 0;
+  for (unsigned char c : s) {
+    h = (h << 4) + c;
+    uint32_t g = h & 0xf0000000;
+    if (g) h ^= g >> 24;
+    h &= ~g;
+  }
+  return h;
+}
+
+using IfuncResolver = uintptr_t(AA_SYSV*)();
+using InitFn = void(AA_SYSV*)(int, char**, char**);
+using FiniFn = void(AA_SYSV*)();
+
+}  // namespace
+
+// --- read_dynamic_info --------------------------------------------------------------------------
+
+DynamicInfo read_dynamic_info(std::span<const uint8_t> file) {
+  FileView f{file, "ELF"};
+  Parsed p = parse(f);
+  DynamicInfo info;
+  const Phdr* dyn = nullptr;
+  for (const Phdr& ph : p.ph) {
+    if (ph.type == kPtDynamic) dyn = &ph;
+  }
+  if (!dyn) return info;
+  std::vector<uint64_t> needed;
+  uint64_t strtab = 0, strsz = 0, soname = UINT64_MAX;
+  for (uint64_t off = dyn->offset; off + sizeof(Dyn) <= dyn->offset + dyn->filesz; off += sizeof(Dyn)) {
+    Dyn d = f.read<Dyn>(off);
+    if (d.tag == kDtNull) break;
+    if (d.tag == kDtNeeded) needed.push_back(d.val);
+    if (d.tag == kDtStrTab) strtab = d.val;
+    if (d.tag == kDtStrSz) strsz = d.val;
+    if (d.tag == kDtSoname) soname = d.val;
+  }
+  uint64_t base = file_offset(p, strtab);
+  auto str = [&](uint64_t at) {
+    if (base == UINT64_MAX || at >= strsz) fail(f.name, "table de chaînes invalide");
+    std::string s;
+    for (uint64_t i = at; i < strsz; ++i) {
+      char c = char(f.read<uint8_t>(base + i));
+      if (!c) return s;
+      s.push_back(c);
+    }
+    fail(f.name, "chaîne sans fin");
+  };
+  for (uint64_t n : needed) info.needed.push_back(str(n));
+  if (soname != UINT64_MAX) info.soname = str(soname);
+  return info;
+}
+
+// --- Library ------------------------------------------------------------------------------------
+
+struct Library::Sym : ElfSym {};
+
+std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::string name, const ImportResolver& resolve) {
+  FileView f{file, name};
+  Parsed p = parse(f);
+  std::unique_ptr<Library> lib(new Library());
+  lib->name_ = name;
+
+  uint64_t lo = UINT64_MAX, hi = 0;
+  const Phdr* dyn = nullptr;
+  for (const Phdr& ph : p.ph) {
+    if (ph.type == kPtTls) fail(name, "TLS ELF (PT_TLS) pas encore pris en charge");
+    if (ph.type == kPtDynamic) dyn = &ph;
+    if (ph.type != kPtLoad) continue;
+    if (ph.filesz > ph.memsz) fail(name, "segment PT_LOAD plus grand dans le fichier qu'en mémoire");
+    if (ph.offset > file.size() || ph.filesz > file.size() - ph.offset) fail(name, "segment PT_LOAD hors du fichier");
+    if (ph.memsz > (uint64_t(1) << 40) || ph.vaddr > (uint64_t(1) << 40)) fail(name, "segment PT_LOAD démesuré");
+    lo = std::min(lo, page_floor(ph.vaddr));
+    hi = std::max(hi, page_ceil(ph.vaddr + ph.memsz));
+  }
+  if (lo >= hi) fail(name, "aucun segment PT_LOAD");
+  if (!dyn) fail(name, "pas de segment PT_DYNAMIC");
+  lib->size_ = size_t(hi - lo);
+  lib->min_vaddr_ = uintptr_t(lo);
+  lib->mapping_ = VirtualAlloc(nullptr, lib->size_, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+  if (!lib->mapping_) fail(name, "mémoire insuffisante pour projeter " + std::to_string(lib->size_) + " octets");
+  lib->base_ = reinterpret_cast<uintptr_t>(lib->mapping_) - uintptr_t(lo);
+  const uintptr_t base = lib->base_;
+  for (const Phdr& ph : p.ph) {
+    if (ph.type == kPtLoad && ph.filesz) std::memcpy(reinterpret_cast<void*>(base + ph.vaddr), file.data() + ph.offset, ph.filesz);
+  }
+
+  const uintptr_t map_lo = base + lo, map_hi = base + hi;
+  auto in_map = [&](uint64_t vaddr, uint64_t len) {
+    uintptr_t a = base + uintptr_t(vaddr);
+    if (a < map_lo || a > map_hi || len > map_hi - a) fail(name, "table dynamique hors de la projection");
+    return a;
+  };
+
+  // Dynamic section.
+  uint64_t rela = 0, relasz = 0, jmprel = 0, pltrelsz = 0, arela = 0, arelasz = 0, relr = 0, relrsz = 0;
+  uint64_t strtab = 0, symtab = 0;
+  std::vector<uint64_t> needed;
+  uint64_t soname = UINT64_MAX;
+  uintptr_t dyn_at = in_map(dyn->vaddr, dyn->memsz);
+  for (size_t i = 0; (i + 1) * sizeof(Dyn) <= dyn->memsz; ++i) {
+    Dyn d;
+    std::memcpy(&d, reinterpret_cast<const void*>(dyn_at + i * sizeof(Dyn)), sizeof(Dyn));
+    if (d.tag == kDtNull) break;
+    switch (d.tag) {
+      case kDtNeeded: needed.push_back(d.val); break;
+      case kDtSoname: soname = d.val; break;
+      case kDtStrTab: strtab = d.val; break;
+      case kDtStrSz: lib->strsz_ = size_t(d.val); break;
+      case kDtSymTab: symtab = d.val; break;
+      case kDtSymEnt: if (d.val != sizeof(ElfSym)) fail(name, "DT_SYMENT inattendu"); break;
+      case kDtHash: lib->sysv_hash_ = reinterpret_cast<const uint32_t*>(in_map(d.val, 8)); break;
+      case kDtGnuHash: lib->gnu_hash_ = reinterpret_cast<const uint32_t*>(in_map(d.val, 16)); break;
+      case kDtRela: rela = d.val; break;
+      case kDtRelaSz: relasz = d.val; break;
+      case kDtRelaEnt: if (d.val != sizeof(Rela)) fail(name, "DT_RELAENT inattendu"); break;
+      case kDtJmpRel: jmprel = d.val; break;
+      case kDtPltRelSz: pltrelsz = d.val; break;
+      case kDtPltRel: if (d.val != uint64_t(kDtRela)) fail(name, "DT_PLTREL autre que DT_RELA"); break;
+      case kDtAndroidRela: arela = d.val; break;
+      case kDtAndroidRelaSz: arelasz = d.val; break;
+      case kDtRelr: case kDtAndroidRelr: relr = d.val; break;
+      case kDtRelrSz: case kDtAndroidRelrSz: relrsz = d.val; break;
+      case kDtInit: lib->init_ = base + d.val; break;
+      case kDtFini: lib->fini_ = base + d.val; break;
+      case kDtInitArray: lib->init_array_ = base + d.val; break;
+      case kDtFiniArray: lib->fini_array_ = base + d.val; break;
+      case kDtInitArraySz: lib->init_array_count_ = size_t(d.val / 8); break;
+      case kDtFiniArraySz: lib->fini_array_count_ = size_t(d.val / 8); break;
+      case kDtRel: case kDtAndroidRel: fail(name, "relocations REL (sans addende) invalides en x86_64");
+      case kDtTextRel: fail(name, "relocations de texte (DT_TEXTREL) refusées, comme par bionic");
+      default: break;
+    }
+  }
+  if (!strtab || !symtab) fail(name, "DT_STRTAB ou DT_SYMTAB absent");
+  if (!lib->gnu_hash_ && !lib->sysv_hash_) fail(name, "ni DT_GNU_HASH ni DT_HASH");
+  lib->strtab_ = reinterpret_cast<const char*>(in_map(strtab, lib->strsz_));
+  lib->symtab_ = reinterpret_cast<const uint8_t*>(in_map(symtab, sizeof(ElfSym)));
+  if (lib->init_array_) in_map(lib->init_array_ - base, lib->init_array_count_ * 8);
+  if (lib->fini_array_) in_map(lib->fini_array_ - base, lib->fini_array_count_ * 8);
+  auto str = [&](uint64_t at) -> std::string {
+    if (at >= lib->strsz_) fail(name, "nom hors de la table de chaînes");
+    return std::string(lib->strtab_ + at, strnlen(lib->strtab_ + at, lib->strsz_ - at));
+  };
+  for (uint64_t n : needed) lib->needed_.push_back(str(n));
+  if (soname != UINT64_MAX) lib->soname_ = str(soname);
+
+  // Symbols of relocations, each resolved once.
+  std::vector<std::pair<bool, uintptr_t>> resolved;
+  auto symbol_value = [&](uint32_t index) -> uintptr_t {
+    if (index < resolved.size() && resolved[index].first) return resolved[index].second;
+    in_map(symtab + uint64_t(index) * sizeof(ElfSym), sizeof(ElfSym));
+    ElfSym s;
+    std::memcpy(&s, lib->symtab_ + size_t(index) * sizeof(ElfSym), sizeof(ElfSym));
+    uint8_t bind = s.info >> 4, type = s.info & 0xf;
+    uintptr_t v = 0;
+    if (s.shndx != 0) {  // defined here
+      v = base + s.value;
+      if (type == kSttGnuIfunc) v = reinterpret_cast<IfuncResolver>(v)();
+    } else {
+      std::string sym = str(s.name);
+      void* found = resolve ? resolve(sym) : nullptr;
+      if (found) {
+        v = reinterpret_cast<uintptr_t>(found);
+      } else if (bind != kStbWeak) {
+        fail(name, "cannot locate symbol \"" + sym + "\" referenced by \"" + name + "\"");
+      }
+    }
+    (void)kStbLocal;
+    (void)kStbGlobal;
+    if (index >= resolved.size()) resolved.resize(index + 1);
+    resolved[index] = {true, v};
+    return v;
+  };
+  auto apply = [&](uint64_t offset, uint64_t info, int64_t addend) {
+    uint32_t type = uint32_t(info), index = uint32_t(info >> 32);
+    if (type == kRNone) return;
+    uintptr_t where = in_map(offset, 8);
+    uint64_t value;
+    switch (type) {
+      case kRRelative: value = base + uint64_t(addend); break;
+      case kR64: case kRGlobDat: case kRJumpSlot: value = symbol_value(index) + uint64_t(addend); break;
+      case kRIRelative: value = reinterpret_cast<IfuncResolver>(base + uint64_t(addend))(); break;
+      case kRCopy: fail(name, "relocation R_X86_64_COPY dans une bibliothèque partagée");
+      case kRDtpMod64: case kRDtpOff64: case kRTpOff64: fail(name, "relocation TLS pas encore prise en charge");
+      default: fail(name, "type de relocation x86_64 non pris en charge : " + std::to_string(type));
+    }
+    std::memcpy(reinterpret_cast<void*>(where), &value, 8);
+  };
+  auto apply_table = [&](uint64_t at, uint64_t size) {
+    if (!at || !size) return;
+    uintptr_t t = in_map(at, size);
+    for (uint64_t i = 0; i + sizeof(Rela) <= size; i += sizeof(Rela)) {
+      Rela r;
+      std::memcpy(&r, reinterpret_cast<const void*>(t + i), sizeof(Rela));
+      apply(r.offset, r.info, r.addend);
+    }
+  };
+
+  // RELR: relative relocations as addresses and bitmaps.
+  if (relr && relrsz) {
+    uintptr_t t = in_map(relr, relrsz);
+    uint64_t where = 0;
+    for (uint64_t i = 0; i + 8 <= relrsz; i += 8) {
+      uint64_t e;
+      std::memcpy(&e, reinterpret_cast<const void*>(t + i), 8);
+      if ((e & 1) == 0) {
+        uintptr_t a = in_map(e, 8);
+        uint64_t v;
+        std::memcpy(&v, reinterpret_cast<void*>(a), 8);
+        v += base;
+        std::memcpy(reinterpret_cast<void*>(a), &v, 8);
+        where = e + 8;
+      } else {
+        for (unsigned bit = 0; bit < 63; ++bit) {
+          if ((e >> (bit + 1)) & 1) {
+            uintptr_t a = in_map(where + bit * 8, 8);
+            uint64_t v;
+            std::memcpy(&v, reinterpret_cast<void*>(a), 8);
+            v += base;
+            std::memcpy(reinterpret_cast<void*>(a), &v, 8);
+          }
+        }
+        where += 63 * 8;
+      }
+    }
+  }
+  // Android packed relocations ("APS2", bionic's packed_reloc_iterator).
+  if (arela && arelasz) {
+    uintptr_t t = in_map(arela, arelasz);
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(t);
+    if (arelasz < 4 || std::memcmp(bytes, "APS2", 4) != 0) fail(name, "relocations empaquetées sans en-tête APS2");
+    Sleb s{bytes + 4, bytes + arelasz, name};
+    constexpr int64_t kByInfo = 1, kByOffsetDelta = 2, kByAddend = 4, kHasAddend = 8;
+    int64_t count = s.next();
+    uint64_t offset = uint64_t(s.next()), info = 0;
+    int64_t addend = 0;
+    for (int64_t done = 0; done < count;) {
+      int64_t group = s.next(), flags = s.next(), delta = 0;
+      if (group <= 0 || group > count - done) fail(name, "groupe de relocations empaquetées invalide");
+      if (flags & kByOffsetDelta) delta = s.next();
+      if (flags & kByInfo) info = uint64_t(s.next());
+      if ((flags & kHasAddend) && (flags & kByAddend)) addend += s.next();
+      else if (!(flags & kHasAddend)) addend = 0;
+      for (int64_t i = 0; i < group; ++i) {
+        offset += (flags & kByOffsetDelta) ? uint64_t(delta) : uint64_t(s.next());
+        if (!(flags & kByInfo)) info = uint64_t(s.next());
+        if ((flags & kHasAddend) && !(flags & kByAddend)) addend += s.next();
+        apply(offset, info, addend);
+      }
+      done += group;
+    }
+  }
+  apply_table(rela, relasz);
+  apply_table(jmprel, pltrelsz);
+
+  // Page protections: union of the flags of the segments sharing a page, then PT_GNU_RELRO
+  // read-only (rounded as bionic's phdr_table_protect_gnu_relro).
+  size_t pages = lib->size_ / kPage;
+  std::vector<uint32_t> page_flags(pages, 0);
+  for (const Phdr& ph : p.ph) {
+    if (ph.type != kPtLoad || !ph.memsz) continue;
+    for (uint64_t a = page_floor(ph.vaddr); a < page_ceil(ph.vaddr + ph.memsz); a += kPage) page_flags[(a - lo) / kPage] |= ph.flags | 4;
+  }
+  for (const Phdr& ph : p.ph) {
+    if (ph.type != kPtGnuRelro || !ph.memsz) continue;
+    uint64_t from = page_floor(ph.vaddr), to = page_floor(ph.vaddr + ph.memsz);
+    for (uint64_t a = std::max(from, lo); a < std::min(to, hi); a += kPage) page_flags[(a - lo) / kPage] &= ~kPfW;
+  }
+  for (size_t i = 0; i < pages;) {
+    size_t j = i;
+    while (j < pages && page_flags[j] == page_flags[i]) ++j;
+    uint32_t fl = page_flags[i];
+    DWORD prot = !fl ? PAGE_NOACCESS
+                 : (fl & kPfX) ? ((fl & kPfW) ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ)
+                 : (fl & kPfW) ? PAGE_READWRITE
+                               : PAGE_READONLY;
+    DWORD old;
+    if (!VirtualProtect(static_cast<uint8_t*>(lib->mapping_) + i * kPage, (j - i) * kPage, prot, &old)) {
+      fail(name, "VirtualProtect a échoué");
+    }
+    i = j;
+  }
+  FlushInstructionCache(GetCurrentProcess(), lib->mapping_, lib->size_);
+  return lib;
+}
+
+Library::~Library() {
+  if (initialized_) {
+    for (size_t i = fini_array_count_; i-- > 0;) {
+      uintptr_t fn = reinterpret_cast<const uintptr_t*>(fini_array_)[i];
+      if (fn && fn != uintptr_t(-1)) reinterpret_cast<FiniFn>(fn)();
+    }
+    if (fini_) reinterpret_cast<FiniFn>(fini_)();
+  }
+  if (mapping_) VirtualFree(mapping_, 0, MEM_RELEASE);
+}
+
+void Library::run_initializers() {
+  if (initialized_) return;
+  initialized_ = true;
+  static char* argv[] = {const_cast<char*>("app_process64"), nullptr};
+  static char* envp[] = {nullptr};
+  if (init_) reinterpret_cast<InitFn>(init_)(1, argv, envp);
+  for (size_t i = 0; i < init_array_count_; ++i) {
+    uintptr_t fn = reinterpret_cast<const uintptr_t*>(init_array_)[i];
+    if (fn && fn != uintptr_t(-1)) reinterpret_cast<InitFn>(fn)(1, argv, envp);
+  }
+}
+
+const void* Library::find_sym(std::string_view name) const {
+  auto sym_at = [&](uint32_t i) { return reinterpret_cast<const ElfSym*>(symtab_ + size_t(i) * sizeof(ElfSym)); };
+  auto matches = [&](const ElfSym* s) {
+    if (s->name >= strsz_) return false;
+    const char* n = strtab_ + s->name;
+    size_t len = strnlen(n, strsz_ - s->name);
+    uint8_t bind = s->info >> 4;
+    return len == name.size() && std::memcmp(n, name.data(), len) == 0 && s->shndx != 0 &&
+           (bind == kStbGlobal || bind == kStbWeak);
+  };
+  if (gnu_hash_) {
+    uint32_t nbuckets = gnu_hash_[0], symoffset = gnu_hash_[1], bloom_size = gnu_hash_[2], shift = gnu_hash_[3];
+    if (!nbuckets || !bloom_size) return nullptr;
+    const uint64_t* bloom = reinterpret_cast<const uint64_t*>(gnu_hash_ + 4);
+    const uint32_t* buckets = reinterpret_cast<const uint32_t*>(bloom + bloom_size);
+    const uint32_t* chains = buckets + nbuckets;
+    uint32_t h = gnu_hash(name);
+    uint64_t word = bloom[(h / 64) % bloom_size];
+    uint64_t mask = (uint64_t(1) << (h % 64)) | (uint64_t(1) << ((h >> shift) % 64));
+    if ((word & mask) != mask) return nullptr;
+    uint32_t i = buckets[h % nbuckets];
+    if (i < symoffset) return nullptr;
+    for (;; ++i) {
+      uint32_t h2 = chains[i - symoffset];
+      if ((h | 1) == (h2 | 1) && matches(sym_at(i))) return sym_at(i);
+      if (h2 & 1) return nullptr;
+    }
+  }
+  uint32_t nbucket = sysv_hash_[0];
+  if (!nbucket) return nullptr;
+  const uint32_t* bucket = sysv_hash_ + 2;
+  const uint32_t* chain = bucket + nbucket;
+  uint32_t nchain = sysv_hash_[1];
+  for (uint32_t i = bucket[sysv_hash(name) % nbucket], steps = 0; i != 0 && i < nchain && steps < nchain; i = chain[i], ++steps) {
+    if (matches(sym_at(i))) return sym_at(i);
+  }
+  return nullptr;
+}
+
+void* Library::symbol(std::string_view name) const {
+  const auto* s = static_cast<const ElfSym*>(find_sym(name));
+  if (!s) return nullptr;
+  uintptr_t v = base_ + s->value;
+  if ((s->info & 0xf) == kSttGnuIfunc) v = reinterpret_cast<IfuncResolver>(v)();
+  return reinterpret_cast<void*>(v);
+}
+
+// --- Linker -------------------------------------------------------------------------------------
+
+namespace {
+std::string_view basename(std::string_view s) {
+  size_t slash = s.find_last_of("/\\");
+  return slash == std::string_view::npos ? s : s.substr(slash + 1);
+}
+}  // namespace
+
+Linker::~Linker() {
+  // Dependents first: reverse load order (dependencies were loaded before their users).
+  while (!libraries_.empty()) libraries_.pop_back();
+}
+
+Library* Linker::find_loaded(std::string_view name) const {
+  std::string_view base = basename(name);
+  for (const auto& l : libraries_) {
+    if (l->name() == name || (!l->soname().empty() && l->soname() == base) || basename(l->name()) == base) return l.get();
+  }
+  return nullptr;
+}
+
+Library* Linker::library_at(uintptr_t address) const {
+  for (const auto& l : libraries_) {
+    if (l->contains(address)) return l.get();
+  }
+  return nullptr;
+}
+
+std::vector<Library*> Linker::breadth_first(Library& root) {
+  std::vector<Library*> order{&root};
+  std::set<Library*> seen{&root};
+  for (size_t i = 0; i < order.size(); ++i) {
+    size_t index = 0;
+    while (index < libraries_.size() && libraries_[index].get() != order[i]) ++index;
+    if (index >= deps_.size()) continue;
+    for (Library* d : deps_[index]) {
+      if (seen.insert(d).second) order.push_back(d);
+    }
+  }
+  return order;
+}
+
+void* Linker::symbol(Library& lib, std::string_view name) {
+  for (Library* l : breadth_first(lib)) {
+    if (void* p = l->symbol(name)) return p;
+  }
+  return nullptr;
+}
+
+Library& Linker::load_one(const std::string& name, std::vector<std::string>& loading) {
+  if (Library* l = find_loaded(name)) return *l;
+  if (std::find(loading.begin(), loading.end(), std::string(basename(name))) != loading.end()) {
+    throw LoadError("\"" + name + "\" : dépendance circulaire");
+  }
+  std::vector<uint8_t> bytes = open_(name);
+  if (bytes.empty()) throw LoadError("library \"" + name + "\" not found");
+  DynamicInfo info = read_dynamic_info(bytes);
+  loading.emplace_back(basename(name));
+  std::vector<Library*> deps;
+  for (const std::string& n : info.needed) deps.push_back(&load_one(n, loading));
+  loading.pop_back();
+  // Undefined symbols: the dependencies breadth first, then the host.
+  std::vector<Library*> scope;
+  std::set<Library*> seen;
+  for (Library* d : deps) {
+    if (seen.insert(d).second) scope.push_back(d);
+  }
+  for (size_t i = 0; i < scope.size(); ++i) {
+    size_t index = 0;
+    while (index < libraries_.size() && libraries_[index].get() != scope[i]) ++index;
+    for (Library* d : deps_[index]) {
+      if (seen.insert(d).second) scope.push_back(d);
+    }
+  }
+  ImportResolver resolve = [&](std::string_view sym) -> void* {
+    for (Library* l : scope) {
+      if (void* p = l->symbol(sym)) return p;
+    }
+    return host_ ? host_(sym) : nullptr;
+  };
+  std::unique_ptr<Library> lib = Library::load(bytes, name, resolve);
+  libraries_.push_back(std::move(lib));
+  deps_.push_back(std::move(deps));
+  return *libraries_.back();
+}
+
+Library& Linker::load(const std::string& name) {
+  size_t before = libraries_.size();
+  std::vector<std::string> loading;
+  Library& lib = load_one(name, loading);
+  // Initializers of the libraries this call loaded, dependencies first (load order).
+  for (size_t i = before; i < libraries_.size(); ++i) libraries_[i]->run_initializers();
+  return lib;
+}
+
+}  // namespace aa::elf

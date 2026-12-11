@@ -118,7 +118,9 @@ en mode pont, un seul processus. L'ADR-002 détaille le chemin vers les GApps.
 ## Construire
 
 Prérequis : Windows 10/11 x64, CMake ≥ 3.21, Ninja et un compilateur C++20. Le projet est testé avec
-MinGW-w64 GCC 15 (UCRT). MSVC n'a pas encore été testé.
+MinGW-w64 GCC 15 (UCRT). MSVC n'a pas encore été testé. Les tests du chargeur ELF compilent des
+bibliothèques Android x86_64 avec clang et lld (paquets MSYS2 `mingw-w64-ucrt-x86_64-clang` et
+`mingw-w64-ucrt-x86_64-lld`, sans NDK).
 
 ```bash
 cmake -S . -B build -G Ninja
@@ -204,6 +206,7 @@ runtime/apk-inspector/    ZIP, inflate, AXML, manifeste, ELF, analyse du code
 runtime/image/            images Android : sparse, super, ext4, EROFS/LZ4, APEX, chemin d'amorçage
 runtime/vfs/              système de fichiers virtuel du processus Android (montages, bac à sable)
 runtime/dex-engine/       format DEX, opcodes, vérification, runtime, interpréteur, classes de base
+runtime/elf/              chargeur ELF-64 x86_64 des bibliothèques .so (G4, ADR-009)
 runtime/framework-bridge/ API Java/Android implémentées en natif (registre à statuts)
 runtime/lifecycle/        hôte d'application et cycle de vie des activités
 runtime/compat/           verdict de compatibilité, matrice des API, analyse d'écart

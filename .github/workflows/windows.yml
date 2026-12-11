@@ -22,6 +22,8 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-lld
       - name: Configure
         run: cmake -S . -B build -G Ninja -DAA_WARNINGS_AS_ERRORS=ON
       - name: Build

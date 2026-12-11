@@ -366,7 +366,11 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    pas de `FinalizerWatchdogDaemon`, inotify sans `IN_ACCESS`/`IN_OPEN`/`IN_CLOSE_*`, FIFO entre
    les fils du processus seulement. Après chaque changement de couverture, régénérer
    `docs/compatibility/libcore-natives.txt` (lu par `tools/progress.py`) avec la commande exacte.
-3. **G4 : code natif** : chargeur ELF et bionic. L'[évaluation d'ANDROWIN](evaluations/ANDROWIN.md)
+3. **G4 : code natif** : chargeur ELF et bionic. J1 à J4 faits le 11 décembre (`runtime/elf` :
+   `Library`, `Linker` ; tests `elf_*` sur des `.so` que clang et lld compilent depuis
+   `tests/native/elf`). Suite : J5, les shims bionic exportés par l'hôte en `AA_SYSV` (fonctions
+   variadiques : `__builtin_sysv_va_list`, voir `host_format` du test), puis J6, `Runtime.nativeLoad`
+   (aujourd'hui limité à `libjavacrypto`) vers `Linker::load` et `JNI_OnLoad`. L'[évaluation d'ANDROWIN](evaluations/ANDROWIN.md)
    décrit ntdroid (ART réel dans un processus Windows par interception d'appels système) : c'est
    la référence pour un **processus hôte isolé** dédié au code natif ; l'option « ART réel à la
    place de notre interpréteur » est archivée.

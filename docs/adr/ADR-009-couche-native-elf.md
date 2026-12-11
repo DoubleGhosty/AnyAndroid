@@ -58,6 +58,10 @@
 
 ## Plan de découpage incrémental (G4-J1 à G4-J8)
 
+État au 11 décembre : J1 à J4 faits, dans un seul module `runtime/elf/elf_loader.{h,cpp}`
+(`Library`, `Linker`) plutôt que les fichiers séparés prévus ci-dessous ; s'y ajoutent les
+relocations empaquetées d'Android (`APS2`) et `RELR`, que lld produit par défaut pour Android.
+
 - **G4-J1** : Parseur ELF-64 et validation de structure (`elf_types.h`, `elf_reader.h`/`.cpp`).
 - **G4-J2** : Projection mémoire et gestion des segments `PT_LOAD` (`elf_image.h`/`.cpp`).
 - **G4-J3** : Moteur de réallocations dynamiques x86_64 (`elf_reloc.h`/`.cpp`).
