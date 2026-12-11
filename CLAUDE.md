@@ -68,11 +68,19 @@ cmake ... -DAA_LIBCORE_DIR=<dossier>/libcore17 -DAA_SYSTEM_IMAGE=<dossier>/aosp1
 
 ## 5. STATUS.md, README.md et pourcentages
 
-- Un pourcentage ne monte que si une **preuve** l'accompagne (test e2e, exécution réelle). Pas
-  de commit qui ne fait que monter des chiffres. « 100 % » signifie qu'il ne reste rien
-  de connu à faire dans l'étape.
-- Un jalon est « fait » quand son critère de l'ADR est démontré par un test sur le vrai
-  framework (J10 = une vraie application AOSP affichée et utilisable, pas un test unitaire).
+- L'avancement doit se voir : le pourcentage d'une étape suit ses jalons **prouvés**, estimés
+  par l'effort qu'ils représentent dans l'étape. Une étape dont des jalons sont prouvés n'est
+  pas laissée à 0 % en attendant la fin.
+- Un jalon compte quand un test le prouve : test unitaire sur du vrai code compilé pour une
+  brique interne (chargeur ELF, shims, parseur…), e2e sur le vrai framework pour un
+  comportement de l'application. Un jalon commencé mais non prouvé ne compte pas, et le
+  pourcentage reste prudent : ce qui reste (jalons à venir, cas non couverts) pèse dans
+  l'estimation.
+- Chaque hausse cite ses preuves dans STATUS.md (tests, nombres exacts). Un commit qui ne fait
+  que mettre à jour les chiffres doit renvoyer à des preuves déjà commitées. « 100 % »
+  signifie qu'il ne reste rien de connu à faire dans l'étape.
+- Le jalon final d'une étape (son critère de l'ADR) se démontre toujours sur le vrai framework
+  (J10 = une vraie application AOSP affichée et utilisable, pas un test unitaire).
 - Écris aussi ce qui échoue ou n'est pas vérifié. STATUS.md dit la vérité.
 
 ## 6. Commits
