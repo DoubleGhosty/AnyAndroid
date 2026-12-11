@@ -2,7 +2,7 @@
   "metadata": {
     "project": "AnyAndroid for Windows",
     "version": "0.1.0",
-    "generated_at": "2026-12-11T01:23:08.241183+00:00",
+    "generated_at": "2026-12-11T13:31:35.057686+00:00",
     "target": "Android natif sur Windows (sans VM ni hyperviseur)"
   },
   "summary": {
@@ -60,10 +60,10 @@
       {
         "id": "G4",
         "name": "Couche native ELF (bibliothèques `.so` des applications)",
-        "description": "À faire : architecture proposée dans l'ADR-009 (chargeur ELF x86_64, bionic, JNI)",
+        "description": "Démarré le 11 décembre, sans pourcentage tant qu'aucun e2e sur le vrai framework ne le prouve : **G4-J1 à J4 faits** (`runtime/elf`, ADR-009) : validation ELF-64 x86_64, projection `VirtualAlloc` des `PT_LOAD`, relocations `RELATIVE`, `64`, `GLOB_DAT`, `JUMP_SLOT`, `IRELATIVE` depuis `DT_RELA`, `DT_JMPREL`, les relocations empaquetées d'Android (`APS2`) et `RELR`, protections W^X par page et `PT_GNU_RELRO` en lecture seule, symboles par `DT_GNU_HASH` et `DT_HASH`, `DT_NEEDED` en largeur d'abord puis exports de l'hôte, initialiseurs et finaliseurs ; refus comme bionic (« cannot locate symbol », ARM, TLS ELF, fichier tronqué). Prouvé par les tests unitaires `elf_*` sur des bibliothèques compilées par clang et lld pour `x86_64-linux-android26` (`tests/native/elf`, trois dispositions de relocations). Reste : J5 (shims bionic), J6 (JNI, `System.loadLibrary`), J7 (APK), J8 (VEH, NDK réel)",
         "progress": 0,
         "weight": 25,
-        "status": "À faire : architecture proposée dans l'ADR-009 (chargeur ELF x86_64, bionic, JNI)",
+        "status": "Démarré le 11 décembre, sans pourcentage tant qu'aucun e2e sur le vrai framework ne le prouve : **G4-J1 à J4 faits** (`runtime/elf`, ADR-009) : validation ELF-64 x86_64, projection `VirtualAlloc` des `PT_LOAD`, relocations `RELATIVE`, `64`, `GLOB_DAT`, `JUMP_SLOT`, `IRELATIVE` depuis `DT_RELA`, `DT_JMPREL`, les relocations empaquetées d'Android (`APS2`) et `RELR`, protections W^X par page et `PT_GNU_RELRO` en lecture seule, symboles par `DT_GNU_HASH` et `DT_HASH`, `DT_NEEDED` en largeur d'abord puis exports de l'hôte, initialiseurs et finaliseurs ; refus comme bionic (« cannot locate symbol », ARM, TLS ELF, fichier tronqué). Prouvé par les tests unitaires `elf_*` sur des bibliothèques compilées par clang et lld pour `x86_64-linux-android26` (`tests/native/elf`, trois dispositions de relocations). Reste : J5 (shims bionic), J6 (JNI, `System.loadLibrary`), J7 (APK), J8 (VEH, NDK réel)",
         "adr": "ADR-009",
         "state": "pending"
       },
