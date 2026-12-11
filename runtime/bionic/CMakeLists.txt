@@ -1,0 +1,19 @@
+# The bionic shims (G4-J5, ADR-009): libc, libm, libdl and liblog for Android x86_64 shared
+# objects loaded by runtime/elf.
+add_library(aa_bionic STATIC
+  core.cpp
+  dl.cpp
+  error_text.cpp
+  files.cpp
+  format.cpp
+  log.cpp
+  math.cpp
+  stdio.cpp
+  stdlib.cpp
+  string.cpp
+  threads.cpp
+  time.cpp)
+target_link_libraries(aa_bionic PUBLIC aa_elf aa_vfs aa_common)
+if(WIN32)
+  target_link_libraries(aa_bionic PRIVATE bcrypt synchronization)
+endif()

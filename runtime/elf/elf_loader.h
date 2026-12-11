@@ -97,8 +97,13 @@ class Linker {
  public:
   // The bytes of a library by its DT_NEEDED name or path (empty: not found).
   using Opener = std::function<std::vector<uint8_t>(const std::string& name)>;
+  // Whether a DT_NEEDED name is a library the host itself stands for (bionic's libc.so, libm.so,
+  // libdl.so, liblog.so: runtime/bionic): such a dependency is not opened, its symbols are the
+  // host's exports.
+  using HostLibrary = std::function<bool(std::string_view name)>;
 
-  Linker(Opener open, ImportResolver host) : open_(std::move(open)), host_(std::move(host)) {}
+  Linker(Opener open, ImportResolver host, HostLibrary host_library = {})
+      : open_(std::move(open)), host_(std::move(host)), host_library_(std::move(host_library)) {}
   ~Linker();
 
   // dlopen: the library `name` (opened by the Opener unless already loaded under that name or
@@ -117,6 +122,7 @@ class Linker {
 
   Opener open_;
   ImportResolver host_;
+  HostLibrary host_library_;
   std::vector<std::unique_ptr<Library>> libraries_;  // in load order
   std::vector<std::vector<Library*>> deps_;          // direct dependencies, by library index
 };

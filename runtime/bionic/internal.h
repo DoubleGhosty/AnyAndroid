@@ -1,0 +1,150 @@
+#pragma once
+
+// Shared pieces of the bionic shims (bionic.h): the attached process, errno, the symbol table
+// builders, fatal errors and the System V va_list reader.
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+
+#include "bionic/bionic.h"
+#include "elf/elf_loader.h"  // AA_SYSV
+
+namespace aa::bionic {
+
+// Linux errno values the shims set (x86_64, asm-generic/errno-base.h and errno.h).
+enum : int {
+  kEPERM = 1, kENOENT = 2, kEINTR = 4, kEIO = 5, kEBADF = 9, kEAGAIN = 11, kENOMEM = 12,
+  kEACCES = 13, kEFAULT = 14, kEBUSY = 16, kEEXIST = 17, kENOTDIR = 20, kEISDIR = 21,
+  kEINVAL = 22, kEMFILE = 24, kENOTTY = 25, kENOSPC = 28, kESPIPE = 29, kERANGE = 34, kEDEADLK = 35,
+  kENAMETOOLONG = 36, kENOSYS = 38, kEOVERFLOW = 75,
+};
+
+Process& process();
+
+inline void set_errno(int e) { error_number() = e; }
+// Returns -1 with errno set: the usual failure of a POSIX call.
+inline int fail(int e) {
+  set_errno(e);
+  return -1;
+}
+
+// Ends the process the way bionic would (abort, FORTIFY, assertion): the attached fatal handler.
+[[noreturn]] void fatal(const std::string& message);
+// bionic's __fortify_fatal: "FORTIFY: " then the message.
+[[noreturn]] void fortify_fatal(const std::string& message);
+
+// One symbol table per family (string.cpp, stdio.cpp...), merged by lookup().
+using Table = std::unordered_map<std::string_view, void*>;
+void add_memory(Table& t);
+void add_string(Table& t);
+void add_stdlib(Table& t);
+void add_math(Table& t);
+void add_stdio(Table& t);
+void add_files(Table& t);
+void add_threads(Table& t);
+void add_time(Table& t);
+void add_log(Table& t);
+void add_dl(Table& t);
+
+template <typename F>
+void* addr(F f) {
+  return reinterpret_cast<void*>(f);
+}
+
+// A host function whose signature means the same to the .so (no long, no va_list, no callback),
+// called from the .so through a System V entry point.
+template <auto F>
+struct Sysv;
+template <class R, class... A, R (*F)(A...)>
+struct Sysv<F> {
+  static R AA_SYSV call(A... args) { return F(args...); }
+};
+template <class R, class... A, R (*F)(A...) noexcept>
+struct Sysv<F> {
+  static R AA_SYSV call(A... args) { return F(args...); }
+};
+#define WRAP(fn) ::aa::bionic::addr(&::aa::bionic::Sysv<fn>::call)
+
+// malloc as the .so's (errno ENOMEM on failure): memory the .so may free().
+void* allocate(size_t n);
+
+// --- System V va_list (x86_64 psABI 3.5.7) -----------------------------------------------------
+// What a va_list of the .so is: a pointer to this structure. The register save area holds rdi,
+// rsi, rdx, rcx, r8, r9 (48 bytes) then xmm0-xmm7 (16 bytes each).
+struct SysvVaList {
+  uint32_t gp_offset;
+  uint32_t fp_offset;
+  uint8_t* overflow_arg_area;
+  uint8_t* reg_save_area;
+};
+
+// The next INTEGER-class argument (int, long, pointers): 8 bytes.
+inline uint64_t va_next_gp(SysvVaList* ap) {
+  uint64_t v;
+  if (ap->gp_offset <= 48 - 8) {
+    std::memcpy(&v, ap->reg_save_area + ap->gp_offset, 8);
+    ap->gp_offset += 8;
+  } else {
+    std::memcpy(&v, ap->overflow_arg_area, 8);
+    ap->overflow_arg_area += 8;
+  }
+  return v;
+}
+
+// The next double (SSE class, 8 bytes in a 16-byte register slot).
+inline double va_next_double(SysvVaList* ap) {
+  double v;
+  if (ap->fp_offset <= 176 - 16) {
+    std::memcpy(&v, ap->reg_save_area + ap->fp_offset, 8);
+    ap->fp_offset += 16;
+  } else {
+    std::memcpy(&v, ap->overflow_arg_area, 8);
+    ap->overflow_arg_area += 8;
+  }
+  return v;
+}
+
+// The next long double: IEEE binary128 on Android x86_64 (SSE and SSEUP classes: one whole xmm
+// register, or 16 bytes aligned on 16 in memory), narrowed to double.
+double binary128_to_double(uint64_t lo, uint64_t hi);
+inline double va_next_long_double(SysvVaList* ap) {
+  uint64_t lo, hi;
+  if (ap->fp_offset <= 176 - 16) {
+    std::memcpy(&lo, ap->reg_save_area + ap->fp_offset, 8);
+    std::memcpy(&hi, ap->reg_save_area + ap->fp_offset + 8, 8);
+    ap->fp_offset += 16;
+  } else {
+    auto p = (reinterpret_cast<uintptr_t>(ap->overflow_arg_area) + 15) & ~uintptr_t(15);
+    std::memcpy(&lo, reinterpret_cast<void*>(p), 8);
+    std::memcpy(&hi, reinterpret_cast<void*>(p + 8), 8);
+    ap->overflow_arg_area = reinterpret_cast<uint8_t*>(p + 16);
+  }
+  return binary128_to_double(lo, hi);
+}
+
+// The va_list of a variadic shim (inside an AA_SYSV function only), as the .so's own va_list.
+#define AA_SYSV_VA_START(list, last) \
+  __builtin_sysv_va_list list;       \
+  __builtin_sysv_va_start(list, last)
+#define AA_SYSV_VA_PTR(list) reinterpret_cast<::aa::bionic::SysvVaList*>(&(list)[0])
+#define AA_SYSV_VA_END(list) __builtin_sysv_va_end(list)
+
+// Descriptors on the process's VFS (files.cpp), for stdio: -1 with errno on failure.
+int fd_open(const char* path, int flags, uint32_t mode);
+int64_t fd_read(int fd, void* buf, size_t n);
+int64_t fd_write(int fd, const void* buf, size_t n);
+int fd_close(int fd);
+int64_t fd_seek(int fd, int64_t offset, int whence);
+
+// printf formatting as bionic's vfprintf does it, arguments taken from a System V va_list
+// (format.cpp). A %n aborts ("FORTIFY: %n not allowed on Android"), %m is strerror(errno).
+std::string format(const char* fmt, SysvVaList* ap);
+
+// strerror's text for a Linux errno, as bionic's (strerror.cpp).
+const char* error_text(int e);
+
+}  // namespace aa::bionic

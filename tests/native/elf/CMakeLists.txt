@@ -31,6 +31,22 @@ aa_elf_test_lib(libaa_elftest_relr.so SOURCES test.c DEPENDS ${dep}
 aa_elf_test_lib(libaa_elftest_rela.so SOURCES test.c DEPENDS ${dep}
   OPTIONS -Wl,--pack-dyn-relocs=none -Wl,--hash-style=both -Wl,-z,lazy ${dep})
 aa_elf_test_lib(libaa_elfunresolved.so SOURCES unresolved.c)
+# The bionic shims' test library (test_bionic.cpp). It is linked against empty stand-ins of the
+# system libraries, built in a subdirectory, so that its DT_NEEDED names them as an NDK library's
+# does; they are never loaded (the shims stand for them).
+set(system_libs)
+foreach(name c m dl log)
+  set(stub ${CMAKE_CURRENT_BINARY_DIR}/system/lib${name}.so)
+  add_custom_command(OUTPUT ${stub}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/system
+    COMMAND ${AA_CLANG} ${flags} -Wl,-soname,lib${name}.so ${CMAKE_CURRENT_SOURCE_DIR}/empty.c -o ${stub}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/empty.c
+    COMMENT "clang : lib${name}.so (vide)"
+    VERBATIM)
+  list(APPEND system_libs ${stub})
+endforeach()
+aa_elf_test_lib(libaa_bionictest.so SOURCES bionic.c DEPENDS ${system_libs}
+  OPTIONS -fno-stack-protector -Wno-format -Wl,--no-as-needed ${system_libs})
 aa_elf_test_lib(libaa_elftls.so SOURCES tls.c OPTIONS -fno-emulated-tls)
 set(arm ${CMAKE_CURRENT_BINARY_DIR}/libaa_elfarm64.so)
 add_custom_command(OUTPUT ${arm}

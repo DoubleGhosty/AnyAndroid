@@ -1,0 +1,476 @@
+// stdio.h: FILE streams over the shims' descriptors (files.cpp) and the printf family
+// (format.cpp), after bionic's libc/stdio/stdio.cpp (android-17.0.0_r1). FILE is opaque to an
+// LP64 .so (stdio.h declares struct __sFILE only), so the stream is the shims' own structure;
+// stdin, stdout and stderr are the FILE* variables bionic exports since API 23.
+// Not here: scanf, wide-character streams, popen, tmpfile, the pre-23 __sF array.
+
+#include <climits>
+#include <cstdio>
+#include <mutex>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "bionic/internal.h"
+#include "vfs/vfs.h"
+
+namespace aa::bionic {
+
+namespace {
+
+struct Stream {
+  int fd = -1;
+  bool readable = false, writable = false;
+  bool eof = false, error = false;
+  std::vector<char> in;   // read ahead, consumed from in_pos
+  size_t in_pos = 0;
+  std::string out;        // written, not yet flushed
+  bool line_buffered = false;
+  std::recursive_mutex lock;
+};
+
+Stream g_stdin{0, true, false}, g_stdout{1, false, true}, g_stderr{2, false, true};
+Stream* g_stdin_ptr = &g_stdin;
+Stream* g_stdout_ptr = &g_stdout;
+Stream* g_stderr_ptr = &g_stderr;
+
+std::mutex g_streams_lock;
+std::set<Stream*>& open_streams() {
+  static std::set<Stream*> s{&g_stdin, &g_stdout, &g_stderr};
+  return s;
+}
+
+int flush(Stream* f) {
+  if (f->out.empty()) return 0;
+  size_t done = 0;
+  while (done < f->out.size()) {
+    int64_t n = fd_write(f->fd, f->out.data() + done, f->out.size() - done);
+    if (n <= 0) {
+      f->error = true;
+      f->out.erase(0, done);
+      return -1;
+    }
+    done += size_t(n);
+  }
+  f->out.clear();
+  return 0;
+}
+
+// Unread input goes back to the descriptor's offset before a seek or a write.
+void drop_input(Stream* f) {
+  size_t unread = f->in.size() - f->in_pos;
+  if (unread && f->fd > 2) fd_seek(f->fd, -int64_t(unread), 1 /* SEEK_CUR */);
+  f->in.clear();
+  f->in_pos = 0;
+}
+
+size_t write_stream(Stream* f, const char* data, size_t n) {
+  if (!f->writable) {
+    f->error = true;
+    set_errno(kEBADF);
+    return 0;
+  }
+  drop_input(f);
+  f->out.append(data, n);
+  bool now = f->fd <= 2 || f->out.size() >= 4096 || (f->line_buffered && std::memchr(data, '\n', n));
+  if (now && flush(f) != 0) return 0;
+  return n;
+}
+
+bool fill(Stream* f) {
+  if (f->in_pos < f->in.size()) return true;
+  if (!f->readable) {
+    f->error = true;
+    set_errno(kEBADF);
+    return false;
+  }
+  flush(f);
+  f->in.resize(4096);
+  int64_t n = fd_read(f->fd, f->in.data(), f->in.size());
+  if (n <= 0) {
+    f->in.clear();
+    f->in_pos = 0;
+    if (n == 0) {
+      f->eof = true;
+    } else {
+      f->error = true;
+    }
+    return false;
+  }
+  f->in.resize(size_t(n));
+  f->in_pos = 0;
+  return true;
+}
+
+// fopen's mode: r, w, a, + and the b, e, x modifiers.
+bool parse_mode(const char* mode, int* flags, bool* readable, bool* writable) {
+  int access;
+  switch (mode[0]) {
+    case 'r': access = vfs::kO_RDONLY, *flags = 0; break;
+    case 'w': access = vfs::kO_WRONLY, *flags = vfs::kO_CREAT | vfs::kO_TRUNC; break;
+    case 'a': access = vfs::kO_WRONLY, *flags = vfs::kO_CREAT | vfs::kO_APPEND; break;
+    default: return false;
+  }
+  for (const char* p = mode + 1; *p; ++p) {
+    if (*p == '+') access = vfs::kO_RDWR;
+    if (*p == 'x') *flags |= vfs::kO_EXCL;
+  }
+  *flags |= access;
+  *readable = access != vfs::kO_WRONLY;
+  *writable = access != vfs::kO_RDONLY;
+  return true;
+}
+
+Stream* new_stream(int fd, bool readable, bool writable) {
+  auto* f = new Stream;
+  f->fd = fd;
+  f->readable = readable;
+  f->writable = writable;
+  std::lock_guard<std::mutex> lock(g_streams_lock);
+  open_streams().insert(f);
+  return f;
+}
+
+Stream* AA_SYSV bi_fopen(const char* path, const char* mode) {
+  int flags;
+  bool r, w;
+  if (!mode || !parse_mode(mode, &flags, &r, &w)) return set_errno(kEINVAL), nullptr;
+  int fd = fd_open(path, flags, 0666);
+  if (fd < 0) return nullptr;
+  return new_stream(fd, r, w);
+}
+
+Stream* AA_SYSV bi_fdopen(int fd, const char* mode) {
+  int flags;
+  bool r, w;
+  if (!mode || !parse_mode(mode, &flags, &r, &w)) return set_errno(kEINVAL), nullptr;
+  if (fd < 0) return set_errno(kEBADF), nullptr;
+  return new_stream(fd, r, w);
+}
+
+int AA_SYSV bi_fclose(Stream* f) {
+  int r;
+  {
+    std::lock_guard<std::recursive_mutex> l(f->lock);
+    r = flush(f);
+    if (fd_close(f->fd) != 0) r = -1;
+  }
+  if (f == &g_stdin || f == &g_stdout || f == &g_stderr) return r;
+  {
+    std::lock_guard<std::mutex> lock(g_streams_lock);
+    open_streams().erase(f);
+  }
+  delete f;
+  return r == 0 ? 0 : -1;  // EOF
+}
+
+int AA_SYSV bi_fflush(Stream* f) {
+  if (!f) {
+    std::lock_guard<std::mutex> lock(g_streams_lock);
+    int r = 0;
+    for (Stream* s : open_streams()) {
+      std::lock_guard<std::recursive_mutex> l(s->lock);
+      if (flush(s) != 0) r = -1;
+    }
+    return r;
+  }
+  std::lock_guard<std::recursive_mutex> l(f->lock);
+  return flush(f);
+}
+
+size_t AA_SYSV bi_fwrite(const void* p, size_t size, size_t n, Stream* f) {
+  if (!size || !n) return 0;
+  if (n > SIZE_MAX / size) return set_errno(kEINVAL), 0;
+  std::lock_guard<std::recursive_mutex> l(f->lock);
+  return write_stream(f, static_cast<const char*>(p), size * n) / size;
+}
+
+size_t AA_SYSV bi_fread(void* p, size_t size, size_t n, Stream* f) {
+  if (!size || !n) return 0;
+  if (n > SIZE_MAX / size) return set_errno(kEINVAL), 0;
+  std::lock_guard<std::recursive_mutex> l(f->lock);
+  size_t want = size * n, got = 0;
+  char* out = static_cast<char*>(p);
+  while (got < want && fill(f)) {
+    size_t k = f->in.size() - f->in_pos;
+    if (k > want - got) k = want - got;
+    std::memcpy(out + got, f->in.data() + f->in_pos, k);
+    f->in_pos += k;
+    got += k;
+  }
+  return got / size;
+}
+
+int AA_SYSV bi_fgetc(Stream* f) {
+  std::lock_guard<std::recursive_mutex> l(f->lock);
+  if (!fill(f)) return -1;
+  return static_cast<unsigned char>(f->in[f->in_pos++]);
+}
+
+int AA_SYSV bi_ungetc(int c, Stream* f) {
+  if (c == -1) return -1;
+  std::lock_guard<std::recursive_mutex> l(f->lock);
+  if (f->in_pos > 0) {
+    f->in[--f->in_pos] = char(c);
+  } else {
+    f->in.insert(f->in.begin() + std::ptrdiff_t(f->in_pos), char(c));
+  }
+  f->eof = false;
+  return static_cast<unsigned char>(c);
+}
+
+char* AA_SYSV bi_fgets(char* s, int size, Stream* f) {
+  if (size <= 0) return set_errno(kEINVAL), nullptr;
+  std::lock_guard<std::recursive_mutex> l(f->lock);
+  int i = 0;
+  while (i < size - 1) {
+    if (!fill(f)) break;
+    char c = f->in[f->in_pos++];
+    s[i++] = c;
+    if (c == '\n') break;
+  }
+  if (i == 0) return nullptr;
+  s[i] = '\0';
+  return s;
+}
+
+int AA_SYSV bi_fputc(int c, Stream* f) {
+  char ch = char(c);
+  std::lock_guard<std::recursive_mutex> l(f->lock);
+  return write_stream(f, &ch, 1) == 1 ? static_cast<unsigned char>(ch) : -1;
+}
+int AA_SYSV bi_fputs(const char* s, Stream* f) {
+  size_t n = std::strlen(s);
+  std::lock_guard<std::recursive_mutex> l(f->lock);
+  return write_stream(f, s, n) == n ? 0 : -1;
+}
+int AA_SYSV bi_puts(const char* s) {
+  std::lock_guard<std::recursive_mutex> l(g_stdout.lock);
+  if (bi_fputs(s, &g_stdout) != 0 || bi_fputc('\n', &g_stdout) == -1) return -1;
+  return 0;
+}
+int AA_SYSV bi_putchar(int c) { return bi_fputc(c, &g_stdout); }
+int AA_SYSV bi_getchar() { return bi_fgetc(&g_stdin); }
+
+int AA_SYSV bi_feof(Stream* f) { return f->eof; }
+int AA_SYSV bi_ferror(Stream* f) { return f->error; }
+void AA_SYSV bi_clearerr(Stream* f) { f->eof = f->error = false; }
+int AA_SYSV bi_fileno(Stream* f) { return f->fd; }
+
+int AA_SYSV bi_fseek(Stream* f, int64_t offset, int whence) {
+  std::lock_guard<std::recursive_mutex> l(f->lock);
+  if (flush(f) != 0) return -1;
+  drop_input(f);
+  if (fd_seek(f->fd, offset, whence) < 0) return -1;
+  f->eof = false;
+  return 0;
+}
+int64_t AA_SYSV bi_ftell(Stream* f) {
+  std::lock_guard<std::recursive_mutex> l(f->lock);
+  int64_t pos = fd_seek(f->fd, 0, 1 /* SEEK_CUR */);
+  if (pos < 0) return -1;
+  return pos - int64_t(f->in.size() - f->in_pos) + int64_t(f->out.size());
+}
+void AA_SYSV bi_rewind(Stream* f) {
+  bi_fseek(f, 0, 0);
+  f->error = false;
+}
+int AA_SYSV bi_setvbuf(Stream* f, char*, int mode, size_t) {
+  f->line_buffered = mode == 1;  // _IOLBF; _IONBF and _IOFBF: the defaults above
+  return 0;
+}
+
+// --- printf ---------------------------------------------------------------------------------------
+
+// The number of characters, or -1 with EOVERFLOW past INT_MAX (bionic's __vfprintf).
+int counted(const std::string& s) {
+  if (s.size() > size_t(INT_MAX)) return fail(kEOVERFLOW);
+  return int(s.size());
+}
+
+int AA_SYSV bi_vsnprintf(char* s, size_t n, const char* fmt, SysvVaList* ap) {
+  if (n > size_t(INT64_MAX)) fortify_fatal("vsnprintf: size " + std::to_string(n) + " > SSIZE_MAX");
+  std::string text = format(fmt, ap);
+  if (n) {
+    size_t k = text.size() < n - 1 ? text.size() : n - 1;
+    std::memcpy(s, text.data(), k);
+    s[k] = '\0';
+  }
+  return counted(text);
+}
+int AA_SYSV bi_snprintf(char* s, size_t n, const char* fmt, ...) {
+  AA_SYSV_VA_START(ap, fmt);
+  int r = bi_vsnprintf(s, n, fmt, AA_SYSV_VA_PTR(ap));
+  AA_SYSV_VA_END(ap);
+  return r;
+}
+int AA_SYSV bi_vsprintf(char* s, const char* fmt, SysvVaList* ap) {
+  std::string text = format(fmt, ap);
+  std::memcpy(s, text.c_str(), text.size() + 1);
+  return counted(text);
+}
+int AA_SYSV bi_sprintf(char* s, const char* fmt, ...) {
+  AA_SYSV_VA_START(ap, fmt);
+  int r = bi_vsprintf(s, fmt, AA_SYSV_VA_PTR(ap));
+  AA_SYSV_VA_END(ap);
+  return r;
+}
+int AA_SYSV bi_vasprintf(char** out, const char* fmt, SysvVaList* ap) {
+  std::string text = format(fmt, ap);
+  int n = counted(text);
+  if (n < 0) return -1;
+  char* p = static_cast<char*>(allocate(text.size() + 1));
+  if (!p) return -1;
+  std::memcpy(p, text.c_str(), text.size() + 1);
+  *out = p;
+  return n;
+}
+int AA_SYSV bi_asprintf(char** out, const char* fmt, ...) {
+  AA_SYSV_VA_START(ap, fmt);
+  int r = bi_vasprintf(out, fmt, AA_SYSV_VA_PTR(ap));
+  AA_SYSV_VA_END(ap);
+  return r;
+}
+int AA_SYSV bi_vfprintf(Stream* f, const char* fmt, SysvVaList* ap) {
+  std::string text = format(fmt, ap);
+  std::lock_guard<std::recursive_mutex> l(f->lock);
+  if (write_stream(f, text.data(), text.size()) != text.size()) return -1;
+  return counted(text);
+}
+int AA_SYSV bi_fprintf(Stream* f, const char* fmt, ...) {
+  AA_SYSV_VA_START(ap, fmt);
+  int r = bi_vfprintf(f, fmt, AA_SYSV_VA_PTR(ap));
+  AA_SYSV_VA_END(ap);
+  return r;
+}
+int AA_SYSV bi_vprintf(const char* fmt, SysvVaList* ap) { return bi_vfprintf(&g_stdout, fmt, ap); }
+int AA_SYSV bi_printf(const char* fmt, ...) {
+  AA_SYSV_VA_START(ap, fmt);
+  int r = bi_vfprintf(&g_stdout, fmt, AA_SYSV_VA_PTR(ap));
+  AA_SYSV_VA_END(ap);
+  return r;
+}
+int AA_SYSV bi_vdprintf(int fd, const char* fmt, SysvVaList* ap) {
+  std::string text = format(fmt, ap);
+  if (fd_write(fd, text.data(), text.size()) < 0) return -1;
+  return counted(text);
+}
+int AA_SYSV bi_dprintf(int fd, const char* fmt, ...) {
+  AA_SYSV_VA_START(ap, fmt);
+  int r = bi_vdprintf(fd, fmt, AA_SYSV_VA_PTR(ap));
+  AA_SYSV_VA_END(ap);
+  return r;
+}
+
+void AA_SYSV bi_perror(const char* msg) {
+  if (!msg) msg = "";
+  int e = error_number();
+  const char* t = error_text(e);
+  std::string text = std::string(msg) + (*msg ? ": " : "") + (t ? t : "Unknown error " + std::to_string(e)) + "\n";
+  std::lock_guard<std::recursive_mutex> l(g_stderr.lock);
+  write_stream(&g_stderr, text.data(), text.size());
+}
+
+// --- FORTIFY ------------------------------------------------------------------------------------
+
+void check_access(const char* fn, const char* action, size_t claim, size_t actual) {
+  if (claim > actual) {
+    fortify_fatal(std::string(fn) + ": prevented " + std::to_string(claim) + "-byte " + action + " " +
+                  std::to_string(actual) + "-byte buffer");
+  }
+}
+
+int AA_SYSV bi_vsnprintf_chk(char* s, size_t n, int, size_t dst_len, const char* fmt, SysvVaList* ap) {
+  check_access("vsnprintf", "write into", n, dst_len);
+  return bi_vsnprintf(s, n, fmt, ap);
+}
+int AA_SYSV bi_snprintf_chk(char* s, size_t n, int flags, size_t dst_len, const char* fmt, ...) {
+  AA_SYSV_VA_START(ap, fmt);
+  int r = bi_vsnprintf_chk(s, n, flags, dst_len, fmt, AA_SYSV_VA_PTR(ap));
+  AA_SYSV_VA_END(ap);
+  return r;
+}
+int AA_SYSV bi_vsprintf_chk(char* s, int, size_t dst_len, const char* fmt, SysvVaList* ap) {
+  // The size is checked before writing (bionic writes with vsnprintf then checks the result).
+  std::string text = format(fmt, ap);
+  check_access("vsprintf", "write into", text.size() + 1, dst_len);
+  std::memcpy(s, text.c_str(), text.size() + 1);
+  return counted(text);
+}
+int AA_SYSV bi_sprintf_chk(char* s, int flags, size_t dst_len, const char* fmt, ...) {
+  AA_SYSV_VA_START(ap, fmt);
+  int r = bi_vsprintf_chk(s, flags, dst_len, fmt, AA_SYSV_VA_PTR(ap));
+  AA_SYSV_VA_END(ap);
+  return r;
+}
+char* AA_SYSV bi_fgets_chk(char* s, int size, Stream* f, size_t dst_len) {
+  check_access("fgets", "write into", size_t(size), dst_len);
+  return bi_fgets(s, size, f);
+}
+size_t AA_SYSV bi_fread_chk(void* p, size_t size, size_t n, Stream* f, size_t buf_size) {
+  if (size && n <= SIZE_MAX / size) check_access("fread", "write into", size * n, buf_size);
+  return bi_fread(p, size, n, f);
+}
+size_t AA_SYSV bi_fwrite_chk(const void* p, size_t size, size_t n, Stream* f, size_t buf_size) {
+  if (size && n <= SIZE_MAX / size) check_access("fwrite", "read from", size * n, buf_size);
+  return bi_fwrite(p, size, n, f);
+}
+
+}  // namespace
+
+void add_stdio(Table& t) {
+  t["stdin"] = &g_stdin_ptr;
+  t["stdout"] = &g_stdout_ptr;
+  t["stderr"] = &g_stderr_ptr;
+  t["fopen"] = addr(&bi_fopen);
+  t["fopen64"] = addr(&bi_fopen);
+  t["fdopen"] = addr(&bi_fdopen);
+  t["fclose"] = addr(&bi_fclose);
+  t["fflush"] = addr(&bi_fflush);
+  t["fwrite"] = addr(&bi_fwrite);
+  t["fread"] = addr(&bi_fread);
+  t["fgetc"] = addr(&bi_fgetc);
+  t["getc"] = addr(&bi_fgetc);
+  t["ungetc"] = addr(&bi_ungetc);
+  t["fgets"] = addr(&bi_fgets);
+  t["fputc"] = addr(&bi_fputc);
+  t["putc"] = addr(&bi_fputc);
+  t["fputs"] = addr(&bi_fputs);
+  t["puts"] = addr(&bi_puts);
+  t["putchar"] = addr(&bi_putchar);
+  t["getchar"] = addr(&bi_getchar);
+  t["feof"] = addr(&bi_feof);
+  t["ferror"] = addr(&bi_ferror);
+  t["clearerr"] = addr(&bi_clearerr);
+  t["fileno"] = addr(&bi_fileno);
+  t["fseek"] = addr(&bi_fseek);
+  t["fseeko"] = addr(&bi_fseek);
+  t["fseeko64"] = addr(&bi_fseek);
+  t["ftell"] = addr(&bi_ftell);
+  t["ftello"] = addr(&bi_ftell);
+  t["ftello64"] = addr(&bi_ftell);
+  t["rewind"] = addr(&bi_rewind);
+  t["setvbuf"] = addr(&bi_setvbuf);
+  t["vsnprintf"] = addr(&bi_vsnprintf);
+  t["snprintf"] = addr(&bi_snprintf);
+  t["vsprintf"] = addr(&bi_vsprintf);
+  t["sprintf"] = addr(&bi_sprintf);
+  t["vasprintf"] = addr(&bi_vasprintf);
+  t["asprintf"] = addr(&bi_asprintf);
+  t["vfprintf"] = addr(&bi_vfprintf);
+  t["fprintf"] = addr(&bi_fprintf);
+  t["vprintf"] = addr(&bi_vprintf);
+  t["printf"] = addr(&bi_printf);
+  t["vdprintf"] = addr(&bi_vdprintf);
+  t["dprintf"] = addr(&bi_dprintf);
+  t["perror"] = addr(&bi_perror);
+  t["__vsnprintf_chk"] = addr(&bi_vsnprintf_chk);
+  t["__snprintf_chk"] = addr(&bi_snprintf_chk);
+  t["__vsprintf_chk"] = addr(&bi_vsprintf_chk);
+  t["__sprintf_chk"] = addr(&bi_sprintf_chk);
+  t["__fgets_chk"] = addr(&bi_fgets_chk);
+  t["__fread_chk"] = addr(&bi_fread_chk);
+  t["__fwrite_chk"] = addr(&bi_fwrite_chk);
+}
+
+}  // namespace aa::bionic

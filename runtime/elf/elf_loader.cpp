@@ -545,7 +545,10 @@ Library& Linker::load_one(const std::string& name, std::vector<std::string>& loa
   DynamicInfo info = read_dynamic_info(bytes);
   loading.emplace_back(basename(name));
   std::vector<Library*> deps;
-  for (const std::string& n : info.needed) deps.push_back(&load_one(n, loading));
+  for (const std::string& n : info.needed) {
+    if (host_library_ && host_library_(n)) continue;  // resolved among the host's exports
+    deps.push_back(&load_one(n, loading));
+  }
   loading.pop_back();
   // Undefined symbols: the dependencies breadth first, then the host.
   std::vector<Library*> scope;

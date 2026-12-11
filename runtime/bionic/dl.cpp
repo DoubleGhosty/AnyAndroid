@@ -1,0 +1,158 @@
+// libdl (dlfcn.h) on the attached elf::Linker, with the messages of bionic's linker at
+// android-17.0.0_r1 (linker/dlfcn.cpp, linker/linker.cpp): "dlopen failed: ...",
+// "undefined symbol: ...", "invalid flags to dlopen: ...". A handle is the elf::Library; the
+// system libraries the shims stand for (libc.so...) and dlopen(nullptr) give handles whose
+// symbols are every loaded library's then the shims'. Libraries are not unloaded: dlclose only
+// checks its handle.
+// Not here: dl_iterate_phdr, dladdr's symbol name, android_dlopen_ext, namespaces.
+
+#include <cstdio>
+#include <exception>
+#include <string>
+
+#include "bionic/internal.h"
+
+namespace aa::bionic {
+
+namespace {
+
+constexpr int kRtldLazy = 0x1, kRtldNow = 0x2, kRtldNoLoad = 0x4, kRtldGlobal = 0x100, kRtldNoDelete = 0x1000;
+void* const kRtldDefault = nullptr;
+void* const kRtldNext = reinterpret_cast<void*>(-1L);
+
+// The handle of the process's global scope (dlopen(nullptr), libc.so...).
+char g_global_handle;
+
+thread_local std::string t_error;
+thread_local bool t_error_set = false;
+
+void set_error(std::string message) {
+  t_error = std::move(message);
+  t_error_set = true;
+}
+
+bool is_handle(void* h) {
+  if (h == &g_global_handle) return true;
+  elf::Linker* l = process().linker;
+  if (!l) return false;
+  for (const auto& lib : l->libraries()) {
+    if (lib.get() == h) return true;
+  }
+  return false;
+}
+
+// Every loaded library in load order, then the shims.
+void* global_symbol(const char* name, const elf::Library* after = nullptr) {
+  bool searching = after == nullptr;
+  if (elf::Linker* l = process().linker) {
+    for (const auto& lib : l->libraries()) {
+      if (!searching) {
+        searching = lib.get() == after;
+        continue;
+      }
+      if (void* p = lib->symbol(name)) return p;
+    }
+  }
+  return lookup(name);
+}
+
+void* AA_SYSV bi_dlopen(const char* name, int flags) {
+  if (flags & ~(kRtldNow | kRtldLazy | kRtldGlobal | kRtldNoDelete | kRtldNoLoad)) {
+    char hex[16];
+    std::snprintf(hex, sizeof(hex), "%x", unsigned(flags));
+    set_error(std::string("dlopen failed: invalid flags to dlopen: ") + hex);
+    return nullptr;
+  }
+  if (!name || is_system_library(name)) return &g_global_handle;
+  elf::Linker* l = process().linker;
+  if (!l) {
+    set_error(std::string("dlopen failed: library \"") + name + "\" not found");
+    return nullptr;
+  }
+  if (elf::Library* loaded = l->find_loaded(name)) return loaded;
+  if (flags & kRtldNoLoad) {
+    set_error(std::string("dlopen failed: library \"") + name + "\" wasn't loaded and RTLD_NOLOAD prevented it");
+    return nullptr;
+  }
+  try {
+    return &l->load(name);
+  } catch (const elf::LoadError& e) {
+    set_error(std::string("dlopen failed: ") + e.what());
+  } catch (const std::exception& e) {
+    set_error(std::string("dlopen failed: ") + e.what());
+  }
+  return nullptr;
+}
+
+void* AA_SYSV bi_dlsym(void* handle, const char* name) {
+  if (!name) {
+    set_error("dlsym failed: symbol name is null");
+    return nullptr;
+  }
+  void* p = nullptr;
+  if (handle == kRtldDefault || handle == &g_global_handle) {
+    p = global_symbol(name);
+  } else if (handle == kRtldNext) {
+    // The libraries loaded after the caller's, then the shims.
+    elf::Linker* l = process().linker;
+    uintptr_t caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+    elf::Library* from = l ? l->library_at(caller) : nullptr;
+    p = from ? global_symbol(name, from) : lookup(name);
+  } else if (!is_handle(handle)) {
+    char text[64];
+    std::snprintf(text, sizeof(text), "dlsym failed: invalid handle: %p", handle);
+    set_error(text);
+    return nullptr;
+  } else {
+    p = process().linker->symbol(*static_cast<elf::Library*>(handle), name);
+  }
+  if (!p) set_error(std::string("undefined symbol: ") + name);
+  return p;
+}
+
+int AA_SYSV bi_dlclose(void* handle) {
+  if (!handle || !is_handle(handle)) {
+    char text[64];
+    std::snprintf(text, sizeof(text), "dlclose failed: invalid handle: %p", handle);
+    set_error(text);
+    return -1;
+  }
+  return 0;  // kept loaded (bionic also keeps libraries marked RTLD_NODELETE or still referenced)
+}
+
+char* AA_SYSV bi_dlerror() {
+  if (!t_error_set) return nullptr;
+  t_error_set = false;  // reported once, as bionic's
+  return t_error.data();
+}
+
+// Dl_info: dli_fname, dli_fbase, dli_sname, dli_saddr.
+struct DlInfo {
+  const char* fname;
+  void* fbase;
+  const char* sname;
+  void* saddr;
+};
+
+int AA_SYSV bi_dladdr(const void* address, DlInfo* info) {
+  elf::Linker* l = process().linker;
+  elf::Library* lib = l ? l->library_at(reinterpret_cast<uintptr_t>(address)) : nullptr;
+  if (!lib) return 0;
+  info->fname = lib->name().c_str();
+  info->fbase = reinterpret_cast<void*>(lib->base());
+  info->sname = nullptr;  // the enclosing symbol is not looked up yet
+  info->saddr = nullptr;
+  return 1;
+}
+
+}  // namespace
+
+void add_dl(Table& t) {
+  t["dlopen"] = addr(&bi_dlopen);
+  t["dlsym"] = addr(&bi_dlsym);
+  t["dlclose"] = addr(&bi_dlclose);
+  t["dlerror"] = addr(&bi_dlerror);
+  t["dladdr"] = addr(&bi_dladdr);
+}
+
+}  // namespace aa::bionic
