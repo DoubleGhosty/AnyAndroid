@@ -1511,6 +1511,54 @@ Method* Runtime::resolve_virtual(Class* cls, std::string_view name, std::string_
   return result;
 }
 
+Method* Runtime::resolve_in_class(Class* referenced, std::string_view name, std::string_view sig) {
+  for (Class* c = referenced; c; c = c->super) {
+    Method* m = c->declared_method(name, sig);
+    if (m && !m->is_static() && m->name != "<init>") return m;
+  }
+  return nullptr;
+}
+
+Method* Runtime::select_virtual(Class* receiver, Class* referenced, std::string_view name, std::string_view sig) {
+  if (!referenced || referenced->is_interface()) return resolve_virtual(receiver, name, sig);
+  return select_override(receiver, resolve_in_class(referenced, name, sig), name, sig);
+}
+
+Method* Runtime::select_override(Class* receiver, Method* resolved, std::string_view name, std::string_view sig) {
+  if (!resolved) return resolve_virtual(receiver, name, sig);  // inherited from an interface
+  if (resolved->access & dex::kAccPrivate) return resolved;
+  auto it = receiver->overrides.find(resolved);
+  if (it != receiver->overrides.end()) return it->second;
+  const bool package_private = !(resolved->access & (dex::kAccPublic | dex::kAccProtected));
+  auto runtime_package = [](const Class* c) {
+    size_t slash = c->descriptor.rfind('/');
+    std::string pkg = slash == std::string::npos ? std::string() : c->descriptor.substr(0, slash);
+    Handle loader = c->dex_cache && !c->dex_cache->boot ? c->dex_cache->loader : kNull;
+    return pkg + "#" + std::to_string(loader);
+  };
+  auto concrete = [](const Method* m) { return !m->is_abstract() || (m->access & dex::kAccNative); };
+  Method* result = nullptr;
+  for (Class* c = receiver; c; c = c->super) {
+    Method* m = c->declared_method(name, sig);
+    if (!m || m->is_static() || m->name == "<init>") continue;
+    if (m == resolved) {
+      result = concrete(m) ? m : nullptr;
+      break;
+    }
+    if (m->access & dex::kAccPrivate) continue;  // never overrides
+    if (package_private && runtime_package(m->owner) != runtime_package(resolved->owner)) continue;
+    if (concrete(m)) {
+      result = m;
+      break;
+    }
+  }
+  // An abstract resolved method: a default method of an interface, as resolve_virtual finds it.
+  if (!result) result = resolve_virtual(receiver, name, sig);
+  if (result && (result->access & dex::kAccPrivate) && result != resolved) result = resolved;
+  if (result) receiver->overrides.emplace(resolved, result);
+  return result;
+}
+
 Method* Runtime::find_static(Class* cls, std::string_view name, std::string_view sig) {
   for (Class* c = cls; c; c = c->super) {
     if (Method* m = c->declared_method(name, sig); m && m->is_static()) return m;

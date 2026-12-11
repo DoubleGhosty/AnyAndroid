@@ -840,3 +840,82 @@ TEST(classes_are_per_loader) {
   rt.loader_parent = [&](rt::Handle l) { return l == loader_b ? loader_a : rt::kNull; };
   CHECK(rt.lookup_for_loader(loader_b, "LUserA;") == a);
 }
+
+// invoke-virtual selects an override (Runtime::select_virtual): a private method of a subclass
+// does not override its superclass's (RoundCornerPreferenceAdapter.updatePreferences in Settings,
+// called from PreferenceGroupAdapter's constructor), nor does a package-private method of
+// another package; a public override does.
+TEST(invoke_virtual_selects_overrides_only) {
+  const char* base = R"SMALI(
+.class public Lp/Base;
+.super Ljava/lang/Object;
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+.method public hook()I
+    .registers 2
+    const/4 v0, 1
+    return v0
+.end method
+.method hidden()I
+    .registers 2
+    const/4 v0, 2
+    return v0
+.end method
+.method public open()I
+    .registers 2
+    const/4 v0, 3
+    return v0
+.end method
+.method public static run(Lp/Base;)I
+    .registers 3
+    invoke-virtual {p0}, Lp/Base;->hook()I
+    move-result v0
+    invoke-virtual {p0}, Lp/Base;->hidden()I
+    move-result v1
+    mul-int/lit8 v0, v0, 10
+    add-int/2addr v0, v1
+    invoke-virtual {p0}, Lp/Base;->open()I
+    move-result v1
+    mul-int/lit8 v0, v0, 10
+    add-int/2addr v0, v1
+    return v0
+.end method
+)SMALI";
+  const char* sub = R"SMALI(
+.class public Lq/Sub;
+.super Lp/Base;
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Lp/Base;-><init>()V
+    return-void
+.end method
+.method private hook()I
+    .registers 2
+    const/4 v0, 7
+    return v0
+.end method
+.method hidden()I
+    .registers 2
+    const/16 v0, 8
+    return v0
+.end method
+.method public open()I
+    .registers 2
+    const/16 v0, 9
+    return v0
+.end method
+.method public static make()Lp/Base;
+    .registers 1
+    new-instance v0, Lq/Sub;
+    invoke-direct {v0}, Lq/Sub;-><init>()V
+    return-object v0
+.end method
+)SMALI";
+  Vm vm({tool::assemble_smali(base, "b.smali"), tool::assemble_smali(sub, "s.smali")});
+  rt::Handle s = rt::Handle(vm.call("make", "()Lp/Base;", {}, "Lq/Sub;"));
+  // hook: Base's (Sub's is private); hidden: Base's (Sub is in another package); open: Sub's.
+  CHECK_EQ(int32_t(vm.call("run", "(Lp/Base;)I", {s}, "Lp/Base;")), 123 - 3 + 9);
+}

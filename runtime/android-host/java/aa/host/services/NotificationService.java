@@ -456,4 +456,141 @@ public final class NotificationService extends INotificationManager.Stub {
     presented = null;
     Launcher.log("toast : « " + record.text + " » masqué");
   }
+
+  // --- Do not disturb (ZenModeHelper), read-only ------------------------------------------
+
+  private android.service.notification.ZenModeConfig zenConfig;
+
+  /**
+   * ZenModeHelper's configuration: ZenModeConfig.getDefaultConfig(), completed as
+   * ZenModeHelper.updateDefaultConfig does with the system context (default rules' policies,
+   * SystemZenRules.maybeUpgradeRules, their names and trigger descriptions in the current
+   * locale), never changed here.
+   */
+  private synchronized android.service.notification.ZenModeConfig zenConfig() {
+    if (zenConfig == null) {
+      Class<?> type = aa.host.Reflect.type("android.service.notification.ZenModeConfig");
+      Object config = aa.host.Reflect.callStatic(type, "getDefaultConfig");
+      Object context = aa.host.Reflect.callStatic(aa.host.Reflect.type("android.app.ActivityThread"), "currentSystemContext");
+      // updateDefaultAutomaticRulePolicies
+      java.util.Map<?, ?> rules = (java.util.Map<?, ?>) aa.host.Reflect.get(config, "automaticRules");
+      java.util.Collection<?> defaultIds = (java.util.Collection<?>) aa.host.Reflect.callStatic(type, "getDefaultRuleIds");
+      Object defaultPolicy = aa.host.Reflect.call(config, "getZenPolicy");
+      for (Object rule : rules.values()) {
+        if (defaultIds.contains(aa.host.Reflect.get(rule, "id")) && aa.host.Reflect.get(rule, "zenPolicy") == null) {
+          aa.host.Reflect.set(rule, "zenPolicy", aa.host.Reflect.call(defaultPolicy, "copy"));
+        }
+      }
+      Class<?> systemRules = aa.host.Reflect.type("android.service.notification.SystemZenRules");
+      aa.host.Reflect.callStatic(systemRules, "maybeUpgradeRules", context, config);
+      // updateRuleStringsForCurrentLocale
+      Object res = aa.host.Reflect.call(context, "getResources");
+      String events = (String) aa.host.Reflect.getStatic(type, "EVENTS_OBSOLETE_RULE_ID");
+      String night = (String) aa.host.Reflect.getStatic(type, "EVERY_NIGHT_DEFAULT_RULE_ID");
+      for (Object rule : rules.values()) {
+        Object id = aa.host.Reflect.get(rule, "id");
+        String name = events.equals(id) ? "zen_mode_default_events_name"
+            : night.equals(id) ? "zen_mode_default_every_night_name" : null;
+        if (name != null) {
+          int resId = (Integer) aa.host.Reflect.call(res, "getIdentifier", name, "string", "android");
+          aa.host.Reflect.set(rule, "name", aa.host.Reflect.call(res, "getString", resId));
+        }
+        aa.host.Reflect.callStatic(systemRules, "updateTriggerDescription", context, rule);
+      }
+      zenConfig = (android.service.notification.ZenModeConfig) config;
+    }
+    return zenConfig;
+  }
+
+  private boolean holds(String permission, int uid) {
+    return uid == 0 || uid == 1000 || uid == 1001 || packages.checkUidPermission(permission, uid) == 0;
+  }
+
+  /** getZenModeConfig: enforceSystemOrSystemUI (system, phone or STATUS_BAR_SERVICE). */
+  public android.service.notification.ZenModeConfig getZenModeConfig() {
+    int uid = android.os.Binder.getCallingUid();
+    if (!holds("android.permission.STATUS_BAR_SERVICE", uid)) {
+      throw new SecurityException("INotificationManager.getZenModeConfig: Neither user " + uid
+          + " nor current process has android.permission.STATUS_BAR_SERVICE.");
+    }
+    return (android.service.notification.ZenModeConfig) aa.host.Reflect.call(zenConfig(), "copy");
+  }
+
+  /** getZenMode: ZEN_MODE_OFF, do not disturb never being turned on here. */
+  public int getZenMode() {
+    return 0;
+  }
+
+  /**
+   * getAutomaticZenRules: enforcePolicyAccess (MANAGE_NOTIFICATIONS, which also lets the caller
+   * manage every rule: canManageAutomaticZenRule), then each rule of the configuration as
+   * ZenModeHelper.zenRuleToAutomaticZenRule converts it, with its id (AzrWithId).
+   */
+  public android.content.pm.ParceledListSlice getAutomaticZenRules() {
+    int uid = android.os.Binder.getCallingUid();
+    if (!holds("android.permission.MANAGE_NOTIFICATIONS", uid)) {
+      throw new SecurityException("Notification policy access denied calling getAutomaticZenRules");
+    }
+    java.util.Map<?, ?> rules = (java.util.Map<?, ?>) aa.host.Reflect.get(zenConfig(), "automaticRules");
+    java.util.List<Object> out = new java.util.ArrayList<>();
+    try {
+      Class<?> azr = aa.host.Reflect.type("android.app.AutomaticZenRule");
+      Class<?> withId = aa.host.Reflect.type("android.app.AutomaticZenRule$AzrWithId");
+      for (Object rule : rules.values()) {
+        out.add(withId.getConstructor(String.class, azr).newInstance(aa.host.Reflect.get(rule, "id"), toAutomaticZenRule(rule)));
+      }
+    } catch (ReflectiveOperationException e) {
+      throw new IllegalStateException(e);
+    }
+    return new android.content.pm.ParceledListSlice<>(out);
+  }
+
+  /** ZenModeHelper.zenRuleToAutomaticZenRule. */
+  private static Object toAutomaticZenRule(Object rule) throws ReflectiveOperationException {
+    Class<?> builderType = aa.host.Reflect.type("android.app.AutomaticZenRule$Builder");
+    Object b = builderType.getConstructor(String.class, android.net.Uri.class)
+        .newInstance(aa.host.Reflect.get(rule, "name"), aa.host.Reflect.get(rule, "conditionId"));
+    String pkg = (String) aa.host.Reflect.get(rule, "pkg");
+    aa.host.Reflect.call(b, "setManualInvocationAllowed", (Boolean) aa.host.Reflect.get(rule, "allowManualInvocation"));
+    aa.host.Reflect.call(b, "setPackage", pkg);
+    aa.host.Reflect.call(b, "setCreationTime", (Long) aa.host.Reflect.get(rule, "creationTime"));
+    aa.host.Reflect.call(b, "setIconResId", iconResId(pkg, (String) aa.host.Reflect.get(rule, "iconResName")));
+    aa.host.Reflect.call(b, "setType", (Integer) aa.host.Reflect.get(rule, "type"));
+    Object policy = aa.host.Reflect.get(rule, "zenPolicy");
+    if (policy != null) aa.host.Reflect.call(b, "setZenPolicy", policy);
+    Object effects = aa.host.Reflect.get(rule, "zenDeviceEffects");
+    if (effects != null) aa.host.Reflect.call(b, "setDeviceEffects", effects);
+    aa.host.Reflect.call(b, "setEnabled", (Boolean) aa.host.Reflect.get(rule, "enabled"));
+    aa.host.Reflect.call(b, "setInterruptionFilter", (Integer) aa.host.Reflect.callStatic(
+        aa.host.Reflect.type("android.app.NotificationManager"), "zenModeToInterruptionFilter",
+        (Integer) aa.host.Reflect.get(rule, "zenMode")));
+    Object owner = aa.host.Reflect.get(rule, "component");
+    if (owner != null) aa.host.Reflect.call(b, "setOwner", owner);
+    Object config = aa.host.Reflect.get(rule, "configurationActivity");
+    if (config != null) aa.host.Reflect.call(b, "setConfigurationActivity", config);
+    Object trigger = aa.host.Reflect.get(rule, "triggerDescription");
+    if (trigger != null) aa.host.Reflect.call(b, "setTriggerDescription", trigger);
+    return aa.host.Reflect.call(b, "build");
+  }
+
+  /** drawableResNameToResId: the platform's resources for "android" (the default rules' package). */
+  private static int iconResId(String pkg, String name) {
+    if (name == null || name.isEmpty() || !"android".equals(pkg)) return 0;
+    Object res = aa.host.Reflect.callStatic(aa.host.Reflect.type("android.content.res.Resources"), "getSystem");
+    return (Integer) aa.host.Reflect.call(res, "getIdentifier", name, null, null);
+  }
+
+  /** The policy of the configuration (ZenModeConfig.toNotificationPolicy). */
+  public android.app.NotificationManager.Policy getConsolidatedNotificationPolicy() {
+    return (android.app.NotificationManager.Policy) aa.host.Reflect.call(zenConfig(), "toNotificationPolicy");
+  }
+
+  public android.app.NotificationManager.Policy getNotificationPolicy(String pkg) {
+    return getConsolidatedNotificationPolicy();
+  }
+
+  /** No effects suppressor (no condition provider runs). */
+  public android.content.ComponentName getEffectsSuppressor() {
+    return null;
+  }
 }

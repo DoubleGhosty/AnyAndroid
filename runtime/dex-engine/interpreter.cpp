@@ -556,7 +556,17 @@ uint64_t Runtime::execute(Method* m, const uint32_t* args, uint32_t nargs) {
                 if (!target) missing_method(base, name, sig, false);
               } else {
                 Object& recv = nonnull(argbuf[0], "receveur");
-                target = resolve_virtual(recv.klass, name, sig);
+                if (kind == 4) {
+                  target = resolve_virtual(recv.klass, name, sig);
+                } else {
+                  // The method resolved in the referenced class, once per call site.
+                  Method*& resolved = cache.methods[in.index];
+                  if (!resolved) {
+                    Class* ref = resolve_type(cache, mid.class_idx);
+                    if (!ref->is_interface()) resolved = resolve_in_class(ref, name, sig);
+                  }
+                  target = select_override(recv.klass, resolved, name, sig);
+                }
                 if (!target) missing_method(resolve_type(cache, mid.class_idx), name, sig, false);
               }
             }

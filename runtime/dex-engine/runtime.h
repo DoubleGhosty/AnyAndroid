@@ -288,6 +288,8 @@ struct Class {
   VmThread* init_thread = nullptr;  // thread running <clinit>
   Handle mirror = kNull;
   std::unordered_map<std::string, Method*> vcache;
+  // The receiver class's override of a resolved method (select_virtual), by resolved method.
+  std::unordered_map<const Method*, Method*> overrides;
   ApiStatus status = ApiStatus::kSupported;
 
   bool is_interface() const { return access & dex::kAccInterface; }
@@ -581,6 +583,18 @@ class Runtime {
   // --- Invocation ----------------------------------------------------------
   uint64_t invoke(Method* method, const uint32_t* args, uint32_t nargs);
   Method* resolve_virtual(Class* cls, std::string_view name, std::string_view sig);
+  // invoke-virtual's selection (JVMS 5.4.6, ART's FindVirtualMethod then the vtable): the
+  // method resolved in the referenced class, then the receiver's override of it, the first
+  // class up from the receiver's that declares one able to override it: neither static nor
+  // private, and in the same runtime package (descriptor package and loader) when the resolved
+  // method is package-private. A private resolved method is invoked as is.
+  Method* select_virtual(Class* receiver, Class* referenced, std::string_view name, std::string_view sig);
+  // The same from the method resolved in the referenced class (nullptr: inherited from an
+  // interface, resolve_virtual), cached by resolved method.
+  Method* select_override(Class* receiver, Method* resolved, std::string_view name, std::string_view sig);
+  // The method a call site names, resolved in its referenced class (nullptr if not declared there
+  // or in its superclasses).
+  static Method* resolve_in_class(Class* referenced, std::string_view name, std::string_view sig);
   Method* find_static(Class* cls, std::string_view name, std::string_view sig);
   uint64_t call_virtual(Handle receiver, std::string_view name, std::string_view sig,
                         std::vector<uint32_t> extra_args = {});

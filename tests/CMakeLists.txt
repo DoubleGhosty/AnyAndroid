@@ -485,6 +485,22 @@ quit"
              --input "after-frames 1\nsettle 6000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/DocumentsUI.apk aa.host.ProcessLauncher com.android.documentsui)
       set_tests_properties(e2e-process-documentsui PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      add_test(NAME e2e-gsi-Settings COMMAND ${CLI} image cat ${AA_SYSTEM_IMAGE}
+               /system/system_ext/priv-app/Settings/Settings.apk --output ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk)
+      set_tests_properties(e2e-gsi-Settings PROPERTIES FIXTURES_SETUP gsi-apps)
+      # Settings (its home screen, TopLevelSettings): needs invoke-virtual to dispatch to overrides
+      # only (a private updatePreferences of RoundCornerPreferenceAdapter must not replace
+      # PreferenceGroupAdapter's during its constructor) and the read-only "do not disturb" of
+      # NotificationService (ZenModeHelper's default configuration). Probes: the page background,
+      # the white search field, the Wi-Fi tile and icon of "Network & internet", a stroke of its
+      # "N", the card, the bell of "Notifications" and the disc of "Modes".
+      aa_e2e(process-settings CODE 0 MATCH "activité au premier plan"
+        FRAME 1080x1920 "540,250,#EDEDF6" "600,118,#FFFFFF" "110,365,#BDE9FF" "136,395,#004D68" "225,357,#30323A"
+              "700,380,#FAF8FE" "136,1004,#8D0053" "160,1400,#8D0053"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 6000\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings)
+      set_tests_properties(e2e-process-settings PROPERTIES FIXTURES_REQUIRED gsi-apps)
       aa_e2e(process-calendar CODE 0
         FRAME 1080x1920 "700,60,#DDDDDD" "52,66,#666666" "130,1000,#DDDDDD" "570,450,#DDDDDD" "570,497,#333333"
               "570,1000,#FFFFFF" "900,1000,#FFFFFF"
