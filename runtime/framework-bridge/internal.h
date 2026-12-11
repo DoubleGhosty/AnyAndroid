@@ -286,7 +286,8 @@ std::optional<uint32_t> android_group_id(const std::string& name);
 
 void register_libcore_nio(rt::NativeRegistry& r);
 void register_libcore_zip(rt::NativeRegistry& r);
-void register_libcore_crypto(rt::NativeRegistry& r);
+// System.loadLibrary("javacrypto"): conscrypt's JNI_OnLoad (third_party/conscrypt), once.
+bool load_javacrypto(rt::Runtime& rt);
 void register_libcore_dex(rt::NativeRegistry& r);
 void register_libcore_expat(rt::NativeRegistry& r);
 void register_libcore_regex(rt::NativeRegistry& r);

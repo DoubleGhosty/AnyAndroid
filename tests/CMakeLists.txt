@@ -1,7 +1,6 @@
 add_executable(aa_unit_tests
   unit/test_main.cpp
   unit/test_common.cpp
-  unit/test_crypto.cpp
   unit/test_apk.cpp
   unit/test_runtime.cpp
   unit/test_threads_gc.cpp
@@ -153,6 +152,15 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-netstats CODE 0 GOLDEN host-netstats.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/net-demo.apk aa.host.ServicesProbe com.anyandroid.samples.net netstats)
+      # G5: conscrypt (libjavacrypto on BoringSSL) through JCA and JSSE: digests, HMAC, AES-GCM,
+      # AES-CBC, ChaCha20-Poly1305 (values checked against OpenSSL and pyca/cryptography), RSA,
+      # ECDSA, ECDH, X.509, then TLS 1.3 by SSLEngine, by sockets on the loopback and HTTPS with
+      # HttpsURLConnection, and a certificate the system trust store rejects. BoringSSL built
+      # without assembly sees no AES instructions and prefers ChaCha20-Poly1305 where a device
+      # with AES-NI or ARMv8 AES negotiates TLS_AES_128_GCM_SHA256.
+      aa_e2e(host-crypto CODE 0 GOLDEN host-crypto.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/net-demo.apk aa.host.CryptoProbe)
       # G2: libcore's NIO channels (pipes, socket and datagram channels, the poll selector).
       aa_e2e(host-nio CODE 0 GOLDEN host-nio.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

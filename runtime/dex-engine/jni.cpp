@@ -480,7 +480,10 @@ JNI_ABI T* array_elements(JNIEnv* env, jobject arr, jboolean* is_copy) {
     ArrayObject& a = rt.array(H(arr), "tableau JNI");
     if (a.klass->component->primitive != P) rt.throw_new("Ljava/lang/IllegalArgumentException;", "type de tableau JNI incorrect");
     if (is_copy) *is_copy = JNI_FALSE;  // objects never move: direct pointer
-    return reinterpret_cast<T*>(a.data.data());
+    // An empty array has no storage; JNI still returns a non-null pointer for it (as ART does),
+    // which native code tells apart from a failure.
+    static T empty{};
+    return a.data.empty() ? &empty : reinterpret_cast<T*>(a.data.data());
   });
 }
 
@@ -928,7 +931,8 @@ JNI_ABI void* GetPrimitiveArrayCritical(JNIEnv* env, jarray arr, jboolean* is_co
     ArrayObject& a = rt.array(H(arr), "GetPrimitiveArrayCritical");
     if (!a.klass->component->primitive) rt.throw_new("Ljava/lang/IllegalArgumentException;", "tableau primitif attendu");
     if (is_copy) *is_copy = JNI_FALSE;
-    return static_cast<void*>(a.data.data());
+    static uint64_t empty = 0;  // non-null for an empty array, as GetIntArrayElements
+    return a.data.empty() ? static_cast<void*>(&empty) : static_cast<void*>(a.data.data());
   });
 }
 
@@ -955,8 +959,29 @@ JNI_ABI jobject NewDirectByteBuffer(JNIEnv* env, void*, jlong) {
   });
 }
 
-JNI_ABI void* GetDirectBufferAddress(JNIEnv*, jobject) { return nullptr; }
-JNI_ABI jlong GetDirectBufferCapacity(JNIEnv*, jobject) { return -1; }
+DirectBufferResolver g_direct_buffers = nullptr;
+
+// The host bytes of a direct buffer, through the bridge's resolver (nullptr and -1 otherwise, as
+// ART answers for a buffer that is not direct).
+void* direct_buffer(JNIEnv* env, jobject buf, int64_t* capacity) {
+  *capacity = -1;
+  if (!buf || !g_direct_buffers) return nullptr;
+  return guarded(env, static_cast<void*>(nullptr), [&](JniEnvImpl&, Runtime& rt) -> void* {
+    Handle h = H(buf);
+    if (h == kNull) return nullptr;
+    return g_direct_buffers(rt, h, capacity);
+  });
+}
+
+JNI_ABI void* GetDirectBufferAddress(JNIEnv* env, jobject buf) {
+  int64_t capacity;
+  return direct_buffer(env, buf, &capacity);
+}
+
+JNI_ABI jlong GetDirectBufferCapacity(JNIEnv* env, jobject buf) {
+  int64_t capacity;
+  return direct_buffer(env, buf, &capacity) ? capacity : -1;
+}
 
 JNI_ABI jobjectRefType GetObjectRefType(JNIEnv* env, jobject obj) {
   return guarded(env, JNIInvalidRefType, [&](JniEnvImpl& e, Runtime& rt) {
@@ -1277,5 +1302,7 @@ JNIEnv* jni_env(Runtime& rt) {
 }
 
 JavaVM* java_vm(Runtime& rt) { return &vm_of(rt)->vm; }
+
+void set_direct_buffer_resolver(DirectBufferResolver resolver) { g_direct_buffers = resolver; }
 
 }  // namespace aa::rt

@@ -1,0 +1,14 @@
+SHA-256 de « abc » : ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad (AndroidOpenSSL)
+SHA-512 de « abc », 16 premiers octets : ddaf35a193617abacc417349ae204131
+HMAC-SHA256 : f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8 (AndroidOpenSSL)
+AES-128-GCM : 86416dc5603ac4c3379c3391b548825a1a8d4330e6d11d9eb9b5b2747403e6dd2b1573, déchiffré « Bonjour, Android 17 », altéré refusé (AEADBadTagException) (AndroidOpenSSL)
+AES-256-CBC PKCS5 : 32 octets, 720550bb213cef1e4ce2806e267ff7a64770482c4608248a49727f44dc17f885
+ChaCha20-Poly1305 : b7c06c115cb954806f750928393253fdab077f86d803
+SecureRandom : SHA1PRNG, deux tirages différents true
+RSA 2048, SHA256withRSA : signature 256 octets, vérifiée true, autre message false, OAEP « secret »
+EC P-256, ECDSA et ECDH : signature vérifiée true, secret commun 32 octets, égal true
+clé PKCS#8 et certificat X.509 : CN=127.0.0.1, série 1, SHA256withECDSA, autosigné vérifié, clé et certificat liés true
+TLS par SSLEngine : TLSv1.3, TLS_CHACHA20_POLY1305_SHA256, le serveur reçoit « du client », le client « du serveur »
+TLS par sockets sur la boucle locale : TLSv1.3, TLS_CHACHA20_POLY1305_SHA256, pair CN=127.0.0.1, le serveur lit « GET /socket HTTP/1.1 », réponse HTTP/1.1 200 OK / « Bonjour de conscrypt »
+HTTPS par HttpsURLConnection : 200 OK, text/plain, « Bonjour de conscrypt », suite TLS_CHACHA20_POLY1305_SHA256, le serveur lit « GET /bonjour?x=1 HTTP/1.1 »
+HTTPS, certificat non reconnu : échec : javax.net.ssl.SSLHandshakeException: java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.

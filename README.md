@@ -60,8 +60,9 @@ Windows**, sans machine virtuelle, sans hyperviseur et sans noyau Linux invité.
   fonctionnent : un système de fichiers virtuel
   ([ADR-005](docs/adr/ADR-005-systeme-de-fichiers-virtuel.md)) sert `/system` et `/apex` depuis
   l'image système en lecture seule, et `/data` depuis un bac à sable.
-  `java.util.zip` repose sur miniz intégré ; `MessageDigest` (MD5, SHA-1, SHA-2) et `SecureRandom`
-  sur les natives de conscrypt, réécrites ; le **réseau** (sockets TCP/UDP, résolution de noms, NIO
+  `java.util.zip` repose sur miniz intégré ; la **cryptographie et TLS** sur le vrai code natif de
+  conscrypt et BoringSSL (condensés, MAC, AES, ChaCha20, RSA, ECDSA, ECDH, X.509, TLS 1.3 par
+  `SSLEngine` et sockets, **HTTPS** avec `HttpsURLConnection` : e2e `host-crypto`) ; le **réseau** (sockets TCP/UDP, résolution de noms, NIO
   réseau avec sélecteur et canaux asynchrones) sur Winsock, **AF_UNIX** (flux, datagrammes,
   `SOCK_SEQPACKET`, `SCM_RIGHTS`) et les **liens symboliques** du bac à sable (e2e `host-net`,
   `host-nio`, `host-libcore`) ; 970 des 1035 natives de la libcore sont liées, 33 manquent (piles d'appels avec fichier et ligne, `StackWalker`) ; `Unsafe`, `libcore.io.Memory`, les `ByteBuffer` directs et
@@ -109,8 +110,7 @@ Windows**, sans machine virtuelle, sans hyperviseur et sans noyau Linux invité.
 Ressources limitées en mode pont (chaînes, couleurs, dimensions, entiers, booléens et mises en page :
 pas d'images, de styles, de thèmes ni de tableaux), pas de chargeur de bibliothèques
 natives ELF (JNI est prêt, le chargement des `.so` arrive en G4), pas de `WebView` (donc pas
-encore de connexion à un compte Google dans microG), conscrypt limité aux condensés
-et à `SecureRandom` (ni chiffrement ni TLS, donc pas encore de HTTPS), Binder local seulement (pas de transactions entre processus) et
+encore de connexion à un compte Google dans microG), Binder local seulement (pas de transactions entre processus) et
 services système encore partiels, annotations limitées aux annotations système (classes
 internes), pas de parallélisme du code Java (verrou global), rendu limité aux contrôles standard
 en mode pont, un seul processus. L'ADR-002 détaille le chemin vers les GApps.
@@ -207,7 +207,7 @@ runtime/dex-engine/       format DEX, opcodes, vérification, runtime, interpré
 runtime/framework-bridge/ API Java/Android implémentées en natif (registre à statuts)
 runtime/lifecycle/        hôte d'application et cycle de vie des activités
 runtime/compat/           verdict de compatibilité, matrice des API, analyse d'écart
-runtime/third_party/      code tiers repris sans modification (miniz, FreeType, HarfBuzz, Skia, SQLite, Expat, Tremolo, mp3dec : « Composants tiers »)
+runtime/third_party/      code tiers repris sans modification (miniz, FreeType, HarfBuzz, Skia, SQLite, Expat, Tremolo, mp3dec, BoringSSL, conscrypt : « Composants tiers »)
 backends/windows/         fenêtre Win32 ; backends/headless/ : backend scriptable
 tools/apkgen/             assembleur smali, compilateur AXML et res/ (resources.arsc), écriture ZIP/DEX
 samples/                  APK de démonstration (sources smali, code Java équivalent en commentaire)
@@ -262,6 +262,15 @@ docs/                     ADR, matrice des API, modèle de menace
   `media/module/codecs/mp3dec`, étiquette `android-17.0.0_r1`), licence Apache 2.0 : décodage MP3 du
   `MediaPlayer` et du `SoundPool` (`libstagefright_mp3dec`). Sources sans modification, dans
   [runtime/third_party/mp3dec](runtime/third_party/mp3dec/README.md) ([licence](runtime/third_party/mp3dec/NOTICE)).
+- [BoringSSL](https://boringssl.googlesource.com/boringssl/), la copie d'Android 17 (AOSP
+  `external/boringssl`, étiquette `android-17.0.0_r1`), licences Apache 2.0, OpenSSL et ISC :
+  cryptographie et TLS sous conscrypt. Sources sans modification, dans
+  [runtime/third_party/boringssl](runtime/third_party/boringssl/README.md) ([licence](runtime/third_party/boringssl/LICENSE)).
+- La JNI de [conscrypt](https://github.com/google/conscrypt) (AOSP `external/conscrypt`, étiquette
+  `android-17.0.0_r1`) et les en-têtes de libnativehelper, licence Apache 2.0 : `libjavacrypto`, les
+  natives de `NativeCrypto`. Sources sans modification (trois remplacements faits à la compilation,
+  décrits dans son README), dans
+  [runtime/third_party/conscrypt](runtime/third_party/conscrypt/README.md) ([licence](runtime/third_party/conscrypt/LICENSE)).
 
 ## Licence et marques
 

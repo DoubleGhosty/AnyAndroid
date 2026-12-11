@@ -28,6 +28,7 @@
 #include <tuple>
 #include <vector>
 
+#include "dex-engine/jni.h"
 #include "common/clock.h"
 #include "common/log.h"
 #include "common/text.h"
@@ -46,6 +47,35 @@ LibcoreConfig& libcore_config() {
 }
 
 // --- Helpers shared with the other libcore modules (internal.h) ---------------------
+
+// JNI's GetDirectBufferAddress: a direct buffer's `address` names emulated native memory
+// (native_memory.h); native code gets the host bytes of its region from there, over `capacity`
+// bytes (the region keeps them at that place while the buffer holds it).
+void* direct_buffer_bytes(rt::Runtime& rt, rt::Handle buffer, int64_t* capacity) {
+  rt::Object& o = rt.nonnull(buffer, "GetDirectBufferAddress");
+  rt::Field* address = find_field(o.klass, "address", "J");
+  rt::Field* cap = find_field(o.klass, "capacity", "I");
+  if (!address || !cap || address->is_static() || cap->is_static()) return nullptr;
+  int64_t at = int64_t(uint64_t(o.fields.at(address->slot)) | (uint64_t(o.fields.at(address->slot + 1)) << 32));
+  int32_t size = int32_t(o.fields.at(cap->slot));
+  if (!is_native_address(at) || size < 0) return nullptr;
+  void* bytes = native_span(rt, at, uint64_t(size)).data();
+  *capacity = size;
+  return bytes;
+}
+
+// libconscrypt_JNI_OnLoad (third_party/conscrypt/src/jniload.cc).
+}  // namespace aa::bridge
+jint libconscrypt_JNI_OnLoad(JavaVM* vm, void* reserved);
+namespace aa::bridge {
+
+// System.loadLibrary("javacrypto"): conscrypt's JNI_OnLoad, once per process (its NativeCrypto
+// natives registered through RegisterNatives, its classes and fields looked up).
+bool load_javacrypto(rt::Runtime& rt) {
+  static int32_t result = 0;  // 0: not yet, 1: loaded, -1: failed
+  if (result == 0) result = libconscrypt_JNI_OnLoad(rt::java_vm(rt), nullptr) > 0 ? 1 : -1;
+  return result > 0;
+}
 
 rt::Field* find_field(rt::Class* cls, std::string_view name, std::string_view type) {
   for (rt::Class* c = cls; c; c = c->super) {
@@ -390,9 +420,17 @@ void register_system(rt::NativeRegistry& r) {
 
   const char* run = "Ljava/lang/Runtime;";
   r.bind(run, "nativeExit", "(I)V", [](Runtime&, NativeArgs& a) -> uint64_t { throw rt::ExitRequest{a.i32(0)}; });
+  // Runtime.nativeLoad: libjavacrypto (conscrypt's JNI, compiled into AnyAndroid on BoringSSL)
+  // runs its JNI_OnLoad, which registers NativeCrypto's natives; other .so files are not loaded
+  // yet (G4) and succeed without effect.
   r.bind(run, "nativeLoad", "(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/lang/Class;)Ljava/lang/String;",
-         [](Runtime&, NativeArgs&) -> uint64_t { return kNull; }, S::kStub,
-         "chargement de bibliothèques natives .so simulé (G4)");
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           std::string name = a.h(0) == kNull ? std::string() : rt.string_utf8(a.h(0));
+           if (name.ends_with("libjavacrypto.so")) {
+             return load_javacrypto(rt) ? kNull : rt.new_string_utf8("JNI_OnLoad de libjavacrypto a échoué");
+           }
+           return kNull;
+         }, S::kPartial, "libjavacrypto (conscrypt) chargée ; autres .so simulées (G4)");
   r.bind(run, "freeMemory", "()J", [](Runtime& rt, NativeArgs&) -> uint64_t {
     return rt::ret_long(int64_t(rt.options().max_objects - std::min(rt.options().max_objects, rt.object_count())) * 64);
   }, S::kPartial, "estimation à partir du plafond d'objets");
@@ -3549,6 +3587,7 @@ void register_direct_buffers(rt::NativeRegistry& r) {
 }  // namespace
 
 void register_libcore_natives(rt::NativeRegistry& r) {
+  rt::set_direct_buffer_resolver(&direct_buffer_bytes);
   register_system(r);
   register_strings(r);
   register_vm(r);
@@ -3562,7 +3601,7 @@ void register_libcore_natives(rt::NativeRegistry& r) {
   register_libcore_net(r);
   register_libcore_nio(r);
   register_libcore_zip(r);
-  register_libcore_crypto(r);
+
   register_libcore_dex(r);
   register_libcore_expat(r);
   register_libcore_regex(r);

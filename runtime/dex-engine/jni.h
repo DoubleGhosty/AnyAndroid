@@ -94,13 +94,8 @@ typedef __builtin_sysv_va_list jni_va_list;
 struct JNINativeInterface;
 struct JNIInvokeInterface;
 
-struct JNIEnv {
-  const JNINativeInterface* functions;
-};
-
-struct JavaVM {
-  const JNIInvokeInterface* functions;
-};
+struct JNIEnv;  // defined after JNINativeInterface, with the C++ methods
+struct JavaVM;
 
 struct JavaVMAttachArgs {
   jint version;
@@ -305,6 +300,17 @@ struct JNINativeInterface {
   jobjectRefType(JNI_ABI* GetObjectRefType)(JNIEnv*, jobject);
 };
 
+// The table's layout is all JNIEnv holds; the methods are those of the JNI specification's C++
+// jni.h (for natives compiled into AnyAndroid, such as conscrypt's), each calling its entry.
+}  // extern "C": a structure has no linkage; its member templates cannot have C's.
+
+struct JNIEnv {
+  const JNINativeInterface* functions;
+#include "dex-engine/jni_env_methods.inc"
+};
+
+extern "C" {
+
 struct JNIInvokeInterface {
   void* reserved0;
   void* reserved1;
@@ -314,6 +320,21 @@ struct JNIInvokeInterface {
   jint(JNI_ABI* DetachCurrentThread)(JavaVM*);
   jint(JNI_ABI* GetEnv)(JavaVM*, void**, jint);
   jint(JNI_ABI* AttachCurrentThreadAsDaemon)(JavaVM*, JNIEnv**, void*);
+};
+
+struct JavaVM {
+  const JNIInvokeInterface* functions;
+  jint DestroyJavaVM() { return functions->DestroyJavaVM(this); }
+  jint AttachCurrentThread(JNIEnv** env, void* args) { return functions->AttachCurrentThread(this, env, args); }
+  // OpenJDK's jni.h takes a void** (conscrypt's non-Android code calls it so).
+  jint AttachCurrentThread(void** env, void* args) {
+    return functions->AttachCurrentThread(this, reinterpret_cast<JNIEnv**>(env), args);
+  }
+  jint DetachCurrentThread() { return functions->DetachCurrentThread(this); }
+  jint GetEnv(void** env, jint version) { return functions->GetEnv(this, env, version); }
+  jint AttachCurrentThreadAsDaemon(JNIEnv** env, void* args) {
+    return functions->AttachCurrentThreadAsDaemon(this, env, args);
+  }
 };
 
 #undef AA_JNI_CALL3
@@ -328,4 +349,9 @@ struct VmThread;
 // JNIEnv of the calling thread (attached to `rt`); valid inside a Scope.
 JNIEnv* jni_env(Runtime& rt);
 JavaVM* java_vm(Runtime& rt);
+// Direct buffers for JNI (GetDirectBufferAddress, GetDirectBufferCapacity): the host bytes of a
+// java.nio direct buffer and its capacity, or nullptr when `buffer` is not one. The runtime does
+// not know how native memory is emulated; the bridge supplies this (one per process).
+using DirectBufferResolver = void* (*)(Runtime& rt, uint32_t buffer, int64_t* capacity);
+void set_direct_buffer_resolver(DirectBufferResolver resolver);
 }  // namespace aa::rt

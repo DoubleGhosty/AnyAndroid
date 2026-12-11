@@ -362,7 +362,7 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    leurs natives lèvent `InternalError` là où ART avorte, `setCurrentThreadNative` est réelle
    (« fils virtuels d'Android 17 », « setCurrentThreadNative »). Si une version future active le
    drapeau, la piste reste un fil de l'hôte par continuation, avec passage de main au `yield`.
-   Limites connues, écrites dans STATUS : TLS de conscrypt (hors G2), `SoftReference` gardées,
+   Limites connues, écrites dans STATUS : `SoftReference` gardées,
    pas de `FinalizerWatchdogDaemon`, inotify sans `IN_ACCESS`/`IN_OPEN`/`IN_CLOSE_*`, FIFO entre
    les fils du processus seulement. Après chaque changement de couverture, régénérer
    `docs/compatibility/libcore-natives.txt` (lu par `tools/progress.py`) avec la commande exacte.
