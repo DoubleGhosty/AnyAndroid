@@ -1107,6 +1107,7 @@ void register_framework_surface(rt::NativeRegistry& r) {
     const char* sig;
   } kProperties[] = {
       {"nativeSetBackgroundBlurRadius", "(JJI)V"}, {"nativeSetBackgroundBlurScale", "(JJF)V"},
+      {"nativeSetBlurRegions", "(JJ[[FI)V"},
       {"nativeSetBlurThrottlingTargetFps", "(JJI)V"}, {"nativeSetBufferTransform", "(JJI)V"},
       {"nativeSetCachingHint", "(JJI)V"}, {"nativeSetCanOccludePresentation", "(JJZ)V"},
       {"nativeSetClientDrawnCornerRadius", "(JJFFFFFFFF)V"}, {"nativeSetColorSpaceAgnostic", "(JJZ)V"},

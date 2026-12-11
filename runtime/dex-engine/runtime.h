@@ -518,6 +518,23 @@ class Runtime {
   Class* define_synthetic_class(std::string descriptor, Class* super, std::vector<Class*> interfaces,
                                 uint32_t access = dex::kAccPublic | dex::kAccFinal);
   Class* define_class(const dex::DexFile* dex, std::string_view descriptor);
+
+  // Class namespaces per class loader (ART's ClassLinker): an application class is identified
+  // by its descriptor and its defining loader (that of its DexCache), so two loaders may each
+  // define a class of the same name (two copies of a library, as the application and a system
+  // package of the process both ship). From a loader: the boot space first (parent-first),
+  // then the classes it defined, the DEX files it registered, its parent loaders
+  // (loader_parent), and last the DEX files no loader has claimed (the runtime's own main DEX).
+  // nullptr when none defines it.
+  Class* lookup_for_loader(Handle loader, std::string_view descriptor);
+  // A type named in code of `context` (its DexCache's loader; the boot space for boot classes
+  // and without context). NoClassDefFoundError if absent, as find_class.
+  Class* find_class_from(const Class* context, std::string_view descriptor);
+  // The parent of a class loader (ClassLoader.parent), supplied by the bridge; kNull for the
+  // boot class loader. Unset: no delegation between application loaders.
+  std::function<Handle(Handle)> loader_parent;
+  // The class defined by `loader` under that name, without loading it.
+  Class* loaded_class_in(Handle loader, std::string_view descriptor) const;
   // Classes defined by the boot space rather than by application DEX files
   // (arrays: by their element type).
   static bool in_boot_space(const Class* cls);
@@ -721,7 +738,8 @@ class Runtime {
   Class* define_from_registry(const NativeClassSpec& spec);
   void merge_boot_bytecode(Class* cls);
   Class* define_from_dex(DexCache& cache, uint32_t class_def_idx);
-  Class* define_array(std::string_view descriptor);
+  Class* define_array(std::string_view descriptor, Class* component = nullptr);
+  Class* missing_class(std::string_view descriptor);  // throws NoClassDefFoundError
   Class* define_primitive(char c);
   Class* define_phantom_interface(std::string_view descriptor);
   void compute_ref_slots(Class* cls);

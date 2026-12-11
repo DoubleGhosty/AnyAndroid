@@ -658,7 +658,8 @@ uint64_t Runtime::execute(Method* m, const uint32_t* args, uint32_t nargs) {
           }
           Class* c = nullptr;
           try {
-            c = lookup_class(dex.type_descriptor(cl.type_idx));
+            // The catch type as the method's own loader names it.
+            c = find_class_from(t->frames[fi].method->owner, dex.type_descriptor(cl.type_idx));
           } catch (const JavaThrow&) {
             c = nullptr;
           }

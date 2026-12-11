@@ -17,6 +17,14 @@ namespace aa::rt {
 
 namespace {
 
+// The class table's key: the descriptor, then "#<loader handle>" for a class defined by an
+// application loader (kNull: the boot space, and DEX files no loader claimed).
+std::string class_key(std::string_view descriptor, Handle loader) {
+  std::string key(descriptor);
+  if (loader != kNull) key += "#" + std::to_string(loader);
+  return key;
+}
+
 struct LoadingGuard {
   std::unordered_set<std::string>& set;
   std::string key;
@@ -430,15 +438,67 @@ Class* Runtime::lookup_boot_class(std::string_view descriptor) {
 }
 
 Class* Runtime::define_class(const dex::DexFile* dex, std::string_view descriptor) {
-  if (Class* c = loaded_class(descriptor)) return c;
   if (descriptor.size() < 3 || descriptor.front() != 'L' || descriptor.back() != ';') return nullptr;
+  if (Class* c = loaded_class(descriptor); c && in_boot_space(c)) return c;
   if (defined_in_boot_space(descriptor)) return lookup_class(descriptor);
   DexCache* cache = find_dex_cache(dex);
   if (!cache || cache->boot) return nullptr;
+  if (Class* c = loaded_class_in(cache->loader, descriptor)) return c;
   auto idx = dex->find_class_def(descriptor);
   if (!idx) return nullptr;
-  if (loading_.count(std::string(descriptor))) throw_new("Ljava/lang/ClassCircularityError;", java(descriptor));
+  if (loading_.count(class_key(descriptor, cache->loader))) throw_new("Ljava/lang/ClassCircularityError;", java(descriptor));
   return define_from_dex(*cache, *idx);
+}
+
+Class* Runtime::loaded_class_in(Handle loader, std::string_view descriptor) const {
+  auto it = classes_.find(class_key(descriptor, loader));
+  return it == classes_.end() ? nullptr : it->second.get();
+}
+
+Class* Runtime::lookup_for_loader(Handle loader, std::string_view descriptor) {
+  if (descriptor.empty()) return nullptr;
+  if (loader == kNull || descriptor.size() == 1) return lookup_class(descriptor);
+  if (descriptor[0] == '[') {
+    size_t dims = descriptor.find_first_not_of('[');
+    if (dims == std::string_view::npos || dims > 255) return nullptr;
+    Class* component = lookup_for_loader(loader, descriptor.substr(1));
+    if (!component) return nullptr;
+    if (in_boot_space(component)) return lookup_class(descriptor);
+    Class* base = component;
+    while (base->component) base = base->component;
+    Handle owner = base->dex_cache ? base->dex_cache->loader : kNull;
+    if (Class* c = loaded_class_in(owner, descriptor)) return c;
+    return define_array(descriptor, component);
+  }
+  if (descriptor.front() != 'L' || descriptor.back() != ';') return nullptr;
+  // The boot space first, as BootClassLoader is every loader's root.
+  if (Class* c = loaded_class(descriptor); c && in_boot_space(c)) return c;
+  if (registry_.find(descriptor) || defined_in_boot_space(descriptor)) return lookup_class(descriptor);
+  std::set<Handle> seen;
+  for (Handle l = loader; l != kNull && seen.insert(l).second; l = loader_parent ? loader_parent(l) : kNull) {
+    if (Class* c = loaded_class_in(l, descriptor)) return c;
+    for (auto& cache : dex_caches_) {
+      if (cache->boot || cache->loader != l) continue;
+      if (auto idx = cache->dex->find_class_def(descriptor)) {
+        if (loading_.count(class_key(descriptor, l))) throw_new("Ljava/lang/ClassCircularityError;", java(descriptor));
+        return define_from_dex(*cache, *idx);
+      }
+    }
+  }
+  // DEX files no loader claimed (the main DEX of exec, loaded by the runtime itself).
+  if (Class* c = loaded_class(descriptor)) return c;
+  for (auto& cache : dex_caches_) {
+    if (cache->boot || cache->loader != kNull) continue;
+    if (auto idx = cache->dex->find_class_def(descriptor)) return define_from_dex(*cache, *idx);
+  }
+  return nullptr;
+}
+
+Class* Runtime::find_class_from(const Class* context, std::string_view descriptor) {
+  while (context && context->component) context = context->component;
+  if (!context || !context->dex_cache || context->dex_cache->boot) return find_class(descriptor);
+  if (Class* c = lookup_for_loader(context->dex_cache->loader, descriptor)) return c;
+  return missing_class(descriptor);
 }
 
 Class* Runtime::define_synthetic_class(std::string descriptor, Class* super, std::vector<Class*> interfaces, uint32_t access) {
@@ -473,6 +533,10 @@ DexCache* Runtime::find_dex_cache(const dex::DexFile* dex) {
 
 Class* Runtime::find_class(std::string_view descriptor) {
   if (Class* c = lookup_class(descriptor)) return c;
+  return missing_class(descriptor);
+}
+
+Class* Runtime::missing_class(std::string_view descriptor) {
   std::string d(descriptor);
   size_t dims = d.find_first_not_of('[');
   std::string base = dims == std::string::npos ? d : d.substr(dims);
@@ -501,6 +565,20 @@ Class* Runtime::load_class(std::string_view descriptor) {
     if (auto idx = cache->dex->find_class_def(descriptor)) return define_from_dex(*cache, *idx);
   }
   if (spec) return define_from_registry(*spec);
+  // A name without a loader (native code, reflection): the loader of the application code
+  // running on top of the thread's stack, as a caller-sensitive lookup; then the first
+  // application DEX file that defines it.
+  if (VmThread* t = current_thread()) {
+    for (size_t i = t->frames.size(); i-- > 0;) {
+      const Method* m = t->frames[i].method;
+      const Class* owner = m ? m->owner : nullptr;
+      if (!owner || !owner->dex_cache || owner->dex_cache->boot) continue;
+      if (owner->dex_cache->loader != kNull) {
+        if (Class* c = lookup_for_loader(owner->dex_cache->loader, descriptor)) return c;
+      }
+      break;
+    }
+  }
   for (auto& cache : dex_caches_) {
     if (cache->boot) continue;
     if (auto idx = cache->dex->find_class_def(descriptor)) return define_from_dex(*cache, *idx);
@@ -695,7 +773,10 @@ Class* Runtime::define_from_dex(DexCache& cache, uint32_t idx) {
   const dex::DexFile& dex = *cache.dex;
   const dex::ClassDef& def = dex.class_def(idx);
   const std::string& desc = dex.type_descriptor(def.class_idx);
-  LoadingGuard guard(loading_, desc);
+  const Handle loader = cache.boot ? kNull : cache.loader;
+  const std::string key = class_key(desc, loader);
+  if (auto it = classes_.find(key); it != classes_.end()) return it->second.get();
+  LoadingGuard guard(loading_, key);
 
   auto cls = std::make_unique<Class>();
   cls->descriptor = desc;
@@ -707,7 +788,9 @@ Class* Runtime::define_from_dex(DexCache& cache, uint32_t idx) {
     throw_new("Ljava/lang/ClassFormatError;", "classe sans superclasse : " + java(desc));
   }
   const std::string& super_desc = dex.type_descriptor(def.superclass_idx);
-  Class* super = lookup_class(super_desc);
+  // Superclass and interfaces as the class's own loader resolves them.
+  auto resolve = [&](const std::string& d) { return cache.boot ? lookup_class(d) : lookup_for_loader(loader, d); };
+  Class* super = resolve(super_desc);
   if (!super) {
     bool platform = looks_like_platform(super_desc);
     if (platform && unsupported_.insert(super_desc).second) {
@@ -725,7 +808,7 @@ Class* Runtime::define_from_dex(DexCache& cache, uint32_t idx) {
     if (def.interfaces_off) {
       for (uint32_t t : dex.type_list(def.interfaces_off)) {
         const std::string& idesc = dex.type_descriptor(t);
-        Class* ic = lookup_class(idesc);
+        Class* ic = resolve(idesc);
         if (!ic) ic = define_phantom_interface(idesc);
         if (!ic->is_interface()) throw_new("Ljava/lang/IncompatibleClassChangeError;", java(idesc) + " n'est pas une interface");
         cls->interfaces.push_back(ic);
@@ -782,16 +865,21 @@ Class* Runtime::define_from_dex(DexCache& cache, uint32_t idx) {
 
   Class* raw = cls.get();
   compute_ref_slots(raw);
-  classes_.emplace(desc, std::move(cls));
+  classes_.emplace(key, std::move(cls));
   log::trace("linker", "classe chargée : " + java(desc));
   return raw;
 }
 
-Class* Runtime::define_array(std::string_view descriptor) {
+Class* Runtime::define_array(std::string_view descriptor, Class* component) {
   size_t dims = descriptor.find_first_not_of('[');
   if (dims == std::string_view::npos || dims > 255) return nullptr;
-  Class* component = lookup_class(descriptor.substr(1));
+  if (!component) component = lookup_class(descriptor.substr(1));
   if (!component || component->primitive == 'V') return nullptr;
+  // An array of application classes belongs to its element type's loader.
+  const Class* base = component;
+  while (base->component) base = base->component;
+  Handle loader = !in_boot_space(base) && base->dex_cache ? base->dex_cache->loader : kNull;
+  if (Class* existing = loaded_class_in(loader, descriptor)) return existing;
   auto cls = std::make_unique<Class>();
   cls->descriptor = std::string(descriptor);
   cls->access = dex::kAccPublic | dex::kAccFinal | dex::kAccAbstract;
@@ -800,7 +888,7 @@ Class* Runtime::define_array(std::string_view descriptor) {
   cls->interfaces = {find_class("Ljava/lang/Cloneable;"), find_class("Ljava/io/Serializable;")};
   cls->component = component;
   Class* raw = cls.get();
-  classes_.emplace(raw->descriptor, std::move(cls));
+  classes_.emplace(class_key(raw->descriptor, loader), std::move(cls));
   return raw;
 }
 
@@ -1470,7 +1558,15 @@ void Runtime::missing_method(Class* referenced, std::string_view name, std::stri
 
 Class* Runtime::resolve_type(DexCache& cache, uint32_t type_idx) {
   Class*& slot = cache.types.at(type_idx);
-  if (!slot) slot = find_class(cache.dex->type_descriptor(type_idx));
+  if (!slot) {
+    const std::string& d = cache.dex->type_descriptor(type_idx);
+    if (cache.boot || cache.loader == kNull) {
+      slot = find_class(d);
+    } else {
+      slot = lookup_for_loader(cache.loader, d);
+      if (!slot) missing_class(d);
+    }
+  }
   return slot;
 }
 

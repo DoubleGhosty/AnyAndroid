@@ -2,11 +2,11 @@
 // the class lookups of ART that depend on a loader (VMClassLoader,
 // Class.classForName, Class.getClassLoader, VMStack).
 //
-// There is one class namespace: a DEX file registered by a loader
-// (DexFile.defineClassNative) records that loader in its DexCache, and every
-// class of that file reports it as its defining loader. A class already
-// defined is shared by all loaders that reach it, and the boot space always
-// wins (an application cannot replace a framework or host class).
+// Class namespaces per loader (Runtime::lookup_for_loader): a DEX file registered by a loader
+// (DexFile.defineClassNative) records that loader in its DexCache before any of its classes
+// is defined, and its classes are that loader's: another loader may define a class of the
+// same name from its own DEX files (two copies of a library). The boot space always wins (an
+// application cannot replace a framework or host class).
 //
 // DexFile cookies are long[]{0, handle}: index 0 is ART's oat file slot,
 // unused; the handle is kind-tagged and bounded (handles.h). DEX files are
@@ -127,10 +127,22 @@ std::shared_ptr<DexSet> dex_set(Runtime& rt, Handle cookie) {
   return set;
 }
 
+bool is_boot_loader(Runtime& rt, Handle loader);
+Handle object_field(Runtime& rt, Handle obj, std::string_view name, std::string_view type, bool& found);
+
 // Records `loader` as the defining loader of the set's DEX files that have
 // none yet (ART registers a DEX file with the loader that defines from it).
 void claim(Runtime& rt, const DexSet& set, Handle loader) {
   if (loader == kNull) return;
+  // The runtime delegates between application loaders through ClassLoader.parent.
+  if (!rt.loader_parent) {
+    rt.loader_parent = [&rt](Handle l) -> Handle {
+      if (l == kNull || is_boot_loader(rt, l)) return kNull;
+      bool found = false;
+      Handle p = object_field(rt, l, "parent", "Ljava/lang/ClassLoader;", found);
+      return found && !is_boot_loader(rt, p) ? p : kNull;
+    };
+  }
   for (const dex::DexFile* d : set.files) {
     rt::DexCache* cache = rt.find_dex_cache(d);
     if (cache && !cache->boot && cache->loader == kNull) cache->loader = loader;
@@ -141,9 +153,10 @@ void claim(Runtime& rt, const DexSet& set, Handle loader) {
 rt::Class* define_from_set(Runtime& rt, const DexSet& set, const std::string& descriptor, Handle loader) {
   for (const dex::DexFile* d : set.files) {
     if (!d->find_class_def(descriptor)) continue;
+    // Claimed first: the class is keyed by its defining loader.
+    claim(rt, set, loader);
     rt::Class* c = rt.define_class(d, descriptor);
     if (!c) continue;
-    if (!Runtime::in_boot_space(c)) claim(rt, set, loader);
     return c;
   }
   return nullptr;
@@ -566,9 +579,8 @@ rt::Class* find_loaded_class(rt::Runtime& rt, rt::Handle loader, const std::stri
   std::string desc = binary_name_descriptor(name);
   if (desc.empty()) return nullptr;
   if (is_boot_loader(rt, loader)) return rt.lookup_boot_class(desc);
-  if (rt::Class* c = rt.loaded_class(desc)) {
-    if (Runtime::in_boot_space(c) || class_loader_of(rt, c, true) == loader) return c;
-  }
+  if (rt::Class* c = rt.loaded_class(desc); c && Runtime::in_boot_space(c)) return c;
+  if (rt::Class* c = rt.loaded_class_in(loader, desc)) return c;
   // Like ART, resolve through the standard loaders directly, so that
   // loadClass() does not go through a ClassNotFoundException per class.
   return find_in_loader_chain(rt, desc, loader, 0).cls;

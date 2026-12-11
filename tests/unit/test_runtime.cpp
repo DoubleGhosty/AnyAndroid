@@ -765,3 +765,78 @@ TEST(class_loaders_define_from_their_dex_and_the_boot_space_wins) {
   CHECK(vm.rt->define_class(first, "Lbad") == nullptr);
   CHECK(vm.rt->find_dex_cache(second.get())->loader == rt::kNull);
 }
+
+// Class namespaces per loader (Runtime::lookup_for_loader): two DEX files each define LLib; (two
+// copies of a library), used by a class of the same file. Registered by two loaders, each
+// class resolves the copy of its own loader, through its DexCache (invoke, static fields).
+TEST(classes_are_per_loader) {
+  const char* lib_one = R"SMALI(
+.class public LLib;
+.super Ljava/lang/Object;
+.field public static n:I
+.method public static v()I
+    .registers 1
+    const/4 v0, 1
+    return v0
+.end method
+)SMALI";
+  const char* lib_two = R"SMALI(
+.class public LLib;
+.super Ljava/lang/Object;
+.field public static n:I
+.method public static v()I
+    .registers 1
+    const/4 v0, 2
+    return v0
+.end method
+)SMALI";
+  auto user = [](const char* name) {
+    return std::string(".class public L") + name + R"SMALI(;
+.super Ljava/lang/Object;
+.method public static run()I
+    .registers 2
+    invoke-static {}, LLib;->v()I
+    move-result v0
+    sget v1, LLib;->n:I
+    add-int/lit8 v1, v1, 10
+    sput v1, LLib;->n:I
+    add-int/2addr v0, v1
+    return v0
+.end method
+)SMALI";
+  };
+  auto one = dex::DexFile::open(tool::write_dex({tool::assemble_smali(lib_one, "a.smali"),
+                                                 tool::assemble_smali(user("UserA").c_str(), "a.smali")}), "a.dex");
+  auto two = dex::DexFile::open(tool::write_dex({tool::assemble_smali(lib_two, "b.smali"),
+                                                 tool::assemble_smali(user("UserB").c_str(), "b.smali")}), "b.dex");
+  rt::Runtime rt;
+  rt.add_dex(one.get());
+  rt.add_dex(two.get());
+  rt::Runtime::Scope scope(rt, "test");
+  // Two loaders (any objects serve as their identity here).
+  rt::Handle loader_a = rt.new_string_utf8("loader A");
+  rt::Handle loader_b = rt.new_string_utf8("loader B");
+  rt::GlobalRef keep_a(rt, loader_a), keep_b(rt, loader_b);
+  rt.find_dex_cache(one.get())->loader = loader_a;
+  rt.find_dex_cache(two.get())->loader = loader_b;
+
+  rt::Class* a = rt.lookup_for_loader(loader_a, "LUserA;");
+  rt::Class* b = rt.lookup_for_loader(loader_b, "LUserB;");
+  CHECK(a != nullptr && b != nullptr);
+  auto run = [&](rt::Class* c) { return int32_t(rt.invoke(c->declared_method("run", "()I"), nullptr, 0)); };
+  CHECK_EQ(run(a), 11);  // 1 + its own LLib.n (10)
+  CHECK_EQ(run(b), 12);  // 2 + the other copy's n, also 10
+  CHECK_EQ(run(a), 21);  // n of A's copy only grows with A's calls
+  rt::Class* lib_a = rt.lookup_for_loader(loader_a, "LLib;");
+  rt::Class* lib_b = rt.lookup_for_loader(loader_b, "LLib;");
+  CHECK(lib_a != nullptr && lib_b != nullptr && lib_a != lib_b);
+  CHECK(rt.loaded_class_in(loader_a, "LLib;") == lib_a);
+  CHECK(rt.lookup_for_loader(loader_b, "LUserA;") == nullptr);  // not B's, no parent
+  // Arrays belong to their element's loader.
+  rt::Class* arr_a = rt.lookup_for_loader(loader_a, "[LLib;");
+  rt::Class* arr_b = rt.lookup_for_loader(loader_b, "[LLib;");
+  CHECK(arr_a != arr_b && arr_a->component == lib_a && arr_b->component == lib_b);
+  // A parent loader is searched after the boot space: B delegating to A sees UserA.
+  rt.loader_parent = [&](rt::Handle l) { return l == loader_b ? loader_a : rt::kNull; };
+  CHECK(rt.lookup_for_loader(loader_b, "LUserA;") == a);
+}

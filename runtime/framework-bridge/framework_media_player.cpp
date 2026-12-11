@@ -364,6 +364,12 @@ void register_framework_media_player(rt::NativeRegistry& r) {
   const char* mp = "Landroid/media/MediaPlayer;";
   // Field and method ids of the class: nothing to look up here.
   r.bind(mp, "native_init", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
+  // android_media_MediaCodec.cpp's native_init looks up its JNI fields and methods: nothing to
+  // do. Making a codec (native_setup) is not supported yet.
+  r.bind("Landroid/media/MediaCodec;", "native_init", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; },
+         rt::ApiStatus::kPartial, "classe initialisée ; pas encore de codec (native_setup)");
+  // A MediaCodec never set up has no native context to free.
+  r.bind("Landroid/media/MediaCodec;", "native_finalize", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   // MediaPlayer's constructor: AUDIO_SESSION_ALLOCATE (0) gets a new session of AudioFlinger.
   r.bind(mp, "native_setup", "(Ljava/lang/Object;Landroid/os/Parcel;I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto p = std::make_shared<Player>();

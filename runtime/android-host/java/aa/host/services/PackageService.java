@@ -337,8 +337,9 @@ public final class PackageService extends IPackageManager.Stub {
   /** PackageManager.MATCH_DISABLED_COMPONENTS, MATCH_DISABLED_UNTIL_USED_COMPONENTS. */
   private static final long MATCH_DISABLED_COMPONENTS = 0x200, MATCH_DISABLED_UNTIL_USED_COMPONENTS = 0x8000;
   /** The states set by setComponentEnabledSetting, and the application's. */
+  /** By "package/class" for components, by package for applications (theirs and the system's). */
   private final java.util.Map<String, Integer> componentStates = new java.util.HashMap<>();
-  private int applicationState = STATE_DEFAULT;
+  private final java.util.Map<String, Integer> applicationStates = new java.util.HashMap<>();
 
   /**
    * PackageUserStateUtils.isEnabled: an explicit state wins; by default the component follows
@@ -346,10 +347,11 @@ public final class PackageService extends IPackageManager.Stub {
    */
   private synchronized boolean isEnabled(android.content.pm.ComponentInfo info, String className, long flags) {
     if ((flags & MATCH_DISABLED_COMPONENTS) != 0) return true;
-    int state = componentStates.getOrDefault(className, STATE_DEFAULT);
+    int state = componentStates.getOrDefault(info.packageName + "/" + className, STATE_DEFAULT);
     if (state == STATE_ENABLED) return true;
     if (state == STATE_DISABLED_UNTIL_USED) return (flags & MATCH_DISABLED_UNTIL_USED_COMPONENTS) != 0;
     if (state != STATE_DEFAULT) return false;
+    int applicationState = applicationStates.getOrDefault(info.packageName, STATE_DEFAULT);
     if (applicationState == STATE_DISABLED || applicationState == STATE_DISABLED_USER) return false;
     if (applicationState == STATE_DISABLED_UNTIL_USED) return (flags & MATCH_DISABLED_UNTIL_USED_COMPONENTS) != 0;
     return (Boolean) Reflect.get(info, "enabled");
@@ -399,9 +401,10 @@ public final class PackageService extends IPackageManager.Stub {
         p.className, flags);
   }
 
-  /** Whether the component exists in the application (any kind). */
-  private boolean hasComponent(String className) {
-    PackageParser.Package p = pkg();
+  /** Whether the component exists in the package (any kind). */
+  private boolean hasComponent(String packageName, String className) {
+    PackageParser.Package p = anyPackage(packageName);
+    if (p == null) return false;
     ComponentName cn = new ComponentName(p.packageName, className);
     return find(p.activities, cn) != null || find(p.receivers, cn) != null || find(p.services, cn) != null
         || find(p.providers, cn) != null;
@@ -419,13 +422,14 @@ public final class PackageService extends IPackageManager.Stub {
     }
     String pkgName = componentName.getPackageName();
     enforceEnabledSettingCaller(pkgName);
-    if (!ours(pkgName)) throw new IllegalArgumentException("Unknown package: " + pkgName);
+    if (anyPackage(pkgName) == null) throw new IllegalArgumentException("Unknown package: " + pkgName);
     String className = componentName.getClassName();
-    if (!hasComponent(className)) {
+    if (!hasComponent(pkgName, className)) {
       throw new IllegalArgumentException("Component class " + className + " does not exist in " + pkgName);
     }
+    String key = pkgName + "/" + className;
     synchronized (this) {
-      if (newState == STATE_DEFAULT) componentStates.remove(className); else componentStates.put(className, newState);
+      if (newState == STATE_DEFAULT) componentStates.remove(key); else componentStates.put(key, newState);
     }
   }
 
@@ -436,15 +440,16 @@ public final class PackageService extends IPackageManager.Stub {
       throw new IllegalArgumentException("Invalid new component state: " + newState);
     }
     enforceEnabledSettingCaller(packageName);
-    if (!ours(packageName)) throw new IllegalArgumentException("Unknown package: " + packageName);
+    if (anyPackage(packageName) == null) throw new IllegalArgumentException("Unknown package: " + packageName);
     synchronized (this) {
-      applicationState = newState;
+      applicationStates.put(packageName, newState);
     }
   }
 
   private void enforceEnabledSettingCaller(String packageName) {
     int uid = android.os.Binder.getCallingUid();
-    boolean own = ours(packageName) && uid == SystemServer.APP_UID;
+    // The package's own uid (the application, or a system package whose code runs here).
+    boolean own = packageName != null && getPackageUid(packageName, 0, 0) == uid;
     if (!own && uid != 1000 && checkUidPermission("android.permission.CHANGE_COMPONENT_ENABLED_STATE", uid)
         != PERMISSION_GRANTED) {
       throw new SecurityException("Attempt to change component state; pid=" + android.os.Binder.getCallingPid()
@@ -689,16 +694,16 @@ public final class PackageService extends IPackageManager.Stub {
   /** getComponentEnabledSetting: the state set, DEFAULT otherwise; unknown component: IllegalArgumentException. */
   @Override
   public synchronized int getComponentEnabledSetting(ComponentName componentName, int userId) {
-    if (componentName == null || !ours(componentName.getPackageName()) || !hasComponent(componentName.getClassName())) {
+    if (componentName == null || !hasComponent(componentName.getPackageName(), componentName.getClassName())) {
       throw new IllegalArgumentException("Unknown component: " + componentName);
     }
-    return componentStates.getOrDefault(componentName.getClassName(), STATE_DEFAULT);
+    return componentStates.getOrDefault(componentName.getPackageName() + "/" + componentName.getClassName(), STATE_DEFAULT);
   }
 
   @Override
   public synchronized int getApplicationEnabledSetting(String packageName, int userId) {
-    if (!ours(packageName)) throw new IllegalArgumentException("Unknown package: " + packageName);
-    return applicationState;
+    if (anyPackage(packageName) == null) throw new IllegalArgumentException("Unknown package: " + packageName);
+    return applicationStates.getOrDefault(packageName, STATE_DEFAULT);
   }
 
   @Override
