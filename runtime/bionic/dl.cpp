@@ -56,7 +56,7 @@ void* global_symbol(const char* name, const elf::Library* after = nullptr) {
   return lookup(name);
 }
 
-void* AA_SYSV bi_dlopen(const char* name, int flags) {
+void* dlopen_locked(const char* name, int flags) {
   if (flags & ~(kRtldNow | kRtldLazy | kRtldGlobal | kRtldNoDelete | kRtldNoLoad)) {
     char hex[16];
     std::snprintf(hex, sizeof(hex), "%x", unsigned(flags));
@@ -84,7 +84,7 @@ void* AA_SYSV bi_dlopen(const char* name, int flags) {
   return nullptr;
 }
 
-void* AA_SYSV bi_dlsym(void* handle, const char* name) {
+void* dlsym_locked(void* handle, const char* name, uintptr_t caller) {
   if (!name) {
     set_error("dlsym failed: symbol name is null");
     return nullptr;
@@ -95,7 +95,6 @@ void* AA_SYSV bi_dlsym(void* handle, const char* name) {
   } else if (handle == kRtldNext) {
     // The libraries loaded after the caller's, then the shims.
     elf::Linker* l = process().linker;
-    uintptr_t caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
     elf::Library* from = l ? l->library_at(caller) : nullptr;
     p = from ? global_symbol(name, from) : lookup(name);
   } else if (!is_handle(handle)) {
@@ -110,8 +109,17 @@ void* AA_SYSV bi_dlsym(void* handle, const char* name) {
   return p;
 }
 
+// The Linker and the VFS it reads are the process's: libdl works under its lock.
+void* AA_SYSV bi_dlopen(const char* name, int flags) {
+  return under_lock([&] { return dlopen_locked(name, flags); });
+}
+void* AA_SYSV bi_dlsym(void* handle, const char* name) {
+  uintptr_t caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+  return under_lock([&] { return dlsym_locked(handle, name, caller); });
+}
+
 int AA_SYSV bi_dlclose(void* handle) {
-  if (!handle || !is_handle(handle)) {
+  if (!handle || !under_lock([&] { return is_handle(handle); })) {
     char text[64];
     std::snprintf(text, sizeof(text), "dlclose failed: invalid handle: %p", handle);
     set_error(text);
@@ -136,7 +144,7 @@ struct DlInfo {
 
 int AA_SYSV bi_dladdr(const void* address, DlInfo* info) {
   elf::Linker* l = process().linker;
-  elf::Library* lib = l ? l->library_at(reinterpret_cast<uintptr_t>(address)) : nullptr;
+  elf::Library* lib = l ? under_lock([&] { return l->library_at(reinterpret_cast<uintptr_t>(address)); }) : nullptr;
   if (!lib) return 0;
   info->fname = lib->name().c_str();
   info->fbase = reinterpret_cast<void*>(lib->base());

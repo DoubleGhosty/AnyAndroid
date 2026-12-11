@@ -37,7 +37,8 @@ std::string absolute(const char* path) {
   return vfs::Vfs::normalize(path, cwd());
 }
 
-// Runs `f` on the VFS; a VfsError becomes errno and `failure`.
+// Runs `f` on the VFS, under the process's lock (Process::locked); a VfsError becomes errno and
+// `failure`. errno is set after the lock is released: it is the calling thread's.
 template <typename R, typename F>
 R on_vfs(R failure, F f) {
   vfs::Vfs* v = process().vfs;
@@ -45,14 +46,27 @@ R on_vfs(R failure, F f) {
     set_errno(kENOENT);
     return failure;
   }
-  try {
-    return f(*v);
-  } catch (const vfs::VfsError& e) {
-    set_errno(e.err);
-  } catch (const std::exception&) {
-    set_errno(kEIO);
+  R result = failure;
+  int err = 0;
+  auto work = [&] {
+    try {
+      result = f(*v);
+    } catch (const vfs::VfsError& e) {
+      err = e.err;
+    } catch (const std::exception&) {
+      err = kEIO;
+    }
+  };
+  if (process().locked) {
+    process().locked(work);
+  } else {
+    work();
   }
-  return failure;
+  if (err) {
+    set_errno(err);
+    return failure;
+  }
+  return result;
 }
 
 // bionic's struct stat on x86_64 (sys/stat.h, __STAT64_BODY): 144 bytes.
@@ -247,8 +261,10 @@ int AA_SYSV bi_dup(int fd) {
 int AA_SYSV bi_dup2(int fd, int newfd) {
   if (is_std(fd) || is_std(newfd)) return fail(kEBADF);
   if (fd == newfd) {  // dup2 of a descriptor onto itself: fd if it is open
-    vfs::Vfs* v = process().vfs;
-    return v && v->is_open(fd) ? fd : fail(kEBADF);
+    return on_vfs(-1, [&](vfs::Vfs& v) {
+      if (!v.is_open(fd)) throw vfs::VfsError{kEBADF, "dup2"};
+      return fd;
+    });
   }
   return on_vfs(-1, [&](vfs::Vfs& v) {
     v.dup2(fd, newfd);
@@ -257,7 +273,8 @@ int AA_SYSV bi_dup2(int fd, int newfd) {
 }
 int AA_SYSV bi_isatty(int fd) {
   if (is_std(fd) && _isatty(fd)) return 1;
-  set_errno(is_std(fd) || (process().vfs && process().vfs->is_open(fd)) ? kENOTTY : kEBADF);
+  bool open = is_std(fd) || on_vfs(false, [&](vfs::Vfs& v) { return v.is_open(fd); });
+  set_errno(open ? kENOTTY : kEBADF);
   return 0;
 }
 

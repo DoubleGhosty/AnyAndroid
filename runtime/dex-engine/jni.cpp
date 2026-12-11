@@ -1305,4 +1305,30 @@ JavaVM* java_vm(Runtime& rt) { return &vm_of(rt)->vm; }
 
 void set_direct_buffer_resolver(DirectBufferResolver resolver) { g_direct_buffers = resolver; }
 
+NativeAccess::NativeAccess(Runtime& rt) : rt_(rt) {
+  VmThread* t = JniBridge::attached(rt);
+  if (!t) {
+    t = JniBridge::attach(rt, "Thread-natif");  // returns with the GIL held
+    t->in_vm = false;  // native code: its stack is not scanned
+    thread_ = t;
+    acquired_ = true;
+    saved_in_vm_ = false;
+    return;
+  }
+  thread_ = t;
+  if (JniBridge::running(rt) != t) {
+    saved_sp_ = t->parked_sp;
+    saved_in_vm_ = t->in_vm;
+    JniBridge::acquire(rt, t);
+    acquired_ = true;
+  }
+}
+
+NativeAccess::~NativeAccess() {
+  if (!acquired_) return;
+  thread_->parked_sp = saved_sp_;
+  thread_->in_vm = saved_in_vm_;
+  JniBridge::unlock(rt_, thread_);
+}
+
 }  // namespace aa::rt

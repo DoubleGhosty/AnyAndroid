@@ -39,6 +39,9 @@ struct Process {
   // abort(), FORTIFY and __android_log_assert end here with their message; must not return.
   // Default: the message on stderr, then std::abort().
   std::function<void(const std::string& message)> fatal;
+  // Runs `work` (a VFS access) under the lock that guards the VFS for the rest of the process
+  // (in a runtime: the GIL, which native code runs without; rt::NativeAccess). Default: none.
+  std::function<void(const std::function<void()>& work)> locked;
 };
 
 // Installs `process` for every shim (replaces the previous one). Not thread-safe against shims

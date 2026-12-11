@@ -491,6 +491,11 @@ class Runtime {
   };
 
   NativeRegistry& registry() { return registry_; }
+  // The JNI implementation of an application's native method that RegisterNatives did not bind:
+  // a symbol of the loaded .so files (ART's FindNativeMethod: Java_ short name, then long name),
+  // or nullptr with `detail` holding the UnsatisfiedLinkError message. Set by the bridge (G4).
+  using NativeMethodResolver = std::function<void*(Runtime& rt, Method* m, std::string& detail)>;
+  void set_native_method_resolver(NativeMethodResolver resolver) { native_resolver_ = std::move(resolver); }
   const RuntimeOptions& options() const { return options_; }
   RuntimeOptions& mutable_options() { return options_; }
   // Makes the classes of a DEX file loadable. The file must outlive the runtime.
@@ -827,6 +832,7 @@ class Runtime {
   // Native-side state owned by the runtime (JNI environments, JavaVM).
   std::vector<std::shared_ptr<void>> native_state_;
   void* java_vm_ = nullptr;
+  NativeMethodResolver native_resolver_;
 
   Stats stats_;
   bool boot_mode_ = false;

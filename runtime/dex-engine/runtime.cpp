@@ -1273,6 +1273,17 @@ uint64_t Runtime::invoke(Method* m, const uint32_t* args, uint32_t nargs) {
       if (unsupported_.insert(api).second) log::error("libcore", "méthode native de la plateforme non implémentée : " + api, api);
       throw_new("Ljava/lang/UnsatisfiedLinkError;", "[AnyAndroid] méthode native de la plateforme non implémentée : " + api);
     }
+    if (native_resolver_) {  // the loaded .so files (G4), as ART binds a native method on first call
+      std::string detail;
+      if (void* fn = native_resolver_(*this, m, detail)) {
+        m->jni_fn = fn;
+        return invoke_jni(m, args, nargs);
+      }
+      if (!detail.empty()) {
+        if (unsupported_.insert(api).second) log::error("bridge", detail, api);
+        throw_new("Ljava/lang/UnsatisfiedLinkError;", detail);
+      }
+    }
     if (unsupported_.insert(api).second) log::error("bridge", "méthode JNI appelée (code natif non pris en charge) : " + api, api);
     throw_new("Ljava/lang/UnsatisfiedLinkError;", "[AnyAndroid] méthode native JNI non prise en charge : " + api);
   }

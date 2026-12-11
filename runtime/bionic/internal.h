@@ -26,6 +26,15 @@ enum : int {
 Process& process();
 
 inline void set_errno(int e) { error_number() = e; }
+
+// Runs `f` under the process's lock (Process::locked), returning its result.
+template <typename F>
+auto under_lock(F f) -> decltype(f()) {
+  if (!process().locked) return f();
+  decltype(f()) result{};
+  process().locked([&] { result = f(); });
+  return result;
+}
 // Returns -1 with errno set: the usual failure of a POSIX call.
 inline int fail(int e) {
   set_errno(e);

@@ -354,4 +354,24 @@ JavaVM* java_vm(Runtime& rt);
 // not know how native memory is emulated; the bridge supplies this (one per process).
 using DirectBufferResolver = void* (*)(Runtime& rt, uint32_t buffer, int64_t* capacity);
 void set_direct_buffer_resolver(DirectBufferResolver resolver);
+
+// Holds the GIL while host code that native code calls (the bionic shims of a loaded .so: files
+// on the VFS) touches state the runtime's lock guards. As a JNI function does: nothing to take
+// when the thread already runs in the VM (JNI_OnLoad called by Runtime.nativeLoad); the lock is
+// taken back from a thread in native code (invoke_jni released it); a thread the runtime does not
+// know is attached first, as AttachCurrentThread would.
+class NativeAccess {
+ public:
+  explicit NativeAccess(Runtime& rt);
+  ~NativeAccess();
+  NativeAccess(const NativeAccess&) = delete;
+  NativeAccess& operator=(const NativeAccess&) = delete;
+
+ private:
+  Runtime& rt_;
+  VmThread* thread_ = nullptr;
+  bool acquired_ = false;
+  char* saved_sp_ = nullptr;
+  bool saved_in_vm_ = false;
+};
 }  // namespace aa::rt
