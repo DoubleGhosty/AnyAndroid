@@ -10,8 +10,10 @@ add_library(aa_bridge STATIC
   framework_graphics.cpp
   framework_images.cpp
   framework_debug.cpp
+  framework_drm.cpp
   framework_input.cpp
   framework_packages.cpp
+  framework_sensors.cpp
   framework_interpolator.cpp
   framework_matrix.cpp
   framework_motion_event.cpp

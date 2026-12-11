@@ -210,6 +210,8 @@ Pièges connus :
   (`AA_BUILD=build AA_INPUTS=~/aosp tools/dev/launch.sh`) ; affiche la fin de la sortie et la
   chaîne d'exceptions. C'est la boucle de travail de G3 : lancer, lire le premier
   `UnsatisfiedLinkError` ou la première exception, l'implémenter fidèlement, relancer.
+- Processus figé : `AA_STACKS_AFTER_MS=45000` écrit au bout de ce délai la pile Java de chaque fil
+  sur la sortie d'erreur (`ProcessLauncher.dumpStacksLater`).
 - Sources d'AOSP : `curl -sS "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/<chemin>?format=TEXT" | base64 -d`
   (HWUI : `libs/hwui/...`, JNI graphique : `libs/hwui/jni/...`) ; Skia :
   `platform/external/skia/+/refs/heads/main/src/core/...`. Range-les dans un dossier de travail

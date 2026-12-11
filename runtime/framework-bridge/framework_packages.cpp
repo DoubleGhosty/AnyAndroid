@@ -27,8 +27,25 @@ namespace {
 uint32_t u32(const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
 uint16_t u16(const uint8_t* p) { return uint16_t(p[0] | p[1] << 8); }
 
-// The AndroidManifest.xml of the APK open as `fd` (empty when it cannot be read).
+// The entry described by a local header at `local`, if it is AndroidManifest.xml (else empty).
+std::vector<uint8_t> manifest_at(vfs::Vfs& fs, int32_t fd, uint64_t local) {
+  uint8_t header[30 + 19];
+  if (fs.pread(fd, header, local) != sizeof(header) || u32(header) != 0x04034b50) return {};
+  uint16_t flags = u16(header + 6), method = u16(header + 8), name_len = u16(header + 26), extra_len = u16(header + 28);
+  uint32_t csize = u32(header + 18), usize = u32(header + 22);
+  if (name_len != 19 || std::memcmp(header + 30, "AndroidManifest.xml", 19) != 0) return {};
+  if ((flags & 0x08) || usize > (8u << 20) || csize > (8u << 20)) return {};  // sizes in a data descriptor
+  std::vector<uint8_t> raw(csize);
+  if (fs.pread(fd, raw, local + 30 + name_len + extra_len) != raw.size()) return {};
+  if (method == 0) return raw;
+  if (method == 8) return apk::inflate_raw(raw, usize);
+  return {};
+}
+
+// The AndroidManifest.xml of the APK open as `fd` (empty when it cannot be read). aapt writes
+// it as the first entry: its local header is read first, then the central directory if not.
 std::vector<uint8_t> manifest_bytes(vfs::Vfs& fs, int32_t fd) {
+  if (std::vector<uint8_t> first = manifest_at(fs, fd, 0); !first.empty()) return first;
   uint64_t size = fs.fstat(fd).size;
   if (size < 22) return {};
   // End of central directory: in the last 22 + 65535 bytes.
@@ -77,13 +94,24 @@ struct SystemPackage {
 };
 
 // PackageManagerService's scan of the system partitions (InitAppsHelper: the app and priv-app
-// directories of system, product and system_ext), one APK per package directory.
+// directories of system, product and system_ext, then those of each APEX module, such as
+// MediaProvider's), one APK per package directory.
 std::vector<SystemPackage> scan_system_packages(Runtime&) {
-  static const char* kDirs[] = {"/system/app",         "/system/priv-app",          "/system/product/app",
-                                "/system/product/priv-app", "/system/system_ext/app", "/system/system_ext/priv-app"};
   vfs::Vfs& fs = libcore_vfs();
+  std::vector<std::string> dirs = {"/system/app",         "/system/priv-app",          "/system/product/app",
+                                   "/system/product/priv-app", "/system/system_ext/app", "/system/system_ext/priv-app"};
+  try {
+    std::vector<std::string> modules = fs.list("/apex");
+    std::sort(modules.begin(), modules.end());
+    for (const std::string& m : modules) {
+      if (m.find('@') != std::string::npos) continue;  // the versioned names of the same module
+      dirs.push_back("/apex/" + m + "/app");
+      dirs.push_back("/apex/" + m + "/priv-app");
+    }
+  } catch (const vfs::VfsError&) {
+  }
   std::vector<SystemPackage> out;
-  for (const char* dir : kDirs) {
+  for (const std::string& dir : dirs) {
     std::vector<std::string> names;
     try {
       names = fs.list(dir);
@@ -92,9 +120,19 @@ std::vector<SystemPackage> scan_system_packages(Runtime&) {
     }
     std::sort(names.begin(), names.end());
     for (const std::string& name : names) {
-      std::string apk = std::string(dir) + "/" + name + "/" + name + ".apk";
+      // <name>/<name>.apk, else the directory's APK (APEX modules name them differently).
+      std::string apk = dir + "/" + name + "/" + name + ".apk";
       int32_t fd = -1;
       try {
+        if (!fs.exists(apk)) {
+          std::vector<std::string> files = fs.list(dir + "/" + name);
+          std::sort(files.begin(), files.end());
+          auto it = std::find_if(files.begin(), files.end(), [](const std::string& f) {
+            return f.size() > 4 && f.compare(f.size() - 4, 4, ".apk") == 0;
+          });
+          if (it == files.end()) continue;
+          apk = dir + "/" + name + "/" + *it;
+        }
         fd = fs.open(apk, vfs::kO_RDONLY, 0);
         std::vector<uint8_t> bytes = manifest_bytes(fs, fd);
         fs.close(fd);
@@ -112,6 +150,62 @@ std::vector<SystemPackage> scan_system_packages(Runtime&) {
         if (fd >= 0) fs.close(fd);
         log::warn("packages", "paquet système illisible : " + apk + " (" + e.what() + ")");
       }
+      catch (const vfs::VfsError&) {  // not an APK (a file, a dangling entry)
+        if (fd >= 0) fs.close(fd);
+      }
+    }
+  }
+  return out;
+}
+
+// The runtime resource overlays of the image (OverlayManagerService's scan of the overlay
+// directories): "package\tAPK\ttarget\ttargetName\tisStatic\tpriority\tcategory" from their
+// <overlay> element. An overlay directory holds APKs, or one directory per APK.
+std::vector<std::string> scan_overlays() {
+  static const char* kDirs[] = {"/system/overlay", "/system/product/overlay", "/system/system_ext/overlay",
+                                "/system/vendor/overlay"};
+  vfs::Vfs& fs = libcore_vfs();
+  std::vector<std::string> out;
+  for (const char* dir : kDirs) {
+    std::vector<std::string> names;
+    try {
+      names = fs.list(dir);
+    } catch (const vfs::VfsError&) {
+      continue;
+    }
+    std::sort(names.begin(), names.end());
+    for (const std::string& name : names) {
+      bool file = name.size() > 4 && name.compare(name.size() - 4, 4, ".apk") == 0;
+      std::string apk = std::string(dir) + "/" + name + (file ? "" : "/" + name + ".apk");
+      int32_t fd = -1;
+      try {
+        fd = fs.open(apk, vfs::kO_RDONLY, 0);
+        std::vector<uint8_t> bytes = manifest_bytes(fs, fd);
+        fs.close(fd);
+        fd = -1;
+        if (bytes.empty()) continue;
+        apk::XmlDocument doc = apk::parse_axml(bytes);
+        if (!doc.root) continue;
+        const apk::XmlAttribute* package = doc.root->plain_attr("package");
+        for (const auto& child : doc.root->children) {
+          if (child->name != "overlay") continue;
+          auto text = [&](std::string_view attr) {
+            const apk::XmlAttribute* a = child->android_attr(attr);
+            return a ? a->display() : std::string();
+          };
+          const apk::XmlAttribute* is_static = child->android_attr("isStatic");
+          const apk::XmlAttribute* priority = child->android_attr("priority");
+          out.push_back((package ? package->display() : std::string()) + '\t' + apk + '\t' + text("targetPackage") + '\t' +
+                        text("targetName") + '\t' + (is_static && is_static->as_bool(false) ? "true" : "false") + '\t' +
+                        std::to_string(priority ? priority->as_int(0) : 0) + '\t' + text("category"));
+        }
+      } catch (const std::exception& e) {
+        if (fd >= 0) fs.close(fd);
+        log::warn("packages", "overlay illisible : " + apk + " (" + e.what() + ")");
+      }
+      catch (const vfs::VfsError&) {
+        if (fd >= 0) fs.close(fd);
+      }
     }
   }
   return out;
@@ -120,6 +214,18 @@ std::vector<SystemPackage> scan_system_packages(Runtime&) {
 }  // namespace
 
 void register_framework_packages(rt::NativeRegistry& r) {
+  r.bind("Laa/host/services/OverlayService;", "nativeOverlays", "()[Ljava/lang/String;",
+         [](Runtime& rt, NativeArgs&) -> uint64_t {
+           static std::mutex lock;
+           static std::vector<std::string> lines;
+           static bool scanned = false;
+           std::lock_guard<std::mutex> guard(lock);
+           if (!scanned) {
+             lines = scan_overlays();
+             scanned = true;
+           }
+           return rt::ret_obj(string_array(rt, lines));
+         });
   // "package\tAPK path\tauthorities" for each package of the system image, scanned once.
   r.bind("Laa/host/services/PackageService;", "nativeSystemPackages", "()[Ljava/lang/String;",
          [](Runtime& rt, NativeArgs&) -> uint64_t {

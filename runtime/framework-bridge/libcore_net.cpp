@@ -3316,6 +3316,101 @@ void register_epoll(rt::NativeRegistry& r) {
   });
 }
 
+// --- android.os.FileObserver (android_util_FileObserver.cpp) -----------------------------------
+// The ObserverThread's inotify instance is the Vfs's (inotify.h: changes made by the process);
+// observe waits for events with the GIL released, then calls onEvent(wd, mask, name) for each.
+
+void register_file_observer(rt::NativeRegistry& r) {
+  const char* fo = "Landroid/os/FileObserver$ObserverThread;";
+  r.bind(fo, "init", "()I", [](Runtime&, NativeArgs&) -> uint64_t {
+    try {
+      return rt::ret_int(libcore_vfs().inotify_init(0));
+    } catch (const vfs::VfsError&) {
+      return rt::ret_int(-1);
+    }
+  }, S::kPartial, "inotify émulé par le système de fichiers virtuel : changements faits par le processus");
+  r.bind(fo, "startWatching", "(I[Ljava/lang/String;I[I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    // Instance methods: argument 0 is the ObserverThread.
+    if (a.h(4) == kNull) rt.throw_new("Ljava/lang/IllegalStateException;", "Failed to get ScopedIntArrayRW");
+    int32_t fd = a.i32(1);
+    if (fd < 0) return 0;
+    rt::ArrayObject& paths = rt.array(a.h(2), "String[]");
+    rt::ArrayObject& wfds = rt.array(a.h(4), "int[]");
+    for (uint32_t i = 0; i < wfds.length && i < paths.length; ++i) {
+      Handle path;
+      std::memcpy(&path, &paths.data[size_t(i) * 4], 4);
+      int32_t wd = -1;
+      if (path != kNull) {
+        try {
+          wd = libcore_vfs().inotify_add_watch(fd, rt.string_utf8(path), uint32_t(a.i32(3)));
+        } catch (const vfs::VfsError&) {
+          wd = -1;  // inotify_add_watch's -1 (errno ignored by the caller)
+        }
+      }
+      std::memcpy(&wfds.data[size_t(i) * 4], &wd, 4);
+    }
+    return 0;
+  });
+  r.bind(fo, "stopWatching", "(I[I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(2) == kNull) rt.throw_new("Ljava/lang/IllegalStateException;", "Failed to get ScopedIntArrayRO");
+    rt::ArrayObject& wfds = rt.array(a.h(2), "int[]");
+    for (uint32_t i = 0; i < wfds.length; ++i) {
+      int32_t wd;
+      std::memcpy(&wd, &wfds.data[size_t(i) * 4], 4);
+      try {
+        libcore_vfs().inotify_rm_watch(a.i32(1), wd);
+      } catch (const vfs::VfsError&) {
+      }
+    }
+    return 0;
+  });
+  r.bind(fo, "observe", "(I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    Handle self = a.h(0);
+    int32_t fd = a.i32(1);
+    rt::GlobalRef keep(rt, self);
+    while (!rt.shutting_down()) {
+      std::shared_ptr<vfs::InotifyFile> watch;
+      if (fd >= 3 && libcore_vfs().is_open(fd)) {
+        watch = std::dynamic_pointer_cast<vfs::InotifyFile>(libcore_vfs().open_file(fd));
+      }
+      if (!watch) return 0;  // closed: the C code stops on a short read
+      rt.run_blocking([&] {
+        while (!rt.shutting_down() && !watch->readable()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      });
+      if (rt.shutting_down()) return 0;
+      std::vector<uint8_t> buf(4096);
+      size_t n = 0;
+      try {
+        n = libcore_vfs().read(fd, buf);
+      } catch (const vfs::VfsError&) {
+        continue;
+      }
+      for (size_t at = 0; at + 16 <= n;) {
+        int32_t wd;
+        uint32_t mask, len;
+        std::memcpy(&wd, &buf[at], 4);
+        std::memcpy(&mask, &buf[at + 4], 4);
+        std::memcpy(&len, &buf[at + 12], 4);
+        if (at + 16 + len > n) break;
+        Handle path = kNull;
+        if (len > 0) {
+          std::string name(reinterpret_cast<const char*>(&buf[at + 16]), len);
+          name.resize(std::strlen(name.c_str()));  // padded with NULs
+          path = rt.new_string_utf8(name);
+        }
+        try {
+          rt.call_virtual(self, "onEvent", "(IILjava/lang/String;)V", {uint32_t(wd), mask, path});
+        } catch (const rt::JavaThrow& t) {
+          // ExceptionDescribe then ExceptionClear, as the C code does.
+          std::fprintf(stderr, "%s\n", rt.describe_throwable(t.exception).c_str());
+        }
+        at += 16 + len;
+      }
+    }
+    return 0;
+  });
+}
+
 // --- sun.nio.fs.LinuxWatchService (LinuxWatchService.c of libcore) ----------------------------
 
 [[noreturn]] void throw_unix_exception(Runtime& rt, int32_t err) {
@@ -4238,6 +4333,7 @@ void register_libcore_net(rt::NativeRegistry& r) {
   register_nio_net(r);
   register_epoll(r);
   register_watch_service(r);
+  register_file_observer(r);
 
   // SocketInputStream.socketRead0 and SocketOutputStream.socketWrite0
   // (ojluni's SocketInputStream.c, SocketOutputStream.c): at most 64 KiB per

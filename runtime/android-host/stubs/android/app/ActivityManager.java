@@ -5,6 +5,8 @@ public class ActivityManager {
 
   public static class RunningTaskInfo {}
 
+  public static class RecentTaskInfo {}
+
   public static final class PendingIntentInfo {
     public PendingIntentInfo(String creatorPackage, int creatorUid, boolean immutable, int intentSenderType) {}
 

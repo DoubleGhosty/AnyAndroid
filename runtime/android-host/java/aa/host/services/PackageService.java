@@ -117,10 +117,31 @@ public final class PackageService extends IPackageManager.Stub {
     return -1;
   }
 
-  /** The uid of a system package (from 10001), or -1. */
+  /**
+   * The uids of the system's shared users (Process.*_UID): a package declaring one of them as
+   * android:sharedUserId runs with it (TelephonyProvider as android.uid.phone).
+   */
+  private static int sharedUid(String sharedUserId) {
+    if (sharedUserId == null) return -1;
+    switch (sharedUserId) {
+      case "android.uid.system": return 1000;
+      case "android.uid.phone": return 1001;
+      case "android.uid.bluetooth": return 1002;
+      case "android.uid.nfc": return 1027;
+      case "android.uid.se": return 1068;
+      case "android.uid.networkstack": return 1073;
+      case "android.uid.shell": return 2000;
+      default: return -1;
+    }
+  }
+
+  /** The uid of a system package (its shared user's, else from 10001), or -1. */
   int systemPackageUid(String packageName) {
     int i = packageName == null || ours(packageName) ? -1 : systemIndexOf(packageName);
-    return i < 0 ? -1 : FIRST_SYSTEM_PACKAGE_UID + i;
+    if (i < 0) return -1;
+    PackageParser.Package parsed = systemPackages.get(packageName);
+    if (parsed != null) return parsed.applicationInfo.uid;
+    return FIRST_SYSTEM_PACKAGE_UID + i;
   }
 
   /** The package of the system image with that name, parsed on first use (null if absent). */
@@ -136,7 +157,8 @@ public final class PackageService extends IPackageManager.Stub {
       // What PackageManagerService completes for a system package: uid, paths, flags,
       // process names, data directories of user 0.
       ApplicationInfo ai = p.applicationInfo;
-      ai.uid = FIRST_SYSTEM_PACKAGE_UID + i;
+      int shared = sharedUid((String) Reflect.get(p, "mSharedUserId"));
+      ai.uid = shared >= 0 ? shared : FIRST_SYSTEM_PACKAGE_UID + i;
       ai.sourceDir = apk;
       ai.publicSourceDir = apk;
       ai.nativeLibraryDir = new File(new File(apk).getParentFile(), "lib/x86_64").getPath();
@@ -339,32 +361,40 @@ public final class PackageService extends IPackageManager.Stub {
 
   @Override
   public ActivityInfo getActivityInfo(ComponentName className, long flags, int userId) {
-    if (className == null || !ours(className.getPackageName())) return null;
-    PackageParser.Activity a = find(pkg().activities, className);
+    // The application's components, or a system package's (its providers and services run here).
+    PackageParser.Package owner = className == null ? null : anyPackage(className.getPackageName());
+    if (owner == null) return null;
+    PackageParser.Activity a = find(owner.activities, className);
     return a == null ? null : visible(PackageParser.generateActivityInfo(a, (int) flags, FrameworkPackageUserState.DEFAULT, userId),
         a.className, flags);
   }
 
   @Override
   public ActivityInfo getReceiverInfo(ComponentName className, long flags, int userId) {
-    if (className == null || !ours(className.getPackageName())) return null;
-    PackageParser.Activity a = find(pkg().receivers, className);
+    // The application's components, or a system package's (its providers and services run here).
+    PackageParser.Package owner = className == null ? null : anyPackage(className.getPackageName());
+    if (owner == null) return null;
+    PackageParser.Activity a = find(owner.receivers, className);
     return a == null ? null : visible(PackageParser.generateActivityInfo(a, (int) flags, FrameworkPackageUserState.DEFAULT, userId),
         a.className, flags);
   }
 
   @Override
   public ServiceInfo getServiceInfo(ComponentName className, long flags, int userId) {
-    if (className == null || !ours(className.getPackageName())) return null;
-    PackageParser.Service s = find(pkg().services, className);
+    // The application's components, or a system package's (its providers and services run here).
+    PackageParser.Package owner = className == null ? null : anyPackage(className.getPackageName());
+    if (owner == null) return null;
+    PackageParser.Service s = find(owner.services, className);
     return s == null ? null : visible(PackageParser.generateServiceInfo(s, (int) flags, FrameworkPackageUserState.DEFAULT, userId),
         s.className, flags);
   }
 
   @Override
   public ProviderInfo getProviderInfo(ComponentName className, long flags, int userId) {
-    if (className == null || !ours(className.getPackageName())) return null;
-    PackageParser.Provider p = find(pkg().providers, className);
+    // The application's components, or a system package's (its providers and services run here).
+    PackageParser.Package owner = className == null ? null : anyPackage(className.getPackageName());
+    if (owner == null) return null;
+    PackageParser.Provider p = find(owner.providers, className);
     return p == null ? null : visible(PackageParser.generateProviderInfo(p, (int) flags, FrameworkPackageUserState.DEFAULT, userId),
         p.className, flags);
   }
@@ -607,6 +637,11 @@ public final class PackageService extends IPackageManager.Stub {
   @Override
   public String getNameForUid(int uid) {
     if (uid == SystemServer.APP_UID) return pkg().packageName;
+    synchronized (this) {
+      for (PackageParser.Package p : systemPackages.values()) {
+        if (p.applicationInfo.uid == uid && uid < SystemServer.APP_UID) return p.packageName;
+      }
+    }
     int i = uid - FIRST_SYSTEM_PACKAGE_UID;
     String[][] index = systemIndex();
     return i >= 0 && i < index.length ? index[i][0] : null;

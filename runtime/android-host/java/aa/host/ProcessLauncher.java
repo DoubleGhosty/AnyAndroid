@@ -47,7 +47,30 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
    * once the activity is in the foreground; otherwise the application runs until the process is
    * ended (its window closed).
    */
+  /**
+   * Diagnostics: with AA_STACKS_AFTER_MS set, every thread's Java stack is written to the error
+   * output once that many milliseconds have passed (a process that hangs shows where).
+   */
+  private static void dumpStacksLater() {
+    String after = System.getenv("AA_STACKS_AFTER_MS");
+    if (after == null) return;
+    Thread t = new Thread(() -> {
+      try {
+        Thread.sleep(Long.parseLong(after));
+      } catch (InterruptedException | NumberFormatException e) {
+        return;
+      }
+      for (java.util.Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
+        System.err.println("pile de « " + e.getKey().getName() + " » (" + e.getKey().getState() + ") :");
+        for (StackTraceElement f : e.getValue()) System.err.println("    at " + f);
+      }
+    }, "AnyAndroid-stacks");
+    t.setDaemon(true);
+    t.start();
+  }
+
   public static void main(String[] args) {
+    dumpStacksLater();
     ActivityService.onAttach(new ProcessLauncher(args[0]));
     boolean untilResumed = args.length > 1 && args[1].equals("--until-resumed");
     ActivityTaskService.onResumed = () -> new Handler(Looper.getMainLooper()).post(() -> {

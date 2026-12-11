@@ -68,6 +68,9 @@ public final class SystemServer {
     ServiceManager.addService("activity_task", new ActivityTaskService());
     ServiceManager.addService("shortcut", new ShortcutService());
     ServiceManager.addService("user", new UserService(packages));
+    ServiceManager.addService("overlay", new aa.host.services.OverlayService());
+    ServiceManager.addService("mount", new aa.host.services.StorageService());
+    ServiceManager.addService("telephony.registry", new aa.host.services.TelephonyRegistryService());
     ServiceManager.addService("power", new PowerService(packages));
     ServiceManager.addService("thermalservice", new ThermalService());
     ServiceManager.addService("platform_compat", new PlatformCompatService(packages));

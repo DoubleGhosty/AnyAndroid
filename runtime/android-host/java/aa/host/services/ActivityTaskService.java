@@ -1009,6 +1009,75 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     return list;
   }
 
+  /**
+   * ActivityTaskManagerService.getAppTasks: an IAppTask for each task of the calling package
+   * (all tasks here, the process running one application), from the front.
+   */
+  public synchronized java.util.List<IBinder> getAppTasks(String callingPackage) {
+    java.util.List<IBinder> out = new java.util.ArrayList<>();
+    for (Task t : tasksInOrder()) out.add(new AppTask(t.taskId));
+    return out;
+  }
+
+  private Task taskById(int taskId) {
+    for (Task t : tasksInOrder()) if (t.taskId == taskId) return t;
+    return null;
+  }
+
+  /** ActivityTaskManagerService.AppTaskImpl: one task, by id; IllegalArgumentException once gone. */
+  final class AppTask extends android.app.IAppTask.Stub {
+    private final int taskId;
+
+    AppTask(int taskId) {
+      this.taskId = taskId;
+    }
+
+    private Task task() {
+      Task t = taskById(taskId);
+      if (t == null) throw new IllegalArgumentException("Unable to find task ID " + taskId);
+      return t;
+    }
+
+    /** RecentTasks.createRecentTaskInfo: id, base intent and activity, top activity, size. */
+    public ActivityManager.RecentTaskInfo getTaskInfo() {
+      synchronized (ActivityTaskService.this) {
+        Task t = task();
+        ActivityRecord root = t.root(), top = t.top();
+        ActivityManager.RecentTaskInfo info = (ActivityManager.RecentTaskInfo) Reflect.newInstance(
+            Reflect.type("android.app.ActivityManager$RecentTaskInfo"));
+        Reflect.set(info, "taskId", t.taskId);
+        Reflect.set(info, "persistentId", t.taskId);
+        if (root != null) {
+          Reflect.set(info, "baseActivity", new ComponentName(root.info.packageName, root.info.name));
+          Reflect.set(info, "baseIntent", new Intent(root.intent));
+        }
+        if (top != null) Reflect.set(info, "topActivity", new ComponentName(top.info.packageName, top.info.name));
+        Reflect.set(info, "numActivities", t.size());
+        Reflect.set(info, "isRunning", true);
+        return info;
+      }
+    }
+
+    /** finishAndRemoveTask: every activity of the task finishes, top first. */
+    public void finishAndRemoveTask() {
+      java.util.List<IBinder> tokens = new java.util.ArrayList<>();
+      synchronized (ActivityTaskService.this) {
+        Task t = task();
+        for (ActivityRecord r : stack) if (r.task == t && !r.finishing) tokens.add(r.token);
+      }
+      for (IBinder token : tokens) doFinishActivity(token, 0, null);
+    }
+
+    public void moveToFront(IApplicationThread appThread, String callingPackage) {
+      moveTaskToFront(appThread, callingPackage, taskId, 0, null);
+    }
+
+    /** Recents are not kept (no launcher): nothing to exclude from. */
+    public void setExcludeFromRecents(boolean exclude) {
+      task();
+    }
+  }
+
   /** ActivityManager.moveTaskToFront: the task comes in front, its top resumes. */
   @Override
   public synchronized void moveTaskToFront(IApplicationThread caller, String callingPackage, int taskId, int flags,

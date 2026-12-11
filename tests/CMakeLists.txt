@@ -351,11 +351,14 @@ quit"
       # end) and on a file that is not sound (MEDIA_ERROR 1, -1010); SoundPool (a sound of the image
       # loaded and played at twice the speed, a stream refused); an MP3 asset (openFd, prepare,
       # played to its end). With --audio-summary nothing
-      # reaches the host's device; each track's rendered output is summed up.
+      # reaches the host's device; each track's rendered output is summed up. MediaPlayer's
+      # setDataSource asks for MediaProvider's uid (FileUtils.getMediaProviderAppId): the index of
+      # the image's packages is built then (about 3 s, the APEX modules being read whole), hence
+      # the wait.
       aa_e2e(process-sound CODE 0 GOLDEN process-sound.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --audio-summary --input "after-frames 1
-settle 5000
+settle 9000
 quit"
              ${S}/sound-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.sound)
       # G5: jobs run (JobServiceContext): bound with BIND_AUTO_CREATE, startJob, IJobCallback. A
@@ -454,6 +457,34 @@ quit"
              --input "after-frames 1\nsettle 4000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/Dialer.apk aa.host.ProcessLauncher com.android.dialer)
       set_tests_properties(e2e-process-dialer PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      add_test(NAME e2e-gsi-messaging COMMAND ${CLI} image cat ${AA_SYSTEM_IMAGE}
+               /system/product/app/messaging/messaging.apk --output ${CMAKE_CURRENT_BINARY_DIR}/gsi/messaging.apk)
+      add_test(NAME e2e-gsi-DocumentsUI COMMAND ${CLI} image cat ${AA_SYSTEM_IMAGE}
+               /system/priv-app/DocumentsUI/DocumentsUI.apk --output ${CMAKE_CURRENT_BINARY_DIR}/gsi/DocumentsUI.apk)
+      set_tests_properties(e2e-gsi-messaging e2e-gsi-DocumentsUI PROPERTIES FIXTURES_SETUP gsi-apps)
+      # Messaging on TelephonyProvider (android.uid.phone, run in the process), "telephony.registry"
+      # of a device without telephony: the conversation list. Probes: the green toolbar and a dot of
+      # its menu, the two grey placeholder discs, the green floating button and its "+". The text
+      # under them changes once loading ends and is not probed.
+      aa_e2e(process-messaging CODE 0 MATCH "activité au premier plan"
+        FRAME 1080x1920 "500,70,#689F38" "1022,74,#FFFFFF" "307,870,#D4D4D4" "307,1048,#E8E8E8" "930,1805,#689F38"
+              "964,1805,#FFFFFF"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 6000\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/messaging.apk aa.host.ProcessLauncher com.android.messaging)
+      set_tests_properties(e2e-process-messaging PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # DocumentsUI: LauncherActivity (getAppTasks) then FilesActivity on the providers of
+      # DownloadProvider and MediaProvider (an APEX's package) run in the process, with the
+      # "overlay" and "mount" services, FileObserver on the emulated inotify and no DRM engine.
+      # Probes: the icons of the Images, Audio, Videos and Documents filters, the white list. The
+      # root shown (Downloads or Recent) depends on MediaProvider, whose Kotlin and androidx
+      # classes collide with DocumentsUI's in the one class table of the process: not probed.
+      aa_e2e(process-documentsui CODE 0 MATCH "activité au premier plan"
+        FRAME 1080x1920 "116,175,#DB4437" "393,190,#DB4437" "645,190,#DB4437" "913,190,#737373" "540,260,#FFFFFF"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 6000\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/DocumentsUI.apk aa.host.ProcessLauncher com.android.documentsui)
+      set_tests_properties(e2e-process-documentsui PROPERTIES FIXTURES_REQUIRED gsi-apps)
       aa_e2e(process-calendar CODE 0
         FRAME 1080x1920 "700,60,#DDDDDD" "52,66,#666666" "130,1000,#DDDDDD" "570,450,#DDDDDD" "570,497,#333333"
               "570,1000,#FFFFFF" "900,1000,#FFFFFF"

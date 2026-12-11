@@ -150,6 +150,19 @@ final class BroadcastQueue {
     return uid == 0 || uid == SYSTEM_UID;
   }
 
+  /**
+   * BroadcastController.broadcastIntentLocked's isCallerSystem: the system's uids (root, system,
+   * phone, bluetooth, NFC, secure element, network stack) may send protected broadcasts.
+   */
+  private boolean isSystemCaller(int uid) {
+    switch (uid % 100000) {
+      case 0: case 1000: case 1001: case 1002: case 1027: case 1068: case 1073:
+        return true;
+      default:
+        return false;
+    }
+  }
+
   private boolean holds(int uid, String permission) {
     return isSystem(uid) || packages.checkUidPermission(permission, uid) == PERMISSION_GRANTED;
   }
@@ -260,7 +273,7 @@ final class BroadcastQueue {
           + " but is calling from uid " + callingUid);
     }
     String action = intent.getAction();
-    if (!isSystem(callingUid) && packages.isProtectedBroadcast(action)) {
+    if (!isSystemCaller(callingUid) && packages.isProtectedBroadcast(action)) {
       throw new SecurityException("Permission Denial: not allowed to send broadcast " + action + " from pid="
           + android.os.Process.myPid() + ", uid=" + callingUid);
     }

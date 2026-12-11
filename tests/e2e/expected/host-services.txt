@@ -26,6 +26,9 @@ service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions
@@ -84,7 +87,7 @@ service : LocalServiceManager.checkService2
 service : DeviceIdleService.isPowerSaveWhitelistApp
 service : DeviceIdleService.getFullPowerWhitelist
 service : DeviceIdleService.addPowerSaveWhitelistApp
-veille : exemptée false, liste complète [com.android.cellbroadcastreceiver, com.android.emergency, com.android.providers.calendar, com.android.providers.downloads, com.android.shell], exemption demandée SecurityException (Neither user 10000 nor current process has android.permission.DEVICE_POWER.)
+veille : exemptée false, liste complète [com.android.cellbroadcastreceiver, com.android.cellbroadcastreceiver.module, com.android.devicelockcontroller, com.android.emergency, com.android.providers.calendar, com.android.providers.downloads, com.android.rkpdapp, com.android.shell], exemption demandée SecurityException (Neither user 10000 nor current process has android.permission.DEVICE_POWER.)
 service : LocalServiceManager.checkService2
 service : ActivityService.registerReceiverWithFeature
 batterie : android.intent.action.BATTERY_CHANGED, drapeaux 0x60000000, échelle 100, niveau entre 0 et 100 true, clés 19
@@ -146,4 +149,7 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 352 méthodes dans 34 classes, toutes reconnues
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+surcharges : 372 méthodes dans 38 classes, toutes reconnues

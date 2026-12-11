@@ -314,6 +314,15 @@ public final class ActivityService extends IActivityManager.Stub {
    */
   private ContentProviderHolder systemProvider(ProviderInfo info) {
     String first = info.authority.split(";")[0];
+    synchronized (systemProviders) {
+      ContentProviderHolder cached = systemProviders.get(first);
+      if (cached != null) return cached;
+    }
+    // Created on its package's main thread (locks included): the caller only waits for it.
+    return onPackageThread(info.packageName, () -> systemProviderOnMain(info, first));
+  }
+
+  private ContentProviderHolder systemProviderOnMain(ProviderInfo info, String first) {
     Object lock;
     synchronized (systemProviders) {
       ContentProviderHolder cached = systemProviders.get(first);
@@ -338,6 +347,45 @@ public final class ActivityService extends IActivityManager.Stub {
   }
 
   private final java.util.Map<String, Object> providerLocks = new java.util.HashMap<>();
+
+  /** The main thread of each system package whose providers run here, by package. */
+  private final java.util.Map<String, android.os.Handler> packageThreads = new java.util.HashMap<>();
+
+  /**
+   * A system package's providers are created on its process's main thread (handleBindApplication
+   * installs them, then calls Application.onCreate; a provider's onCreate may make Handlers on
+   * the current Looper). Here each such package has a thread of its own with a Looper, "main" of
+   * its process; the caller waits for the creation as AMS waits for the publication. Never the
+   * application's main thread: the caller may hold a lock that thread waits for (DocumentsUI's
+   * ProvidersCache), which separate processes never share.
+   */
+  private <T> T onPackageThread(String packageName, java.util.concurrent.Callable<T> work) {
+    android.os.Handler handler;
+    synchronized (packageThreads) {
+      handler = packageThreads.get(packageName);
+      if (handler == null) {
+        android.os.HandlerThread thread = new android.os.HandlerThread(packageName + ":main");
+        thread.start();
+        handler = new android.os.Handler(thread.getLooper());
+        packageThreads.put(packageName, handler);
+      }
+    }
+    try {
+      if (android.os.Looper.myLooper() == handler.getLooper()) return work.call();
+      java.util.concurrent.FutureTask<T> task = new java.util.concurrent.FutureTask<>(work);
+      handler.post(task);
+      return task.get();
+    } catch (java.util.concurrent.ExecutionException e) {
+      Throwable cause = e.getCause();
+      if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+      throw new IllegalStateException(cause);
+    } catch (RuntimeException e) {
+      throw e;
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
 
   private ContentProviderHolder createSystemProvider(ProviderInfo info) {
     checkProviderPermission(info);
