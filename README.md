@@ -43,6 +43,10 @@ Windows**, sans machine virtuelle, sans hyperviseur et sans noyau Linux invité.
   `LayoutInflater` (`setContentView(R.layout.x)`, `<include>`, `<merge>`, `android:onClick`).
 - **Cycle de vie Android** : pile d'activités, ordre des rappels conforme, `startActivity` avec
   extras, `finish`, bouton Retour, plantage avec trace de pile.
+- **Bibliothèques natives x86_64** (G4, [ADR-009](docs/adr/ADR-009-couche-native-elf.md)) : chargeur
+  ELF et shims bionic (`libc`, `libm`, `libdl`, `liblog`) ; `System.loadLibrary` charge les `.so`
+  de l'APK, appelle `JNI_OnLoad` et lie les méthodes `native` à leurs symboles `Java_`, comme ART
+  (e2e `process-native-lib`).
 - **Fenêtre Win32 native** (contrôles standard, DPI par écran, toasts, Échap/Alt+← = Retour) et
   **mode headless scriptable** pour les tests.
 - **Analyse d'écart** (`gaps`) pour mesurer ce qui manque aux GApps sur de vrais APK.
@@ -108,8 +112,8 @@ Windows**, sans machine virtuelle, sans hyperviseur et sans noyau Linux invité.
 ## Limites actuelles
 
 Ressources limitées en mode pont (chaînes, couleurs, dimensions, entiers, booléens et mises en page :
-pas d'images, de styles, de thèmes ni de tableaux), pas de chargeur de bibliothèques
-natives ELF (JNI est prêt, le chargement des `.so` arrive en G4), pas de `WebView` (donc pas
+pas d'images, de styles, de thèmes ni de tableaux), bibliothèques natives limitées aux `.so`
+x86_64 compilés sans protecteur de pile (pas encore de `%fs`, de fils natifs ni de `.so` ARM : G4), pas de `WebView` (donc pas
 encore de connexion à un compte Google dans microG), Binder local seulement (pas de transactions entre processus) et
 services système encore partiels, annotations limitées aux annotations système (classes
 internes), pas de parallélisme du code Java (verrou global), rendu limité aux contrôles standard

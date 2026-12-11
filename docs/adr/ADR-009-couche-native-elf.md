@@ -79,6 +79,20 @@ l'affichage. Prouvé par les tests unitaires `bionic_*` sur `libaa_bionictest.so
 vrai framework. Restent hors de J5 : `pthread_create`, signaux, sockets, `mmap`, locale et
 caractères larges, `scanf`, TLS ELF et `%fs` (le protecteur de pile lit `%fs:0x28` : J8).
 
+J6 et J7 faits le 12 décembre. J7 : `exec` sert les `lib/x86_64/*.so` de l'APK à
+`/data/app/<paquet>/lib/x86_64`, le `nativeLibraryDir` que le service de paquets annonce (en
+mémoire, comme `base.apk`). J6 : `Runtime.nativeLoad` d'un chemin sous `/data` charge la
+bibliothèque par le `Linker` du processus (`framework-bridge/native_libraries.cpp`) et appelle
+`JNI_OnLoad` avec le `JavaVM` du runtime, avec les contrôles et messages de `LoadNativeLibrary`
+d'ART (`android-17.0.0_r1`) ; une méthode `native` que `RegisterNatives` n'a pas liée l'est à son
+premier appel par son symbole `Java_` (nom court puis long, `MangleForJni`), sinon
+`UnsatisfiedLinkError` avec le message de `FindNativeMethod`. Le code natif s'exécute sans le
+verrou global : les shims qui touchent le VFS ou le `Linker` le reprennent (`rt::NativeAccess`).
+Écarts à ART : un seul espace de noms par processus (ART en tient un par chargeur de classes),
+`DT_NEEDED` cherchés dans les dossiers des bibliothèques déjà chargées seulement, chargeur de
+classes de `JNI_OnLoad` non remplacé (`FindClass` résout dans la table globale). Prouvé sur le vrai
+framework par l'e2e `process-native-lib`.
+
 - **G4-J1** : Parseur ELF-64 et validation de structure (`elf_types.h`, `elf_reader.h`/`.cpp`).
 - **G4-J2** : Projection mémoire et gestion des segments `PT_LOAD` (`elf_image.h`/`.cpp`).
 - **G4-J3** : Moteur de réallocations dynamiques x86_64 (`elf_reloc.h`/`.cpp`).

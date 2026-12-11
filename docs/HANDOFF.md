@@ -377,8 +377,15 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    (le `long double` d'Android x86_64) : les `va_list` se lisent par `SysvVaList` (`internal.h`) ;
    les shims appellent le VFS sans verrou (sa table de descripteurs n'est protégée que par le
    verrou global du runtime) : J6 doit appeler le code natif en respectant ce verrou ou protéger
-   le VFS. Suite : J6, `Runtime.nativeLoad` (aujourd'hui limité à `libjavacrypto`) vers
-   `Linker::load` et `JNI_OnLoad`, puis `pthread_create` et le TLS `%fs` (J8). L'[évaluation d'ANDROWIN](evaluations/ANDROWIN.md)
+   le VFS. J6 et J7 faits le 12 décembre : `framework-bridge/native_libraries.cpp` (le `Linker`
+   du processus, `load_native_library`, la résolution `Java_` branchée par
+   `Runtime::set_native_method_resolver`), `Process::locked` des shims sur `rt::NativeAccess`
+   (`jni.h` : reprend le GIL comme une fonction JNI, réentrant), `LayoutOptions::native_libs`
+   (`lib/x86_64` de l'APK, rempli par `exec`). `nativeLoad` ne passe au `Linker` que les chemins
+   sous `/data` : le framework charge lui-même `libstats_jni`, `libframework-connectivity-jni`…,
+   dont le pont fournit les natives, et qui doivent continuer à réussir sans effet. e2e
+   `process-native-lib`. Suite : J8, le TLS ELF et la réécriture des accès `%fs` (tout `.so` du
+   NDK lit `%fs:0x28` pour son protecteur de pile), puis `pthread_create`, et les `.so` ARM. L'[évaluation d'ANDROWIN](evaluations/ANDROWIN.md)
    décrit ntdroid (ART réel dans un processus Windows par interception d'appels système) : c'est
    la référence pour un **processus hôte isolé** dédié au code natif ; l'option « ART réel à la
    place de notre interpréteur » est archivée.
