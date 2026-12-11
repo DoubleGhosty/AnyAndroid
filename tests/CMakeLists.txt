@@ -416,6 +416,39 @@ quit"
                /system/product/app/DeskClock/DeskClock.apk --output ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk)
       set_tests_properties(e2e-gsi-apps PROPERTIES FIXTURES_SETUP gsi-apps)
       file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/gsi)
+      # J10: the second application of the GSI, AOSP's Calendar (Kotlin), at a fixed instant
+      # (--wall-clock: Wednesday March 4, 2026, 10:30 UTC, the device's time zone) so that the
+      # days shown do not depend on the run. Week view by default: probes in the title bar and a
+      # stroke of "March 2026", Sunday 1 greyed as past, Wednesday 4 greyed above the current
+      # time line and white below it, the line itself, Thursday 5 white.
+      add_test(NAME e2e-gsi-calendar COMMAND ${CLI} image cat ${AA_SYSTEM_IMAGE}
+               /system/product/app/Calendar/Calendar.apk --output ${CMAKE_CURRENT_BINARY_DIR}/gsi/Calendar.apk)
+      set_tests_properties(e2e-gsi-calendar PROPERTIES FIXTURES_SETUP gsi-apps)
+      set(calendar ${CMAKE_CURRENT_BINARY_DIR}/gsi/Calendar.apk aa.host.ProcessLauncher com.android.calendar)
+      aa_e2e(process-calendar CODE 0
+        FRAME 1080x1920 "700,60,#DDDDDD" "52,66,#666666" "130,1000,#DDDDDD" "570,450,#DDDDDD" "570,497,#333333"
+              "570,1000,#FFFFFF" "900,1000,#FFFFFF"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --wall-clock 2026-03-04T10:30:00Z --input "after-frames 1\nsettle 3000\nquit" ${calendar})
+      set_tests_properties(e2e-process-calendar PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # J10, usage: the title opens the view menu (Day, Week, Month, a Spinner's dropdown);
+      # "Month" shows March 2026: probes in today's cell (white) and its bold "4", the cell of
+      # Thursday 5 (grey), a cell of April (darker grey) and a stroke of its "11".
+      aa_e2e(process-calendar-month CODE 0
+        FRAME 1080x1920 "540,300,#FFFFFF" "592,210,#333333" "690,300,#EEEEEE" "540,1500,#E5E5E5" "1060,1700,#999999"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --wall-clock 2026-03-04T10:30:00Z
+             --input "after-frames 1\nsettle 3000\ntap 250 65\nsettle 2000\ntap 130 460\nsettle 3000\nquit" ${calendar})
+      set_tests_properties(e2e-process-calendar-month PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # J10, usage: a tap on the header "THU 5" of the week (DayView's GO_TO) shows that day:
+      # "TOMORROW, THURSDAY / March 5, 2026" (a stroke of the first line and of the second), the
+      # hours column, the day white throughout (no greyed past).
+      aa_e2e(process-calendar-day CODE 0
+        FRAME 1080x1920 "52,32,#666666" "60,75,#666666" "30,1000,#EEEEEE" "500,1000,#FFFFFF" "500,300,#FFFFFF"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --wall-clock 2026-03-04T10:30:00Z
+             --input "after-frames 1\nsettle 3000\ntap 740 150\nsettle 3000\nquit" ${calendar})
+      set_tests_properties(e2e-process-calendar-day PROPERTIES FIXTURES_REQUIRED gsi-apps)
       aa_e2e(process-deskclock CODE 0 MATCH "activité au premier plan"
         FRAME 1080x1920 "540,1000,#1A237E" "480,1805,#DA4336" "541,1805,#FFFFFF" "365,186,#FFFFFF" "319,139,#FFFFFF"
               "330,139,#1A237E" "364,40,#FFFFFF" "1022,55,#FFFFFF" "1022,63,#1A237E"

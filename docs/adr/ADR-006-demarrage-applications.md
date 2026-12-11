@@ -1,6 +1,6 @@
 # ADR-006 — Démarrer les applications par le vrai `ActivityThread`
 
-- **Statut** : accepté le 2026-10-11 (étape G3 de l'ADR-002) ; J0, J1, J2 et J4 réalisés (2026-10-16 : une vraie activité jusqu'à `onResume`), J3 en cours
+- **Statut** : accepté le 2026-10-11 (étape G3 de l'ADR-002) ; J0 à J2 et J4 à J10 réalisés (J4 le 2026-10-16 : une vraie activité jusqu'à `onResume` ; J10 le 2026-12-11 : DeskClock et Calendar de la GSI utilisables), J3 en cours
 - **Contexte** : le vrai `framework.jar` d'Android 17 s'exécute déjà (exemple `framework-demo` :
   `Bundle`, `Parcel`, `Binder` local, `MessageDigest`, `Resources.getSystem()`…), mais aucune
   application ne démarre encore comme sur un téléphone. Les applications ne tournent que dans le

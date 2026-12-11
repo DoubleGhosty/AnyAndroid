@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <mutex>
 
 #ifdef _WIN32
@@ -25,7 +26,7 @@ int64_t monotonic_nanos() {
   return int64_t(c.QuadPart / freq * 1000000000 + (c.QuadPart % freq) * 1000000000 / freq);
 }
 
-int64_t unix_millis() {
+int64_t host_unix_millis() {
   FILETIME ft;
   GetSystemTimePreciseAsFileTime(&ft);
   uint64_t t = (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
@@ -76,7 +77,7 @@ int64_t monotonic_nanos() {
   return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
-int64_t unix_millis() {
+int64_t host_unix_millis() {
   using namespace std::chrono;
   return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
@@ -86,5 +87,29 @@ void use_precise_timers() {}
 bool precise_sleep(int64_t) { return false; }
 
 #endif
+
+namespace {
+std::atomic<int64_t> g_wall_offset{0};  // set_wall_clock
+}  // namespace
+
+int64_t unix_millis() { return host_unix_millis() + g_wall_offset.load(std::memory_order_relaxed); }
+
+void set_wall_clock(int64_t unix_ms) { g_wall_offset.store(unix_ms - host_unix_millis(), std::memory_order_relaxed); }
+
+bool parse_utc(const char* text, int64_t& unix_ms) {
+  int y, mo, d, h, mi, s;
+  char z = 0;
+  if (std::sscanf(text, "%4d-%2d-%2dT%2d:%2d:%2d%c", &y, &mo, &d, &h, &mi, &s, &z) != 7 || z != 'Z') return false;
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59 || h < 0 || mi < 0 || s < 0) return false;
+  // Days from the civil date (Howard Hinnant's days_from_civil).
+  int yy = y - (mo <= 2);
+  int era = (yy >= 0 ? yy : yy - 399) / 400;
+  int yoe = yy - era * 400;
+  int doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  int64_t days = int64_t(era) * 146097 + doe - 719468;
+  unix_ms = ((days * 24 + h) * 60 + mi) * 60000 + int64_t(s) * 1000;
+  return true;
+}
 
 }  // namespace aa::clock

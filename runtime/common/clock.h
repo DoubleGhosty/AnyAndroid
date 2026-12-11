@@ -13,6 +13,13 @@ int64_t monotonic_nanos();
 // Wall-clock time in milliseconds since the Unix epoch.
 int64_t unix_millis();
 
+// Sets the wall clock to `unix_ms` now; it then flows with the host's (anyandroid exec
+// --wall-clock: the tests fix the date an application shows). The monotonic clock is unchanged.
+void set_wall_clock(int64_t unix_ms);
+
+// "YYYY-MM-DDTHH:MM:SSZ" (UTC) as milliseconds since the Unix epoch; false if malformed.
+bool parse_utc(const char* text, int64_t& unix_ms);
+
 // Asks the system for 1 ms timer resolution for the rest of the process. On
 // Windows the default tick is ~15.6 ms: without this a 1 ms timed wait
 // (Thread.sleep, LockSupport.parkNanos, MessageQueue.nativePollOnce) lasts a

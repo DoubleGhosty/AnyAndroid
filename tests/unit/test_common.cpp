@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "common/clock.h"
 #include "common/bytes.h"
 #include "common/hash.h"
 #include "common/json.h"
@@ -195,4 +196,22 @@ TEST(json_writer_escapes) {
   JsonWriter w(false);
   w.begin_object().field("a", "x\"y\n").field("n", 3).key("l").begin_array().value(true).null().end_array().end_object();
   CHECK_EQ(w.str(), std::string("{\"a\":\"x\\\"y\\n\",\"n\":3,\"l\":[true,null]}"));
+}
+
+TEST(clock_parse_utc_and_wall_clock) {
+  int64_t ms = 0;
+  CHECK(aa::clock::parse_utc("1970-01-01T00:00:00Z", ms));
+  CHECK_EQ(ms, int64_t(0));
+  CHECK(aa::clock::parse_utc("2026-03-04T10:30:00Z", ms));
+  CHECK_EQ(ms, int64_t(1772620200000));  // date -u -d 2026-03-04T10:30:00Z +%s
+  CHECK(aa::clock::parse_utc("2000-02-29T23:59:59Z", ms));
+  CHECK_EQ(ms, int64_t(951868799000));
+  CHECK(!aa::clock::parse_utc("2026-03-04T10:30:00", ms));   // no Z
+  CHECK(!aa::clock::parse_utc("2026-13-04T10:30:00Z", ms));  // month 13
+  CHECK(!aa::clock::parse_utc("hier", ms));
+  int64_t before = aa::clock::unix_millis();
+  aa::clock::set_wall_clock(1772620200000);
+  int64_t now = aa::clock::unix_millis();
+  CHECK(now >= 1772620200000 && now < 1772620200000 + 1000);
+  aa::clock::set_wall_clock(before);  // back to about the host's time
 }

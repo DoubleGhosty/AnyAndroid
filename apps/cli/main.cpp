@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "apk-inspector/apk.h"
+#include "common/clock.h"
 #include "common/bytes.h"
 #include "common/file_io.h"
 #include "common/log.h"
@@ -108,6 +109,8 @@ void usage() {
       "      --trace-input : écrit sur stdout une ligne par événement d'entrée terminé.\n"
       "      --audio-summary : aucun son vers la sortie de l'hôte ; à la fin, une ligne par piste\n"
       "        audio (trames lues et rendues, crête, somme de contrôle).\n"
+      "      --wall-clock AAAA-MM-JJTHH:MM:SSZ : l'horloge murale part de cet instant (UTC) puis\n"
+      "        avance normalement (dates affichées reproductibles).\n"
       "  libcore natives --bootclasspath <dossier> [--libcore-only] [--all] [--core] [--orphans]\n"
       "      Couverture des méthodes natives de la libcore par AnyAndroid ; --core liste les membres\n"
       "      des classes du cœur de la VM référencés mais absents ; --orphans, les liaisons qui ne\n"
@@ -157,7 +160,7 @@ bool parse_args(const std::vector<std::string>& argv, Args& a) {
                                                    "--script",    "--do",       "--max-instructions", "--top", "--output",
                                                    "--partition", "--bootclasspath", "--system-image", "--data-dir", "--host-dex",
                                                    "--get",       "--locale",   "--density", "--frame-out", "--title",
-                                                   "--input"};
+                                                   "--input", "--wall-clock"};
   for (size_t i = 1; i < argv.size(); ++i) {
     const std::string& s = argv[i];
     if (a.command.empty() && !text::starts_with(s, "--")) {
@@ -712,6 +715,14 @@ int cmd_exec(const Args& a) {
       }
       frames->posted.notify_all();
     });
+  }
+  if (a.has("--wall-clock")) {
+    int64_t at = 0;
+    if (!aa::clock::parse_utc(a.get("--wall-clock").c_str(), at)) {
+      err("--wall-clock : instant UTC attendu (AAAA-MM-JJTHH:MM:SSZ) : " + a.get("--wall-clock"));
+      return 2;
+    }
+    aa::clock::set_wall_clock(at);
   }
   // Sound: the host's default device, or with --audio-summary none and a summary at the end.
   bridge::audio::configure_output({a.has("--audio-summary")});
