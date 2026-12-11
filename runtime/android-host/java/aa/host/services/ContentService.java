@@ -148,6 +148,17 @@ public final class ContentService extends IContentService.Stub {
     return null;
   }
 
+  /** Context.enforceCallingOrSelfPermission, as ContentService calls it. */
+  private void enforce(String permission, String message) {
+    int uid = Binder.getCallingUid();
+    if (uid == 0 || uid == 1000 || packages.checkUidPermission(permission, uid) == 0) return;
+    throw new SecurityException(message + ": Neither user " + uid + " nor current process has " + permission + ".");
+  }
+
+  private static final String READ_SETTINGS = "android.permission.READ_SYNC_SETTINGS";
+  private static final String WRITE_SETTINGS = "android.permission.WRITE_SYNC_SETTINGS";
+  private static final String READ_STATS = "android.permission.READ_SYNC_STATS";
+
   private static String key(android.accounts.Account account, String authority) {
     return account.type + "/" + account.name + "/" + authority;
   }
@@ -174,18 +185,20 @@ public final class ContentService extends IContentService.Stub {
   }
 
   public boolean getMasterSyncAutomatically() {
-    return masterSync;
+    return getMasterSyncAutomaticallyAsUser(USER_OWNER);
   }
 
   public boolean getMasterSyncAutomaticallyAsUser(int userId) {
+    enforce(READ_SETTINGS, "no permission to read the sync settings");
     return masterSync;
   }
 
   public void setMasterSyncAutomatically(boolean flag) {
-    masterSync = flag;
+    setMasterSyncAutomaticallyAsUser(flag, USER_OWNER);
   }
 
   public void setMasterSyncAutomaticallyAsUser(boolean flag, int userId) {
+    enforce(WRITE_SETTINGS, "no permission to write the sync settings");
     masterSync = flag;
   }
 
@@ -196,6 +209,7 @@ public final class ContentService extends IContentService.Stub {
 
   public synchronized boolean getSyncAutomaticallyAsUser(android.accounts.Account account, String providerName,
       int userId) {
+    enforce(READ_SETTINGS, "no permission to read the sync settings");
     if (account == null || providerName == null) return false;
     return syncAutomatically.getOrDefault(key(account, providerName), false);
   }
@@ -206,6 +220,7 @@ public final class ContentService extends IContentService.Stub {
 
   public synchronized void setSyncAutomaticallyAsUser(android.accounts.Account account, String providerName,
       boolean sync, int userId) {
+    enforce(WRITE_SETTINGS, "no permission to write the sync settings");
     if (account == null || providerName == null) throw new IllegalArgumentException("Account and authority must be non-null");
     syncAutomatically.put(key(account, providerName), sync);
   }
@@ -220,6 +235,7 @@ public final class ContentService extends IContentService.Stub {
   }
 
   public synchronized int getIsSyncableAsUser(android.accounts.Account account, String providerName, int userId) {
+    enforce(READ_SETTINGS, "no permission to read the sync settings");
     if (account == null || providerName == null) return NOT_SYNCABLE;
     android.content.SyncAdapterType t = adapter(account.type, providerName);
     if (t == null) return NOT_SYNCABLE;
@@ -234,6 +250,7 @@ public final class ContentService extends IContentService.Stub {
 
   public synchronized void setIsSyncableAsUser(android.accounts.Account account, String providerName, int value,
       int userId) {
+    enforce(WRITE_SETTINGS, "no permission to write the sync settings");
     if (account == null || providerName == null) throw new IllegalArgumentException("Account and authority must be non-null");
     syncable.put(key(account, providerName), value > 1 ? 1 : value < -1 ? NOT_INITIALIZED : value);
   }
@@ -255,43 +272,50 @@ public final class ContentService extends IContentService.Stub {
 
   public List getPeriodicSyncs(android.accounts.Account account, String providerName,
       android.content.ComponentName cname) {
+    enforce(READ_SETTINGS, "no permission to read the sync settings");
     return new ArrayList<>();
   }
 
   public void addPeriodicSync(android.accounts.Account account, String providerName, android.os.Bundle extras,
-      long pollFrequency) {}
+      long pollFrequency) {
+    enforce(WRITE_SETTINGS, "no permission to write the sync settings");}
 
-  public void removePeriodicSync(android.accounts.Account account, String providerName, android.os.Bundle extras) {}
+  public void removePeriodicSync(android.accounts.Account account, String providerName, android.os.Bundle extras) {
+    enforce(WRITE_SETTINGS, "no permission to write the sync settings");}
 
   public List getCurrentSyncs() {
-    return new ArrayList<>();
+    return getCurrentSyncsAsUser(USER_OWNER);
   }
 
   public List getCurrentSyncsAsUser(int userId) {
+    enforce(READ_STATS, "no permission to read the sync stats");
     return new ArrayList<>();
   }
 
   public boolean isSyncActive(android.accounts.Account account, String authority, android.content.ComponentName cname) {
+    enforce(READ_STATS, "no permission to read the sync stats");
     return false;
   }
 
   public boolean isSyncPending(android.accounts.Account account, String authority, android.content.ComponentName cname) {
-    return false;
+    return isSyncPendingAsUser(account, authority, cname, USER_OWNER);
   }
 
   public boolean isSyncPendingAsUser(android.accounts.Account account, String authority,
       android.content.ComponentName cname, int userId) {
+    enforce(READ_STATS, "no permission to read the sync stats");
     return false;
   }
 
   /** No sync has run: SyncStorageEngine.getStatusByAuthority finds no status. */
   public android.content.SyncStatusInfo getSyncStatus(android.accounts.Account account, String authority,
       android.content.ComponentName cname) {
-    return null;
+    return getSyncStatusAsUser(account, authority, cname, USER_OWNER);
   }
 
   public android.content.SyncStatusInfo getSyncStatusAsUser(android.accounts.Account account, String authority,
       android.content.ComponentName cname, int userId) {
+    enforce(READ_STATS, "no permission to read the sync stats");
     return null;
   }
 
@@ -305,12 +329,14 @@ public final class ContentService extends IContentService.Stub {
 
   /** ContentService.putCache: a null value removes the entry. */
   public synchronized void putCache(String packageName, Uri key, android.os.Bundle value, int userId) {
+    enforce("android.permission.CACHE_CONTENT", "ContentService");
     String k = userId + "/" + packageName + "/" + key;
     if (value == null) cache.remove(k);
     else cache.put(k, value);
   }
 
   public synchronized android.os.Bundle getCache(String packageName, Uri key, int userId) {
+    enforce("android.permission.CACHE_CONTENT", "ContentService");
     return cache.get(userId + "/" + packageName + "/" + key);
   }
 

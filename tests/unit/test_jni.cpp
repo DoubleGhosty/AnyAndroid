@@ -274,3 +274,63 @@ TEST(jni_references_and_vm) {
   CHECK(f->ExceptionCheck(env));
   f->ExceptionClear(env);
 }
+
+namespace {
+
+// FindClass from a native: the class of the loader of the code calling it (the native's
+// class), as ART's FindClass uses the caller's class loader (Runtime::load_class).
+JNI_ABI jint native_which(JNIEnv* env, jclass) {
+  const JNINativeInterface* f = env->functions;
+  jclass lib = f->FindClass(env, "Lib");
+  if (!lib) return -1;
+  jmethodID v = f->GetStaticMethodID(env, lib, "v", "()I");
+  return v ? f->CallStaticIntMethod(env, lib, v) : -2;
+}
+
+
+}  // namespace
+
+TEST(jni_find_class_uses_the_caller_loader) {
+  const char* caller_a = R"SMALI(
+.class public LCallerA;
+.super Ljava/lang/Object;
+.method public static native which()I
+.end method
+)SMALI";
+  const char* caller_b = R"SMALI(
+.class public LCallerB;
+.super Ljava/lang/Object;
+.method public static native which()I
+.end method
+)SMALI";
+  auto lib = [](int v) {
+    return std::string(".class public LLib;\n.super Ljava/lang/Object;\n.method public static v()I\n    .registers 1\n"
+                       "    const/4 v0, ") + std::to_string(v) + "\n    return v0\n.end method\n";
+  };
+  auto one = dex::DexFile::open(tool::write_dex({tool::assemble_smali(lib(1).c_str(), "a.smali"),
+                                                 tool::assemble_smali(caller_a, "a.smali")}), "a.dex");
+  auto two = dex::DexFile::open(tool::write_dex({tool::assemble_smali(lib(2).c_str(), "b.smali"),
+                                                 tool::assemble_smali(caller_b, "b.smali")}), "b.dex");
+  bridge::NullHost host;
+  rt::Runtime rt;
+  bridge::install(rt.registry(), host);
+  rt.add_dex(one.get());
+  rt.add_dex(two.get());
+  rt::Runtime::Scope scope(rt, "test");
+  rt::Handle loader_a = rt.new_string_utf8("loader A"), loader_b = rt.new_string_utf8("loader B");
+  rt::GlobalRef keep_a(rt, loader_a), keep_b(rt, loader_b);
+  rt.find_dex_cache(one.get())->loader = loader_a;
+  rt.find_dex_cache(two.get())->loader = loader_b;
+  // Bound as RegisterNatives binds them (Method::jni_fn).
+  for (auto [loader, name] : {std::pair{loader_a, "LCallerA;"}, std::pair{loader_b, "LCallerB;"}}) {
+    rt::Class* c = rt.lookup_for_loader(loader, name);
+    CHECK(c != nullptr);
+    c->declared_method("which", "()I")->jni_fn = reinterpret_cast<void*>(native_which);
+  }
+  auto call = [&](rt::Handle loader, const char* name) {
+    rt::Class* c = rt.lookup_for_loader(loader, name);
+    return int32_t(rt.invoke(c->declared_method("which", "()I"), nullptr, 0));
+  };
+  CHECK_EQ(call(loader_a, "LCallerA;"), 1);
+  CHECK_EQ(call(loader_b, "LCallerB;"), 2);
+}

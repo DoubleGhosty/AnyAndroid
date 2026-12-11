@@ -52,12 +52,13 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
    * output once that many milliseconds have passed (a process that hangs shows where).
    */
   private static void dumpStacksLater() {
-    String after = System.getenv("AA_STACKS_AFTER_MS");
-    if (after == null) return;
+    // The host's environment, which System.getenv does not show (the Android environment).
+    long after = nativeStacksAfterMs();
+    if (after < 0) return;
     Thread t = new Thread(() -> {
       try {
-        Thread.sleep(Long.parseLong(after));
-      } catch (InterruptedException | NumberFormatException e) {
+        Thread.sleep(after);
+      } catch (InterruptedException e) {
         return;
       }
       for (java.util.Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
@@ -69,13 +70,29 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     t.start();
   }
 
+  /** AA_STACKS_AFTER_MS of the host's environment, -1 when unset (framework_natives.cpp). */
+  private static native long nativeStacksAfterMs();
+
   public static void main(String[] args) {
     dumpStacksLater();
     ActivityService.onAttach(new ProcessLauncher(args[0]));
     boolean untilResumed = args.length > 1 && args[1].equals("--until-resumed");
+    // --probe <class>: once the activity is in the foreground, <class>.run(Application) on the
+    // main thread (PlatformProbe), then the process ends.
+    String probe = args.length > 2 && args[1].equals("--probe") ? args[2] : null;
+    boolean[] probed = {false};
     ActivityTaskService.onResumed = () -> new Handler(Looper.getMainLooper()).post(() -> {
       Launcher.log("activité au premier plan");
       if (untilResumed) throw new Stop();
+      if (probe != null && !probed[0]) {
+        probed[0] = true;
+        try {
+          Class.forName(probe).getMethod("run", Object.class).invoke(null, ActivityThread.currentApplication());
+        } catch (ReflectiveOperationException e) {
+          throw new IllegalStateException(e);
+        }
+        throw new Stop();
+      }
     });
     ActivityTaskService.onStackEmpty = () -> new Handler(Looper.getMainLooper()).post(() -> {
       Launcher.log("pile d'activités vide");

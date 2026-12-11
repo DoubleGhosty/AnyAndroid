@@ -179,6 +179,16 @@ std::vector<std::string> scan_overlays() {
       std::string apk = std::string(dir) + "/" + name + (file ? "" : "/" + name + ".apk");
       int32_t fd = -1;
       try {
+        // A directory's APK may be named otherwise (DisplayCutoutEmulationCornerOverlay.apk).
+        if (!file && !fs.exists(apk)) {
+          std::vector<std::string> files = fs.list(std::string(dir) + "/" + name);
+          std::sort(files.begin(), files.end());
+          auto it = std::find_if(files.begin(), files.end(), [](const std::string& f) {
+            return f.size() > 4 && f.compare(f.size() - 4, 4, ".apk") == 0;
+          });
+          if (it == files.end()) continue;
+          apk = std::string(dir) + "/" + name + "/" + *it;
+        }
         fd = fs.open(apk, vfs::kO_RDONLY, 0);
         std::vector<uint8_t> bytes = manifest_bytes(fs, fd);
         fs.close(fd);

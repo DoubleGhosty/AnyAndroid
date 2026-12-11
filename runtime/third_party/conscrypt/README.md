@@ -16,7 +16,10 @@ Java est celle de l'APEX `com.android.conscrypt` de l'image système.
 - **Compilation** ([CMakeLists.txt](CMakeLists.txt)) : comme `libjavacrypto` (`Android.bp`) :
   `JNI_JARJAR_PREFIX=com/android/`, `ANDROID` défini, sur [BoringSSL](../boringssl/README.md).
   `jniutil.cc` et `native_crypto.cc` sont compilés depuis des copies produites à la configuration,
-  avec trois remplacements vérifiés (chacun doit figurer une seule fois) :
+  avec quatre remplacements vérifiés (chacun doit figurer une seule fois) :
+  - `jniGetFDFromFileDescriptor` renvoie le socket Windows du descripteur du moteur
+    (`aa_conscrypt_socket`, `libcore_net.cpp`) : `ConscryptFileDescriptorSocket` le passe à
+    `SSL_set_fd`, `ioctlsocket` et `WSAEventSelect` ;
   - chaque native est enregistrée par un trampoline `JNI_ABI` (`compat/aa_jni_trampoline.h`) : le
     moteur appelle les natives avec la convention System V des bibliothèques ELF d'Android, le
     code compilé pour Windows suit la sienne ;

@@ -15,4 +15,8 @@ template <typename R, typename... Args, R (*F)(Args...)>
 struct AaJniTrampoline<F> {
   static JNI_ABI R call(Args... args) { return F(args...); }
 };
+// The Windows socket behind a runtime descriptor (framework-bridge/libcore_net.cpp), -1 when the
+// descriptor is not an open socket: what conscrypt's jniGetFDFromFileDescriptor returns.
+extern "C" int aa_conscrypt_socket(int fd);
+
 #endif

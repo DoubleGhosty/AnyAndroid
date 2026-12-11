@@ -11,4 +11,5 @@ clé PKCS#8 et certificat X.509 : CN=127.0.0.1, série 1, SHA256withECDSA, autos
 TLS par SSLEngine : TLSv1.3, TLS_CHACHA20_POLY1305_SHA256, le serveur reçoit « du client », le client « du serveur »
 TLS par sockets sur la boucle locale : TLSv1.3, TLS_CHACHA20_POLY1305_SHA256, pair CN=127.0.0.1, le serveur lit « GET /socket HTTP/1.1 », réponse HTTP/1.1 200 OK / « Bonjour de conscrypt »
 HTTPS par HttpsURLConnection : 200 OK, text/plain, « Bonjour de conscrypt », suite TLS_CHACHA20_POLY1305_SHA256, le serveur lit « GET /bonjour?x=1 HTTP/1.1 »
+TLS par sockets sur descripteur (ConscryptFileDescriptorSocket) : TLSv1.3, TLS_CHACHA20_POLY1305_SHA256, pair CN=127.0.0.1, le serveur lit « GET /socket HTTP/1.1 », réponse HTTP/1.1 200 OK / « Bonjour de conscrypt », socket Java8FileDescriptorSocket
 HTTPS, certificat non reconnu : échec : javax.net.ssl.SSLHandshakeException: java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.

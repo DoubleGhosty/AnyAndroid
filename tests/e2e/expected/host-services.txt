@@ -119,6 +119,13 @@ service : UiModeService.getContrast
 service : UiModeService.getForceInvertState
 mode d'interface : type 1, nuit 1, verrouillé false, contraste 0.0, inversion 0
 service : LocalServiceManager.checkService2
+service : ContentService.getIsSyncable
+service : ContentService.setMasterSyncAutomatically
+service : ContentService.isSyncActive
+service : ContentService.getCache
+service : StatsManagerService.registerPullAtomCallback
+refus : getIsSyncable : no permission to read the sync settings: Neither user 10000 nor current process has android.permission.READ_SYNC_SETTINGS. ; setMasterSyncAutomatically : no permission to write the sync settings: Neither user 10000 nor current process has android.permission.WRITE_SYNC_SETTINGS. ; isSyncActive : no permission to read the sync stats: Neither user 10000 nor current process has android.permission.READ_SYNC_STATS. ; getCache : ContentService: Neither user 10000 nor current process has android.permission.CACHE_CONTENT. ; registerPullAtomCallback : Need REGISTER_STATS_PULL_ATOM permission.: Neither user 10000 nor current process has android.permission.REGISTER_STATS_PULL_ATOM. ;
+service : LocalServiceManager.checkService2
 utilisateurs : 0 démarré true, déverrouillé true ; 10 démarré false, déverrouillé false
 fournisseurs du processus com.anyandroid.samples.basic : 0, d'un autre uid : 0
 service : LocalServiceManager.listServices

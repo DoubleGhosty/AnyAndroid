@@ -8,6 +8,8 @@
 # compat/: <jni.h> (the runtime's JNI), liblog's <log/log.h> and <android/log.h>, and
 # aa_jni_trampoline.h. The sources in src/ are unmodified; jniutil.cc and native_crypto.cc are
 # compiled from copies generated here (aa_conscrypt_patch), with these changes:
+#  - jniGetFDFromFileDescriptor maps the runtime's descriptor to its Windows socket
+#    (aa_conscrypt_socket): ConscryptFileDescriptorSocket's SSL_set_fd, select and ioctlsocket.
 #  - CONSCRYPT_NATIVE_METHOD registers AaJniTrampoline<&f>::call, a JNI_ABI (System V) function
 #    calling f: the runtime calls natives with Android's convention, the compiled code uses
 #    Windows' one.
@@ -91,7 +93,11 @@ aa_conscrypt_patch(native_crypto.cc native_crypto_gen
   channel_id_from channel_id_to)
 set(callback_sig_from [=["serverCertificateRequested", "()V"]=])
 set(callback_sig_to [=["serverCertificateRequested", "([I)V"]=])
-aa_conscrypt_patch(jniutil.cc jniutil_gen callback_sig_from callback_sig_to)
+# A FileDescriptor's descriptor is the runtime's (its Vfs); BoringSSL's socket BIO and netutil
+# need the Windows socket behind it (aa_conscrypt_socket, libcore_net.cpp), -1 when none.
+set(fd_from "        return env->GetIntField(fileDescriptor, fileDescriptor_fd);")
+set(fd_to "        return aa_conscrypt_socket(env->GetIntField(fileDescriptor, fileDescriptor_fd));")
+aa_conscrypt_patch(jniutil.cc jniutil_gen callback_sig_from callback_sig_to fd_from fd_to)
 
 add_library(aa_conscrypt STATIC
   src/compatibility_close_monitor.cc

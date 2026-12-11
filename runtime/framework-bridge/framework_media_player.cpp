@@ -368,6 +368,13 @@ void register_framework_media_player(rt::NativeRegistry& r) {
   // do. Making a codec (native_setup) is not supported yet.
   r.bind("Landroid/media/MediaCodec;", "native_init", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; },
          rt::ApiStatus::kPartial, "classe initialisée ; pas encore de codec (native_setup)");
+  // native_setup (android_media_MediaCodec.cpp) on a device without codec (no codec2 or OMX
+  // component): JMediaCodec::initCheck reports NAME_NOT_FOUND, thrown as IllegalArgumentException.
+  r.bind("Landroid/media/MediaCodec;", "native_setup", "(Ljava/lang/String;ZZII)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(1) == rt::kNull) rt.throw_new("Ljava/lang/NullPointerException;", "No codec name specified");
+    rt.throw_new("Ljava/lang/IllegalArgumentException;",
+                 "Failed to initialize " + rt.string_utf8(a.h(1)) + ", error 0xfffffffe (NAME_NOT_FOUND)");
+  }, rt::ApiStatus::kPartial, "aucun codec (NAME_NOT_FOUND)");
   // A MediaCodec never set up has no native context to free.
   r.bind("Landroid/media/MediaCodec;", "native_finalize", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   // MediaPlayer's constructor: AUDIO_SESSION_ALLOCATE (0) gets a new session of AudioFlinger.

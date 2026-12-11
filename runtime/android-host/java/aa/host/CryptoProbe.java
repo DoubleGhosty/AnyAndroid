@@ -212,6 +212,16 @@ public final class CryptoProbe {
     check("TLS par SSLEngine", () -> engineHandshake(tls));
     check("TLS par sockets sur la boucle locale", () -> socketExchange(tls));
     check("HTTPS par HttpsURLConnection", () -> https(tls));
+    check("TLS par sockets sur descripteur (ConscryptFileDescriptorSocket)", () -> {
+      Class<?> conscrypt = Class.forName("com.android.org.conscrypt.Conscrypt");
+      conscrypt.getMethod("setUseEngineSocketByDefault", boolean.class).invoke(null, false);
+      try {
+        SSLContext fd = context();
+        return socketExchange(fd) + ", socket " + ((SSLSocket) fd.getSocketFactory().createSocket()).getClass().getSimpleName();
+      } finally {
+        conscrypt.getMethod("setUseEngineSocketByDefault", boolean.class).invoke(null, true);
+      }
+    });
     check("HTTPS, certificat non reconnu", () -> {
       SSLContext other = SSLContext.getInstance("TLS");
       other.init(null, null, null);  // the system's trust store only

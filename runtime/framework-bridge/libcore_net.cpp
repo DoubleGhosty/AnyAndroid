@@ -356,6 +356,18 @@ std::shared_ptr<NetSocket> socket_of(int32_t fd) {
   return std::dynamic_pointer_cast<NetSocket>(v.open_file(fd));
 }
 
+}  // namespace
+
+// conscrypt's FileDescriptor reads (third_party/conscrypt, jniGetFDFromFileDescriptor): the
+// Windows socket of a descriptor, which BoringSSL's socket BIO reads and writes. Windows socket
+// handles fit an int, as conscrypt's own Windows build assumes.
+extern "C" int aa_conscrypt_socket(int fd) {
+  auto s = socket_of(fd);
+  return s ? int(s->handle()) : -1;
+}
+
+namespace {
+
 // The socket of a FileDescriptor, else EBADF or ENOTSOCK as Linux reports them.
 std::shared_ptr<NetSocket> socket_arg(Runtime& rt, Handle java_fd, const char* function) {
   int32_t fd = fd_of(rt, java_fd);

@@ -1,0 +1,423 @@
+package aa.host;
+
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * Self-test of the platform services and natives as an application reaches them, run in the
+ * process of platform-demo once its activity is in the foreground (ProcessLauncher --probe):
+ * ShortcutManager, sync settings and adapters (ContentResolver), the content cache, StatsManager,
+ * SubscriptionManager, OverlayManager, StorageManager, SensorManager, DrmManagerClient,
+ * Debug.getMemInfo, ContentResolver.getType, FileObserver, the Binder calling identity, SQLite's
+ * LOCALIZED and PHONEBOOK collations, ActivityManager.getAppTasks and MediaCodec. Each line is
+ * what Android 17 answers on a device like AnyAndroid's (no telephony, no sensor, no DRM engine,
+ * no codec, no statsd).
+ */
+public final class PlatformProbe {
+  private PlatformProbe() {}
+
+  interface Check {
+    String run() throws Throwable;
+  }
+
+  static void check(String what, Check c) {
+    String result;
+    try {
+      result = c.run();
+    } catch (Throwable t) {
+      while (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) t = t.getCause();
+      result = "échec : " + t.getClass().getName() + (t.getMessage() == null ? "" : " (" + t.getMessage() + ")");
+    }
+    System.out.println(what + " : " + result);
+  }
+
+  // --- Reflection with explicit parameter types ----------------------------------------------
+
+  static Method method(Class<?> c, String name, Class<?>... types) throws NoSuchMethodException {
+    for (Class<?> k = c; k != null; k = k.getSuperclass()) {
+      try {
+        Method m = k.getDeclaredMethod(name, types);
+        m.setAccessible(true);
+        return m;
+      } catch (NoSuchMethodException e) {
+        // the superclass
+      }
+    }
+    return c.getMethod(name, types);
+  }
+
+  static Object call(Object target, String name, Class<?>[] types, Object... args) throws Exception {
+    return method(target.getClass(), name, types).invoke(target, args);
+  }
+
+  static Object call(Object target, String name) throws Exception {
+    return call(target, name, new Class<?>[0]);
+  }
+
+  static Object stat(String cls, String name, Class<?>[] types, Object... args) throws Exception {
+    return method(Class.forName(cls), name, types).invoke(null, args);
+  }
+
+  static Class<?> type(String name) throws ClassNotFoundException {
+    return Class.forName(name);
+  }
+
+  static final Class<?>[] NONE = new Class<?>[0];
+  static final Class<?>[] STRING = {String.class};
+
+  static Object context;
+  static String pkg;
+
+  static Object service(String name) throws Exception {
+    return call(context, "getSystemService", STRING, name);
+  }
+
+  public static void run(Object app) {
+    context = app;
+    try {
+      pkg = (String) call(app, "getPackageName");
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
+    }
+    check("raccourcis", PlatformProbe::shortcuts);
+    check("adaptateurs de synchronisation", PlatformProbe::syncAdapters);
+    check("réglages de synchronisation", PlatformProbe::syncSettings);
+    check("cache de contenu", PlatformProbe::contentCache);
+    check("statistiques", PlatformProbe::stats);
+    check("abonnements téléphoniques", PlatformProbe::subscriptions);
+    check("overlays", PlatformProbe::overlays);
+    check("volumes de stockage", PlatformProbe::volumes);
+    check("capteurs", PlatformProbe::sensors);
+    check("DRM", PlatformProbe::drm);
+    check("mémoire", PlatformProbe::memory);
+    check("type d'un contenu", PlatformProbe::contentTypes);
+    check("FileObserver", PlatformProbe::fileObserver);
+    check("identité Binder", PlatformProbe::identity);
+    check("collations SQLite", PlatformProbe::collations);
+    check("MediaCodec", PlatformProbe::mediaCodec);
+    check("tâches de l'application", PlatformProbe::appTasks);
+  }
+
+  // --- ShortcutManager -------------------------------------------------------------------------
+
+  static Object shortcut(String id, String label) throws Exception {
+    Class<?> builder = type("android.content.pm.ShortcutInfo$Builder");
+    Object b = builder.getConstructor(type("android.content.Context"), String.class).newInstance(context, id);
+    call(b, "setShortLabel", new Class<?>[] {CharSequence.class}, label);
+    call(b, "setIntent", new Class<?>[] {type("android.content.Intent")}, new android.content.Intent("android.intent.action.VIEW"));
+    return call(b, "build");
+  }
+
+  static String ids(Object list) throws Exception {
+    List<String> out = new ArrayList<>();
+    for (Object s : (List<?>) list) out.add(call(s, "getId") + "=" + call(s, "getShortLabel"));
+    return out.toString();
+  }
+
+  static String shortcuts() throws Exception {
+    Object sm = service("shortcut");
+    Class<?>[] list = {List.class};
+    StringBuilder out = new StringBuilder();
+    out.append("posés ").append(call(sm, "setDynamicShortcuts", list, Arrays.asList(shortcut("a", "A"), shortcut("b", "B"))));
+    out.append(" ").append(ids(call(sm, "getDynamicShortcuts")));
+    call(sm, "addDynamicShortcuts", list, Arrays.asList(shortcut("c", "C")));
+    call(sm, "updateShortcuts", list, Arrays.asList(shortcut("a", "A2"), shortcut("z", "Z")));
+    call(sm, "removeDynamicShortcuts", list, Arrays.asList("b"));
+    out.append(", après ajout, mise à jour et retrait ").append(ids(call(sm, "getDynamicShortcuts")));
+    out.append(", manifeste ").append(((List<?>) call(sm, "getManifestShortcuts")).size());
+    out.append(", épinglés ").append(((List<?>) call(sm, "getPinnedShortcuts")).size());
+    out.append(", maximum ").append(call(sm, "getMaxShortcutCountPerActivity"));
+    out.append(", épinglage ").append(call(sm, "isRequestPinShortcutSupported"));
+    out.append(", limité ").append(call(sm, "isRateLimitingActive"));
+    out.append(", icône ").append(call(sm, "getIconMaxWidth")).append(" px");
+    call(sm, "removeAllDynamicShortcuts");
+    out.append(", puis ").append(((List<?>) call(sm, "getDynamicShortcuts")).size());
+    return out.toString();
+  }
+
+  // --- Sync (ContentResolver, ContentService) ------------------------------------------------
+
+  static final String AUTHORITY = "com.anyandroid.samples.platform.data";
+  static final String CR = "android.content.ContentResolver";
+
+  static String syncAdapters() throws Exception {
+    StringBuilder out = new StringBuilder();
+    Object[] types = (Object[]) stat(CR, "getSyncAdapterTypes", NONE);
+    out.append(types.length).append(" : ");
+    for (Object t : types) {
+      out.append(t.getClass().getField("authority").get(t)).append(" pour ").append(t.getClass().getField("accountType").get(t))
+          .append(" (toujours ").append(call(t, "isAlwaysSyncable")).append(", envoi ").append(call(t, "supportsUploading"))
+          .append(", visible ").append(call(t, "isUserVisible")).append(", paquet ").append(call(t, "getPackageName")).append(")");
+    }
+    String[] packages = (String[]) stat(CR, "getSyncAdapterPackagesForAuthorityAsUser", new Class<?>[] {String.class, int.class},
+        AUTHORITY, 0);
+    return out + ", paquets de l'autorité " + Arrays.toString(packages);
+  }
+
+  static String syncSettings() throws Exception {
+    android.accounts.Account account = new android.accounts.Account("sonde", "com.anyandroid.samples.platform");
+    Class<?>[] get = {android.accounts.Account.class, String.class};
+    StringBuilder out = new StringBuilder();
+    out.append("synchronisable ").append(stat(CR, "getIsSyncable", get, account, AUTHORITY));
+    out.append(", autre autorité ").append(stat(CR, "getIsSyncable", get, account, "aa.autre"));
+    stat(CR, "setIsSyncable", new Class<?>[] {android.accounts.Account.class, String.class, int.class}, account, AUTHORITY, 0);
+    out.append(", après 0 : ").append(stat(CR, "getIsSyncable", get, account, AUTHORITY));
+    out.append(" ; automatique ").append(stat(CR, "getSyncAutomatically", get, account, AUTHORITY));
+    stat(CR, "setSyncAutomatically", new Class<?>[] {android.accounts.Account.class, String.class, boolean.class}, account,
+        AUTHORITY, true);
+    out.append(" puis ").append(stat(CR, "getSyncAutomatically", get, account, AUTHORITY));
+    out.append(" ; global ").append(stat(CR, "getMasterSyncAutomatically", NONE));
+    stat(CR, "setMasterSyncAutomatically", new Class<?>[] {boolean.class}, false);
+    out.append(" puis ").append(stat(CR, "getMasterSyncAutomatically", NONE));
+    stat(CR, "setMasterSyncAutomatically", new Class<?>[] {boolean.class}, true);
+    stat(CR, "requestSync", new Class<?>[] {android.accounts.Account.class, String.class, android.os.Bundle.class}, account,
+        AUTHORITY, new android.os.Bundle());
+    out.append(" ; demandée : active ").append(stat(CR, "isSyncActive", get, account, AUTHORITY));
+    out.append(", en attente ").append(stat(CR, "isSyncPending", get, account, AUTHORITY));
+    out.append(", en cours ").append(((List<?>) stat(CR, "getCurrentSyncs", NONE)).size());
+    return out.toString();
+  }
+
+  static String contentCache() throws Exception {
+    Object service = stat(CR, "getContentService", NONE);
+    Class<?>[] put = {String.class, android.net.Uri.class, android.os.Bundle.class, int.class};
+    Class<?>[] get = {String.class, android.net.Uri.class, int.class};
+    android.net.Uri key = android.net.Uri.parse("content://" + AUTHORITY + "/n");
+    android.os.Bundle value = new android.os.Bundle();
+    value.putString("v", "mémorisé");
+    call(service, "putCache", put, pkg, key, value, 0);
+    android.os.Bundle read = (android.os.Bundle) call(service, "getCache", get, pkg, key, 0);
+    Object other = call(service, "getCache", get, "aa.autre", key, 0);
+    call(service, "putCache", put, pkg, key, null, 0);
+    Object cleared = call(service, "getCache", get, pkg, key, 0);
+    return "lu « " + (read == null ? null : read.getString("v")) + " », autre paquet " + other + ", après retrait " + cleared;
+  }
+
+  // --- StatsManager ----------------------------------------------------------------------------
+
+  static String stats() throws Exception {
+    Object sm = service("stats");
+    Class<?> callback = type("android.app.StatsManager$StatsPullAtomCallback");
+    Object cb = Proxy.newProxyInstance(callback.getClassLoader(), new Class<?>[] {callback}, (p, m, a) -> 0);
+    java.util.concurrent.Executor direct = Runnable::run;
+    call(sm, "setPullAtomCallback", new Class<?>[] {int.class, type("android.app.StatsManager$PullAtomMetadata"),
+        java.util.concurrent.Executor.class, callback}, 100000, null, direct, cb);
+    call(sm, "clearPullAtomCallback", new Class<?>[] {int.class}, 100000);
+    String experiments;
+    try {
+      experiments = Arrays.toString((long[]) call(sm, "getRegisteredExperimentIds"));
+    } catch (java.lang.reflect.InvocationTargetException e) {
+      experiments = e.getCause().getClass().getName();
+    }
+    return "rappel enregistré puis retiré, expériences " + experiments;
+  }
+
+  // --- SubscriptionManager ---------------------------------------------------------------------
+
+  static String subscriptions() throws Exception {
+    Object sm = service("telephony_subscription_service");
+    int[] calls = {0};
+    android.telephony.SubscriptionManager.OnSubscriptionsChangedListener listener =
+        new android.telephony.SubscriptionManager.OnSubscriptionsChangedListener() {
+          @Override
+          public void onSubscriptionsChanged() {
+            calls[0]++;
+          }
+        };
+    Class<?>[] arg = {android.telephony.SubscriptionManager.OnSubscriptionsChangedListener.class};
+    call(sm, "addOnSubscriptionsChangedListener", arg, listener);
+    Thread.sleep(200);
+    call(sm, "removeOnSubscriptionsChangedListener", arg, listener);
+    Object tm = service("phone");
+    return "écouteur ajouté puis retiré, appels " + calls[0] + ", type de téléphone " + call(tm, "getPhoneType");
+  }
+
+  // --- OverlayManager --------------------------------------------------------------------------
+
+  static String overlays() throws Exception {
+    Object om = service("overlay");
+    StringBuilder out = new StringBuilder();
+    // The public method lists the application's own (fabricated) overlays: none.
+    out.append("de l'application ").append(((List<?>) call(om, "getOverlayInfosForTarget", STRING, "android")).size()).append(" ; ");
+    Object user = stat("android.os.UserHandle", "of", new Class<?>[] {int.class}, 0);
+    for (String target : new String[] {"android", "com.android.systemui", pkg}) {
+      List<?> infos = (List<?>) call(om, "getOverlayInfosForTarget", new Class<?>[] {String.class, type("android.os.UserHandle")},
+          target, user);
+      List<String> names = new ArrayList<>();
+      for (Object i : infos) names.add(call(i, "getPackageName") + (((Boolean) call(i, "isEnabled")) ? "+" : "-"));
+      java.util.Collections.sort(names);
+      out.append(target).append(" ").append(names).append(" ; ");
+    }
+    return out.toString();
+  }
+
+  // --- StorageManager --------------------------------------------------------------------------
+
+  static String volumes() throws Exception {
+    Object sm = service("storage");
+    StringBuilder out = new StringBuilder();
+    for (Object v : (List<?>) call(sm, "getStorageVolumes")) {
+      out.append(call(v, "getDescription", new Class<?>[] {type("android.content.Context")}, context))
+          .append(" ").append(call(v, "getDirectory"))
+          .append(", principal ").append(call(v, "isPrimary")).append(", émulé ").append(call(v, "isEmulated"))
+          .append(", amovible ").append(call(v, "isRemovable")).append(", état ").append(call(v, "getState"));
+    }
+    Object primary = call(sm, "getPrimaryStorageVolume");
+    return out + " ; principal " + call(primary, "getDirectory");
+  }
+
+  // --- SensorManager ---------------------------------------------------------------------------
+
+  static String sensors() throws Exception {
+    Object sm = service("sensor");
+    Class<?> listenerType = type("android.hardware.SensorEventListener");
+    Object listener = Proxy.newProxyInstance(listenerType.getClassLoader(), new Class<?>[] {listenerType}, (p, m, a) -> null);
+    Object accelerometer = call(sm, "getDefaultSensor", new Class<?>[] {int.class}, 1);
+    Object registered = call(sm, "registerListener", new Class<?>[] {listenerType, type("android.hardware.Sensor"), int.class},
+        listener, accelerometer, 3);
+    return "capteurs " + ((List<?>) call(sm, "getSensorList", new Class<?>[] {int.class}, -1)).size() + ", accéléromètre "
+        + accelerometer + ", écoute " + registered;
+  }
+
+  // --- DrmManagerClient ------------------------------------------------------------------------
+
+  static String drm() throws Exception {
+    java.io.File f = new java.io.File((java.io.File) call(context, "getCacheDir"), "contenu.dcf");
+    try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) {
+      o.write(new byte[] {1, 2, 3});
+    }
+    Object c = type("android.drm.DrmManagerClient").getConstructor(type("android.content.Context")).newInstance(context);
+    String mime = "application/vnd.oma.drm.content";
+    StringBuilder out = new StringBuilder();
+    out.append("moteurs ").append(Arrays.toString((String[]) call(c, "getAvailableDrmEngines")));
+    out.append(", gère ").append(call(c, "canHandle", new Class<?>[] {String.class, String.class}, f.getPath(), mime));
+    out.append(", type d'objet ").append(call(c, "getDrmObjectType", new Class<?>[] {String.class, String.class}, f.getPath(), mime));
+    out.append(", type d'origine « ").append(call(c, "getOriginalMimeType", STRING, f.getPath())).append(" »");
+    out.append(", droits ").append(call(c, "checkRightsStatus", STRING, f.getPath()));
+    call(c, "close");
+    return out.toString();
+  }
+
+  // --- Debug.getMemInfo ------------------------------------------------------------------------
+
+  static String memory() throws Exception {
+    long[] info = new long[40];
+    stat("android.os.Debug", "getMemInfo", new Class<?>[] {long[].class}, (Object) info);
+    long total = info[0], free = info[1], available = info[19];
+    return "total positif " + (total > 0) + ", libre ≤ total " + (free <= total) + ", disponible = libre " + (available == free)
+        + ", tampons " + info[2];
+  }
+
+  // --- ContentResolver.getType -----------------------------------------------------------------
+
+  static String contentTypes() throws Exception {
+    Object cr = call(context, "getContentResolver");
+    long start = System.nanoTime();
+    Object absent = call(cr, "getType", new Class<?>[] {android.net.Uri.class}, android.net.Uri.parse("content://aa.absent/x"));
+    long ms = (System.nanoTime() - start) / 1000000;
+    Object settings = call(cr, "getType", new Class<?>[] {android.net.Uri.class},
+        android.net.Uri.parse("content://settings/system/volume_ring"));
+    return "autorité absente " + absent + (ms < 5000 ? " sans attendre" : " après " + ms + " ms") + ", réglage « " + settings + " »";
+  }
+
+  // --- FileObserver ----------------------------------------------------------------------------
+
+  static String fileObserver() throws Exception {
+    java.io.File dir = new java.io.File((java.io.File) call(context, "getCacheDir"), "observé");
+    dir.mkdirs();
+    List<String> events = new ArrayList<>();
+    // FileObserver.CREATE | MODIFY | DELETE.
+    android.os.FileObserver observer = new android.os.FileObserver(dir, 0x100 | 0x2 | 0x200) {
+      @Override
+      public void onEvent(int event, String path) {
+        synchronized (events) {
+          String name = (event & 0x100) != 0 ? "création" : (event & 0x2) != 0 ? "écriture" : (event & 0x200) != 0 ? "suppression" : "0x" + Integer.toHexString(event);
+          events.add(name + " " + path);
+          events.notifyAll();
+        }
+      }
+    };
+    observer.startWatching();
+    java.io.File f = new java.io.File(dir, "note.txt");
+    try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) {
+      o.write("x".getBytes());
+    }
+    f.delete();
+    synchronized (events) {
+      long end = System.currentTimeMillis() + 3000;
+      while (events.size() < 3 && System.currentTimeMillis() < end) events.wait(100);
+    }
+    observer.stopWatching();
+    synchronized (events) {
+      return events.toString();
+    }
+  }
+
+  // --- Binder calling identity -----------------------------------------------------------------
+
+  static String identity() throws Exception {
+    Class<?> binder = type("android.os.Binder");
+    int uid = (Integer) stat("android.os.Binder", "getCallingUid", NONE);
+    long first = (Long) stat("android.os.Binder", "clearCallingIdentity", NONE);
+    long second = (Long) stat("android.os.Binder", "clearCallingIdentity", NONE);
+    int cleared = (Integer) stat("android.os.Binder", "getCallingUid", NONE);
+    method(binder, "restoreCallingIdentity", long.class).invoke(null, first);
+    return "appelant " + uid + ", après effacement " + cleared + ", jetons identiques " + (first == second)
+        + ", jeton de l'uid " + (first >>> 32) + ", rétabli " + stat("android.os.Binder", "getCallingUid", NONE);
+  }
+
+  // --- SQLite collations -----------------------------------------------------------------------
+
+  static String collations() throws Exception {
+    java.io.File file = new java.io.File((java.io.File) call(context, "getCacheDir"), "collations.db");
+    file.delete();
+    Object db = stat("android.database.sqlite.SQLiteDatabase", "openOrCreateDatabase",
+        new Class<?>[] {java.io.File.class, type("android.database.sqlite.SQLiteDatabase$CursorFactory")}, file, null);
+    call(db, "setLocale", new Class<?>[] {java.util.Locale.class}, java.util.Locale.FRANCE);
+    Object c = call(db, "rawQuery", new Class<?>[] {String.class, String[].class},
+        "SELECT 'été' = 'ete' COLLATE LOCALIZED, 'Abc' = 'abc' COLLATE LOCALIZED, 'b' < 'C' COLLATE LOCALIZED, "
+            + "'é' = 'e' COLLATE PHONEBOOK, 'été' = 'ete', 'b' < 'C'", null);
+    call(c, "moveToFirst");
+    StringBuilder out = new StringBuilder();
+    String[] names = {"été = ete", "Abc = abc", "b < C", "é = e (PHONEBOOK)", "été = ete (binaire)", "b < C (binaire)"};
+    for (int i = 0; i < names.length; i++) {
+      out.append(names[i]).append(" ").append(call(c, "getInt", new Class<?>[] {int.class}, i)).append(i + 1 < names.length ? ", " : "");
+    }
+    call(c, "close");
+    call(db, "close");
+    return out.toString();
+  }
+
+  // --- MediaCodec ------------------------------------------------------------------------------
+
+  static String mediaCodec() throws Exception {
+    String create;
+    try {
+      Object codec = stat("android.media.MediaCodec", "createDecoderByType", STRING, "audio/mpeg");
+      create = "créé " + codec;
+    } catch (java.lang.reflect.InvocationTargetException e) {
+      create = e.getCause().getClass().getName();
+    }
+    return "décodeur audio/mpeg : " + create;
+  }
+
+  // --- ActivityManager.getAppTasks -------------------------------------------------------------
+
+  static String appTasks() throws Exception {
+    Object am = service("activity");
+    List<?> tasks = (List<?>) call(am, "getAppTasks");
+    Object task = tasks.get(0);
+    Object info = call(task, "getTaskInfo");
+    StringBuilder out = new StringBuilder("tâches " + tasks.size());
+    out.append(", base ").append(call(type("android.app.TaskInfo").getField("baseActivity").get(info), "getShortClassName"));
+    out.append(", activités ").append(type("android.app.TaskInfo").getField("numActivities").get(info));
+    call(task, "moveToFront");
+    call(task, "setExcludeFromRecents", new Class<?>[] {boolean.class}, true);
+    // Last: the task ends, its activity finishes and the process with it (ProcessLauncher).
+    call(task, "finishAndRemoveTask");
+    return out.append(", au premier plan, exclue des récentes, puis terminée").toString();
+  }
+}

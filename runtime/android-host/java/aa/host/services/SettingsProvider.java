@@ -162,9 +162,19 @@ public final class SettingsProvider extends ContentProvider {
     return null;
   }
 
+  /**
+   * SettingsProvider.getType: the table's directory type, or its item's when the URI names a
+   * setting (Arguments: content://settings/&lt;table&gt;[/&lt;name&gt;]).
+   */
   @Override
   public String getType(Uri uri) {
-    return null;
+    java.util.List<String> segments = uri.getPathSegments();
+    if (segments.isEmpty() || segments.size() > 2) throw new IllegalArgumentException("Invalid URI: " + uri);
+    String table = segments.get(0);
+    if (!table.equals("system") && !table.equals("secure") && !table.equals("global")) {
+      throw new IllegalArgumentException("Bad root path: " + table);
+    }
+    return (segments.size() == 1 ? "vnd.android.cursor.dir/" : "vnd.android.cursor.item/") + table;
   }
 
   @Override

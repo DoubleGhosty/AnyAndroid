@@ -75,6 +75,7 @@ public final class ServicesProbe {
     systemServices(pkg);
     stickyBattery(pkg);
     permissions(pkg);
+    refusals(pkg);
     android.os.IUserManager users = android.os.IUserManager.Stub.asInterface(ServiceManager.getService("user"));
     System.out.println("utilisateurs : 0 démarré " + users.isUserRunning(0) + ", déverrouillé " + users.isUserUnlocked(0)
         + " ; 10 démarré " + users.isUserRunning(10) + ", déverrouillé " + users.isUserUnlockingOrUnlocked(10));
@@ -678,5 +679,36 @@ public final class ServicesProbe {
     } catch (NoSuchMethodException e) {
       return false;
     }
+  }
+
+  /**
+   * Calls an application without the permission is refused, with ContentService's and
+   * StatsManagerService's messages: sync settings (READ_SYNC_SETTINGS, WRITE_SYNC_SETTINGS), sync
+   * state (READ_SYNC_STATS), the content cache (CACHE_CONTENT), a pull atom callback
+   * (REGISTER_STATS_PULL_ATOM).
+   */
+  static void refusals(String pkg) throws Exception {
+    Object content = Class.forName("android.content.ContentResolver").getMethod("getContentService").invoke(null);
+    android.accounts.Account account = new android.accounts.Account("sonde", "com.example");
+    Object stats = ServiceManager.getService("statsmanager");
+    Object[][] calls = {
+        {content, "getIsSyncable", new Class<?>[] {android.accounts.Account.class, String.class}, new Object[] {account, "aa.data"}},
+        {content, "setMasterSyncAutomatically", new Class<?>[] {boolean.class}, new Object[] {false}},
+        {content, "isSyncActive", new Class<?>[] {android.accounts.Account.class, String.class, ComponentName.class},
+            new Object[] {account, "aa.data", null}},
+        {content, "getCache", new Class<?>[] {String.class, Uri.class, int.class}, new Object[] {pkg, Uri.parse("content://aa.data"), 0}},
+        {stats, "registerPullAtomCallback", new Class<?>[] {int.class, long.class, long.class, int[].class,
+            Class.forName("android.os.IPullAtomCallback")}, new Object[] {100000, 0L, 0L, new int[0], null}},
+    };
+    StringBuilder out = new StringBuilder("refus :");
+    for (Object[] c : calls) {
+      try {
+        c[0].getClass().getMethod((String) c[1], (Class<?>[]) c[2]).invoke(c[0], (Object[]) c[3]);
+        out.append(" ").append(c[1]).append(" accepté ;");
+      } catch (java.lang.reflect.InvocationTargetException e) {
+        out.append(" ").append(c[1]).append(" : ").append(e.getCause().getMessage()).append(" ;");
+      }
+    }
+    System.out.println(out);
   }
 }

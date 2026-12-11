@@ -1,0 +1,25 @@
+démarrage : ActivityThread.main
+processus attaché : com.anyandroid.samples.platform
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+raccourcis : posés true [a=A, b=B], après ajout, mise à jour et retrait [a=A2, c=C], manifeste 0, épinglés 0, maximum 15, épinglage false, limité false, icône 252 px, puis 0
+adaptateurs de synchronisation : 1 : com.anyandroid.samples.platform.data pour com.anyandroid.samples.platform (toujours true, envoi false, visible true, paquet com.anyandroid.samples.platform), paquets de l'autorité [com.anyandroid.samples.platform]
+réglages de synchronisation : synchronisable 1, autre autorité 0, après 0 : 0 ; automatique false puis true ; global true puis false ; demandée : active false, en attente false, en cours 0
+cache de contenu : lu « mémorisé », autre paquet null, après retrait null
+statistiques : rappel enregistré puis retiré, expériences android.app.StatsManager$StatsUnavailableException
+abonnements téléphoniques : écouteur ajouté puis retiré, appels 0, type de téléphone 1
+overlays : de l'application 0 ; android [android.gsi.overlay-, com.android.internal.display.cutout.emulation.corner-, com.android.internal.display.cutout.emulation.double-, com.android.internal.display.cutout.emulation.hole-, com.android.internal.display.cutout.emulation.tall-, com.android.internal.display.cutout.emulation.waterfall-, com.android.internal.systemui.navbar.gestural-, com.android.internal.systemui.navbar.threebutton-, com.android.internal.systemui.navbar.transparent-, com.android.role.notes.enabled-, com.android.theme.font.notoserifsource-] ; com.android.systemui [com.android.systemui.gsi.overlay-] ; com.anyandroid.samples.platform [] ; 
+volumes de stockage : Internal shared storage /storage/emulated/0, principal true, émulé true, amovible false, état mounted ; principal /storage/emulated/0
+capteurs : capteurs 0, accéléromètre null, écoute false
+DRM : moteurs [], gère false, type d'objet 0, type d'origine «  », droits 1
+mémoire : total positif true, libre ≤ total true, disponible = libre true, tampons 0
+type d'un contenu : autorité absente null sans attendre, réglage « vnd.android.cursor.item/system »
+FileObserver : [création note.txt, écriture note.txt, suppression note.txt]
+identité Binder : appelant 10000, après effacement 10000, jetons identiques true, jeton de l'uid 10000, rétabli 10000
+collations SQLite : été = ete 1, Abc = abc 1, b < C 1, é = e (PHONEBOOK) 1, été = ete (binaire) 0, b < C (binaire) 0
+MediaCodec : décodeur audio/mpeg : java.lang.IllegalArgumentException
+tâches de l'application : tâches 1, base .MainActivity, activités 1, au premier plan, exclue des récentes, puis terminée
+boucle principale quittée

@@ -30,8 +30,14 @@ public final class StatsManagerService extends android.os.IStatsManagerService.S
     }
   }
 
+  /** registerPullAtomCallback needs REGISTER_STATS_PULL_ATOM (enforceRegisterStatsPullAtomPermission). */
   public synchronized void registerPullAtomCallback(int atomTag, long coolDownMillis, long timeoutMillis,
       int[] additiveFields, IPullAtomCallback pullerCallback) {
+    int uid = android.os.Binder.getCallingUid();
+    if (uid != 0 && uid != 1000 && packages.checkUidPermission("android.permission.REGISTER_STATS_PULL_ATOM", uid) != 0) {
+      throw new SecurityException("Need REGISTER_STATS_PULL_ATOM permission.: Neither user " + uid
+          + " nor current process has android.permission.REGISTER_STATS_PULL_ATOM.");
+    }
     pullers.put(atomTag, pullerCallback);
   }
 

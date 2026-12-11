@@ -176,6 +176,16 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-sqlite CODE 0 GOLDEN host-sqlite.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/hello-dex.apk aa.host.SqliteProbe)
+      # J3: the platform's services and natives as an application reaches them (PlatformProbe, run
+      # in platform-demo's process once its activity is in the foreground): ShortcutManager,
+      # sync adapters and settings, the content cache, StatsManager, SubscriptionManager,
+      # OverlayManager (the image's overlays, disabled), StorageManager, SensorManager (none),
+      # DrmManagerClient (no engine), Debug.getMemInfo, ContentResolver.getType, FileObserver,
+      # the Binder identity, SQLite's LOCALIZED and PHONEBOOK collations, MediaCodec (no codec)
+      # and ActivityManager.getAppTasks, whose task ends the process.
+      aa_e2e(host-platform CODE 0 GOLDEN host-platform.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.PlatformProbe)
       # J3: local system services ("package" through the framework's PackageParser), and the
       # trace of the framework's calls to them.
       aa_e2e(host-services CODE 0 GOLDEN host-services.txt
@@ -372,6 +382,13 @@ quit"
 settle 3000
 quit"
              ${S}/jobs-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.jobs)
+      # Diagnostics: with AA_STACKS_AFTER_MS, ProcessLauncher writes every thread's Java stack to
+      # the error output after that delay (the main thread at least, down to ProcessLauncher.main).
+      aa_e2e(process-stacks CODE 0 ERROR_MATCH "pile de « main » \\([A-Z_]+\\) :.*at aa\\.host\\.ProcessLauncher\\.main"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 3000\nquit"
+             ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic)
+      set_tests_properties(e2e-process-stacks PROPERTIES ENVIRONMENT "AA_STACKS_AFTER_MS=4000")
       # J9: a dialog of the framework (AlertDialog, its Material layout) over the activity:
       # its window centered by the framework's WindowLayout, the Dimmer's black layer of
       # alpha 0.6 (the theme's backgroundDimAmount) below it. Probes: the action bar and the
