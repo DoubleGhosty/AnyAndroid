@@ -937,7 +937,6 @@ void set_int_option(Runtime& rt, NetSocket& s, int32_t level, int32_t option, in
 
 // --- Messages (recvmsg, sendmsg) --------------------------------------------------------
 
-constexpr int32_t kAppUid = 10000;  // the application's uid (u0_a0), as libcore_natives.cpp reports it
 constexpr std::string_view kStructMsghdr = "Landroid/system/StructMsghdr;";
 
 // The buffers of StructMsghdr.msg_iov as libcore's byteBufferArrayToIOV takes
@@ -2017,7 +2016,7 @@ std::vector<std::shared_ptr<void>> unix_control(Runtime& rt, Handle control) {
       if (bytes.length != 12) throw_errno(rt, "sendmsg", lx::kEINVAL);
       uint32_t cred[3];
       std::memcpy(cred, bytes.data.data(), sizeof cred);
-      if (cred[0] != uint32_t(GetCurrentProcessId()) || cred[1] != uint32_t(kAppUid) || cred[2] != uint32_t(kAppUid)) {
+      if (cred[0] != uint32_t(GetCurrentProcessId()) || cred[1] != uint32_t(libcore_config().uid) || cred[2] != uint32_t(libcore_config().uid)) {
         throw_errno(rt, "sendmsg", lx::kEPERM);
       }
     } else {
@@ -2052,7 +2051,7 @@ int32_t unix_control_out(Runtime& rt, NetSocket& s, Handle msg, const std::vecto
   std::vector<rt::GlobalRef> cmsgs;
   if (!fds.empty()) cmsgs.emplace_back(rt, new_cmsg(rt, kScmRights, fds.data(), fds.size() * 4));
   if (s.passcred) {
-    uint32_t cred[3] = {uint32_t(GetCurrentProcessId()), uint32_t(kAppUid), uint32_t(kAppUid)};
+    uint32_t cred[3] = {uint32_t(GetCurrentProcessId()), uint32_t(libcore_config().uid), uint32_t(libcore_config().uid)};
     cmsgs.emplace_back(rt, new_cmsg(rt, kScmCredentials, cred, sizeof cred));
   }
   if (cmsgs.empty()) return flags;
@@ -4236,7 +4235,7 @@ void register_libcore_net(rt::NativeRegistry& r) {
     constexpr int32_t kSoPeercred = 17;
     if (a.i32(2) != lx::kSolSocket || a.i32(3) != kSoPeercred) throw_errno(rt, "getsockopt", lx::kENOPROTOOPT);
     bool local = s->family == lx::kAfUnix;
-    uint32_t pid = local ? uint32_t(GetCurrentProcessId()) : 0, id = local ? uint32_t(kAppUid) : uint32_t(-1);
+    uint32_t pid = local ? uint32_t(GetCurrentProcessId()) : 0, id = local ? uint32_t(libcore_config().uid) : uint32_t(-1);
     return construct(rt, "Landroid/system/StructUcred;", "(III)V", {pid, id, id});
   });
   // SO_BINDTODEVICE needs CAP_NET_RAW, which applications lack.

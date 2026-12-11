@@ -16,7 +16,8 @@ public final class SystemFeatures {
       "android.hardware.faketouch",
       "android.hardware.screen.landscape",
       "android.hardware.screen.portrait",
-      "android.hardware.touchscreen"));
+      "android.hardware.touchscreen",
+      "android.software.app_widgets"));
 
   private SystemFeatures() {}
 

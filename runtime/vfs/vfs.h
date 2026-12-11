@@ -29,6 +29,14 @@
 // Errors are Linux errno values (VfsError), never host error codes.
 namespace aa::vfs {
 
+// The uid that owns the application's files (stat): the application's (10000, u0_a0, or its
+// system shared user's), set by whoever starts it.
+inline uint32_t& owner_uid() {
+  static uint32_t uid = 10000;
+  return uid;
+}
+
+
 // Linux errno values used by the VFS.
 enum : int32_t {
   kEPERM = 1, kENOENT = 2, kEIO = 5, kENXIO = 6, kEBADF = 9, kEAGAIN = 11, kENOMEM = 12, kEACCES = 13, kEBUSY = 16, kEEXIST = 17, kEXDEV = 18, kENOTDIR = 20,

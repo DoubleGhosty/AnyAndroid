@@ -1024,6 +1024,196 @@ void register_image_decoder(rt::NativeRegistry& r) {
   });
 }
 
+// --- BitmapFactory (BitmapFactory.cpp, doDecode) --------------------------------------------
+// PNG only (the decoder of ImageDecoder); any other format decodes to null, as doDecode returns
+// for an image no codec recognizes. Options: inJustDecodeBounds, inSampleSize, inScaled with
+// inDensity, inTargetDensity and inScreenDensity, inMutable; out* fields as doDecode sets them.
+// The pixels are always ARGB_8888 (inPreferredConfig and inBitmap are not honoured).
+
+int32_t opt_int(Runtime& rt, Handle options, const char* name) {
+  if (options == kNull) return 0;
+  rt::Object* o = rt.object(options);
+  rt::Field* f = o->klass->declared_field(name, "I");
+  return f ? int32_t(o->fields.at(f->slot)) : 0;
+}
+
+bool opt_bool(Runtime& rt, Handle options, const char* name) {
+  if (options == kNull) return false;
+  rt::Object* o = rt.object(options);
+  rt::Field* f = o->klass->declared_field(name, "Z");
+  return f && (o->fields.at(f->slot) & 0xFF) != 0;
+}
+
+void opt_set(Runtime& rt, Handle options, const char* name, const char* sig, uint32_t value) {
+  if (options == kNull) return;
+  rt::Object* o = rt.object(options);
+  if (rt::Field* f = o->klass->declared_field(name, sig)) o->fields.at(f->slot) = value;
+}
+
+void set_rect(Runtime& rt, Handle rect, int32_t l, int32_t t, int32_t r, int32_t b) {
+  if (rect == kNull) return;
+  rt::Object* o = rt.object(rect);
+  const std::pair<const char*, int32_t> sides[] = {{"left", l}, {"top", t}, {"right", r}, {"bottom", b}};
+  for (const auto& [name, v] : sides) {
+    if (rt::Field* f = o->klass->declared_field(name, "I")) o->fields.at(f->slot) = uint32_t(v);
+  }
+}
+
+// Res_png_9patch::scale as scaleNinePatchChunk applies it (little-endian serialized chunk).
+void scale_nine_patch(std::vector<uint8_t>& chunk, float scale, int32_t width, int32_t height) {
+  if (chunk.size() < 32) return;
+  auto rd = [&](size_t off) {
+    return int32_t(uint32_t(chunk[off]) | (uint32_t(chunk[off + 1]) << 8) | (uint32_t(chunk[off + 2]) << 16) |
+                   (uint32_t(chunk[off + 3]) << 24));
+  };
+  auto wr = [&](size_t off, int32_t v) {
+    for (int i = 0; i < 4; ++i) chunk[off + size_t(i)] = uint8_t(uint32_t(v) >> (8 * i));
+  };
+  auto sc = [&](int32_t v) { return int32_t(float(v) * scale + 0.5f); };
+  for (size_t off = 12; off < 28; off += 4) wr(off, sc(rd(off)));
+  size_t nx = chunk[1], ny = chunk[2];
+  if (chunk.size() < 32 + 4 * (nx + ny)) return;
+  auto scale_divs = [&](size_t first, size_t count, int32_t max) {
+    for (size_t i = 0; i < count; ++i) {
+      int32_t v = sc(rd(first + 4 * i));
+      if (i > 0 && v == rd(first + 4 * (i - 1))) ++v;  // a stretch region never becomes empty
+      wr(first + 4 * i, std::min(v, max));
+    }
+  };
+  scale_divs(32, nx, width);
+  scale_divs(32 + 4 * nx, ny, height);
+}
+
+uint64_t decode_bitmap(Runtime& rt, const uint8_t* data, size_t size, Handle padding, Handle options) {
+  if (options != kNull) {
+    opt_set(rt, options, "outWidth", "I", uint32_t(-1));
+    opt_set(rt, options, "outHeight", "I", uint32_t(-1));
+    opt_set(rt, options, "outMimeType", "Ljava/lang/String;", kNull);
+  }
+  PngDecoded dec;
+  if (!decode_png(data, size, dec)) return kNull;
+  int32_t sample = std::max(1, opt_int(rt, options, "inSampleSize"));
+  float scale = 1.0f;
+  if (opt_bool(rt, options, "inScaled")) {
+    int32_t density = opt_int(rt, options, "inDensity"), target = opt_int(rt, options, "inTargetDensity"),
+            screen = opt_int(rt, options, "inScreenDensity");
+    if (density != 0 && target != 0 && density != screen) scale = float(target) / float(density);
+  }
+  int32_t sw = std::max(1, int32_t(dec.width) / sample), sh = std::max(1, int32_t(dec.height) / sample);
+  int32_t w = sw, h = sh;
+  if (scale != 1.0f) w = int32_t(float(sw) * scale + 0.5f), h = int32_t(float(sh) * scale + 0.5f);
+  w = std::max(1, w), h = std::max(1, h);
+  if (options != kNull) {
+    opt_set(rt, options, "outWidth", "I", uint32_t(w));
+    opt_set(rt, options, "outHeight", "I", uint32_t(h));
+    opt_set(rt, options, "outMimeType", "Ljava/lang/String;", rt.new_string_utf8("image/png"));
+    Handle argb = Handle(rt.call_static("Landroid/graphics/Bitmap$Config;", "nativeToConfig",
+                                        "(I)Landroid/graphics/Bitmap$Config;", {5}));
+    opt_set(rt, options, "outConfig", "Landroid/graphics/Bitmap$Config;", argb);
+    if (opt_bool(rt, options, "inJustDecodeBounds")) return kNull;
+  }
+  std::vector<uint8_t> chunk = dec.nptc_chunk;
+  if (dec.has_nptc) {
+    if (scale != 1.0f) scale_nine_patch(chunk, scale, w, h);
+    int32_t l = dec.patch.padding_left, r = dec.patch.padding_right, t = dec.patch.padding_top,
+            b = dec.patch.padding_bottom;
+    if (scale != 1.0f) {
+      auto sc = [&](int32_t v) { return int32_t(float(v) * scale + 0.5f); };
+      l = sc(l), r = sc(r), t = sc(t), b = sc(b);
+    }
+    set_rect(rt, padding, l, t, r, b);
+  } else {
+    set_rect(rt, padding, -1, -1, -1, -1);
+  }
+  // Nearest sampling of the source for the sampled and scaled size.
+  std::vector<uint32_t> pixels(size_t(w) * size_t(h));
+  for (int32_t y = 0; y < h; ++y) {
+    int32_t sy = std::min(int32_t(dec.height) - 1, int32_t((int64_t(y) * dec.height) / h));
+    for (int32_t x = 0; x < w; ++x) {
+      int32_t sx = std::min(int32_t(dec.width) - 1, int32_t((int64_t(x) * dec.width) / w));
+      pixels[size_t(y) * size_t(w) + size_t(x)] = dec.pixels[size_t(sy) * dec.width + size_t(sx)];
+    }
+  }
+  auto bm = std::make_shared<BitmapState>();
+  bm->width = w;
+  bm->height = h;
+  bm->config = 5;  // ARGB_8888
+  bm->allocate();
+  write_colors(*bm, 0, 0, w, h, pixels.data(), size_t(w));
+  bool is_mutable = opt_bool(rt, options, "inMutable");
+  bm->is_mutable = is_mutable;
+  bm->nine_patch_chunk = chunk;
+  int64_t handle = img_tables().bitmaps.add(std::move(bm));
+  Handle chunk_arr = kNull, insets = kNull;
+  rt::GlobalRef keep_chunk(rt, kNull);
+  if (dec.has_nptc) {
+    chunk_arr = build_byte_array(rt, chunk);
+    keep_chunk = rt::GlobalRef(rt, chunk_arr);
+    if (dec.has_optical || dec.has_outline) {
+      insets = create_nine_patch_insets(rt, dec.outline_left, dec.outline_top, dec.outline_right, dec.outline_bottom,
+                                        dec.optical_left, dec.optical_top, dec.optical_right, dec.optical_bottom,
+                                        dec.outline_radius, dec.outline_alpha, scale);
+    }
+  }
+  return create_bitmap_object(rt, handle, w, h, -1, is_mutable, chunk_arr, insets);
+}
+
+void register_bitmap_factory(rt::NativeRegistry& r) {
+  const char* bf = "Landroid/graphics/BitmapFactory;";
+  r.bind(bf, "nativeDecodeAsset", "(JLandroid/graphics/Rect;Landroid/graphics/BitmapFactory$Options;JJ)Landroid/graphics/Bitmap;",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           const auto* bytes = asset_data(a.i64(0));
+           if (!bytes) return kNull;
+           return decode_bitmap(rt, bytes->data(), bytes->size(), a.h(2), a.h(3));
+         });
+  r.bind(bf, "nativeDecodeByteArray", "([BIILandroid/graphics/BitmapFactory$Options;JJ)Landroid/graphics/Bitmap;",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           if (a.h(0) == kNull) rt.throw_npe("data");
+           rt::ArrayObject& arr = rt.array(a.h(0), "byte[]");
+           int32_t offset = a.i32(1), length = a.i32(2);
+           if (offset < 0 || length < 0 || size_t(offset) + size_t(length) > arr.data.size()) {
+             rt.throw_new("Ljava/lang/ArrayIndexOutOfBoundsException;", "");
+           }
+           std::vector<uint8_t> copy(arr.data.data() + offset, arr.data.data() + offset + length);
+           return decode_bitmap(rt, copy.data(), copy.size(), kNull, a.h(3));
+         });
+  r.bind(bf, "nativeDecodeStream",
+         "(Ljava/io/InputStream;[BLandroid/graphics/Rect;Landroid/graphics/BitmapFactory$Options;JJ)Landroid/graphics/Bitmap;",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           if (a.h(0) == kNull) rt.throw_npe("is");
+           Handle storage = a.h(1) != kNull ? a.h(1) : rt.new_array("[B", 16384);
+           rt::GlobalRef keep(rt, storage);
+           int32_t cap = int32_t(rt.array(storage, "byte[]").length);
+           std::vector<uint8_t> all;
+           while (true) {
+             int32_t n = int32_t(rt.call_virtual(a.h(0), "read", "([BII)I", {storage, 0, uint32_t(cap)}));
+             if (n <= 0) break;
+             auto& arr = rt.array(storage, "byte[]");
+             all.insert(all.end(), arr.data.data(), arr.data.data() + n);
+           }
+           return decode_bitmap(rt, all.data(), all.size(), a.h(2), a.h(3));
+         });
+  r.bind(bf, "nativeDecodeFileDescriptor",
+         "(Ljava/io/FileDescriptor;Landroid/graphics/Rect;Landroid/graphics/BitmapFactory$Options;JJ)Landroid/graphics/Bitmap;",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           int32_t fd = fd_of(rt, a.h(0));
+           std::vector<uint8_t> all;
+           uint8_t buf[16384];
+           while (size_t n = read_fd(fd, std::span<uint8_t>(buf, sizeof buf))) all.insert(all.end(), buf, buf + n);
+           return decode_bitmap(rt, all.data(), all.size(), a.h(1), a.h(2));
+         });
+  // nativeIsSeekable: lseek(fd, 0, SEEK_CUR) succeeds, as for any file of the VFS.
+  r.bind(bf, "nativeIsSeekable", "(Ljava/io/FileDescriptor;)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int32_t fd = fd_of(rt, a.h(0));
+    try {
+      fstat_fd(fd);
+      return 1;
+    } catch (...) {
+      return 0;
+    }
+  });
+}
+
 }  // namespace
 
 bool decode_png_pixels(const uint8_t* data, size_t size, DecodedPng& out) {
@@ -1057,6 +1247,7 @@ PixelTarget bitmap_pixels(rt::Runtime& rt, int64_t handle) {
 
 void register_framework_images(rt::NativeRegistry& r) {
   register_nine_patch(r);
+  register_bitmap_factory(r);
   register_bitmap(r);
   register_image_decoder(r);
 }

@@ -1394,7 +1394,7 @@ constexpr uint32_t kAidAppStart = 10000, kAidAppEnd = 19999, kAidIsolatedStart =
                    kAidUserOffset = 100000, kAidOverflowUid = 65534, kAidCacheGidStart = 20000, kAidCacheGidEnd = 29999,
                    kAidExtGidStart = 30000, kAidExtGidEnd = 39999, kAidExtCacheGidStart = 40000,
                    kAidExtCacheGidEnd = 49999, kAidSharedGidStart = 50000, kAidSharedGidEnd = 59999;
-constexpr uint32_t kAppUid = 10000;  // this application (u0_a0), as getuid() reports
+uint32_t app_uid() { return uint32_t(libcore_config().uid); }  // as getuid() reports
 
 const AndroidId* android_id(uint32_t aid) {
   for (const auto& id : kAndroidIds) {
@@ -1699,7 +1699,8 @@ void register_os(rt::NativeRegistry& r) {
   auto ident = [](int32_t v) { return [v](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(v); }; };
   // The static natives behind the Os methods (Android 17).
   for (const char* name : {"nativeGetuid", "nativeGeteuid", "nativeGetgid", "nativeGetegid"}) {
-    r.bind(lx, name, "()I", ident(10000), S::kPartial, "identité d'application Android fixe (u0_a0)");
+    r.bind(lx, name, "()I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(libcore_config().uid); },
+           S::kPartial, "identité Android de l'application (u0_a0, ou son utilisateur partagé système)");
   }
   r.bind(lx, "nativeGetpid", "()I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(int32_t(GetCurrentProcessId())); });
   r.bind(lx, "nativeGettid", "()I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(int32_t(GetCurrentThreadId())); });
@@ -1742,7 +1743,7 @@ void register_os(rt::NativeRegistry& r) {
   // only take an id it already holds (10000 everywhere); -1 leaves one alone.
   auto own_ids = [](std::initializer_list<int32_t> ids, const char* name, Runtime& rt) {
     for (int32_t id : ids) {
-      if (id != -1 && uint32_t(id) != kAppUid) throw_errno(rt, name, kEPERM);
+      if (id != -1 && uint32_t(id) != app_uid()) throw_errno(rt, name, kEPERM);
     }
   };
   for (const char* name : {"setuid", "setgid"}) {

@@ -10,4 +10,8 @@ public abstract class Uri {
   public abstract String getAuthority();
 
   public abstract java.util.List<String> getPathSegments();
+
+  public String getLastPathSegment() {
+    throw new RuntimeException("stub");
+  }
 }

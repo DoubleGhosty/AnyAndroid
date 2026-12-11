@@ -31,8 +31,11 @@ import com.android.internal.os.ApplicationSharedMemory;
  * the application's APK in the virtual file system.
  */
 public final class SystemServer {
-  /** The application's uid: the one Os.getuid() reports (u0_a0). */
-  public static final int APP_UID = 10000;
+  /**
+   * The application's uid: the one Os.getuid() reports (u0_a0, or the system shared user its
+   * manifest declares, android.uid.system for Settings).
+   */
+  public static final int APP_UID = android.os.Process.myUid();
 
   private SystemServer() {}
 
@@ -72,6 +75,11 @@ public final class SystemServer {
     ServiceManager.addService("mount", new aa.host.services.StorageService());
     ServiceManager.addService("telephony.registry", new aa.host.services.TelephonyRegistryService());
     ServiceManager.addService("statsmanager", new aa.host.services.StatsManagerService(packages));
+    ServiceManager.addService("lock_settings", new aa.host.services.LockSettingsService(packages));
+    ServiceManager.addService("color_display", new aa.host.services.ColorDisplayService(packages));
+    ServiceManager.addService("device_policy", new aa.host.services.DevicePolicyService());
+    ServiceManager.addService("network_management", new aa.host.services.NetworkManagementService());
+    ServiceManager.addService("appwidget", new aa.host.services.AppWidgetService());
     ServiceManager.addService("power", new PowerService(packages));
     ServiceManager.addService("thermalservice", new ThermalService());
     ServiceManager.addService("platform_compat", new PlatformCompatService(packages));

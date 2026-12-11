@@ -511,7 +511,8 @@ void register_system_properties(rt::NativeRegistry& r) {
 
 // --- android.os.Process, android.os.Binder calling identity ----------------------------------------
 
-constexpr int32_t kAppUid = 10000;
+// The application's uid (libcore_config: u0_a0, or its manifest's system shared user).
+int32_t app_uid() { return libcore_config().uid; }
 
 // Binder calling identity (IPCThreadState). Calls between the application, the host's services
 // and the providers of system packages are direct Java calls in one process, so the identity a
@@ -536,7 +537,7 @@ int32_t frame_owner(const rt::Frame& f) {
   Handle loader = c->dex_cache ? c->dex_cache->loader : kNull;
   std::lock_guard<std::mutex> guard(g_code_uid_lock);
   auto it = g_code_uids.find(loader);
-  return it == g_code_uids.end() ? kAppUid : it->second;
+  return it == g_code_uids.end() ? app_uid() : it->second;
 }
 
 bool frame_is_boundary(const rt::Frame& f) {
@@ -551,12 +552,12 @@ int32_t running_uid(const std::vector<rt::Frame>& frames, size_t from) {
     int32_t owner = frame_owner(frames[i]);
     if (owner >= 0) return owner;
   }
-  return kAppUid;
+  return app_uid();
 }
 
 int32_t calling_uid(Runtime& rt) {
   rt::VmThread* t = rt.current_thread();
-  if (!t) return t_cleared_uid >= 0 ? t_cleared_uid : kAppUid;
+  if (!t) return t_cleared_uid >= 0 ? t_cleared_uid : app_uid();
   const std::vector<rt::Frame>& frames = t->frames;
   size_t boundary = frames.size();
   for (size_t i = frames.size(); i-- > 0;) {
@@ -694,7 +695,7 @@ void register_process_binder(rt::NativeRegistry& r) {
   r.bind(binder, "clearCallingIdentity", "()J", [](Runtime& rt, NativeArgs&) -> uint64_t {
     int64_t token = (int64_t(calling_uid(rt)) << 32) | int64_t(GetCurrentProcessId());
     rt::VmThread* t = rt.current_thread();
-    t_cleared_uid = t ? running_uid(t->frames, t->frames.size()) : kAppUid;
+    t_cleared_uid = t ? running_uid(t->frames, t->frames.size()) : app_uid();
     t_cleared_depth = t ? uint32_t(t->frames.size()) : 0;
     return rt::ret_long(token);
   });

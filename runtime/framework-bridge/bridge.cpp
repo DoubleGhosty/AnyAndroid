@@ -4,6 +4,17 @@
 
 namespace aa::bridge {
 
+int32_t shared_user_uid(const std::string& id) {
+  static const std::pair<const char*, int32_t> kShared[] = {
+      {"android.uid.system", 1000}, {"android.uid.phone", 1001}, {"android.uid.bluetooth", 1002},
+      {"android.uid.nfc", 1027}, {"android.uid.se", 1068}, {"android.uid.networkstack", 1073},
+      {"android.uid.shell", 2000}};
+  for (const auto& [name, uid] : kShared) {
+    if (id == name) return uid;
+  }
+  return -1;
+}
+
 void install(rt::NativeRegistry& registry, Host& host) {
   register_java_lang(registry, host);
   register_java_util(registry, host);

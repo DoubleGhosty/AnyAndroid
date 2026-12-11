@@ -300,6 +300,11 @@ TEST(input_scripts_are_parsed_up_front) {
   CHECK((*rotated)[2].kind == Kind::kRotate && (*rotated)[2].count == 0u);
   CHECK(fails("rotate 90; tap 100 1900", "hors de l'écran (1920x1080)"));
   CHECK(fails("rotate 45", "angle invalide"));
+  auto press = backend::parse_input_script("press 717 1010 800", 1080, 1920, &error);
+  CHECK(press.has_value() && (*press)[0].kind == Kind::kPress && (*press)[0].x == 717.0f &&
+        (*press)[0].y == 1010.0f && (*press)[0].count == 800u);
+  CHECK(fails("press 10 20", "attendu « press X Y MS »"));
+  CHECK(fails("press 10 2000 500", "hors de l'écran"));
 }
 
 // The display (1080 x 1920) in a square window: bands on the sides, the

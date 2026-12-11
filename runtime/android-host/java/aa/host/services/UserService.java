@@ -72,4 +72,25 @@ public final class UserService extends IUserManager.Stub {
   public String getProfileType(int userId) {
     return userId == 0 ? "" : null;
   }
+
+  /**
+   * User 0 as UserManagerService describes the system user of a phone (not headless): primary,
+   * admin, initialized, system, full and main, of type full.SYSTEM, named "Owner".
+   */
+  private static android.content.pm.UserInfo owner() {
+    int flags = 0x1 | 0x2 | 0x10 | 0x400 | 0x800 | 0x4000;  // PRIMARY ADMIN INITIALIZED FULL SYSTEM MAIN
+    return new android.content.pm.UserInfo(0, "Owner", null, flags, "android.os.usertype.full.SYSTEM");
+  }
+
+  /** getUserInfo: user 0, null for an unknown user. */
+  public android.content.pm.UserInfo getUserInfo(int userId) {
+    return userId == 0 ? owner() : null;
+  }
+
+  /** getProfiles: user 0 is its own only profile. */
+  public java.util.List<android.content.pm.UserInfo> getProfiles(int userId, boolean enabledOnly) {
+    java.util.List<android.content.pm.UserInfo> out = new java.util.ArrayList<>();
+    if (userId == 0) out.add(owner());
+    return out;
+  }
 }

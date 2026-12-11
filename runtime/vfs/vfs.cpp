@@ -408,7 +408,7 @@ class HostFile final : public OpenFile {
     v.mtime = int64_t((t - 116444736000000000ull) / 10000000);
     v.type = NodeType::kFile;
     v.mode = kIfReg | 0660;
-    v.uid = v.gid = 10000;
+    v.uid = v.gid = owner_uid();
 #endif
     return v;
   }
@@ -657,7 +657,7 @@ class HostMount final : public Mount {
     // Junctions and symbolic links created on the host are never traversed.
     if (std::filesystem::is_symlink(st) || (attrs & kAttrReparse)) throw VfsError{kEACCES, rel};
     VStat v;
-    v.uid = v.gid = 10000;
+    v.uid = v.gid = owner_uid();
     auto t = std::filesystem::last_write_time(p, ec);
     if (!ec) {
       v.mtime = std::chrono::duration_cast<std::chrono::seconds>(

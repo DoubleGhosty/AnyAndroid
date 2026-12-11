@@ -11,6 +11,7 @@
 
 #include <array>
 #include <atomic>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -67,6 +68,57 @@ struct Tables {
 Tables& tables() {
   static auto* t = new Tables;  // never destroyed: handles may be freed at exit
   return *t;
+}
+
+// android.graphics.Color's HSV conversions (Color.cpp): Skia's SkRGBToHSV and SkHSVToColor.
+void register_color_hsv(rt::NativeRegistry& r) {
+  const char* c = "Landroid/graphics/Color;";
+  r.bind(c, "nativeRGBToHSV", "(III[F)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(3) == kNull) rt.throw_npe("hsv");
+    rt::ArrayObject& out = rt.array(a.h(3), "float[]");
+    if (out.length < 3) rt.throw_new("Ljava/lang/ArrayIndexOutOfBoundsException;", "3");
+    int32_t red = a.i32(0) & 0xFF, green = a.i32(1) & 0xFF, blue = a.i32(2) & 0xFF;
+    int32_t mn = std::min({red, green, blue}), mx = std::max({red, green, blue}), delta = mx - mn;
+    float hsv[3] = {0, 0, float(mx) / 255.0f};
+    if (delta != 0) {
+      hsv[1] = float(delta) / float(mx);
+      float h = red == mx ? float(green - blue) / float(delta)
+                : green == mx ? 2 + float(blue - red) / float(delta)
+                              : 4 + float(red - green) / float(delta);
+      h *= 60;
+      if (h < 0) h += 360;
+      hsv[0] = h;
+    }
+    std::memcpy(out.data.data(), hsv, sizeof hsv);
+    return 0;
+  });
+  r.bind(c, "nativeHSVToColor", "(I[F)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(1) == kNull) rt.throw_npe("hsv");
+    rt::ArrayObject& in = rt.array(a.h(1), "float[]");
+    if (in.length < 3) rt.throw_new("Ljava/lang/ArrayIndexOutOfBoundsException;", "3");
+    float hsv[3];
+    std::memcpy(hsv, in.data.data(), sizeof hsv);
+    auto round = [](float x) { return uint32_t(int32_t(std::floor(x + 0.5f))); };
+    uint32_t alpha = uint32_t(a.i32(0)) & 0xFF;
+    float sat = std::clamp(hsv[1], 0.0f, 1.0f), val = std::clamp(hsv[2], 0.0f, 1.0f);
+    uint32_t v = round(val * 255);
+    auto argb = [&](uint32_t red, uint32_t green, uint32_t blue) {
+      return rt::ret_int(int32_t((alpha << 24) | (red << 16) | (green << 8) | blue));
+    };
+    if (std::fabs(sat) <= 1.0f / 4096) return argb(v, v, v);
+    float hx = (hsv[0] < 0 || hsv[0] >= 360) ? 0 : hsv[0] / 60;
+    float w = std::floor(hx), f = hx - w;
+    uint32_t p = round((1 - sat) * val * 255), q = round((1 - sat * f) * val * 255),
+             t = round((1 - sat * (1 - f)) * val * 255);
+    switch (unsigned(w)) {
+      case 0: return argb(v, t, p);
+      case 1: return argb(q, v, p);
+      case 2: return argb(p, v, t);
+      case 3: return argb(p, q, v);
+      case 4: return argb(t, p, v);
+      default: return argb(v, p, q);
+    }
+  });
 }
 
 void register_color_space(rt::NativeRegistry& r) {
@@ -505,6 +557,7 @@ void register_framework_graphics(rt::NativeRegistry& r) {
   register_property_values_holder(r);
   register_graphics_environment(r);
   register_color_space(r);
+  register_color_hsv(r);
   register_render_node(r);
   register_framework_paint(r);
   register_framework_fonts(r);

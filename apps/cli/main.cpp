@@ -629,6 +629,8 @@ int cmd_exec(const Args& a) {
         const auto& perms = apk->manifest->permissions;
         bridge::libcore_config().internet =
             std::find(perms.begin(), perms.end(), "android.permission.INTERNET") != perms.end();
+        int32_t shared = bridge::shared_user_uid(apk->manifest->shared_user_id);
+        if (shared >= 0) bridge::libcore_config().uid = shared, vfs::owner_uid() = uint32_t(shared);
       }
       // The x86_64 libraries are served at /data/app/<package>/lib/x86_64 (G4); the others
       // (arm64-v8a, armeabi-v7a, x86) cannot run yet.

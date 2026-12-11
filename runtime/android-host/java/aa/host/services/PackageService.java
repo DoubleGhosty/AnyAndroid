@@ -97,7 +97,7 @@ public final class PackageService extends IPackageManager.Stub {
   /** ApplicationInfo.FLAG_SYSTEM, PRIVATE_FLAG_PRIVILEGED. */
   private static final int FLAG_SYSTEM = 0x1, PRIVATE_FLAG_PRIVILEGED = 1 << 3;
   /** The first uid given to a system package (FIRST_APPLICATION_UID is the application's). */
-  private static final int FIRST_SYSTEM_PACKAGE_UID = SystemServer.APP_UID + 1;
+  private static final int FIRST_SYSTEM_PACKAGE_UID = 10001;
 
   private String[][] systemIndex;
   private final java.util.Map<String, PackageParser.Package> systemPackages = new java.util.HashMap<>();
@@ -644,7 +644,7 @@ public final class PackageService extends IPackageManager.Stub {
     if (uid == SystemServer.APP_UID) return pkg().packageName;
     synchronized (this) {
       for (PackageParser.Package p : systemPackages.values()) {
-        if (p.applicationInfo.uid == uid && uid < SystemServer.APP_UID) return p.packageName;
+        if (p.applicationInfo.uid == uid && uid < 10000) return p.packageName;
       }
     }
     int i = uid - FIRST_SYSTEM_PACKAGE_UID;

@@ -72,6 +72,19 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     out.kind = InputStep::Kind::kTap;
     out.x = *x;
     out.y = *y;
+  } else if (command == "press") {
+    if (!expect_args(3)) return "attendu « press X Y MS »";
+    auto x = parse_coordinate(w[1]), y = parse_coordinate(w[2]);
+    if (!x || !y) return "coordonnées invalides";
+    if (*x < 0 || *y < 0 || *x >= float(width) || *y >= float(height)) {
+      return "point hors de l'écran (" + std::to_string(width) + "x" + std::to_string(height) + ")";
+    }
+    auto n = parse_count(w[3], kMaxSleepMs);
+    if (!n) return "durée invalide : " + std::string(w[3]);
+    out.kind = InputStep::Kind::kPress;
+    out.x = *x;
+    out.y = *y;
+    out.count = *n;
   } else if (command == "key") {
     if (!expect_args(1)) return "attendu « key NOM » ou « key CODE »";
     std::optional<int32_t> code;
@@ -169,6 +182,11 @@ void run_input_script(const std::vector<InputStep>& steps, const InputScriptHook
       case InputStep::Kind::kTap:
         // As the shell's `input tap`: the up right after the down, same point.
         bridge::inject_touch(bridge::TouchAction::kDown, s.x, s.y);
+        bridge::inject_touch(bridge::TouchAction::kUp, s.x, s.y);
+        break;
+      case InputStep::Kind::kPress:
+        bridge::inject_touch(bridge::TouchAction::kDown, s.x, s.y);
+        std::this_thread::sleep_for(std::chrono::milliseconds(s.count));
         bridge::inject_touch(bridge::TouchAction::kUp, s.x, s.y);
         break;
       case InputStep::Kind::kKey:

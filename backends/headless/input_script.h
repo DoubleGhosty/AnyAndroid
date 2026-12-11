@@ -17,6 +17,8 @@ namespace aa::backend {
 //   key NAME|CODE    a key pressed then released (KEYCODE_ label, with or
 //                    without the prefix, or code)
 //   text <chars>     typed text (UTF-8, up to the next ';' or line break)
+//   press X Y MS     a touch held MS milliseconds at (X, Y) (a long press: the shell's
+//                    `input swipe X Y X Y MS`)
 //   sleep MS         wait MS milliseconds
 //   settle MS        wait for the events sent to be finished, then for MS
 //                    milliseconds without a new frame (the screen has settled)
@@ -26,10 +28,10 @@ namespace aa::backend {
 //   quit             wait for the events sent to be finished, flush the
 //                    standard streams and end the process (code 0)
 struct InputStep {
-  enum class Kind { kAfterFrames, kTap, kKey, kText, kSleep, kSettle, kRotate, kQuit };
+  enum class Kind { kAfterFrames, kTap, kPress, kKey, kText, kSleep, kSettle, kRotate, kQuit };
   Kind kind = Kind::kQuit;
-  uint64_t count = 0;    // after-frames: frames; sleep, settle: milliseconds; rotate: Surface.ROTATION_*
-  float x = 0, y = 0;    // tap
+  uint64_t count = 0;    // after-frames: frames; press, sleep, settle: milliseconds; rotate: Surface.ROTATION_*
+  float x = 0, y = 0;    // tap, press
   int32_t key_code = 0;  // key
   std::u16string text;   // text
   bool operator==(const InputStep&) const = default;

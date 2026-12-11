@@ -118,7 +118,13 @@ struct LibcoreConfig {
   // Android leaves the process out of the inet group and socket() fails
   // with EACCES for AF_INET and AF_INET6.
   bool internet = true;
+  // The application's uid (getuid, Process.myUid, the Binder identity of its code): 10000
+  // (u0_a0), or that of the system's shared user its manifest declares (android:sharedUserId
+  // android.uid.system: 1000), as PackageManagerService assigns it.
+  int32_t uid = 10000;
 };
+// The uid of one of the system's shared users (Process.*_UID), -1 for any other name.
+int32_t shared_user_uid(const std::string& shared_user_id);
 LibcoreConfig& libcore_config();
 void register_libcore_natives(rt::NativeRegistry& registry);
 // Start-up sequence of ART for the boot class path: initialises the classes

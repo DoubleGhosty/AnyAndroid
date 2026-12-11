@@ -505,6 +505,19 @@ quit"
              --input "after-frames 1\nsettle 6000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/messaging.apk aa.host.ProcessLauncher com.android.messaging)
       set_tests_properties(e2e-process-messaging PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # Messaging, usage: "+" opens ConversationActivity on the contact picker (its empty-state
+      # image decoded by BitmapFactory.nativeDecodeAsset). The caret of the "To" field blinks,
+      # so the script sleeps instead of waiting for a still screen. Probes: the toolbar, the
+      # field's underline, ALL CONTACTS selected (its white indicator, FREQUENTS without one),
+      # the image (grey frame, white mountain, light grey second bubble), the white page, the
+      # dialpad button.
+      aa_e2e(process-messaging-new CODE 0 MATCH "activité au premier plan"
+        FRAME 1080x1920 "500,150,#689F38" "540,126,#C6DBB4" "700,290,#FFFFFF" "300,290,#689F38" "380,950,#C6C6C6"
+              "490,1020,#FFFFFF" "650,1150,#D8D8D8" "540,1500,#FFFFFF" "1012,48,#FFFFFF"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 6000\ntap 930 1805\nsleep 8000\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/messaging.apk aa.host.ProcessLauncher com.android.messaging)
+      set_tests_properties(e2e-process-messaging-new PROPERTIES FIXTURES_REQUIRED gsi-apps)
       # DocumentsUI: LauncherActivity (getAppTasks) then FilesActivity on the providers of
       # DownloadProvider and MediaProvider (an APEX's package) run in the process, with the
       # "overlay" and "mount" services, FileObserver on the emulated inotify and no DRM engine.
@@ -533,6 +546,19 @@ quit"
              --input "after-frames 1\nsettle 6000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings)
       set_tests_properties(e2e-process-settings PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # Settings runs as android.uid.system (its sharedUserId), as on a phone. A tap on Display
+      # opens SubSettings with DisplaySettings: the "lock_settings" (no screen lock),
+      # "color_display" (no color management), "device_policy" (no admin) and
+      # "network_management" (no netd) services, and UserManager.getProfiles. Probes: the back
+      # button and its arrow, a stroke of the title "Display", of the "Brightness" header, a
+      # card, the Dark theme switch (off: track, thumb) and its divider.
+      aa_e2e(process-settings-display CODE 0 MATCH "activité au premier plan"
+        FRAME 1080x1920 "115,35,#E1E2ED" "115,73,#5D5F68" "250,73,#30323A" "70,237,#4C5E8B" "540,380,#FAF8FE"
+              "965,1255,#E1E2ED" "900,1240,#787A84" "826,1255,#787A84"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 6000\ntap 400 1595\nsettle 8000\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings)
+      set_tests_properties(e2e-process-settings-display PROPERTIES FIXTURES_REQUIRED gsi-apps)
       aa_e2e(process-calendar CODE 0
         FRAME 1080x1920 "700,60,#DDDDDD" "52,66,#666666" "130,1000,#DDDDDD" "570,450,#DDDDDD" "570,497,#333333"
               "570,1000,#FFFFFF" "900,1000,#FFFFFF"
@@ -548,6 +574,16 @@ quit"
              --wall-clock 2026-03-04T10:30:00Z
              --input "after-frames 1\nsettle 3000\ntap 250 65\nsettle 2000\ntap 130 460\nsettle 3000\nquit" ${calendar})
       set_tests_properties(e2e-process-calendar-month PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # J10, usage: an event created in Calendar's process. This Calendar (the Kotlin port of AOSP
+      # 17) has no event editor, and draws no event: EventGeometry.computeEventRect casts an Int
+      # to Float (ClassCastException, on a phone too). CalendarEventSetup inserts a local
+      # calendar and a recurring event through the real CalendarProvider in the process, then
+      # reads its expanded occurrence from Instances with the columns Calendar's widget reads.
+      aa_e2e(process-calendar-event CODE 0
+        MATCH "événement inséré : true, agenda true, relu : 0, 1772719200000, 1772722800000, Réunion, Salle 3, 1, 2461105, 2461105, -14776091, 0"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --wall-clock 2026-03-04T10:30:00Z ${calendar} --probe aa.host.CalendarEventSetup)
+      set_tests_properties(e2e-process-calendar-event PROPERTIES FIXTURES_REQUIRED gsi-apps)
       # J10, usage: a tap on the header "THU 5" of the week (DayView's GO_TO) shows that day:
       # "TOMORROW, THURSDAY / March 5, 2026" (a stroke of the first line and of the second), the
       # hours column, the day white throughout (no greyed past).
