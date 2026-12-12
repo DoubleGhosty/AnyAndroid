@@ -17,7 +17,10 @@
 // Code of the library uses the System V AMD64 convention (AA_SYSV); the host calls it through
 // function pointers declared with that attribute.
 //
-// Not yet: ELF TLS (PT_TLS, refused), symbol versions (names only), DT_SYMBOLIC lookup order.
+//  - ELF TLS (PT_TLS, R_X86_64_DTPMOD64 and DTPOFF64 of the general-dynamic model, through
+//    __tls_get_addr) and bionic's %fs slots (the stack guard...): elf_tls.h.
+// Not yet: the initial-exec TLS model (R_X86_64_TPOFF64) and TLS variables of another library,
+// symbol versions (names only), DT_SYMBOLIC lookup order.
 
 #include <cstdint>
 #include <functional>
@@ -26,6 +29,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #define AA_SYSV __attribute__((sysv_abi))
@@ -88,6 +92,8 @@ class Library {
   uintptr_t init_array_ = 0, fini_array_ = 0;
   size_t init_array_count_ = 0, fini_array_count_ = 0;
   bool initialized_ = false;
+  size_t tls_module_ = 0;  // ELF TLS module id (elf_tls.h), 0 without PT_TLS
+  std::vector<std::pair<uintptr_t, uintptr_t>> code_;  // executable ranges registered for %fs
 };
 
 // The libraries of a process (bionic's linker namespace, simplified): loads a library and its

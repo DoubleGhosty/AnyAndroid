@@ -21,6 +21,7 @@
 #include "dex-engine/dex_file.h"
 #include "dex-engine/jni.h"
 #include "elf/elf_loader.h"
+#include "elf/elf_tls.h"
 #include "framework-bridge/internal.h"
 #include "vfs/vfs.h"
 
@@ -137,6 +138,7 @@ std::string load_native_library(rt::Runtime& rt, const std::string& path) {
   static bool resolver_set = false;
   if (!resolver_set) {
     rt.set_native_method_resolver(&find_native_method);
+    rt.set_native_thread_hook(&elf::attach_thread);
     resolver_set = true;
   }
   Libraries& l = libraries();
@@ -161,6 +163,7 @@ std::string load_native_library(rt::Runtime& rt, const std::string& path) {
   std::string error;
   if (void* sym = lib->symbol("JNI_OnLoad")) {
     using OnLoad = jint(JNI_ABI*)(JavaVM*, void*);
+    elf::attach_thread();
     jint version = reinterpret_cast<OnLoad>(sym)(rt::java_vm(rt), nullptr);
     if (version == JNI_ERR) {
       ok = false;

@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include "elf/elf_tls.h"
+
 #include <algorithm>
 #include <cstring>
 #include <deque>
@@ -52,7 +54,7 @@ constexpr int64_t kDtNull = 0, kDtNeeded = 1, kDtPltRelSz = 2, kDtHash = 4, kDtS
                   kDtAndroidRelaSz = 0x60000012, kDtAndroidRelr = 0x6fffe000, kDtAndroidRelrSz = 0x6fffe001;
 constexpr uint32_t kRNone = 0, kR64 = 1, kRCopy = 5, kRGlobDat = 6, kRJumpSlot = 7, kRRelative = 8,
                    kRDtpMod64 = 16, kRDtpOff64 = 17, kRTpOff64 = 18, kRIRelative = 37;
-constexpr uint8_t kStbLocal = 0, kStbGlobal = 1, kStbWeak = 2, kSttGnuIfunc = 10;
+constexpr uint8_t kStbLocal = 0, kStbGlobal = 1, kStbWeak = 2, kSttTls = 6, kSttGnuIfunc = 10;
 constexpr uint64_t kPage = 4096;
 
 uint64_t page_floor(uint64_t v) { return v & ~(kPage - 1); }
@@ -193,8 +195,14 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
 
   uint64_t lo = UINT64_MAX, hi = 0;
   const Phdr* dyn = nullptr;
+  const Phdr* tls = nullptr;
   for (const Phdr& ph : p.ph) {
-    if (ph.type == kPtTls) fail(name, "TLS ELF (PT_TLS) pas encore pris en charge");
+    if (ph.type == kPtTls) {
+      if (tls) fail(name, "plusieurs segments PT_TLS");
+      if (ph.filesz > ph.memsz) fail(name, "segment PT_TLS plus grand dans le fichier qu'en mémoire");
+      if (ph.align > kPage) fail(name, "alignement de PT_TLS supérieur à une page");
+      tls = &ph;
+    }
     if (ph.type == kPtDynamic) dyn = &ph;
     if (ph.type != kPtLoad) continue;
     if (ph.filesz > ph.memsz) fail(name, "segment PT_LOAD plus grand dans le fichier qu'en mémoire");
@@ -221,6 +229,12 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
     if (a < map_lo || a > map_hi || len > map_hi - a) fail(name, "table dynamique hors de la projection");
     return a;
   };
+  // ELF TLS: the segment's template (in the mapping) is the library's module.
+  if (tls) {
+    uintptr_t image = in_map(tls->vaddr, tls->filesz);
+    lib->tls_module_ = register_tls_module(reinterpret_cast<const void*>(image), size_t(tls->filesz),
+                                           size_t(tls->memsz), size_t(tls->align));
+  }
 
   // Dynamic section.
   uint64_t rela = 0, relasz = 0, jmprel = 0, pltrelsz = 0, arela = 0, arelasz = 0, relr = 0, relrsz = 0;
@@ -302,6 +316,18 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
     resolved[index] = {true, v};
     return v;
   };
+  // A TLS symbol of a relocation: its offset in this library's TLS block (st_value). One defined
+  // by another library would need that library's module: not supported yet.
+  auto tls_symbol = [&](uint32_t index) -> uint64_t {
+    if (!lib->tls_module_) fail(name, "relocation TLS sans segment PT_TLS");
+    if (index == 0) return 0;
+    in_map(symtab + uint64_t(index) * sizeof(ElfSym), sizeof(ElfSym));
+    ElfSym s;
+    std::memcpy(&s, lib->symtab_ + size_t(index) * sizeof(ElfSym), sizeof(ElfSym));
+    if (s.shndx == 0) fail(name, "variable TLS \"" + str(s.name) + "\" d'une autre bibliothèque : pas encore prise en charge");
+    if ((s.info & 0xf) != kSttTls) fail(name, "relocation TLS vers un symbole qui n'est pas TLS");
+    return s.value;
+  };
   auto apply = [&](uint64_t offset, uint64_t info, int64_t addend) {
     uint32_t type = uint32_t(info), index = uint32_t(info >> 32);
     if (type == kRNone) return;
@@ -312,7 +338,9 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
       case kR64: case kRGlobDat: case kRJumpSlot: value = symbol_value(index) + uint64_t(addend); break;
       case kRIRelative: value = reinterpret_cast<IfuncResolver>(base + uint64_t(addend))(); break;
       case kRCopy: fail(name, "relocation R_X86_64_COPY dans une bibliothèque partagée");
-      case kRDtpMod64: case kRDtpOff64: case kRTpOff64: fail(name, "relocation TLS pas encore prise en charge");
+      case kRDtpMod64: tls_symbol(index); value = lib->tls_module_; break;
+      case kRDtpOff64: value = tls_symbol(index) + uint64_t(addend); break;
+      case kRTpOff64: fail(name, "modèle TLS initial-exec (R_X86_64_TPOFF64) : pas encore pris en charge");
       default: fail(name, "type de relocation x86_64 non pris en charge : " + std::to_string(type));
     }
     std::memcpy(reinterpret_cast<void*>(where), &value, 8);
@@ -412,6 +440,19 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
     i = j;
   }
   FlushInstructionCache(GetCurrentProcess(), lib->mapping_, lib->size_);
+  // Executable ranges, where %fs accesses are patched on their first run (elf_tls.h).
+  for (size_t i = 0; i < pages;) {
+    if (!(page_flags[i] & kPfX)) {
+      ++i;
+      continue;
+    }
+    size_t j = i;
+    while (j < pages && (page_flags[j] & kPfX)) ++j;
+    uintptr_t from = reinterpret_cast<uintptr_t>(lib->mapping_) + i * kPage;
+    lib->code_.emplace_back(from, from + (j - i) * kPage);
+    register_code(from, from + (j - i) * kPage, name);
+    i = j;
+  }
   return lib;
 }
 
@@ -423,12 +464,15 @@ Library::~Library() {
     }
     if (fini_) reinterpret_cast<FiniFn>(fini_)();
   }
+  for (const auto& [from, to] : code_) unregister_code(from, to);
+  if (tls_module_) unregister_tls_module(tls_module_);
   if (mapping_) VirtualFree(mapping_, 0, MEM_RELEASE);
 }
 
 void Library::run_initializers() {
   if (initialized_) return;
   initialized_ = true;
+  attach_thread();
   static char* argv[] = {const_cast<char*>("app_process64"), nullptr};
   static char* envp[] = {nullptr};
   if (init_) reinterpret_cast<InitFn>(init_)(1, argv, envp);

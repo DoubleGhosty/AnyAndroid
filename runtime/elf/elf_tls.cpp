@@ -1,0 +1,294 @@
+#define _CRT_RAND_S  // rand_s
+#include "elf/elf_tls.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <vector>
+
+namespace aa::elf {
+
+namespace {
+
+// --- Bionic's thread area -----------------------------------------------------------------------
+
+constexpr uint32_t kTebTlsSlots = 0x1480;  // TEB.TlsSlots (x64): 64 pointers, then TlsExpansionSlots
+constexpr DWORD kDirectTlsSlots = 64;
+
+struct ThreadArea {
+  uintptr_t slots[kBionicTlsSlots] = {};
+};
+
+struct Indices {
+  DWORD index[kBionicTlsSlots] = {};
+  bool direct = true;  // every index addresses TEB.TlsSlots (< 64)
+};
+
+const Indices& indices() {
+  static const Indices ids = [] {
+    Indices i;
+    for (int k = 0; k < kBionicTlsSlots; ++k) {
+      i.index[k] = TlsAlloc();
+      if (i.index[k] == TLS_OUT_OF_INDEXES || i.index[k] >= kDirectTlsSlots) i.direct = false;
+    }
+    return i;
+  }();
+  return ids;
+}
+
+thread_local std::unique_ptr<ThreadArea> t_area;
+
+// --- Code ranges and patched sites --------------------------------------------------------------
+
+struct CodeRange {
+  uintptr_t end;
+  std::string library;
+};
+
+// The registries are never destroyed: libraries unregister from their destructors, which may run
+// at exit after function-local statics built later than the process's Linker would be gone.
+std::mutex g_code_lock;  // the ranges, the patched sites, the patching itself
+std::map<uintptr_t, CodeRange>& code_ranges() {
+  static auto* m = new std::map<uintptr_t, CodeRange>();
+  return *m;
+}
+std::set<uintptr_t>& patched_sites() {  // instruction addresses
+  static auto* s = new std::set<uintptr_t>();
+  return *s;
+}
+std::set<uintptr_t>& reported_sites() {
+  static auto* s = new std::set<uintptr_t>();
+  return *s;
+}
+
+// The range holding `address` (g_code_lock held), or nullptr.
+const std::pair<const uintptr_t, CodeRange>* range_of(uintptr_t address) {
+  auto& m = code_ranges();
+  auto it = m.upper_bound(address);
+  if (it == m.begin()) return nullptr;
+  --it;
+  return address < it->second.end ? &*it : nullptr;
+}
+
+// Rewrites the %fs access at `site` to read the thread's Windows slot of the same bionic slot.
+// The address field is written first, the prefix last: a thread running the instruction in
+// between still addresses %fs, faults, and waits for the lock (g_code_lock held).
+bool patch(uintptr_t site, const FsAccess& a) {
+  const Indices& ids = indices();
+  if (!ids.direct) return false;
+  uint64_t slot = a.address / 8;
+  uint64_t target = kTebTlsSlots + 8 * uint64_t(ids.index[slot]) + a.address % 8;
+  uint8_t* code = reinterpret_cast<uint8_t*>(site);
+  DWORD old;
+  if (!VirtualProtect(code, a.length, PAGE_EXECUTE_READWRITE, &old)) return false;
+  if (a.width == 4) {
+    uint32_t v = uint32_t(target);
+    std::memcpy(code + a.displacement, &v, 4);
+  } else {
+    std::memcpy(code + a.displacement, &target, 8);
+  }
+  code[a.prefix] = 0x65;  // %gs
+  DWORD ignored;
+  VirtualProtect(code, a.length, old, &ignored);
+  FlushInstructionCache(GetCurrentProcess(), code, a.length);
+  patched_sites().insert(site);
+  return true;
+}
+
+LONG CALLBACK on_fault(EXCEPTION_POINTERS* e) {
+  const EXCEPTION_RECORD* r = e->ExceptionRecord;
+  if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || r->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
+  const uintptr_t rip = uintptr_t(e->ContextRecord->Rip);
+  const uint64_t fault = uint64_t(r->ExceptionInformation[1]);
+  std::lock_guard<std::mutex> guard(g_code_lock);
+  const auto* range = range_of(rip);
+  if (!range) return EXCEPTION_CONTINUE_SEARCH;  // not a library's code
+  if (patched_sites().count(rip)) return EXCEPTION_CONTINUE_EXECUTION;  // patched meanwhile: run it again
+  size_t avail = size_t(std::min<uintptr_t>(15, range->second.end - rip));
+  std::optional<FsAccess> a = decode_fs_access(reinterpret_cast<const uint8_t*>(rip), avail);
+  if (a && a->address == fault && a->address < 8 * uint64_t(kBionicTlsSlots)) {
+    attach_thread();
+    if (patch(rip, *a)) return EXCEPTION_CONTINUE_EXECUTION;
+  }
+  if (a && reported_sites().insert(rip).second) {
+    std::fprintf(stderr, "[AnyAndroid] accès %%fs non pris en charge dans %s (+0x%llx, adresse 0x%llx)\n",
+                 range->second.library.c_str(), static_cast<unsigned long long>(rip - range->first),
+                 static_cast<unsigned long long>(fault));
+  }
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void install_handler() {
+  static std::once_flag once;
+  std::call_once(once, [] { AddVectoredExceptionHandler(1, on_fault); });
+}
+
+// --- ELF TLS modules ----------------------------------------------------------------------------
+
+struct Module {
+  const uint8_t* image = nullptr;
+  size_t file_size = 0, mem_size = 0, align = 1;
+  bool alive = false;
+};
+
+std::mutex g_tls_lock;
+std::vector<Module>& modules() {  // by id - 1; ids are never reused (never destroyed, as above)
+  static auto* m = new std::vector<Module>();
+  return *m;
+}
+
+struct Blocks {
+  std::vector<void*> by_module;
+  ~Blocks() {
+    for (void* b : by_module) _aligned_free(b);
+  }
+};
+thread_local Blocks t_blocks;
+
+}  // namespace
+
+// --- Public API ---------------------------------------------------------------------------------
+
+uintptr_t stack_guard() {
+  static const uintptr_t guard = [] {
+    unsigned int lo = 0, hi = 0;
+    if (rand_s(&lo) != 0 || rand_s(&hi) != 0) {
+      LARGE_INTEGER c;
+      QueryPerformanceCounter(&c);
+      lo = unsigned(c.QuadPart) ^ GetCurrentProcessId();
+      hi = unsigned(uint64_t(c.QuadPart) >> 32) ^ 0x9e3779b9u;
+    }
+    return (uintptr_t(hi) << 32) | lo;
+  }();
+  return guard;
+}
+
+void attach_thread() {
+  if (t_area) return;
+  const Indices& ids = indices();
+  t_area = std::make_unique<ThreadArea>();
+  t_area->slots[kTlsSlotSelf] = reinterpret_cast<uintptr_t>(t_area.get());
+  t_area->slots[kTlsSlotStackGuard] = stack_guard();
+  for (int k = 0; k < kBionicTlsSlots; ++k) {
+    if (ids.index[k] != TLS_OUT_OF_INDEXES) TlsSetValue(ids.index[k], reinterpret_cast<void*>(t_area->slots[k]));
+  }
+}
+
+uintptr_t thread_pointer() {
+  attach_thread();
+  return reinterpret_cast<uintptr_t>(t_area.get());
+}
+
+void register_code(uintptr_t begin, uintptr_t end, const std::string& library) {
+  install_handler();
+  std::lock_guard<std::mutex> guard(g_code_lock);
+  code_ranges()[begin] = CodeRange{end, library};
+}
+
+void unregister_code(uintptr_t begin, uintptr_t end) {
+  std::lock_guard<std::mutex> guard(g_code_lock);
+  code_ranges().erase(begin);
+  auto& sites = patched_sites();
+  sites.erase(sites.lower_bound(begin), sites.lower_bound(end));
+  auto& reported = reported_sites();
+  reported.erase(reported.lower_bound(begin), reported.lower_bound(end));
+}
+
+size_t patched_fs_sites() {
+  std::lock_guard<std::mutex> guard(g_code_lock);
+  return patched_sites().size();
+}
+
+std::optional<FsAccess> decode_fs_access(const uint8_t* c, size_t n) {
+  size_t i = 0;
+  std::optional<size_t> fs;
+  bool address32 = false;
+  for (; i < n && i < 14; ++i) {  // legacy prefixes
+    uint8_t b = c[i];
+    if (b == 0x64) fs = i;
+    else if (b == 0x67) address32 = true;
+    else if (b != 0x66 && b != 0xF2 && b != 0xF3 && b != 0x2E && b != 0x36 && b != 0x3E && b != 0x26 && b != 0x65 && b != 0xF0) break;
+  }
+  if (!fs || i >= n) return std::nullopt;
+  if ((c[i] & 0xF0) == 0x40 && ++i >= n) return std::nullopt;  // REX
+  uint8_t op = c[i++];
+  FsAccess a;
+  a.prefix = *fs;
+  if (op >= 0xA0 && op <= 0xA3) {  // mov between the accumulator and moffs
+    a.width = address32 ? 4 : 8;
+    if (i + a.width > n) return std::nullopt;
+    a.displacement = i;
+    a.address = 0;
+    std::memcpy(&a.address, c + i, a.width);
+    a.length = i + a.width;
+    return a;
+  }
+  if (op == 0x0F) {
+    if (i >= n) return std::nullopt;
+    uint8_t op2 = c[i++];
+    if ((op2 == 0x38 || op2 == 0x3A) && i++ >= n) return std::nullopt;
+  }
+  if (i + 6 > n) return std::nullopt;
+  uint8_t modrm = c[i], sib = c[i + 1];
+  // mod 00, r/m 100 (SIB), SIB without index (100) and without base (101): [disp32].
+  if ((modrm & 0xC7) != 0x04 || (sib & 0x3F) != 0x25) return std::nullopt;
+  int32_t disp;
+  std::memcpy(&disp, c + i + 2, 4);
+  a.width = 4;
+  a.displacement = i + 2;
+  a.address = address32 ? uint64_t(uint32_t(disp)) : uint64_t(int64_t(disp));
+  a.length = i + 6;
+  return a;
+}
+
+size_t register_tls_module(const void* image, size_t file_size, size_t mem_size, size_t align) {
+  std::lock_guard<std::mutex> guard(g_tls_lock);
+  Module m;
+  m.image = static_cast<const uint8_t*>(image);
+  m.file_size = file_size;
+  m.mem_size = mem_size;
+  m.align = align ? align : 1;
+  m.alive = true;
+  modules().push_back(m);
+  return modules().size();
+}
+
+void unregister_tls_module(size_t id) {
+  std::lock_guard<std::mutex> guard(g_tls_lock);
+  if (id && id <= modules().size()) modules()[id - 1].alive = false;
+}
+
+AA_SYSV void* tls_get_addr(const TlsIndex* index) {
+  size_t id = size_t(index->module);
+  std::vector<void*>& blocks = t_blocks.by_module;
+  if (id && id <= blocks.size() && blocks[id - 1]) return static_cast<uint8_t*>(blocks[id - 1]) + index->offset;
+  Module m;
+  {
+    std::lock_guard<std::mutex> guard(g_tls_lock);
+    if (id && id <= modules().size()) m = modules()[id - 1];
+  }
+  if (!m.alive) {
+    std::fprintf(stderr, "[AnyAndroid] __tls_get_addr : module TLS %zu inconnu ou déchargé\n", id);
+    std::abort();
+  }
+  size_t align = std::max<size_t>(m.align, alignof(std::max_align_t));
+  void* block = _aligned_malloc(std::max<size_t>(m.mem_size, 1), align);
+  if (!block) {
+    std::fprintf(stderr, "[AnyAndroid] __tls_get_addr : mémoire insuffisante (%zu octets)\n", m.mem_size);
+    std::abort();
+  }
+  std::memcpy(block, m.image, m.file_size);
+  std::memset(static_cast<uint8_t*>(block) + m.file_size, 0, m.mem_size - m.file_size);
+  if (blocks.size() < id) blocks.resize(id, nullptr);
+  blocks[id - 1] = block;
+  return static_cast<uint8_t*>(block) + index->offset;
+}
+
+}  // namespace aa::elf

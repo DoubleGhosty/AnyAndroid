@@ -1258,6 +1258,7 @@ uint64_t Runtime::invoke_jni(Method* m, const uint32_t* args, uint32_t nargs) {
   };
   {
     Reacquire again{*this, t};
+    if (native_thread_hook_) native_thread_hook_();
     raw = call_native(*this, m->jni_fn, ints, fps, stack, rtype);
   }
 

@@ -13,6 +13,7 @@
 #include <mutex>
 
 #include "bionic/internal.h"
+#include "elf/elf_tls.h"
 
 namespace aa::bionic {
 
@@ -275,6 +276,8 @@ void add_threads(Table& t) {
   t["gettid"] = addr(&bi_gettid);
   t["getpid"] = addr(&bi_getpid);
   t["sched_yield"] = addr(&bi_sched_yield);
+  // ELF TLS of the general-dynamic model (bionic's libc exports it): runtime/elf/elf_tls.h.
+  t["__tls_get_addr"] = addr(&elf::tls_get_addr);
 }
 
 }  // namespace aa::bionic

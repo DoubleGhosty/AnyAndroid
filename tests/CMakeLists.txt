@@ -20,6 +20,7 @@ add_executable(aa_unit_tests
   unit/test_skia.cpp
   unit/test_text.cpp
   unit/test_elf.cpp
+  unit/test_elf_tls.cpp
   unit/test_bionic.cpp)
 target_include_directories(aa_unit_tests PRIVATE unit)
 target_link_libraries(aa_unit_tests PRIVATE aa_tooling aa_bridge aa_dex aa_apk aa_image aa_vfs aa_regex aa_text aa_skia
@@ -215,7 +216,7 @@ if(AA_LIBCORE_DIR)
       # Probes: the action bar, strokes of the "4" and of the "2" of "42" (add(40, 2)), the
       # background after the text and below it.
       aa_e2e(process-native-lib CODE 0 MATCH "activité au premier plan"
-        ERROR_MATCH "I/native-lib: JNI_OnLoad : 1 méthode enregistrée.*I/native-lib: fichier : 24 octets relus \\(Bonjour du code natif : \\)"
+        ERROR_MATCH "I/native-lib: JNI_OnLoad : 1 méthode enregistrée.*I/native-lib: fichier : 24 octets relus \\(Bonjour du code natif : \\), appel 1 de ce fil"
         FRAME 1080x1920 "540,70,#1A1B20" "390,165,#787A84" "414,170,#787A84" "1000,175,#EDEDF6" "540,500,#EDEDF6"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/native-lib.apk aa.host.ProcessLauncher com.anyandroid.samples.nativelib --until-resumed)

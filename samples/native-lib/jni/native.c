@@ -4,7 +4,8 @@
 // Its two native methods take both of ART's paths: add() is bound by RegisterNatives in
 // JNI_OnLoad, stringFromJNI() is found by its Java_ symbol on its first call. stringFromJNI also
 // writes and reads back a file of the application's data directory: native code runs without the
-// runtime's lock, which the file shims take back for the VFS.
+// runtime's lock, which the file shims take back for the VFS. Built with -fstack-protector-strong
+// (its local arrays are guarded by %fs:0x28) and a __thread counter of its calls (ELF TLS).
 #include <stddef.h>
 #include <stdint.h>
 
@@ -43,6 +44,8 @@ typedef jint (*RegisterNativesFn)(JNIEnv*, jclass, const JNINativeMethod*, jint)
 
 static jint add(JNIEnv* env, jclass cls, jint a, jint b) { return a + b; }
 
+static __thread int calls;
+
 jstring Java_com_anyandroid_samples_nativelib_MainActivity_stringFromJNI(JNIEnv* env, jclass cls, jint value) {
   char* text = malloc(128);
   if (!text) return NULL;
@@ -53,7 +56,8 @@ jstring Java_com_anyandroid_samples_nativelib_MainActivity_stringFromJNI(JNIEnv*
   long n = fd < 0 ? -1 : write(fd, text, 24) == 24 ? pread(fd, back, sizeof(back) - 1, 0) : -1;
   if (fd >= 0) close(fd);
   unlink(path);
-  __android_log_print(ANDROID_LOG_INFO, "native-lib", "fichier : %ld octets relus (%s)", n, back);
+  __android_log_print(ANDROID_LOG_INFO, "native-lib", "fichier : %ld octets relus (%s), appel %d de ce fil", n, back,
+                      ++calls);
   jstring s = ((NewStringUTFFn)(*env)[167])(env, text);
   free(text);
   return s;

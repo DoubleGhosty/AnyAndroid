@@ -61,12 +61,13 @@ aa_sample(resources-demo)
 aa_sample(net-demo)
 # native-lib: a real lib/x86_64/libnative.so (jni/native.c, G4), built by clang and lld for
 # x86_64-linux-android26 without the NDK, against empty stand-ins of libc.so and liblog.so so that
-# its DT_NEEDED names them; the arm64-v8a one stays a stub (not runnable yet). No stack protector:
-# it reads %fs:0x28, which the loader does not provide yet (G4-J8).
+# its DT_NEEDED names them; the arm64-v8a one stays a stub (not runnable yet). Built as the NDK
+# builds: -fstack-protector-strong (bionic's guard at %fs:0x28, G4-J8), and ELF TLS for its
+# __thread counter (-fno-emulated-tls, as from API 29: __tls_get_addr).
 find_program(AA_CLANG clang REQUIRED)
 set(native_dir ${CMAKE_CURRENT_BINARY_DIR}/native-lib)
 set(native_flags --target=x86_64-linux-android26 -fPIC -O2 -nostdlib -shared -fuse-ld=lld
-    -Wl,-z,max-page-size=16384 -fno-stack-protector)
+    -Wl,-z,max-page-size=16384 -fstack-protector-strong -fno-emulated-tls)
 set(native_stubs)
 foreach(name c log)
   set(stub ${native_dir}/system/lib${name}.so)
