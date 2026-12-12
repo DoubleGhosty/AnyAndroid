@@ -34,7 +34,8 @@ import java.util.Objects;
  * latest] of its period); it is ready when its delay passed and its constraints hold, or, not
  * periodic, when its deadline passed. Constraints: charging and battery not low from the battery
  * state SystemBroadcasts sends, storage not low always, device idle never (the application is in
- * front), a network never (the connectivity service has no network), content triggers never.
+ * front), a network when the connectivity service's network satisfies the job's request (its
+ * Ethernet network; JobParameters.getNetwork then names it), content triggers never.
  * A ready job is bound like a phone binds it (bindService of its JobService with
  * BIND_AUTO_CREATE), then startJob(JobParameters) with an IJobCallback: onStartJob returning false
  * finishes it, true waits for jobFinished; enqueue's work items are dequeued (the last one
@@ -318,7 +319,10 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
     if (job.isRequireCharging() && !SystemBroadcasts.sPlugged) return PENDING_CHARGING;
     if (job.isRequireBatteryNotLow() && SystemBroadcasts.sLow) return PENDING_BATTERY_NOT_LOW;
     if (job.isRequireDeviceIdle()) return PENDING_DEVICE_IDLE;
-    if (job.getRequiredNetwork() != null) return PENDING_CONNECTIVITY;
+    if (job.getRequiredNetwork() != null
+        && !(Boolean) aa.host.Reflect.call(job.getRequiredNetwork(), "canBeSatisfiedBy", ConnectivityService.capabilities())) {
+      return PENDING_CONNECTIVITY;
+    }
     if (job.getTriggerContentUris() != null) return PENDING_CONTENT_TRIGGER;
     return PENDING_UNDEFINED;
   }
@@ -383,7 +387,7 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
       JobInfo ji = rec.job;
       params = new JobParameters(callback, rec.namespace, ji.getId(), ji.getExtras(), ji.getTransientExtras(),
           ji.getClipData(), ji.getClipGrantFlags(), deadlineExpired, ji.isExpedited(), ji.isUserInitiated(), null,
-          null, null);
+          null, ji.getRequiredNetwork() != null ? ConnectivityService.network() : null);
     }
 
     /** executeRunnableJob: binds the job's service. */

@@ -17,6 +17,8 @@ capteurs : capteurs 0, accéléromètre null, écoute false
 DRM : moteurs [], gère false, type d'objet 0, type d'origine «  », droits 1
 mémoire : total positif true, libre ≤ total true, disponible = libre true, tampons 0
 batterie : état connu true, courant inconnu, temps de charge restant -1, statistiques d'usage : SecurityException (Access denied, requires: android.permission.BATTERY_STATS)
+réseau : actif 100, ETHERNET connecté true, Ethernet true, internet true, validé true, facturé false, interface eth0
+rappel du réseau par défaut : disponible 100, capacités, liens, bloqué false
 stockage et USB : total 32000000000, libre 8589934592, données de l'application 0, autre uid SecurityException, périphériques USB 0, accessoires null
 type d'un contenu : autorité absente null sans attendre, réglage « vnd.android.cursor.item/system »
 FileObserver : [création note.txt, écriture note.txt, suppression note.txt]

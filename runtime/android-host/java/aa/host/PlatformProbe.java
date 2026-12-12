@@ -94,6 +94,8 @@ public final class PlatformProbe {
     check("DRM", PlatformProbe::drm);
     check("mémoire", PlatformProbe::memory);
     check("batterie", PlatformProbe::battery);
+    check("réseau", PlatformProbe::network);
+    check("rappel du réseau par défaut", PlatformProbe::defaultNetworkCallback);
     check("stockage et USB", PlatformProbe::storageAndUsb);
     check("type d'un contenu", PlatformProbe::contentTypes);
     check("FileObserver", PlatformProbe::fileObserver);
@@ -306,6 +308,54 @@ public final class PlatformProbe {
   // --- Debug.getMemInfo ------------------------------------------------------------------------
 
   // --- BatteryManager, BatteryStatsManager ---------------------------------------------------
+
+  /** The device's network as ConnectivityManager reports it: one Ethernet network, connected. */
+  static String network() throws Exception {
+    Object cm = service("connectivity");
+    Object active = call(cm, "getActiveNetwork");
+    Object info = call(cm, "getActiveNetworkInfo");
+    Object caps = call(cm, "getNetworkCapabilities", new Class<?>[] {Class.forName("android.net.Network")}, active);
+    Object lp = call(cm, "getLinkProperties", new Class<?>[] {Class.forName("android.net.Network")}, active);
+    return "actif " + active + ", " + call(info, "getTypeName") + " connecté " + call(info, "isConnected")
+        + ", Ethernet " + call(caps, "hasTransport", new Class<?>[] {int.class}, 3)
+        + ", internet " + call(caps, "hasCapability", new Class<?>[] {int.class}, 12)
+        + ", validé " + call(caps, "hasCapability", new Class<?>[] {int.class}, 16)
+        + ", facturé " + call(cm, "isActiveNetworkMetered")
+        + ", interface " + call(lp, "getInterfaceName");
+  }
+
+  /** registerDefaultNetworkCallback: the callback hears the network, its capabilities and links. */
+  static String defaultNetworkCallback() throws Exception {
+    Object cm = service("connectivity");
+    StringBuffer heard = new StringBuffer();
+    java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+    android.net.ConnectivityManager.NetworkCallback cb = new android.net.ConnectivityManager.NetworkCallback() {
+      @Override
+      public void onAvailable(android.net.Network network) {
+        heard.append("disponible ").append(network);
+      }
+
+      @Override
+      public void onCapabilitiesChanged(android.net.Network network, android.net.NetworkCapabilities nc) {
+        heard.append(", capacités");
+      }
+
+      @Override
+      public void onLinkPropertiesChanged(android.net.Network network, android.net.LinkProperties lp) {
+        heard.append(", liens");
+      }
+
+      @Override
+      public void onBlockedStatusChanged(android.net.Network network, boolean blocked) {
+        heard.append(", bloqué ").append(blocked);
+        done.countDown();
+      }
+    };
+    call(cm, "registerDefaultNetworkCallback", new Class<?>[] {android.net.ConnectivityManager.NetworkCallback.class}, cb);
+    boolean ok = done.await(10, java.util.concurrent.TimeUnit.SECONDS);
+    call(cm, "unregisterNetworkCallback", new Class<?>[] {android.net.ConnectivityManager.NetworkCallback.class}, cb);
+    return ok ? heard.toString() : "aucun rappel (" + heard + ")";
+  }
 
   static String battery() throws Exception {
     Object bm = service("batterymanager");

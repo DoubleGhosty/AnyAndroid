@@ -437,8 +437,8 @@ quit"
              ${S}/sound-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.sound)
       # G5: jobs run (JobServiceContext): bound with BIND_AUTO_CREATE, startJob, IJobCallback. A
       # chain where each job schedules the next: no constraint (onStartJob false), a minimum
-      # latency of 500 ms, a network required (pending, reason CONNECTIVITY, then run once its
-      # override deadline passed), two work items dequeued and completed, a job cancelled while
+      # latency of 500 ms, a network required (satisfied by the device's Ethernet network: run
+      # at once, before its override deadline), two work items dequeued and completed, a job cancelled while
       # it runs (onStopJob, STOP_REASON_CANCELLED_BY_APP).
       aa_e2e(process-jobs CODE 0 GOLDEN process-jobs.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

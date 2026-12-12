@@ -7,8 +7,8 @@ cycle : MainActivity.onResume
 activité au premier plan
 tâche 1 : onStartJob, rien à faire
 tâche 2 : délai de 500 ms respecté true
-tâche 3 en attente, raison 6
-tâche 3 : échéance dépassée true
+tâche 3 en attente, raison 0
+tâche 3 : échéance dépassée false
 travail : premier, livraison 1
 travail : second, livraison 1
 tâche 4 : file vide
