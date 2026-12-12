@@ -127,7 +127,9 @@ TEST(elf_loads_and_runs_android_x86_64_libraries) {
 TEST(elf_refuses_what_bionic_refuses) {
   CHECK_EQ(load_error("libaa_elfunresolved.so"),
            std::string("\"libaa_elfunresolved.so\" : cannot locate symbol \"nowhere\" referenced by \"libaa_elfunresolved.so\""));
-  CHECK(load_error("libaa_elftls_ie.so").find("initial-exec (R_X86_64_TPOFF64)") != std::string::npos);
+  CHECK_EQ(load_error("libaa_elftls_ie.so"),
+           std::string("\"libaa_elftls_ie.so\" : TLS symbol \"ie\" in dlopened \"libaa_elftls_ie.so\" referenced from "
+                       "\"libaa_elftls_ie.so\" using IE access model"));
   CHECK(load_error("libaa_elfarm64.so").find("machine ELF 183") != std::string::npos);
   CHECK_EQ(load_error("libabsente.so"), std::string("library \"libabsente.so\" not found"));
 

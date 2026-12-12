@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "apk-inspector/apk.h"
+#include "bionic/bionic.h"
 #include "common/clock.h"
 #include "common/bytes.h"
 #include "common/file_io.h"
@@ -36,6 +37,8 @@
 #include "compat/gaps.h"
 #include "dex-engine/opcodes.h"
 #include "dex-engine/runtime.h"
+#include "elf/elf_loader.h"
+#include "elf/elf_tls.h"
 #include "framework-bridge/audio_flinger.h"
 #include "framework-bridge/bridge.h"
 #include "headless/headless_backend.h"
@@ -83,6 +86,10 @@ void usage() {
       "  inspect <fichier.apk> [--json] [--all-apis] [--manifest] [--classes] [--disasm <classe|all>]\n"
       "      Analyse statique : manifeste, DEX, bibliothèques natives, API utilisées, verdict.\n"
       "      Aucun code de l'APK n'est exécuté.\n"
+      "  native load <fichier.apk|fichier.so>... [--lib <nom.so>[,...]]\n"
+      "      Charge chaque bibliothèque x86_64 (lib/x86_64 d'un APK, ou les .so donnés) comme dlopen sur\n"
+      "      les shims bionic, initialiseurs compris, et rapporte le résultat ou l'erreur de bionic.\n"
+      "      Exécute le code des initialiseurs.\n"
       "  run <fichier.apk> [--yes] [--force] [--activity <classe>] [--headless] [--script <fichier>]\n"
       "                    [--do \"<commandes>\"] [--max-instructions <n>] [--locale <bcp47>]\n"
       "      Lance l'activité principale dans une fenêtre Windows (ou sans fenêtre avec --headless).\n"
@@ -160,7 +167,7 @@ bool parse_args(const std::vector<std::string>& argv, Args& a) {
                                                    "--script",    "--do",       "--max-instructions", "--top", "--output",
                                                    "--partition", "--bootclasspath", "--system-image", "--data-dir", "--host-dex",
                                                    "--get",       "--locale",   "--density", "--frame-out", "--title",
-                                                   "--input", "--wall-clock"};
+                                                   "--input", "--wall-clock", "--lib"};
   for (size_t i = 1; i < argv.size(); ++i) {
     const std::string& s = argv[i];
     if (a.command.empty() && !text::starts_with(s, "--")) {
@@ -1381,6 +1388,73 @@ int cmd_resources(const Args& a) {
   }
 }
 
+// native load: dlopen of each x86_64 library of APKs or files (G4), on the bionic shims, as
+// System.loadLibrary would load them (dependencies by name among the same libraries).
+int cmd_native(const Args& a) {
+  if (a.positional.size() < 2 || a.positional[0] != "load") {
+    err("usage : anyandroid native load <fichier.apk|fichier.so>... [--lib <nom.so>[,...]]");
+    return kUsage;
+  }
+  std::map<std::string, std::vector<uint8_t>> libs;  // file name -> bytes
+  try {
+    for (size_t i = 1; i < a.positional.size(); ++i) {
+      const std::string& file = a.positional[i];
+      auto bytes = read_file(path_from_utf8(file), 512u << 20);
+      if (bytes.size() >= 4 && std::memcmp(bytes.data(), "\x7f" "ELF", 4) == 0) {
+        libs[file.substr(file.find_last_of("/\\") + 1)] = std::move(bytes);
+        continue;
+      }
+      auto apk = apk::load_apk_bytes(std::move(bytes), path_from_utf8(file));
+      for (const auto& lib : apk->native_libs) {
+        std::string name = lib.path.substr(lib.path.rfind('/') + 1);
+        if (lib.abi == "x86_64" && lib.path == "lib/x86_64/" + name && apk->zip) libs[name] = apk->zip->read(lib.path);
+      }
+    }
+  } catch (const std::exception& e) {
+    err("fichier illisible : " + std::string(e.what()));
+    return kUsage;
+  }
+  std::vector<std::string> order;
+  for (const auto& w : text::split(a.get("--lib"), ',')) {
+    if (!w.empty()) order.emplace_back(w);
+  }
+  if (order.empty()) {
+    for (const auto& [name, bytes] : libs) order.push_back(name);
+  }
+  if (order.empty()) {
+    err("aucune bibliothèque x86_64");
+    return kRefused;
+  }
+  auto vfs = std::make_shared<vfs::Vfs>();
+  vfs->mount("/dev", vfs::dev_mount());
+  elf::Linker linker(
+      [&](const std::string& name) {
+        auto it = libs.find(name.substr(name.find_last_of('/') + 1));
+        return it == libs.end() ? std::vector<uint8_t>{} : it->second;
+      },
+      [](std::string_view sym) { return bionic::lookup(sym); },
+      [](std::string_view name) { return bionic::is_system_library(name); });
+  bionic::Process p;
+  p.vfs = vfs.get();
+  p.linker = &linker;
+  bionic::attach(std::move(p));
+  int failed = 0;
+  for (const std::string& name : order) {
+    out(name + " : ");
+    std::fflush(stdout);
+    try {
+      elf::Library& lib = linker.load(name);
+      out("chargée (" + std::to_string(lib.size() / 1024) + " Kio, " + std::to_string(lib.needed().size()) +
+          " dépendances)\n");
+    } catch (const elf::LoadError& e) {
+      out(std::string("échec : ") + e.what() + "\n");
+      ++failed;
+    }
+  }
+  out("accès %fs corrigés : " + std::to_string(elf::patched_fs_sites()) + "\n");
+  return failed ? kRefused : kOk;
+}
+
 int cmd_compat(const Args& a) {
   StaticRegistry reg;
   if (a.has("--markdown")) {
@@ -1423,6 +1497,7 @@ int dispatch(const std::vector<std::string>& argv) {
   if (a.command == "image") return cmd_image(a);
   if (a.command == "libcore") return cmd_libcore(a);
   if (a.command == "resources") return cmd_resources(a);
+  if (a.command == "native") return cmd_native(a);
   for (const char* planned : {"install", "list", "launch", "stop", "logs", "uninstall"}) {
     if (a.command == planned) {
       err("« " + a.command + " » est prévue en phase 5 (gestionnaire de paquets) et n'est pas encore implémentée");

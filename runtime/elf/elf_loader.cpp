@@ -187,7 +187,8 @@ DynamicInfo read_dynamic_info(std::span<const uint8_t> file) {
 
 struct Library::Sym : ElfSym {};
 
-std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::string name, const ImportResolver& resolve) {
+std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::string name, const ImportResolver& resolve,
+                                       const TlsResolver& resolve_tls) {
   FileView f{file, name};
   Parsed p = parse(f);
   std::unique_ptr<Library> lib(new Library());
@@ -316,17 +317,61 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
     resolved[index] = {true, v};
     return v;
   };
-  // A TLS symbol of a relocation: its offset in this library's TLS block (st_value). One defined
-  // by another library would need that library's module: not supported yet.
-  auto tls_symbol = [&](uint32_t index) -> uint64_t {
-    if (!lib->tls_module_) fail(name, "relocation TLS sans segment PT_TLS");
-    if (index == 0) return 0;
-    in_map(symtab + uint64_t(index) * sizeof(ElfSym), sizeof(ElfSym));
-    ElfSym s;
-    std::memcpy(&s, lib->symtab_ + size_t(index) * sizeof(ElfSym), sizeof(ElfSym));
-    if (s.shndx == 0) fail(name, "variable TLS \"" + str(s.name) + "\" d'une autre bibliothèque : pas encore prise en charge");
-    if ((s.info & 0xf) != kSttTls) fail(name, "relocation TLS vers un symbole qui n'est pas TLS");
-    return s.value;
+  // The symbol of a TLS relocation, as bionic's process_relocation_impl finds it: index 0 is
+  // this library; a local symbol is refused; otherwise the definition here or in a dependency
+  // (an unresolved weak one is absent: module 0, offset 0). Same checks and messages.
+  struct TlsTarget {
+    bool found = false;
+    size_t module = 0;
+    uint64_t value = 0;
+    std::string library, symbol;
+  };
+  auto tls_target = [&](uint32_t index, uint32_t type) -> TlsTarget {
+    TlsTarget t;
+    if (index == 0) {
+      t.found = true;
+      t.library = name;
+    } else {
+      in_map(symtab + uint64_t(index) * sizeof(ElfSym), sizeof(ElfSym));
+      ElfSym s;
+      std::memcpy(&s, lib->symtab_ + size_t(index) * sizeof(ElfSym), sizeof(ElfSym));
+      t.symbol = str(s.name);
+      uint8_t sym_type = s.info & 0xf;
+      if ((s.info >> 4) == kStbLocal) {
+        if (sym_type == 3 /* STT_SECTION */) {
+          fail(name, "unexpected TLS reference to local section in \"" + name + "\": sym type 3, rel type " + std::to_string(type));
+        }
+        fail(name, "unexpected TLS reference to local symbol \"" + t.symbol + "\" in \"" + name + "\": sym type " +
+                       std::to_string(sym_type) + ", rel type " + std::to_string(type));
+      }
+      bool is_tls = sym_type == kSttTls;
+      if (s.shndx != 0) {
+        t.found = true;
+        t.library = name;
+        t.value = s.value;
+      } else if (std::optional<TlsSymbol> d = resolve_tls ? resolve_tls(t.symbol) : std::nullopt) {
+        t.found = true;
+        t.library = d->library;
+        t.module = d->module;
+        t.value = d->value;
+        is_tls = d->is_tls;
+        if (!t.module) {
+          fail(name, "TLS relocation refers to symbol \"" + t.symbol + "\" in solib \"" + t.library + "\" with no TLS segment");
+        }
+      } else if ((s.info >> 4) != kStbWeak) {
+        fail(name, "cannot locate symbol \"" + t.symbol + "\" referenced by \"" + name + "\"");
+      }
+      if (t.found && !is_tls) {
+        fail(name, "reference to non-TLS symbol \"" + t.symbol + "\" from TLS relocation in \"" + name + "\"");
+      }
+    }
+    if (t.found && t.library == name) {
+      if (!lib->tls_module_) {
+        fail(name, "TLS relocation refers to symbol \"" + t.symbol + "\" in solib \"" + name + "\" with no TLS segment");
+      }
+      t.module = lib->tls_module_;
+    }
+    return t;
   };
   auto apply = [&](uint64_t offset, uint64_t info, int64_t addend) {
     uint32_t type = uint32_t(info), index = uint32_t(info >> 32);
@@ -338,9 +383,19 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
       case kR64: case kRGlobDat: case kRJumpSlot: value = symbol_value(index) + uint64_t(addend); break;
       case kRIRelative: value = reinterpret_cast<IfuncResolver>(base + uint64_t(addend))(); break;
       case kRCopy: fail(name, "relocation R_X86_64_COPY dans une bibliothèque partagée");
-      case kRDtpMod64: tls_symbol(index); value = lib->tls_module_; break;
-      case kRDtpOff64: value = tls_symbol(index) + uint64_t(addend); break;
-      case kRTpOff64: fail(name, "modèle TLS initial-exec (R_X86_64_TPOFF64) : pas encore pris en charge");
+      case kRDtpMod64: value = tls_target(index, type).module; break;
+      case kRDtpOff64: value = tls_target(index, type).value + uint64_t(addend); break;  // TLS_DTV_OFFSET 0
+      case kRTpOff64: {
+        // Initial-exec: bionic gives a static offset only to the libraries loaded with the
+        // executable; every library here is dlopened.
+        TlsTarget t = tls_target(index, type);
+        if (t.found) {
+          fail(name, "TLS symbol \"" + t.symbol + "\" in dlopened \"" + t.library + "\" referenced from \"" + name +
+                         "\" using IE access model");
+        }
+        value = uint64_t(addend);  // unresolved weak: &symbol is the thread pointer
+        break;
+      }
       default: fail(name, "type de relocation x86_64 non pris en charge : " + std::to_string(type));
     }
     std::memcpy(reinterpret_cast<void*>(where), &value, 8);
@@ -521,6 +576,12 @@ const void* Library::find_sym(std::string_view name) const {
   return nullptr;
 }
 
+std::optional<TlsSymbol> Library::tls_symbol(std::string_view name) const {
+  const auto* s = static_cast<const ElfSym*>(find_sym(name));
+  if (!s) return std::nullopt;
+  return TlsSymbol{tls_module_, s->value, (s->info & 0xf) == kSttTls, name_};
+}
+
 void* Library::symbol(std::string_view name) const {
   const auto* s = static_cast<const ElfSym*>(find_sym(name));
   if (!s) return nullptr;
@@ -613,7 +674,13 @@ Library& Linker::load_one(const std::string& name, std::vector<std::string>& loa
     }
     return host_ ? host_(sym) : nullptr;
   };
-  std::unique_ptr<Library> lib = Library::load(bytes, name, resolve);
+  TlsResolver resolve_tls = [&](std::string_view sym) -> std::optional<TlsSymbol> {
+    for (Library* l : scope) {
+      if (std::optional<TlsSymbol> t = l->tls_symbol(sym)) return t;
+    }
+    return std::nullopt;
+  };
+  std::unique_ptr<Library> lib = Library::load(bytes, name, resolve, resolve_tls);
   libraries_.push_back(std::move(lib));
   deps_.push_back(std::move(deps));
   return *libraries_.back();

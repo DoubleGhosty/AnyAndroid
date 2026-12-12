@@ -108,6 +108,13 @@ aa_e2e(basic-inspect CODE 0 MATCH "Verdict : COMPATIBLE"
   ARGS inspect ${S}/basic-activity.apk)
 aa_e2e(basic-inspect-json CODE 0 MATCH "\"verdict\": \"compatible\""
   ARGS inspect ${S}/basic-activity.apk --json)
+# G4: native load (dlopen on the bionic shims, initializers run) of the TLS test libraries: one
+# with a stack protector and ELF TLS loads; one using the initial-exec model is refused with
+# bionic's message for a dlopened library.
+aa_e2e(native-load CODE 0 MATCH "libaa_elftls.so : chargée \\([0-9]+ Kio, 0 dépendances\\)"
+  ARGS native load ${AA_ELF_TEST_DIR}/libaa_elftls.so)
+aa_e2e(native-load-ie CODE 4 MATCH "TLS symbol \"ie\" in dlopened \"libaa_elftls_ie.so\" referenced from \"libaa_elftls_ie.so\" using IE access model"
+  ARGS native load ${AA_ELF_TEST_DIR}/libaa_elftls_ie.so)
 aa_e2e(native-inspect CODE 0 MATCH "Verdict : INCOMPATIBLE"
   ARGS inspect ${S}/native-lib.apk)
 aa_e2e(native-run-refused CODE 4

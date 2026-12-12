@@ -50,6 +50,9 @@ aa_elf_test_lib(libaa_bionictest.so SOURCES bionic.c DEPENDS ${system_libs}
 # ELF TLS and bionic's %fs slots (test_elf_tls.cpp): with a stack protector in every function.
 aa_elf_test_lib(libaa_elftls.so SOURCES tls.c OPTIONS -fno-emulated-tls -fstack-protector-all)
 aa_elf_test_lib(libaa_elftls_ie.so SOURCES tls_ie.c OPTIONS -fno-emulated-tls)
+set(tls_dep ${CMAKE_CURRENT_BINARY_DIR}/libaa_elftls_dep.so)
+aa_elf_test_lib(libaa_elftls_dep.so SOURCES tls_dep.c OPTIONS -fno-emulated-tls)
+aa_elf_test_lib(libaa_elftls_user.so SOURCES tls_user.c DEPENDS ${tls_dep} OPTIONS -fno-emulated-tls ${tls_dep})
 set(arm ${CMAKE_CURRENT_BINARY_DIR}/libaa_elfarm64.so)
 add_custom_command(OUTPUT ${arm}
   COMMAND ${AA_CLANG} --target=aarch64-linux-android26 -fPIC -O2 -nostdlib -shared -fuse-ld=lld

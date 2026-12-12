@@ -18,13 +18,16 @@
 // function pointers declared with that attribute.
 //
 //  - ELF TLS (PT_TLS, R_X86_64_DTPMOD64 and DTPOFF64 of the general-dynamic model, through
-//    __tls_get_addr) and bionic's %fs slots (the stack guard...): elf_tls.h.
-// Not yet: the initial-exec TLS model (R_X86_64_TPOFF64) and TLS variables of another library,
-// symbol versions (names only), DT_SYMBOLIC lookup order.
+//    __tls_get_addr, the variable defined here or by a dependency) and bionic's %fs slots (the
+//    stack guard...): elf_tls.h. As bionic's linker (linker_relocate.cpp), the initial-exec
+//    model (R_X86_64_TPOFF64) is refused for a TLS variable of a dlopened library, which every
+//    library loaded here is, and the same malformed TLS relocations are refused.
+// Not yet: symbol versions (names only), DT_SYMBOLIC lookup order.
 
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -43,6 +46,17 @@ struct LoadError : std::runtime_error {
 // Address of an undefined symbol, or nullptr when unknown.
 using ImportResolver = std::function<void*(std::string_view name)>;
 
+// A symbol as a TLS relocation needs it: its library's TLS module (0 without PT_TLS), its raw
+// st_value and type.
+struct TlsSymbol {
+  size_t module = 0;
+  uint64_t value = 0;
+  bool is_tls = false;
+  std::string library;
+};
+// The definition of an undefined symbol of a TLS relocation, among the library's dependencies.
+using TlsResolver = std::function<std::optional<TlsSymbol>(std::string_view name)>;
+
 // The DT_NEEDED and DT_SONAME of a file, read without mapping it (throws LoadError).
 struct DynamicInfo {
   std::string soname;
@@ -53,13 +67,16 @@ DynamicInfo read_dynamic_info(std::span<const uint8_t> file);
 class Library {
  public:
   // Maps and relocates `file` (its bytes are copied); `name` is used in messages.
-  static std::unique_ptr<Library> load(std::span<const uint8_t> file, std::string name, const ImportResolver& resolve);
+  static std::unique_ptr<Library> load(std::span<const uint8_t> file, std::string name, const ImportResolver& resolve,
+                                       const TlsResolver& resolve_tls = {});
   ~Library();
   Library(const Library&) = delete;
   Library& operator=(const Library&) = delete;
 
   // A symbol the library defines (global or weak, not hidden), or nullptr.
   void* symbol(std::string_view name) const;
+  // The same symbol for a TLS relocation (TlsSymbol), or nullopt.
+  std::optional<TlsSymbol> tls_symbol(std::string_view name) const;
   // DT_INIT then DT_INIT_ARRAY, once (bionic passes argc, argv, envp).
   void run_initializers();
 

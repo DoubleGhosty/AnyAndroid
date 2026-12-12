@@ -104,3 +104,24 @@ TEST(elf_tls_slots_stack_protector_and_thread_variables) {
   CHECK(other_zeroed != zeroed);
   CHECK_EQ(get(), 7);
 }
+
+// A TLS variable defined by a dependency: the user's relocations name the dependency's module,
+// both libraries reach the same variable of the thread.
+TEST(elf_tls_variable_of_another_library) {
+  elf::Linker linker{[](const std::string& name) { return read_lib(name); },
+                     [](std::string_view sym) { return bionic::lookup(sym); },
+                     [](std::string_view name) { return bionic::is_system_library(name); }};
+  elf::Library& user = linker.load("libaa_elftls_user.so");
+  elf::Library* dep = linker.find_loaded("libaa_elftls_dep.so");
+  CHECK(dep != nullptr);
+  auto bump = fn<int(AA_SYSV*)()>(user, "user_bump");
+  auto read = fn<int(AA_SYSV*)()>(*dep, "dep_counter");
+  CHECK_EQ(read(), 5);
+  CHECK_EQ(bump(), 6);
+  CHECK_EQ(read(), 6);
+  int other = 0;
+  std::thread t([&] { other = bump(); });
+  t.join();
+  CHECK_EQ(other, 6);
+  CHECK_EQ(read(), 6);
+}
