@@ -184,7 +184,7 @@ int AA_SYSV bi_cond_wait(Cond* c, Mutex* m) {
 struct Timespec {
   int64_t tv_sec, tv_nsec;
 };
-constexpr int kETIMEDOUT = 110, kESRCH = 3;
+constexpr int kETIMEDOUT = 110;
 int AA_SYSV bi_cond_timedwait(Cond* c, Mutex* m, const Timespec* abstime) {
   if (abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000) return kEINVAL;
   uint32_t seen = c->sequence.load(std::memory_order_acquire);
@@ -267,10 +267,6 @@ int AA_SYSV bi_rwlock_unlock(RwLock* l) {
   return 0;
 }
 
-// pthread_join and pthread_detach: no thread is created by these shims yet (pthread_create), so
-// only the calling thread exists for them: joining it is EDEADLK, any other id ESRCH.
-int AA_SYSV bi_join(int64_t thread, void**) { return thread == int64_t(GetCurrentThreadId()) ? kEDEADLK : kESRCH; }
-int AA_SYSV bi_detach(int64_t thread) { return thread == int64_t(GetCurrentThreadId()) ? 0 : kESRCH; }
 
 // syscall(2) for the calls code issues directly: futex (FUTEX_WAIT and FUTEX_WAKE, private or
 // not, with a relative timeout; libc++'s atomic wait), gettid, getrandom; others ENOSYS.
@@ -377,9 +373,7 @@ int AA_SYSV bi_setspecific(uint32_t key, const void* value) {
   return 0;
 }
 
-// pthread_t is a long; the Windows thread id stands for it (and for the Linux tid).
-int64_t AA_SYSV bi_pthread_self() { return int64_t(GetCurrentThreadId()); }
-int AA_SYSV bi_pthread_equal(int64_t a, int64_t b) { return a == b; }
+// The Windows thread id stands for the Linux tid.
 int AA_SYSV bi_gettid() { return int(GetCurrentThreadId()); }
 int AA_SYSV bi_getpid() { return int(GetCurrentProcessId()); }
 int AA_SYSV bi_sched_yield() {
@@ -388,6 +382,28 @@ int AA_SYSV bi_sched_yield() {
 }
 
 }  // namespace
+
+// bionic's pthread_key_clean_all: up to PTHREAD_DESTRUCTOR_ITERATIONS (4) passes over the
+// calling thread's non-null values of keys with a destructor, each value cleared before its
+// destructor runs.
+void run_key_destructors() {
+  for (int pass = 0; pass < 4; ++pass) {
+    bool called = false;
+    for (uint32_t i = 0; i < kKeysMax; ++i) {
+      void(AA_SYSV * destructor)(void*) = nullptr;
+      {
+        std::lock_guard<std::mutex> lock(g_keys_lock);
+        if (g_key_used[i]) destructor = g_key_destructor[i];
+      }
+      void* value = thread_values()[i];
+      if (!destructor || !value) continue;
+      thread_values()[i] = nullptr;
+      destructor(value);
+      called = true;
+    }
+    if (!called) return;
+  }
+}
 
 void add_threads(Table& t) {
   t["pthread_mutex_init"] = addr(&bi_mutex_init);
@@ -409,8 +425,6 @@ void add_threads(Table& t) {
   t["pthread_key_delete"] = addr(&bi_key_delete);
   t["pthread_getspecific"] = addr(&bi_getspecific);
   t["pthread_setspecific"] = addr(&bi_setspecific);
-  t["pthread_self"] = addr(&bi_pthread_self);
-  t["pthread_equal"] = addr(&bi_pthread_equal);
   t["gettid"] = addr(&bi_gettid);
   t["getpid"] = addr(&bi_getpid);
   t["sched_yield"] = addr(&bi_sched_yield);
@@ -422,8 +436,6 @@ void add_threads(Table& t) {
   t["pthread_rwlock_wrlock"] = addr(&bi_rwlock_wrlock);
   t["pthread_rwlock_trywrlock"] = addr(&bi_rwlock_trywrlock);
   t["pthread_rwlock_unlock"] = addr(&bi_rwlock_unlock);
-  t["pthread_join"] = addr(&bi_join);
-  t["pthread_detach"] = addr(&bi_detach);
   t["syscall"] = addr(&bi_syscall);
   // ELF TLS of the general-dynamic model (bionic's libc exports it): runtime/elf/elf_tls.h.
   t["__tls_get_addr"] = addr(&elf::tls_get_addr);

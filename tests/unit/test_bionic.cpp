@@ -272,3 +272,12 @@ TEST(bionic_posix_locales_wide_scanf_directories) {
   CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "locks")(), 0);
   CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "misc")(), 0);
 }
+
+// Native threads, memory mappings and sockets of the shims (libaa_posixtest.so).
+TEST(bionic_posix_threads_mappings_sockets) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_posixtest.so");
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "threads")(), 0);
+  CHECK_EQ(fn<int(AA_SYSV*)(const char*)>(lib, "mappings")("/data"), 0);
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "sockets")(), 0);
+}

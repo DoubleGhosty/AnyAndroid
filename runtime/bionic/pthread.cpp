@@ -1,0 +1,302 @@
+// Threads of the .so (pthread.h): pthread_create runs the start routine on a Windows thread with
+// bionic's thread area (elf::attach_thread: %fs slots, stack guard); pthread_t is a pointer to
+// the thread's record, as bionic's pthread_internal_t*, made on first use for a thread the shims
+// did not create (the runtime's threads). Joinable and detached threads, pthread_exit, the
+// thread-specific data destructors at exit, the attributes bionic keeps (pthread_attr_t of
+// LP64), pthread_getattr_np, thread names. Not here: signals (pthread_kill only checks that the
+// thread exists), scheduling parameters (kept, without effect), a caller-supplied stack
+// (pthread_attr_setstack: only its size is used).
+#include <windows.h>
+
+#include <atomic>
+#include <cstring>
+#include <mutex>
+#include <string>
+
+#include "bionic/internal.h"
+#include "elf/elf_tls.h"
+
+namespace aa::bionic {
+
+namespace {
+
+constexpr int kESRCH = 3, kERANGE_ = 34;
+constexpr uint32_t kAttrDetached = 1;
+constexpr size_t kDefaultStack = 1024 * 1024 - 2 * 4096;  // bionic: 1 MiB less its guard and thread area
+constexpr size_t kGuard = 4096;
+
+// bionic's pthread_attr_t on LP64.
+struct Attr {
+  uint32_t flags;
+  void* stack_base;
+  size_t stack_size;
+  size_t guard_size;
+  int32_t sched_policy;
+  int32_t sched_priority;
+  char reserved[16];
+};
+static_assert(sizeof(Attr) == 56);
+
+using StartFn = void*(AA_SYSV*)(void*);
+
+struct Thread {
+  HANDLE handle = nullptr;  // ours, for joining (nullptr: a thread not created here)
+  DWORD tid = 0;
+  StartFn start = nullptr;
+  void* arg = nullptr;
+  void* result = nullptr;
+  Attr attr{};
+  std::atomic<int> state{0};  // 0 joinable, 1 detached, 2 joined (or being joined)
+  bool foreign = false;
+};
+
+std::mutex g_threads_lock;
+thread_local Thread* t_self = nullptr;
+
+Thread* self() {
+  if (!t_self) {
+    // A thread the shims did not create: its record lives as long as the thread.
+    thread_local Thread record;
+    record.tid = GetCurrentThreadId();
+    record.foreign = true;
+    record.attr.stack_size = kDefaultStack;
+    record.attr.guard_size = kGuard;
+    t_self = &record;
+  }
+  return t_self;
+}
+
+// The end of a thread of ours: destructors, then the record freed if detached.
+void finish(Thread* t, void* result) {
+  t->result = result;
+  run_key_destructors();
+  int expected = 1;
+  if (t->state.load() == 1 && t->state.compare_exchange_strong(expected, 1)) {
+    CloseHandle(t->handle);
+    delete t;
+  }
+}
+
+DWORD WINAPI thread_main(void* p) {
+  auto* t = static_cast<Thread*>(p);
+  t_self = t;
+  elf::attach_thread();
+  void* result = t->start(t->arg);
+  finish(t, result);
+  return 0;
+}
+
+int AA_SYSV bi_attr_init(Attr* a) {
+  *a = Attr{};
+  a->stack_size = kDefaultStack;
+  a->guard_size = kGuard;
+  return 0;
+}
+int AA_SYSV bi_attr_destroy(Attr* a) {
+  std::memset(a, 0x42, sizeof(*a));  // as bionic
+  return 0;
+}
+int AA_SYSV bi_attr_setdetachstate(Attr* a, int state) {
+  if (state == 1) a->flags |= kAttrDetached;        // PTHREAD_CREATE_DETACHED
+  else if (state == 0) a->flags &= ~kAttrDetached;  // PTHREAD_CREATE_JOINABLE
+  else return kEINVAL;
+  return 0;
+}
+int AA_SYSV bi_attr_getdetachstate(const Attr* a, int* state) {
+  *state = (a->flags & kAttrDetached) ? 1 : 0;
+  return 0;
+}
+int AA_SYSV bi_attr_setstacksize(Attr* a, size_t size) {
+  if (size < 16384) return kEINVAL;  // PTHREAD_STACK_MIN (LP64)
+  a->stack_size = size;
+  return 0;
+}
+int AA_SYSV bi_attr_getstacksize(const Attr* a, size_t* size) {
+  *size = a->stack_size;
+  return 0;
+}
+int AA_SYSV bi_attr_setstack(Attr* a, void* base, size_t size) {
+  if ((size & 15) || size < 16384 || (reinterpret_cast<uintptr_t>(base) & 15)) return kEINVAL;
+  a->stack_base = base;
+  a->stack_size = size;
+  return 0;
+}
+int AA_SYSV bi_attr_getstack(const Attr* a, void** base, size_t* size) {
+  *base = a->stack_base;
+  *size = a->stack_size;
+  return 0;
+}
+int AA_SYSV bi_attr_setguardsize(Attr* a, size_t size) {
+  a->guard_size = size;
+  return 0;
+}
+int AA_SYSV bi_attr_getguardsize(const Attr* a, size_t* size) {
+  *size = a->guard_size;
+  return 0;
+}
+int AA_SYSV bi_attr_setschedpolicy(Attr* a, int policy) {
+  a->sched_policy = policy;
+  return 0;
+}
+int AA_SYSV bi_attr_getschedpolicy(const Attr* a, int* policy) {
+  *policy = a->sched_policy;
+  return 0;
+}
+int AA_SYSV bi_attr_setschedparam(Attr* a, const int* param) {
+  a->sched_priority = *param;
+  return 0;
+}
+int AA_SYSV bi_attr_getschedparam(const Attr* a, int* param) {
+  *param = a->sched_priority;
+  return 0;
+}
+int AA_SYSV bi_attr_setscope(Attr*, int scope) { return scope == 0 ? 0 : scope == 1 ? 95 /* EOPNOTSUPP */ : kEINVAL; }
+int AA_SYSV bi_attr_getscope(const Attr*, int* scope) {
+  *scope = 0;  // PTHREAD_SCOPE_SYSTEM
+  return 0;
+}
+
+int AA_SYSV bi_create(Thread** out, const Attr* attr, StartFn start, void* arg) {
+  auto* t = new Thread();
+  if (attr) t->attr = *attr;
+  else bi_attr_init(&t->attr);
+  t->start = start;
+  t->arg = arg;
+  if (t->attr.flags & kAttrDetached) t->state = 1;
+  // The handle is kept open until the thread is joined, or until it ends if detached.
+  t->handle = CreateThread(nullptr, t->attr.stack_size + t->attr.guard_size, thread_main, t,
+                           STACK_SIZE_PARAM_IS_A_RESERVATION | CREATE_SUSPENDED, &t->tid);
+  if (!t->handle) {
+    delete t;
+    return kEAGAIN;
+  }
+  *out = t;
+  ResumeThread(t->handle);
+  return 0;
+}
+
+Thread* AA_SYSV bi_self() { return self(); }
+int AA_SYSV bi_equal(Thread* a, Thread* b) { return a == b; }
+
+int AA_SYSV bi_join(Thread* t, void** result) {
+  if (t == self()) return kEDEADLK;
+  if (!t) return kESRCH;
+  int expected = 0;
+  if (!t->state.compare_exchange_strong(expected, 2)) return kEINVAL;  // detached, or joined already
+  if (t->foreign) {
+    HANDLE h = OpenThread(SYNCHRONIZE, FALSE, t->tid);
+    if (!h) return kESRCH;
+    WaitForSingleObject(h, INFINITE);
+    CloseHandle(h);
+    if (result) *result = nullptr;
+    return 0;
+  }
+  WaitForSingleObject(t->handle, INFINITE);
+  if (result) *result = t->result;
+  CloseHandle(t->handle);
+  delete t;
+  return 0;
+}
+
+int AA_SYSV bi_detach(Thread* t) {
+  if (!t) return kESRCH;
+  int expected = 0;
+  if (!t->state.compare_exchange_strong(expected, 1)) return kEINVAL;
+  if (t->foreign) return 0;
+  // Already ended: its record is ours to free.
+  if (WaitForSingleObject(t->handle, 0) == WAIT_OBJECT_0) {
+    CloseHandle(t->handle);
+    delete t;
+  }
+  return 0;
+}
+
+// pthread_exit: the destructors run, then the thread ends where it is (bionic does not unwind
+// C++ frames either). On a thread the shims did not create, only the destructors run before it
+// ends.
+[[noreturn]] void AA_SYSV bi_exit(void* value) {
+  Thread* t = self();
+  if (t->foreign) {
+    run_key_destructors();
+  } else {
+    finish(t, value);
+  }
+  ExitThread(0);
+}
+
+// pthread_getattr_np: the thread's attributes, with its stack as Windows reserved it (base: the
+// lowest address, as bionic reports it).
+int AA_SYSV bi_getattr_np(Thread* t, Attr* out) {
+  *out = t->attr;
+  if (t->state == 1) out->flags |= kAttrDetached;
+  if (t == self()) {
+    ULONG_PTR low = 0, high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+    out->stack_base = reinterpret_cast<void*>(low);
+    out->stack_size = size_t(high - low);
+  }
+  return 0;
+}
+
+int AA_SYSV bi_setname_np(Thread* t, const char* name) {
+  size_t n = std::strlen(name);
+  if (n > 15) return kERANGE_;  // 16 bytes with the NUL, as the kernel's comm
+  HANDLE h = t == self() ? GetCurrentThread() : (t->handle ? t->handle : OpenThread(THREAD_SET_LIMITED_INFORMATION, FALSE, t->tid));
+  if (!h) return kESRCH;
+  std::wstring w(name, name + n);
+  SetThreadDescription(h, w.c_str());
+  if (h != GetCurrentThread() && h != t->handle) CloseHandle(h);
+  return 0;
+}
+int AA_SYSV bi_getname_np(Thread* t, char* buf, size_t size) {
+  HANDLE h = t == self() ? GetCurrentThread() : t->handle;
+  std::string name;
+  PWSTR w = nullptr;
+  if (h && SUCCEEDED(GetThreadDescription(h, &w)) && w) {
+    for (PWSTR p = w; *p; ++p) name.push_back(char(*p < 0x80 ? *p : '?'));
+    LocalFree(w);
+  }
+  if (name.size() >= size) return kERANGE_;
+  std::memcpy(buf, name.c_str(), name.size() + 1);
+  return 0;
+}
+
+int AA_SYSV bi_kill(Thread* t, int sig) {
+  if (!t) return kESRCH;
+  return sig == 0 ? 0 : kEINVAL;  // no signal is delivered yet
+}
+int AA_SYSV bi_gettid_np(Thread* t) { return int(t->tid); }
+
+}  // namespace
+
+void add_pthread(Table& t) {
+  t["pthread_create"] = addr(&bi_create);
+  t["pthread_self"] = addr(&bi_self);
+  t["pthread_equal"] = addr(&bi_equal);
+  t["pthread_join"] = addr(&bi_join);
+  t["pthread_detach"] = addr(&bi_detach);
+  t["pthread_exit"] = addr(&bi_exit);
+  t["pthread_getattr_np"] = addr(&bi_getattr_np);
+  t["pthread_setname_np"] = addr(&bi_setname_np);
+  t["pthread_getname_np"] = addr(&bi_getname_np);
+  t["pthread_kill"] = addr(&bi_kill);
+  t["pthread_gettid_np"] = addr(&bi_gettid_np);
+  t["pthread_attr_init"] = addr(&bi_attr_init);
+  t["pthread_attr_destroy"] = addr(&bi_attr_destroy);
+  t["pthread_attr_setdetachstate"] = addr(&bi_attr_setdetachstate);
+  t["pthread_attr_getdetachstate"] = addr(&bi_attr_getdetachstate);
+  t["pthread_attr_setstacksize"] = addr(&bi_attr_setstacksize);
+  t["pthread_attr_getstacksize"] = addr(&bi_attr_getstacksize);
+  t["pthread_attr_setstack"] = addr(&bi_attr_setstack);
+  t["pthread_attr_getstack"] = addr(&bi_attr_getstack);
+  t["pthread_attr_setguardsize"] = addr(&bi_attr_setguardsize);
+  t["pthread_attr_getguardsize"] = addr(&bi_attr_getguardsize);
+  t["pthread_attr_setschedpolicy"] = addr(&bi_attr_setschedpolicy);
+  t["pthread_attr_getschedpolicy"] = addr(&bi_attr_getschedpolicy);
+  t["pthread_attr_setschedparam"] = addr(&bi_attr_setschedparam);
+  t["pthread_attr_getschedparam"] = addr(&bi_attr_getschedparam);
+  t["pthread_attr_setscope"] = addr(&bi_attr_setscope);
+  t["pthread_attr_getscope"] = addr(&bi_attr_getscope);
+}
+
+}  // namespace aa::bionic

@@ -12,6 +12,7 @@
 
 #include "bionic/bionic.h"
 #include "elf/elf_loader.h"  // AA_SYSV
+#include "vfs/vfs.h"
 
 namespace aa::bionic {
 
@@ -59,6 +60,9 @@ void add_time(Table& t);
 void add_log(Table& t);
 void add_dl(Table& t);
 void add_scan(Table& t);
+void add_pthread(Table& t);
+void add_mman(Table& t);
+void add_net(Table& t);
 void add_locale(Table& t);  // last: its *_l aliases name the other tables' functions
 
 template <typename F>
@@ -79,6 +83,47 @@ struct Sysv<F> {
   static R AA_SYSV call(A... args) { return F(args...); }
 };
 #define WRAP(fn) ::aa::bionic::addr(&::aa::bionic::Sysv<fn>::call)
+
+// Runs `f` on the VFS, under the process's lock (Process::locked); a VfsError becomes errno and
+// `failure`. errno is set after the lock is released: it is the calling thread's.
+template <typename R, typename F>
+R on_vfs(R failure, F f) {
+  vfs::Vfs* v = process().vfs;
+  if (!v) {
+    set_errno(kENOENT);
+    return failure;
+  }
+  R result = failure;
+  int err = 0;
+  auto work = [&] {
+    try {
+      result = f(*v);
+    } catch (const vfs::VfsError& e) {
+      err = e.err;
+    } catch (const std::exception&) {
+      err = kEIO;
+    }
+  };
+  if (process().locked) {
+    process().locked(work);
+  } else {
+    work();
+  }
+  if (err) {
+    set_errno(err);
+    return failure;
+  }
+  return result;
+}
+
+// Sockets (net.cpp): fcntl(F_SETFL)'s O_NONBLOCK on a socket; read and write of a socket without
+// the process's lock (-2 when `fd` is not a socket).
+void socket_status_flags(int fd, int flags);
+int64_t socket_read(int fd, void* buf, size_t n);
+int64_t socket_write(int fd, const void* buf, size_t n);
+
+// The calling thread's thread-specific data destructors, as at the end of a thread (threads.cpp).
+void run_key_destructors();
 
 // malloc as the .so's (errno ENOMEM on failure): memory the .so may free().
 void* allocate(size_t n);
@@ -138,9 +183,12 @@ inline double va_next_long_double(SysvVaList* ap) {
 }
 
 // The va_list of a variadic shim (inside an AA_SYSV function only), as the .so's own va_list.
-#define AA_SYSV_VA_START(list, last) \
-  __builtin_sysv_va_list list;       \
-  __builtin_sysv_va_start(list, last)
+// The va_list's address escapes (the empty asm): GCC's stdarg pass sees no va_arg, since the
+// shims read the structure themselves, and would otherwise save no argument register at all.
+#define AA_SYSV_VA_START(list, last)                \
+  __builtin_sysv_va_list list;                      \
+  __builtin_sysv_va_start(list, last);              \
+  __asm__ volatile("" : : "r"(&(list)[0]) : "memory")
 #define AA_SYSV_VA_PTR(list) reinterpret_cast<::aa::bionic::SysvVaList*>(&(list)[0])
 #define AA_SYSV_VA_END(list) __builtin_sysv_va_end(list)
 

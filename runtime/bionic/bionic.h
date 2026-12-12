@@ -42,6 +42,9 @@ struct Process {
   // Runs `work` (a VFS access) under the lock that guards the VFS for the rest of the process
   // (in a runtime: the GIL, which native code runs without; rt::NativeAccess). Default: none.
   std::function<void(const std::function<void()>& work)> locked;
+  // android.permission.INTERNET: without it socket(AF_INET, AF_INET6) fails with EACCES and
+  // getaddrinfo with EAI_NODATA, as on Android.
+  bool internet = true;
 };
 
 // Installs `process` for every shim (replaces the previous one). Not thread-safe against shims

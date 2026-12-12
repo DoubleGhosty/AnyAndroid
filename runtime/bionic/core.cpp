@@ -33,6 +33,9 @@ const Table& table() {
     add_log(t);
     add_dl(t);
     add_scan(t);
+    add_pthread(t);
+    add_mman(t);
+    add_net(t);
     add_locale(t);
     return t;
   }();

@@ -70,6 +70,7 @@ elf::Linker& linker(rt::Runtime& rt) {
                                              [](std::string_view name) { return bionic::is_system_library(name); });
     bionic::Process p;
     p.vfs = &libcore_vfs();
+    p.internet = libcore_config().internet;
     p.linker = l.linker.get();
     // The GIL guards the VFS and the Linker; native code runs without it (invoke_jni).
     p.locked = [&rt](const std::function<void()>& work) {

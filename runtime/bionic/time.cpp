@@ -5,6 +5,8 @@
 
 #include <windows.h>
 
+#include <cstdint>
+
 #include "bionic/internal.h"
 #include "common/clock.h"
 
@@ -104,9 +106,68 @@ unsigned AA_SYSV bi_sleep(unsigned s) {
 }
 int64_t AA_SYSV bi_clock() { return process_cpu_nanos() / 1000; }  // CLOCKS_PER_SEC is 1000000
 
+// Calendar conversions (gmtime_r, localtime_r, timegm, mktime) on bionic's struct tm of LP64.
+// The device has no persist.sys.timezone, so bionic's local time zone is "GMT": local time is
+// UTC here too.
+struct Tm {
+  int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst;
+  int64_t tm_gmtoff;
+  const char* tm_zone;
+};
+int64_t days_from_civil(int64_t y, int64_t m, int64_t d) {  // proleptic Gregorian, 1970-01-01 = 0
+  y -= m <= 2;
+  int64_t era = (y >= 0 ? y : y - 399) / 400, yoe = y - era * 400;
+  int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+}
+Tm* to_tm(int64_t t, Tm* out) {
+  int64_t days = t >= 0 ? t / 86400 : -((-t + 86399) / 86400);
+  int64_t secs = t - days * 86400;
+  int64_t z = days + 719468, era = (z >= 0 ? z : z - 146096) / 146097, doe = z - era * 146097;
+  int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365, doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  int64_t mp = (5 * doy + 2) / 153, d = doy - (153 * mp + 2) / 5 + 1, m = mp + (mp < 10 ? 3 : -9);
+  int64_t y = yoe + era * 400 + (m <= 2);
+  if (y - 1900 > INT32_MAX || y - 1900 < INT32_MIN) return set_errno(kEOVERFLOW), nullptr;
+  out->tm_year = int(y - 1900);
+  out->tm_mon = int(m - 1);
+  out->tm_mday = int(d);
+  out->tm_hour = int(secs / 3600);
+  out->tm_min = int(secs / 60 % 60);
+  out->tm_sec = int(secs % 60);
+  out->tm_wday = int(((days % 7) + 11) % 7);  // 1970-01-01 was a Thursday
+  out->tm_yday = int(days - days_from_civil(y, 1, 1));
+  out->tm_isdst = 0;
+  out->tm_gmtoff = 0;
+  out->tm_zone = "GMT";
+  return out;
+}
+Tm* AA_SYSV bi_gmtime_r(const int64_t* t, Tm* out) { return to_tm(*t, out); }
+Tm* AA_SYSV bi_gmtime(const int64_t* t) {
+  thread_local Tm tm;
+  return to_tm(*t, &tm);
+}
+// timegm and mktime normalize the fields (a day 32 is the next month's first) and fill tm_wday
+// and tm_yday, as POSIX asks.
+int64_t AA_SYSV bi_timegm(Tm* tm) {
+  int64_t mon = tm->tm_mon, year = int64_t(tm->tm_year) + 1900;
+  year += mon >= 0 ? mon / 12 : -((11 - mon) / 12);
+  mon = ((mon % 12) + 12) % 12;
+  int64_t t = days_from_civil(year, mon + 1, 1) * 86400 + (int64_t(tm->tm_mday) - 1) * 86400 +
+              int64_t(tm->tm_hour) * 3600 + int64_t(tm->tm_min) * 60 + tm->tm_sec;
+  to_tm(t, tm);
+  return t;
+}
+
 }  // namespace
 
 void add_time(Table& t) {
+  t["gmtime_r"] = addr(&bi_gmtime_r);
+  t["gmtime"] = addr(&bi_gmtime);
+  t["localtime_r"] = addr(&bi_gmtime_r);
+  t["localtime"] = addr(&bi_gmtime);
+  t["timegm"] = addr(&bi_timegm);
+  t["timegm64"] = addr(&bi_timegm);
+  t["mktime"] = addr(&bi_timegm);
   t["clock_gettime"] = addr(&bi_clock_gettime);
   t["clock_getres"] = addr(&bi_clock_getres);
   t["gettimeofday"] = addr(&bi_gettimeofday);

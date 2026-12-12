@@ -41,37 +41,6 @@ std::string absolute(const char* path) {
   return vfs::Vfs::normalize(path, cwd());
 }
 
-// Runs `f` on the VFS, under the process's lock (Process::locked); a VfsError becomes errno and
-// `failure`. errno is set after the lock is released: it is the calling thread's.
-template <typename R, typename F>
-R on_vfs(R failure, F f) {
-  vfs::Vfs* v = process().vfs;
-  if (!v) {
-    set_errno(kENOENT);
-    return failure;
-  }
-  R result = failure;
-  int err = 0;
-  auto work = [&] {
-    try {
-      result = f(*v);
-    } catch (const vfs::VfsError& e) {
-      err = e.err;
-    } catch (const std::exception&) {
-      err = kEIO;
-    }
-  };
-  if (process().locked) {
-    process().locked(work);
-  } else {
-    work();
-  }
-  if (err) {
-    set_errno(err);
-    return failure;
-  }
-  return result;
-}
 
 // bionic's struct stat on x86_64 (sys/stat.h, __STAT64_BODY): 144 bytes.
 struct LinuxStat {
@@ -334,12 +303,14 @@ int fd_open(const char* path, int flags, uint32_t mode) {
 }
 
 int64_t fd_read(int fd, void* buf, size_t n) {
+  if (int64_t r = socket_read(fd, buf, n); r != -2) return r;
   if (fd == 0) return int64_t(std::fread(buf, 1, n, stdin));
   if (is_std(fd)) return fail(kEBADF);
   return on_vfs<int64_t>(-1, [&](vfs::Vfs& v) { return int64_t(v.read(fd, {static_cast<uint8_t*>(buf), n})); });
 }
 
 int64_t fd_write(int fd, const void* buf, size_t n) {
+  if (int64_t r = socket_write(fd, buf, n); r != -2) return r;
   if (FILE* out = std_stream(fd)) {
     size_t done = std::fwrite(buf, 1, n, out);
     std::fflush(out);
@@ -619,6 +590,7 @@ int AA_SYSV bi_fcntl(int fd, int cmd, ...) {
       return on_vfs(-1, [&](vfs::Vfs& v) { return v.open_flags(fd); });
     case 4:            // F_SETFL
       if (is_std(fd)) return 0;
+      socket_status_flags(fd, int32_t(arg));
       return on_vfs(-1, [&](vfs::Vfs& v) {
         v.set_status_flags(fd, int32_t(arg));
         return 0;

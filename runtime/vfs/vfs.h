@@ -83,6 +83,9 @@ class OpenFile {
   virtual void truncate(uint64_t size) = 0;
   virtual void sync() {}
   virtual bool seekable() const { return true; }
+  // The Windows socket behind this open file (a socket, or a pipe end made of one), -1 for any
+  // other file: what the bionic shims send to and receive from.
+  virtual intptr_t host_socket() const { return -1; }
 };
 
 class Mount {

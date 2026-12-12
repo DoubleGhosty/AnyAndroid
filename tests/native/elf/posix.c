@@ -76,6 +76,8 @@ extern long pthread_self(void);
 extern long sysconf(int);
 struct tm { int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst; long tm_gmtoff; const char* tm_zone; };
 extern size_t strftime(char*, size_t, const char*, const struct tm*);
+extern struct tm* gmtime_r(const long*, struct tm*);
+extern long timegm(struct tm*);
 struct dl_phdr_info { uint64_t addr; const char* name; const void* phdr; uint16_t phnum; };
 extern int dl_iterate_phdr(int (*)(struct dl_phdr_info*, size_t, void*), void*);
 extern long syscall(long, ...);
@@ -198,5 +200,261 @@ int misc(void) {
   if (dl_iterate_phdr(count_self, &libraries) != 0 || libraries < 1) return 5;
   if (syscall(186 /* gettid */) != gettid()) return 6;
   if ((char*)stdout != __sF + 152) return 7;
+  long when = 1772620200;  // 2026-03-04 10:30:00 UTC
+  struct tm g;
+  if (!gmtime_r(&when, &g) || g.tm_year != 126 || g.tm_mon != 2 || g.tm_mday != 4 || g.tm_hour != 10 || g.tm_min != 30 ||
+      g.tm_wday != 3 || g.tm_yday != 62 || strcmp(g.tm_zone, "GMT") != 0)
+    return 8;
+  struct tm n = {0, 0, 0, 32, 11, 125, 0, 0, 0, 0, 0};  // 32 December 2025: 1 January 2026
+  if (timegm(&n) != 1767225600 || n.tm_year != 126 || n.tm_mon != 0 || n.tm_mday != 1 || n.tm_wday != 4) return 9;
+  long before = -1;
+  if (!gmtime_r(&before, &g) || g.tm_year != 69 || g.tm_hour != 23 || g.tm_sec != 59) return 10;
+  return 0;
+}
+
+// --- Threads --------------------------------------------------------------------------------------
+
+typedef long pthread_t;
+typedef struct { uint32_t flags; void* base; size_t size, guard; int32_t policy, priority; char r[16]; } pthread_attr_t;
+extern int pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
+extern int pthread_detach(pthread_t);
+extern void pthread_exit(void*);
+extern int pthread_equal(pthread_t, pthread_t);
+extern int pthread_attr_init(pthread_attr_t*);
+extern int pthread_attr_setdetachstate(pthread_attr_t*, int);
+extern int pthread_attr_setstacksize(pthread_attr_t*, size_t);
+extern int pthread_attr_destroy(pthread_attr_t*);
+extern int pthread_getattr_np(pthread_t, pthread_attr_t*);
+extern int pthread_attr_getstacksize(const pthread_attr_t*, size_t*);
+extern int pthread_setname_np(pthread_t, const char*);
+extern int pthread_getname_np(pthread_t, char*, size_t);
+typedef int pthread_key_t;
+extern int pthread_key_create(pthread_key_t*, void (*)(void*));
+extern int pthread_setspecific(pthread_key_t, const void*);
+extern void* pthread_getspecific(pthread_key_t);
+extern int pthread_cond_wait(pthread_cond_t*, pthread_mutex_t*);
+extern int pthread_cond_signal(pthread_cond_t*);
+extern int usleep(unsigned);
+
+static pthread_key_t key;
+static int destructed;
+static pthread_mutex_t lock = {{0}};
+static pthread_cond_t done_cond = {{0}};
+static int detached_done;
+static void on_destruct(void* v) { destructed += (int)(long)v; }
+
+static void* worker(void* arg) {
+  pthread_setspecific(key, (void*)5L);       // run by the destructor at the thread's end
+  char buf[32];
+  snprintf(buf, sizeof buf, "%d", *(int*)arg);  // a stack-protected frame on a new thread
+  return (void*)(long)(*(int*)arg * 2 + (pthread_getspecific(key) == (void*)5L));
+}
+static void* exiting(void* arg) {
+  pthread_setspecific(key, (void*)7L);
+  pthread_exit((void*)99L);
+  return 0;
+}
+static void* detached(void* arg) {
+  pthread_mutex_lock(&lock);
+  detached_done = 1;
+  pthread_cond_signal(&done_cond);
+  pthread_mutex_unlock(&lock);
+  return 0;
+}
+
+int threads(void) {
+  if (pthread_key_create(&key, on_destruct)) return 1;
+  pthread_t t;
+  int arg = 20;
+  void* result = 0;
+  if (pthread_create(&t, 0, worker, &arg) || pthread_join(t, &result) || (long)result != 41) return 2;
+  if (destructed != 5) return 3;
+  if (pthread_create(&t, 0, exiting, 0) || pthread_join(t, &result) || (long)result != 99 || destructed != 12) return 4;
+  if (pthread_join(t, 0) == 0) return 5;  // joined already: its record is gone (ESRCH or EINVAL)
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  if (pthread_attr_setdetachstate(&attr, 1) || pthread_attr_setstacksize(&attr, 256 * 1024)) return 6;
+  pthread_mutex_lock(&lock);
+  if (pthread_create(&t, &attr, detached, 0)) return 7;
+  while (!detached_done) pthread_cond_wait(&done_cond, &lock);
+  pthread_mutex_unlock(&lock);
+  pthread_attr_destroy(&attr);
+  if (pthread_join(t, 0) != 22) return 8;  // EINVAL: detached
+  pthread_t self = pthread_self();
+  if (!pthread_equal(self, pthread_self())) return 9;
+  pthread_attr_t mine;
+  size_t size = 0;
+  if (pthread_getattr_np(self, &mine) || pthread_attr_getstacksize(&mine, &size) || size < 16384) return 10;
+  char name[16];
+  if (pthread_setname_np(self, "aa-test") || pthread_getname_np(self, name, sizeof name) || strcmp(name, "aa-test") != 0) return 11;
+  if (pthread_setname_np(self, "a-name-much-too-long") != 34) return 12;  // ERANGE
+  return 0;
+}
+
+// --- Memory mappings ------------------------------------------------------------------------------
+
+extern void* mmap(void*, size_t, int, int, int, long);
+extern int munmap(void*, size_t);
+extern int mprotect(void*, size_t, int);
+extern int madvise(void*, size_t, int);
+extern int msync(void*, size_t, int);
+extern void* mremap(void*, size_t, size_t, int, ...);
+extern long pread(int, void*, size_t, long);
+#define MAP_FAILED ((void*)-1)
+
+int mappings(const char* base) {
+  char* p = mmap(0, 3 * 4096, 3, 0x22 /* MAP_PRIVATE|MAP_ANONYMOUS */, -1, 0);
+  if (p == MAP_FAILED || p[0] != 0 || p[3 * 4096 - 1] != 0) return 1;
+  p[0] = 'a';
+  p[4096] = 'b';
+  p[2 * 4096] = 'c';
+  if (munmap(p + 4096, 4096)) return 2;  // the middle page only
+  if (p[0] != 'a' || p[2 * 4096] != 'c') return 3;
+  if (mprotect(p, 4096, 1 /* PROT_READ */)) return 4;
+  if (madvise(p + 2 * 4096, 4096, 4 /* MADV_DONTNEED */) || p[2 * 4096] != 0) return 5;
+  if (munmap(p, 3 * 4096)) return 6;
+  char* q = mmap(0, 4096, 3, 0x22, -1, 0);
+  q[10] = 'q';
+  q = mremap(q, 4096, 5 * 4096, 1 /* MREMAP_MAYMOVE */);
+  if (q == MAP_FAILED || q[10] != 'q' || q[5 * 4096 - 1] != 0) return 7;
+  munmap(q, 5 * 4096);
+  // A file: private (a copy) and shared (written back).
+  char path[256];
+  snprintf(path, sizeof path, "%s/mapped", base);
+  int fd = open(path, 0102 /* O_RDWR|O_CREAT */, 0600);
+  if (fd < 0 || write(fd, "0123456789", 10) != 10) return 8;
+  char* priv = mmap(0, 10, 3, 0x02 /* MAP_PRIVATE */, fd, 0);
+  if (priv == MAP_FAILED || priv[3] != '3' || priv[10] != 0) return 9;
+  priv[0] = 'X';
+  char* shared = mmap(0, 10, 3, 0x01 /* MAP_SHARED */, fd, 0);
+  if (shared == MAP_FAILED || shared[0] != '0') return 10;
+  shared[1] = 'Y';
+  if (msync(shared, 10, 4 /* MS_SYNC */)) return 11;
+  char back[10];
+  if (pread(fd, back, 10, 0) != 10 || back[0] != '0' || back[1] != 'Y') return 12;
+  shared[2] = 'Z';
+  munmap(shared, 10);
+  munmap(priv, 10);
+  if (pread(fd, back, 10, 0) != 10 || back[2] != 'Z') return 13;
+  close(fd);
+  errno = 0;
+  if (mmap(0, 10, 1, 0x02, 12345, 0) != MAP_FAILED || errno != 9) return 14;  // EBADF
+  return 0;
+}
+
+// --- Sockets --------------------------------------------------------------------------------------
+
+struct sockaddr { unsigned short family; char data[14]; };
+struct sockaddr_in { unsigned short family; unsigned short port; uint32_t addr; char zero[8]; };
+struct sockaddr_in6 { unsigned short family; unsigned short port; uint32_t flowinfo; unsigned char addr[16]; uint32_t scope; };
+struct pollfd { int fd; short events, revents; };
+struct addrinfo { int flags, family, socktype, protocol; unsigned addrlen; char* canonname; struct sockaddr* addr; struct addrinfo* next; };
+extern int socket(int, int, int);
+extern int bind(int, const struct sockaddr*, unsigned);
+extern int listen(int, int);
+extern int accept(int, struct sockaddr*, unsigned*);
+extern int connect(int, const struct sockaddr*, unsigned);
+extern int getsockname(int, struct sockaddr*, unsigned*);
+extern int getpeername(int, struct sockaddr*, unsigned*);
+extern long send(int, const void*, size_t, int);
+extern long recv(int, void*, size_t, int);
+extern long sendto(int, const void*, size_t, int, const struct sockaddr*, unsigned);
+extern long recvfrom(int, void*, size_t, int, struct sockaddr*, unsigned*);
+extern long read(int, void*, size_t);
+extern int shutdown(int, int);
+extern int setsockopt(int, int, int, const void*, unsigned);
+extern int getsockopt(int, int, int, void*, unsigned*);
+extern int poll(struct pollfd*, unsigned long, int);
+extern int pipe(int[2]);
+extern int socketpair(int, int, int, int[2]);
+extern int getaddrinfo(const char*, const char*, const struct addrinfo*, struct addrinfo**);
+extern void freeaddrinfo(struct addrinfo*);
+extern const char* gai_strerror(int);
+extern const char* inet_ntop(int, const void*, char*, unsigned);
+extern int inet_pton(int, const char*, void*);
+extern int fcntl(int, int, ...);
+extern unsigned short htons(unsigned short);
+
+static int server_fd;
+static void* serve(void* arg) {
+  int c = accept(server_fd, 0, 0);
+  char buf[16] = {0};
+  long n = recv(c, buf, sizeof buf, 0);
+  send(c, buf, (size_t)n, 0);  // echo
+  close(c);
+  return (void*)n;
+}
+
+int sockets(void) {
+  server_fd = socket(2 /* AF_INET */, 1 /* SOCK_STREAM */, 0);
+  if (server_fd < 0) return 1;
+  int one = 1;
+  if (setsockopt(server_fd, 1 /* SOL_SOCKET */, 2 /* SO_REUSEADDR */, &one, 4)) return 2;
+  struct sockaddr_in sa = {2, 0, 0, {0}};
+  if (inet_pton(2, "127.0.0.1", &sa.addr) != 1) return 3;
+  if (bind(server_fd, (struct sockaddr*)&sa, sizeof sa) || listen(server_fd, 1)) return 4;
+  unsigned len = sizeof sa;
+  if (getsockname(server_fd, (struct sockaddr*)&sa, &len) || sa.family != 2 || sa.port == 0) return 5;
+  int type = 0;
+  unsigned tlen = 4;
+  if (getsockopt(server_fd, 1, 3 /* SO_TYPE */, &type, &tlen) || type != 1) return 6;
+  pthread_t t;
+  if (pthread_create(&t, 0, serve, 0)) return 7;
+  int c = socket(2, 1, 0);
+  if (connect(c, (struct sockaddr*)&sa, sizeof sa)) return 8;
+  struct sockaddr_in peer;
+  len = sizeof peer;
+  if (getpeername(c, (struct sockaddr*)&peer, &len) || peer.port != sa.port) return 9;
+  if (send(c, "ping", 4, 0) != 4) return 10;
+  struct pollfd pf = {c, 1 /* POLLIN */, 0};
+  if (poll(&pf, 1, 5000) != 1 || !(pf.revents & 1)) return 11;
+  char buf[8] = {0};
+  if (read(c, buf, sizeof buf) != 4 || strcmp(buf, "ping") != 0) return 12;  // read(2) on a socket
+  void* served = 0;
+  pthread_join(t, &served);
+  if ((long)served != 4) return 13;
+  close(c);
+  close(server_fd);
+  // UDP on loopback.
+  int u = socket(2, 2 /* SOCK_DGRAM */, 0), v = socket(2, 2, 0);
+  struct sockaddr_in ua = {2, 0, 0, {0}};
+  inet_pton(2, "127.0.0.1", &ua.addr);
+  if (bind(u, (struct sockaddr*)&ua, sizeof ua)) return 14;
+  len = sizeof ua;
+  getsockname(u, (struct sockaddr*)&ua, &len);
+  if (sendto(v, "datagram", 8, 0, (struct sockaddr*)&ua, sizeof ua) != 8) return 15;
+  struct sockaddr_in from;
+  len = sizeof from;
+  if (recvfrom(u, buf, sizeof buf, 0, (struct sockaddr*)&from, &len) != 8 || from.family != 2) return 16;
+  close(u);
+  close(v);
+  // Non-blocking: nothing to read yet.
+  int p[2];
+  if (pipe(p)) return 17;
+  if (fcntl(p[0], 4 /* F_SETFL */, 04000 /* O_NONBLOCK */)) return 18;
+  errno = 0;
+  if (read(p[0], buf, 1) != -1 || errno != 11) return 19;  // EAGAIN
+  if (write(p[1], "x", 1) != 1) return 20;
+  struct pollfd pp = {p[0], 1, 0};
+  if (poll(&pp, 1, 5000) != 1 || read(p[0], buf, 1) != 1 || buf[0] != 'x') return 21;
+  close(p[0]);
+  close(p[1]);
+  int s[2];
+  if (socketpair(1 /* AF_UNIX */, 1, 0, s) || write(s[0], "pair", 4) != 4 || read(s[1], buf, 4) != 4) return 22;
+  close(s[0]);
+  close(s[1]);
+  // Names.
+  struct addrinfo hints = {0, 2, 1, 0, 0, 0, 0, 0}, *res = 0;
+  int rc = getaddrinfo("localhost", "8080", &hints, &res);
+  if (rc != 0 || !res || res->family != 2 || res->addrlen != 16) return 23;
+  struct sockaddr_in* ra = (struct sockaddr_in*)res->addr;
+  char text[64];
+  if (ra->port != htons(8080) || !inet_ntop(2, &ra->addr, text, sizeof text) || strcmp(text, "127.0.0.1") != 0) return 24;
+  freeaddrinfo(res);
+  unsigned char a6[16];
+  if (inet_pton(10 /* AF_INET6 */, "::1", a6) != 1 || !inet_ntop(10, a6, text, sizeof text) || strcmp(text, "::1") != 0) return 25;
+  if (strcmp(gai_strerror(8), "hostname nor servname provided, or not known") != 0) return 26;
+  errno = 0;
+  if (socket(1 /* AF_UNIX */, 1, 0) != -1 || errno != 97) return 27;  // EAFNOSUPPORT (not yet)
   return 0;
 }

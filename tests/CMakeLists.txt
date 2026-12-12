@@ -116,6 +116,9 @@ aa_e2e(basic-inspect-json CODE 0 MATCH "\"verdict\": \"compatible\""
 if(AA_MICROG_GMS)
   aa_e2e(native-load-libcxx CODE 0 MATCH "libc\\+\\+_shared.so : chargée"
     ARGS native load ${AA_MICROG_GMS} --lib libc++_shared.so)
+  # GmsCore's conscrypt (BoringSSL inside): sockets, mmap, poll, getaddrinfo, threads.
+  aa_e2e(native-load-conscrypt CODE 0 MATCH "libconscrypt_gmscore_jni.so : chargée"
+    ARGS native load ${AA_MICROG_GMS} --lib libconscrypt_gmscore_jni.so)
   aa_e2e(native-cxx-exceptions CODE 0 MATCH "cxx_exceptions\\(\\) = 421"
     ARGS native load ${AA_ELF_TEST_DIR}/libaa_cxxexceptions.so ${AA_GMS_LIBCXX} --call cxx_exceptions)
 endif()
