@@ -222,7 +222,7 @@ Pièges connus :
 Fait et vérifié (voir STATUS.md pour le détail) :
 - G0-G2 : runtime Dalvik complet, threads, GC, JNI, libcore d'AOSP réelle, VFS, images.
 - G3/J0-J2 : DEX d'hôte (javac + D8), `ServiceManager` local, vrais `PathClassLoader`.
-- G3/J3 (en cours) : services `package` (vrai `PackageParser`), `permissionmgr`, `window`,
+- G3/J3 (fait le 12 décembre ; G3 terminée) : services `package` (vrai `PackageParser`), `permissionmgr`, `window`,
   `display` (1080×1920, 420 dpi, 60 Hz), `input_method`, `accessibility`, `activity_task`,
   `activity` (`getContentProvider`), `content` (`ContentService` d'AOSP : arbre
   d'observateurs, `notifyChange` ; e2e `host-services`), `alarm` (comptabilité
