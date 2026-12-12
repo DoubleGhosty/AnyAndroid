@@ -7,7 +7,7 @@
 Couche de compatibilité qui exécute des applications Android (bytecode DEX) **comme des processus
 Windows**, sans machine virtuelle, sans hyperviseur et sans noyau Linux invité.
 
-> **Avancement : ≈ 74 % vers « Android natif sur Windows »** · dernière campagne de tests
+> **Avancement : ≈ 75 % vers « Android natif sur Windows »** · dernière campagne de tests
 > rapportée : [24 octobre 2026](docs/reports/tests-2026-10-24.md) ; le 10 décembre 2026, `ctest`
 > complet passe sous Windows 11 natif (61 suites, 204 tests unitaires) et G2 est terminée
 > 📊 Détail des jalons et carte complète dans [docs/STATUS.md](docs/STATUS.md) · [Données brutes](docs/progress.json).
@@ -110,14 +110,14 @@ Windows**, sans machine virtuelle, sans hyperviseur et sans noyau Linux invité.
 | J8 — fenêtre Win32 et entrées | fait : `exec --window` montre l'écran ; la souris et le clavier passent par un répartiteur d'entrées fidèle à InputDispatcher jusqu'au vrai framework (deux clics changent le libellé, BACK passe la tâche en arrière-plan comme Android 12+ : tests `process-input` et `process-back`) |
 | J9 — navigation, cycle de vie complet, toasts et dialogues | **fait** : toasts (service `notification` fidèle à NotificationManagerService, `ToastPresenter` du framework ; tests `process-toast` et `process-toast-end`) ; **navigation entre activités faite** (`startActivity`, `finish`, BACK, cycle de vie dans l'ordre d'Android ; tests `process-nav` et `process-nav-back`) ; fenêtres composées comme sur un téléphone (cadres par le `WindowLayout` du framework, une couche par fenêtre, arbre de couches façon SurfaceFlinger) ; **dialogues** (`AlertDialog` du framework, voile de `Dimmer`, clic, annulation par BACK, retour du focus ; tests `process-dialog`, `process-dialog-answer` et `process-dialog-back`) |
 | J10 — une vraie application AOSP affichée et utilisable | **en cours** : DeskClock s'affiche et s'utilise (alarmes, chronomètre, minuteur ; e2e `process-deskclock-*`) ; `startActivityForResult`, modes de lancement et `PendingIntent` d'activité faits (e2e `process-result`, `process-launchmode`, `process-pending`), menus (`process-menu`), rotation (`process-rotation`), plusieurs tâches (`process-tasks`) ; `BATTERY_CHANGED` et `TIME_TICK` émis par le système ; son : `AudioTrack` sur un mélangeur à la AudioFlinger et `MediaPlayer` (WAV, Ogg Vorbis, MP3) et `SoundPool` (`process-sound`), la sonnerie de DeskClock joue à l'expiration d'un minuteur |
-| G5 — microG | **démarré** : service `account` et sessions d'authentificateur (e2e `host-services`, `process-accounts`), services liés (e2e `process-bind`) ; services `appops`, `connectivity`, `jobscheduler`, `location`, `deviceidle` (e2e `host-services`) ; `getPermissionInfo`, `legacy_permission`, `crossprofileapps`, `uimode`, `netstats` (e2e `host-netstats`) ; exécution des tâches de `jobscheduler` (e2e `process-jobs`) ; réglages, « Google Accounts » et Self-Check complet de GmsCore affichés (à la main) ; bloquant : `WebView` |
+| G5 — microG | **démarré** : service `account` et sessions d'authentificateur (e2e `host-services`, `process-accounts`), services liés (e2e `process-bind`) ; services `appops`, `connectivity`, `jobscheduler`, `location`, `deviceidle` (e2e `host-services`) ; `getPermissionInfo`, `legacy_permission`, `crossprofileapps`, `uimode`, `netstats` (e2e `host-netstats`) ; exécution des tâches de `jobscheduler` (e2e `process-jobs`) ; réglages, « Google Accounts » et Self-Check complet de GmsCore affichés (e2e `process-microg-settings`, `process-microg-accounts`) ; `WebView` sur WebView2 (ADR-010, e2e `process-webview-page`, `process-webview-input`, `process-microg-login`) ; bloquant : réseau connu du service `connectivity` |
 
 ## Limites actuelles
 
 Ressources limitées en mode pont (chaînes, couleurs, dimensions, entiers, booléens et mises en page :
 pas d'images, de styles, de thèmes ni de tableaux), bibliothèques natives limitées aux `.so`
-x86_64 (pas encore de signaux, d'AF_UNIX natif ni de `.so` ARM : G4), pas de `WebView` (donc pas
-encore de connexion à un compte Google dans microG), Binder local seulement (pas de transactions entre processus) et
+x86_64 (pas encore de signaux, d'AF_UNIX natif ni de `.so` ARM : G4), `WebView` rendue par WebView2 de Windows (Edge) et non par le Chromium de l'image (ADR-010), pas
+encore de connexion à un compte Google dans microG, Binder local seulement (pas de transactions entre processus) et
 services système encore partiels, annotations limitées aux annotations système (classes
 internes), pas de parallélisme du code Java (verrou global), rendu limité aux contrôles standard
 en mode pont, un seul processus (les fournisseurs des paquets système, ContactsProvider ou
@@ -217,6 +217,7 @@ runtime/vfs/              système de fichiers virtuel du processus Android (mon
 runtime/dex-engine/       format DEX, opcodes, vérification, runtime, interpréteur, classes de base
 runtime/elf/              chargeur ELF-64 x86_64 des bibliothèques .so (G4, ADR-009)
 runtime/bionic/           shims libc, libm, libdl et liblog des bibliothèques .so (G4-J5)
+runtime/webview/          WebView de l'application sur WebView2 de Windows (G5, ADR-010)
 runtime/framework-bridge/ API Java/Android implémentées en natif (registre à statuts)
 runtime/lifecycle/        hôte d'application et cycle de vie des activités
 runtime/compat/           verdict de compatibilité, matrice des API, analyse d'écart
@@ -238,11 +239,18 @@ docs/                     ADR, matrice des API, modèle de menace
 - [ADR-006 — Démarrage des applications par le vrai framework](docs/adr/ADR-006-demarrage-applications.md)
 - [ADR-007 — Moteur de texte](docs/adr/ADR-007-moteur-de-texte.md)
 - [ADR-008 — Moteur 2D](docs/adr/ADR-008-moteur-2d.md)
+- [ADR-010 — WebView sur WebView2](docs/adr/ADR-010-webview-sur-webview2.md)
 - [Matrice des API](docs/compatibility/api-matrix.md) (générée par `anyandroid compat --markdown`)
 - [Modèle de menace](docs/security/threat-model.md) · [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## Composants tiers
 
+- [WebView2](https://learn.microsoft.com/microsoft-edge/webview2/) (Microsoft), en-tête
+  `WebView2.h` du paquet NuGet `Microsoft.Web.WebView2` 1.0.4370.26, licence de type BSD : API
+  du navigateur Edge des WebView (ADR-010). Sans modification dans
+  [runtime/third_party/webview2](runtime/third_party/webview2/README.md)
+  ([licence](runtime/third_party/webview2/LICENSE)) ; le chargeur `WebView2Loader.dll` reste hors
+  du dépôt.
 - [miniz](https://github.com/richgel999/miniz) 3.1.2 (+ 12 commits, `2948eeb`), licence MIT :
   deflate/inflate, CRC-32 et Adler-32 des natives de `java.util.zip`. Fichiers repris sans
   modification dans [runtime/third_party/miniz](runtime/third_party/miniz/README.md), avec leur
