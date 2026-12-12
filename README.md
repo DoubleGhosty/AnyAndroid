@@ -7,7 +7,7 @@
 Couche de compatibilité qui exécute des applications Android (bytecode DEX) **comme des processus
 Windows**, sans machine virtuelle, sans hyperviseur et sans noyau Linux invité.
 
-> **Avancement : ≈ 72 % vers « Android natif sur Windows »** · dernière campagne de tests
+> **Avancement : ≈ 74 % vers « Android natif sur Windows »** · dernière campagne de tests
 > rapportée : [24 octobre 2026](docs/reports/tests-2026-10-24.md) ; le 10 décembre 2026, `ctest`
 > complet passe sous Windows 11 natif (61 suites, 204 tests unitaires) et G2 est terminée
 > 📊 Détail des jalons et carte complète dans [docs/STATUS.md](docs/STATUS.md) · [Données brutes](docs/progress.json).
