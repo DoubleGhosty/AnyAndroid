@@ -93,6 +93,30 @@ verrou global : les shims qui touchent le VFS ou le `Linker` le reprennent (`rt:
 classes de `JNI_OnLoad` non remplacé (`FindClass` résout dans la table globale). Prouvé sur le vrai
 framework par l'e2e `process-native-lib`.
 
+J8, l'essentiel fait le 12 décembre (`runtime/elf/elf_tls.{h,cpp}`). Choix du `%fs` : sous Windows
+x64 la base de `%fs` vaut 0 et un programme ne peut pas la régler (FSGSBASE, que ntdroid utilise,
+voit sa base remise à zéro par le système : comportement non contractuel). Une lecture d'un
+emplacement de bionic (`%fs:8×k`) fait donc une faute à l'adresse `8×k`. Un gestionnaire VEH,
+limité aux plages exécutables des bibliothèques chargées, décode l'instruction à l'adresse fautive
+(préfixes, REX, opcode sur 1 à 3 octets, ModRM `[disp32]` avec SIB `0x25`, ou `moffs` de A0-A3),
+vérifie que son adresse décodée est l'adresse fautive, puis la corrige en place à longueur égale :
+`0x64` → `0x65` et le déplacement vers `gs:0x1480 + 8×index`, l'emplacement du TEB d'un index
+`TlsAlloc` (un par emplacement de bionic, tous inférieurs à 64). Le champ d'adresse est écrit avant
+le préfixe, sous un verrou : un fil qui exécute l'instruction entre les deux fait encore une faute
+et attend. Contrairement à une réécriture au chargement, aucun octet n'est pris pour une
+instruction sans avoir été exécuté. Les valeurs sont posées pour chaque fil qui exécute du code
+natif (initialiseurs, `JNI_OnLoad`, chaque méthode native par `Runtime::set_native_thread_hook`) :
+SELF pointe vers la zone du fil (dont chaque mot reprend un emplacement), le protecteur de pile est
+une valeur aléatoire du processus (`rand_s`), comme bionic en copie une dans chaque fil. TLS ELF :
+modèle général dynamique (celui des `.so` à partir de l'API 29) : `PT_TLS` devient un module,
+`R_X86_64_DTPMOD64`/`DTPOFF64` sont appliquées, `__tls_get_addr` (exporté par les shims) alloue le
+bloc d'un fil au premier accès. Les `.so` compilés pour une API antérieure à 29 emploient le TLS
+émulé de compiler-rt, lié dans le `.so` lui-même, sur les clés `pthread` des shims. Restent : le
+modèle initial-exec (`R_X86_64_TPOFF64`, refusé avec un message), les variables TLS d'une autre
+bibliothèque, un accès `%fs` par registre ou à un déplacement négatif (signalé, la faute reste
+fatale), et la validation sur un `.so` du NDK compilé par un tiers. Prouvé par les tests unitaires
+`elf_tls_*` et l'e2e `process-native-lib` (`-fstack-protector-strong`, compteur `__thread`).
+
 - **G4-J1** : Parseur ELF-64 et validation de structure (`elf_types.h`, `elf_reader.h`/`.cpp`).
 - **G4-J2** : Projection mémoire et gestion des segments `PT_LOAD` (`elf_image.h`/`.cpp`).
 - **G4-J3** : Moteur de réallocations dynamiques x86_64 (`elf_reloc.h`/`.cpp`).

@@ -384,8 +384,12 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    (`lib/x86_64` de l'APK, rempli par `exec`). `nativeLoad` ne passe au `Linker` que les chemins
    sous `/data` : le framework charge lui-même `libstats_jni`, `libframework-connectivity-jni`…,
    dont le pont fournit les natives, et qui doivent continuer à réussir sans effet. e2e
-   `process-native-lib`. Suite : J8, le TLS ELF et la réécriture des accès `%fs` (tout `.so` du
-   NDK lit `%fs:0x28` pour son protecteur de pile), puis `pthread_create`, et les `.so` ARM. L'[évaluation d'ANDROWIN](evaluations/ANDROWIN.md)
+   `process-native-lib`. J8, l'essentiel fait le 12 décembre : `runtime/elf/elf_tls.cpp` (accès
+   `%fs` corrigés vers le TEB à leur première faute par un gestionnaire VEH, TLS ELF par
+   `__tls_get_addr`) ; piège : ses registres sont des statiques jamais détruites, car les
+   destructeurs de `Library` les touchent à la sortie après les statiques locales construites
+   plus tard (sinon `0xc0000374`, corruption du tas). Suite : `pthread_create` (attacher le
+   nouveau fil par `elf::attach_thread`), le TLS initial-exec, puis les `.so` ARM. L'[évaluation d'ANDROWIN](evaluations/ANDROWIN.md)
    décrit ntdroid (ART réel dans un processus Windows par interception d'appels système) : c'est
    la référence pour un **processus hôte isolé** dédié au code natif ; l'option « ART réel à la
    place de notre interpréteur » est archivée.
