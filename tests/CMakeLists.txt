@@ -650,15 +650,16 @@ quit"
       # database, asks AlarmManager to wake it (a PendingIntent of the activity service) and
       # lists it first, switched on. Probes: the top bar of the "7" in white (an enabled alarm),
       # the red thumb and dark track of its switch, the 8:30 alarm moved down (its grey thumb),
-      # the separator under a third alarm, the background below. The day line ("Today" or
-      # "Tomorrow") depends on the hour of the run and is not probed. The trace of the services
+      # the separator under a third alarm, the background below. The clock is fixed
+      # (--wall-clock, 10:30 UTC): the 7:00 alarm is tomorrow's; within two hours of it DeskClock
+      # adds a "Dismiss" row that moves what follows. The trace of the services
       # shows the pending intent created then handed to AlarmManager.set.
       aa_e2e(process-deskclock-new-alarm CODE 0
         MATCH "ActivityService.getIntentSenderWithFeature\nservice : AlarmService.set"
         FRAME 1080x1920 "80,279,#FFFFFF" "1002,322,#D54135" "960,322,#542C68" "950,680,#B9B9B9"
               "300,1261,#3D4592" "540,1500,#1A237E" "540,1805,#FFFFFF" "515,1805,#DA4336"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-             --trace-services
+             --trace-services --wall-clock 2026-03-04T10:30:00Z
              --input "after-frames 1\nsettle 2000\ntap 120 100\nsettle 3000\ntap 540 1805\nsettle 3000\ntap 420 1233\nsettle 2000\ntap 540 793\nsettle 2000\ntap 795 533\nsettle 1000\ntap 800 1405\nsettle 4000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)
       set_tests_properties(e2e-process-deskclock-new-alarm PROPERTIES FIXTURES_REQUIRED gsi-apps)

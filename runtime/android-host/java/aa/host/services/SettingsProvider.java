@@ -102,8 +102,8 @@ public final class SettingsProvider extends ContentProvider {
    * (DatabaseHelper.loadSystemSettings, loadSecureSettings, loadGlobalSettings at
    * android-17.0.0_r1): table, Settings class, constant, kind, resource of the image's
    * SettingsProvider.apk ("android:" for the framework's) or literal value, fraction base.
-   * Generated from DatabaseHelper.java; the defaults its later upgrade steps
-   * (SettingsProvider.UpgradeController) add are not seeded.
+   * Generated from DatabaseHelper.java, then the defaults SettingsProvider.UpgradeController's
+   * upgrade steps add (a string default only when not empty, as they insert it).
    */
   private static final String[][] DEFAULTS = {
       {"system", "System", "HAPTIC_FEEDBACK_ENABLED", "BOOLEAN", "def_haptic_feedback", "0"},
@@ -192,6 +192,50 @@ public final class SettingsProvider extends ContentProvider {
       {"secure", "Secure", "SCREENSAVER_ACTIVATE_ON_DOCK", "BOOLEAN", "android:config_dreamsActivatedOnDockByDefault", "0"},
       {"secure", "Secure", "SCREENSAVER_ACTIVATE_ON_SLEEP", "BOOLEAN", "android:config_dreamsActivatedOnSleepByDefault", "0"},
       {"secure", "Secure", "SCREENSAVER_DEFAULT_COMPONENT", "STRING", "android:config_dreamsDefaultComponent", "0"},
+      // UpgradeController.onUpgradeLocked: the defaults its upgrade steps add (not the watches' ones,
+      // nor LOCATION_MODE, which it derives from LOCATION_PROVIDERS_ALLOWED).
+      {"secure", "Secure", "DOUBLE_TAP_TO_WAKE", "BOOLEAN", "def_double_tap_to_wake", "0"},
+      {"secure", "Secure", "NFC_PAYMENT_DEFAULT_COMPONENT", "STRING_NONEMPTY", "def_nfc_payment_component", "0"},
+      {"global", "Global", "ADD_USERS_WHEN_LOCKED", "BOOLEAN", "def_add_users_from_lockscreen", "0"},
+      {"global", "Global", "BLUETOOTH_DISABLED_PROFILES", "STRING_NONEMPTY", "def_bluetooth_disabled_profiles", "0"},
+      {"secure", "Secure", "SHOW_IME_WITH_HARD_KEYBOARD", "BOOLEAN", "def_show_ime_with_hard_keyboard", "0"},
+      {"secure", "Secure", "LONG_PRESS_TIMEOUT", "INTEGER", "def_long_press_timeout_millis", "0"},
+      {"secure", "Secure", "MULTI_PRESS_TIMEOUT", "INTEGER", "def_multi_press_timeout_millis", "0"},
+      {"secure", "Secure", "SYNC_PARENT_SOUNDS", "BOOLEAN", "def_sync_parent_sounds", "0"},
+      {"system", "System", "END_BUTTON_BEHAVIOR", "INTEGER", "def_end_button_behavior", "0"},
+      {"global", "Global", "WIFI_WAKEUP_ENABLED", "BOOLEAN", "def_wifi_wakeup_enabled", "0"},
+      {"global", "Global", "DEFAULT_RESTRICT_BACKGROUND_DATA", "BOOLEAN", "def_restrict_background_data", "0"},
+      {"secure", "Secure", "BACKUP_MANAGER_CONSTANTS", "STRING_NONEMPTY", "def_backup_manager_constants", "0"},
+      {"global", "Global", "MOBILE_DATA_ALWAYS_ON", "BOOLEAN", "def_mobile_data_always_on", "0"},
+      {"secure", "Secure", "BACKUP_LOCAL_TRANSPORT_PARAMETERS", "STRING_NONEMPTY", "def_backup_local_transport_parameters", "0"},
+      {"secure", "Secure", "ZEN_DURATION", "INTEGER", "def_zen_duration", "0"},
+      {"global", "Global", "BACKUP_AGENT_TIMEOUT_PARAMETERS", "STRING_NONEMPTY", "def_backup_agent_timeout_parameters", "0"},
+      {"global", "Global", "SOUND_TRIGGER_DETECTION_SERVICE_OP_TIMEOUT", "INTEGER", "def_sound_trigger_detection_service_op_timeout", "0"},
+      {"system", "System", "VIBRATE_WHEN_RINGING", "BOOLEAN", "def_vibrate_when_ringing", "0"},
+      {"secure", "Secure", "CHARGING_SOUNDS_ENABLED", "BOOLEAN", "def_charging_sounds_enabled", "0"},
+      {"secure", "Secure", "CHARGING_VIBRATION_ENABLED", "BOOLEAN", "def_charging_vibration_enabled", "0"},
+      {"secure", "Secure", "AWARE_ENABLED", "BOOLEAN", "def_aware_enabled", "0"},
+      {"secure", "Secure", "SKIP_GESTURE", "BOOLEAN", "def_skip_gesture", "0"},
+      {"secure", "Secure", "SILENCE_GESTURE", "BOOLEAN", "def_silence_gesture", "0"},
+      {"secure", "Secure", "AWARE_LOCK_ENABLED", "BOOLEAN", "def_aware_lock_enabled", "0"},
+      {"global", "Global", "WIRELESS_CHARGING_STARTED_SOUND", "STRING_NONEMPTY", "def_wireless_charging_started_sound", "0"},
+      {"global", "Global", "CHARGING_STARTED_SOUND", "STRING_NONEMPTY", "def_charging_started_sound", "0"},
+      {"secure", "Secure", "ACCESSIBILITY_MAGNIFICATION_CAPABILITY", "INTEGER", "def_accessibility_magnification_capabilities", "0"},
+      {"secure", "Secure", "SWIPE_BOTTOM_TO_NOTIFICATION_ENABLED", "BOOLEAN", "def_swipe_bottom_to_notification_enabled", "0"},
+      {"secure", "Secure", "ONE_HANDED_MODE_ENABLED", "BOOLEAN", "def_one_handed_mode_enabled", "0"},
+      {"global", "Global", "DEVELOPMENT_ENABLE_NON_RESIZABLE_MULTI_WINDOW", "BOOLEAN", "def_enable_non_resizable_multi_window", "0"},
+      {"secure", "Secure", "ACCESSIBILITY_BUTTON_MODE", "INTEGER", "def_accessibility_button_mode", "0"},
+      {"secure", "Secure", "ONE_HANDED_MODE_ACTIVATED", "BOOLEAN", "def_one_handed_mode_activated", "0"},
+      {"secure", "Secure", "LOCK_SCREEN_SHOW_QR_CODE_SCANNER", "BOOLEAN", "def_lock_screen_show_qr_code_scanner", "0"},
+      {"system", "System", "APPLY_RAMPING_RINGER", "BOOLEAN", "def_apply_ramping_ringer", "0"},
+      {"global", "Global", "AIRPLANE_MODE_RADIOS", "STRING_NONEMPTY", "def_airplane_mode_radios", "0"},
+      {"secure", "Secure", "STATUS_BAR_SHOW_VIBRATE_ICON", "INTEGER", "def_statusBarVibrateIconEnabled", "0"},
+      {"secure", "Secure", "LOCK_SCREEN_SHOW_ONLY_UNSEEN_NOTIFICATIONS", "BOOLEAN", "def_lock_screen_show_only_unseen_notifications", "0"},
+      {"global", "Global", "WIFI_ALWAYS_REQUESTED", "BOOLEAN", "def_enable_wifi_always_requested", "0"},
+      {"global", "Global", "BATTERY_CHARGING_STATE_UPDATE_DELAY", "INTEGER", "def_battery_charging_state_update_delay_ms", "0"},
+      {"global", "Global", "BATTERY_CHARGING_STATE_ENFORCE_LEVEL", "INTEGER", "def_battery_charging_state_enforce_level", "0"},
+      {"secure", "Secure", "DOUBLE_TAP_TO_SLEEP", "BOOLEAN", "def_double_tap_to_sleep", "0"},
+      {"system", "System", "TEXT_SHOW_PASSWORD", "BOOLEAN", "def_text_show_password", "0"},
   };
 
   private boolean defaultsLoaded;
@@ -218,7 +262,17 @@ public final class SettingsProvider extends ContentProvider {
       } catch (ReflectiveOperationException e) {
         continue;  // a constant this framework no longer has
       }
-      String value = defaultValue(d, own, system);
+      String value;
+      try {
+        value = defaultValue(d, own, system);
+      } catch (RuntimeException e) {
+        Throwable cause = e.getCause() != null ? e.getCause() : e;
+        // A default of @null (def_text_show_password of the GSI): no default, as
+        // UpgradeController catches Resources.NotFoundException.
+        if (cause.getClass().getName().equals("android.content.res.Resources$NotFoundException")) continue;
+        System.err.println("W/SettingsProvider: [AnyAndroid] valeur par défaut de " + key + " illisible (" + d[4] + ") : " + cause);
+        continue;
+      }
       if (value != null) tables.get(d[0]).putIfAbsent(key, value);
     }
   }
@@ -250,13 +304,18 @@ public final class SettingsProvider extends ContentProvider {
     boolean framework = d[4].startsWith("android:");
     Object res = framework ? system : own;
     String name = framework ? d[4].substring(8) : d[4];
-    String type = d[3].equals("BOOLEAN") ? "bool" : d[3].equals("INTEGER") ? "integer" : d[3].equals("STRING") ? "string" : "fraction";
+    boolean nonEmpty = d[3].equals("STRING_NONEMPTY");
+    String kind = nonEmpty ? "STRING" : d[3];
+    String type = kind.equals("BOOLEAN") ? "bool" : kind.equals("INTEGER") ? "integer" : kind.equals("STRING") ? "string" : "fraction";
     int id = resId(res, name, type, framework ? "android" : settings);
     if (id == 0) return null;
-    switch (d[3]) {
+    switch (kind) {
       case "BOOLEAN": return (Boolean) aa.host.Reflect.call(res, "getBoolean", id) ? "1" : "0";
       case "INTEGER": return Integer.toString((Integer) aa.host.Reflect.call(res, "getInteger", id));
-      case "STRING": return (String) aa.host.Reflect.call(res, "getString", id);
+      case "STRING": {
+        String v = (String) aa.host.Reflect.call(res, "getString", id);
+        return nonEmpty && (v == null || v.isEmpty()) ? null : v;
+      }
       default: {
         int base = Integer.parseInt(d[5]);
         return Float.toString((Float) aa.host.Reflect.call(res, "getFraction", id, base, base));
