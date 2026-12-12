@@ -47,12 +47,38 @@ foreach(name c m dl log)
 endforeach()
 aa_elf_test_lib(libaa_bionictest.so SOURCES bionic.c DEPENDS ${system_libs}
   OPTIONS -fno-stack-protector -Wno-format -Wl,--no-as-needed ${system_libs})
+# The shims beyond the basics (locales, wide characters, sscanf, directories...), built as the NDK
+# builds (stack protector).
+aa_elf_test_lib(libaa_posixtest.so SOURCES posix.c DEPENDS ${system_libs}
+  OPTIONS -fstack-protector-strong -Wno-format -Wl,--no-as-needed ${system_libs})
 # ELF TLS and bionic's %fs slots (test_elf_tls.cpp): with a stack protector in every function.
 aa_elf_test_lib(libaa_elftls.so SOURCES tls.c OPTIONS -fno-emulated-tls -fstack-protector-all)
 aa_elf_test_lib(libaa_elftls_ie.so SOURCES tls_ie.c OPTIONS -fno-emulated-tls)
 set(tls_dep ${CMAKE_CURRENT_BINARY_DIR}/libaa_elftls_dep.so)
 aa_elf_test_lib(libaa_elftls_dep.so SOURCES tls_dep.c OPTIONS -fno-emulated-tls)
 aa_elf_test_lib(libaa_elftls_user.so SOURCES tls_user.c DEPENDS ${tls_dep} OPTIONS -fno-emulated-tls ${tls_dep})
+# With microG's GmsCore APK (optional input, AA_MICROG_GMS): its lib/x86_64/libc++_shared.so,
+# the NDK's own, compiled by Google, and a C++ library linked against it (cxx_exceptions.cpp).
+set(AA_MICROG_GMS "" CACHE FILEPATH "APK GmsCore de microG (tests G4 facultatifs : vrais .so du NDK)")
+if(AA_MICROG_GMS)
+  set(gms_dir ${CMAKE_CURRENT_BINARY_DIR}/gms)
+  set(libcxx ${gms_dir}/lib/x86_64/libc++_shared.so)
+  add_custom_command(OUTPUT ${libcxx}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${gms_dir}
+    COMMAND ${CMAKE_COMMAND} -E chdir ${gms_dir} ${CMAKE_COMMAND} -E tar xf ${AA_MICROG_GMS} lib/x86_64/libc++_shared.so
+    DEPENDS ${AA_MICROG_GMS}
+    COMMENT "extraction : libc++_shared.so de GmsCore"
+    VERBATIM)
+  set(exc ${CMAKE_CURRENT_BINARY_DIR}/libaa_cxxexceptions.so)
+  add_custom_command(OUTPUT ${exc}
+    COMMAND ${AA_CLANG} ${flags} -Wl,-soname,libaa_cxxexceptions.so ${CMAKE_CURRENT_SOURCE_DIR}/cxx_exceptions.cpp
+            ${libcxx} ${CMAKE_CURRENT_BINARY_DIR}/system/libc.so -o ${exc}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/cxx_exceptions.cpp ${libcxx} ${CMAKE_CURRENT_BINARY_DIR}/system/libc.so
+    COMMENT "clang : libaa_cxxexceptions.so"
+    VERBATIM)
+  list(APPEND outputs ${libcxx} ${exc})
+  set(AA_GMS_LIBCXX ${libcxx} PARENT_SCOPE)
+endif()
 set(arm ${CMAKE_CURRENT_BINARY_DIR}/libaa_elfarm64.so)
 add_custom_command(OUTPUT ${arm}
   COMMAND ${AA_CLANG} --target=aarch64-linux-android26 -fPIC -O2 -nostdlib -shared -fuse-ld=lld

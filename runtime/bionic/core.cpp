@@ -1,5 +1,6 @@
 // The shims' process state, symbol lookup, errno, fatal errors and the heap.
 
+#include <windows.h>
 #include <malloc.h>
 
 #include <cstdio>
@@ -31,6 +32,8 @@ const Table& table() {
     add_time(t);
     add_log(t);
     add_dl(t);
+    add_scan(t);
+    add_locale(t);
     return t;
   }();
   return all;
@@ -181,7 +184,47 @@ void* AA_SYSV bi_aligned_alloc(size_t align, size_t size) {
   return aligned_alloc_impl(align, size);
 }
 
-[[noreturn]] void AA_SYSV bi_abort() { fatal("abort() called"); }
+// android_set_abort_message: the message abort() reports (bionic keeps the first one).
+std::mutex g_abort_lock;
+std::string g_abort_message;
+void AA_SYSV bi_set_abort_message(const char* msg) {
+  std::lock_guard<std::mutex> lock(g_abort_lock);
+  if (g_abort_message.empty() && msg) g_abort_message = msg;
+}
+[[noreturn]] void AA_SYSV bi_abort() {
+  std::string message;
+  {
+    std::lock_guard<std::mutex> lock(g_abort_lock);
+    message = g_abort_message;
+  }
+  fatal(message.empty() ? "abort() called" : "Abort message: '" + message + "'");
+}
+
+// sysconf (bionic's sysconf.cpp) for the names code asks about; another valid name of bionic's
+// is EINVAL here (not yet).
+int64_t AA_SYSV bi_sysconf(int name) {
+  MEMORYSTATUSEX mem{};
+  mem.dwLength = sizeof(mem);
+  switch (name) {
+    case 0x00: return 2097152;  // _SC_ARG_MAX: max(min(8 MiB / 4, 3 * 8 MiB / 4), ARG_MAX)
+    case 0x06: return 100;      // _SC_CLK_TCK
+    case 0x09: return 2048;     // _SC_LINE_MAX
+    case 0x0a: return 65536;    // _SC_NGROUPS_MAX
+    case 0x0b: return 32768;    // _SC_OPEN_MAX: RLIMIT_NOFILE of an application
+    case 0x26: return 1024;     // _SC_IOV_MAX
+    case 0x27: case 0x28: return 4096;  // _SC_PAGESIZE, _SC_PAGE_SIZE
+    case 0x47: case 0x48: return 1024;  // _SC_GETGR_R_SIZE_MAX, _SC_GETPW_R_SIZE_MAX
+    case 0x4b: return 128;      // _SC_THREAD_KEYS_MAX
+    case 0x4c: return 16384;    // _SC_THREAD_STACK_MIN (LP64)
+    case 0x60: case 0x61: return int64_t(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+    case 0x62: return GlobalMemoryStatusEx(&mem) ? int64_t(mem.ullTotalPhys / 4096) : -1;
+    case 0x63: return GlobalMemoryStatusEx(&mem) ? int64_t(mem.ullAvailPhys / 4096) : -1;
+    case 0x64: return 200809;   // _SC_MONOTONIC_CLOCK
+    case 0x6f: return 255;      // _SC_HOST_NAME_MAX
+    case 0x94: return 64;       // _SC_LEVEL1_DCACHE_LINESIZE
+    default: return fail(kEINVAL);
+  }
+}
 
 // bionic's errno is *__errno(), per thread.
 int* AA_SYSV bi_errno() { return &error_number(); }
@@ -200,6 +243,8 @@ void add_memory(Table& t) {
   t["memalign"] = addr(&bi_memalign);
   t["aligned_alloc"] = addr(&bi_aligned_alloc);
   t["abort"] = addr(&bi_abort);
+  t["android_set_abort_message"] = addr(&bi_set_abort_message);
+  t["sysconf"] = addr(&bi_sysconf);
   t["__errno"] = addr(&bi_errno);
 }
 

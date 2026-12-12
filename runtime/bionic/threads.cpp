@@ -8,10 +8,12 @@
 // threads), key destructors at thread exit, timed waits, process-shared objects, rwlocks.
 
 #include <windows.h>
+#include <bcrypt.h>
 
 #include <atomic>
 #include <mutex>
 
+#include "common/clock.h"
 #include "bionic/internal.h"
 #include "elf/elf_tls.h"
 
@@ -177,6 +179,142 @@ int AA_SYSV bi_cond_wait(Cond* c, Mutex* m) {
   return 0;
 }
 
+// pthread_cond_timedwait: `abstime` on CLOCK_REALTIME (the default clock of a condition
+// variable), ETIMEDOUT once it has passed.
+struct Timespec {
+  int64_t tv_sec, tv_nsec;
+};
+constexpr int kETIMEDOUT = 110, kESRCH = 3;
+int AA_SYSV bi_cond_timedwait(Cond* c, Mutex* m, const Timespec* abstime) {
+  if (abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000) return kEINVAL;
+  uint32_t seen = c->sequence.load(std::memory_order_acquire);
+  uint32_t depth = m->count;
+  m->count = 0;
+  int r = bi_mutex_unlock(m);
+  if (r) {
+    m->count = depth;
+    return r;
+  }
+  int64_t deadline_ms = abstime->tv_sec * 1000 + abstime->tv_nsec / 1000000;
+  int64_t left = deadline_ms - clock::unix_millis();
+  bool timed_out = false;
+  if (left <= 0) {
+    timed_out = c->sequence.load(std::memory_order_acquire) == seen;
+  } else if (!WaitOnAddress(reinterpret_cast<volatile void*>(&c->sequence), &seen, sizeof(seen), DWORD(left)) &&
+             GetLastError() == ERROR_TIMEOUT) {
+    timed_out = c->sequence.load(std::memory_order_acquire) == seen;
+  }
+  bi_mutex_lock(m);
+  m->count = depth;
+  return timed_out ? kETIMEDOUT : 0;
+}
+
+// pthread_rwlock_t (56 bytes on LP64, PTHREAD_RWLOCK_INITIALIZER all zeros): the number of
+// readers, or kWriter while a writer holds it; waiters sleep on the word.
+struct RwLock {
+  std::atomic<uint32_t> state;
+  std::atomic<uint32_t> writer;  // Windows thread id of the writer
+  uint32_t reserved[12];
+};
+static_assert(sizeof(RwLock) == 56);
+constexpr uint32_t kWriter = 0xffffffffu;
+int AA_SYSV bi_rwlock_init(RwLock* l, const void*) {
+  l->state.store(0);
+  l->writer.store(0);
+  return 0;
+}
+int AA_SYSV bi_rwlock_destroy(RwLock* l) { return l->state.load() ? kEBUSY : 0; }
+int AA_SYSV bi_rwlock_tryrdlock(RwLock* l) {
+  uint32_t s = l->state.load(std::memory_order_relaxed);
+  while (s != kWriter && s < kWriter - 1) {
+    if (l->state.compare_exchange_weak(s, s + 1, std::memory_order_acquire)) return 0;
+  }
+  return kEBUSY;
+}
+int AA_SYSV bi_rwlock_rdlock(RwLock* l) {
+  if (l->writer.load(std::memory_order_relaxed) == GetCurrentThreadId()) return kEDEADLK;
+  for (;;) {
+    if (bi_rwlock_tryrdlock(l) == 0) return 0;
+    uint32_t s = l->state.load(std::memory_order_relaxed);
+    if (s == kWriter) wait_on(l->state, kWriter);
+  }
+}
+int AA_SYSV bi_rwlock_trywrlock(RwLock* l) {
+  uint32_t zero = 0;
+  if (!l->state.compare_exchange_strong(zero, kWriter, std::memory_order_acquire)) return kEBUSY;
+  l->writer.store(GetCurrentThreadId(), std::memory_order_relaxed);
+  return 0;
+}
+int AA_SYSV bi_rwlock_wrlock(RwLock* l) {
+  if (l->writer.load(std::memory_order_relaxed) == GetCurrentThreadId()) return kEDEADLK;
+  for (;;) {
+    if (bi_rwlock_trywrlock(l) == 0) return 0;
+    uint32_t s = l->state.load(std::memory_order_relaxed);
+    if (s) wait_on(l->state, s);
+  }
+}
+int AA_SYSV bi_rwlock_unlock(RwLock* l) {
+  uint32_t s = l->state.load(std::memory_order_relaxed);
+  if (s == kWriter) {
+    if (l->writer.load(std::memory_order_relaxed) != GetCurrentThreadId()) return kEPERM;
+    l->writer.store(0, std::memory_order_relaxed);
+    l->state.store(0, std::memory_order_release);
+    wake_all(l->state);
+    return 0;
+  }
+  if (s == 0) return kEPERM;
+  if (l->state.fetch_sub(1, std::memory_order_release) == 1) wake_all(l->state);
+  return 0;
+}
+
+// pthread_join and pthread_detach: no thread is created by these shims yet (pthread_create), so
+// only the calling thread exists for them: joining it is EDEADLK, any other id ESRCH.
+int AA_SYSV bi_join(int64_t thread, void**) { return thread == int64_t(GetCurrentThreadId()) ? kEDEADLK : kESRCH; }
+int AA_SYSV bi_detach(int64_t thread) { return thread == int64_t(GetCurrentThreadId()) ? 0 : kESRCH; }
+
+// syscall(2) for the calls code issues directly: futex (FUTEX_WAIT and FUTEX_WAKE, private or
+// not, with a relative timeout; libc++'s atomic wait), gettid, getrandom; others ENOSYS.
+constexpr int64_t kSysFutex = 202, kSysGettid = 186, kSysGetrandom = 318;
+int64_t AA_SYSV bi_syscall(int64_t number, ...) {
+  AA_SYSV_VA_START(ap, number);
+  SysvVaList* list = AA_SYSV_VA_PTR(ap);
+  int64_t result;
+  if (number == kSysFutex) {
+    auto* word = reinterpret_cast<volatile uint32_t*>(va_next_gp(list));
+    int op = int(va_next_gp(list)) & 0x7f;  // without FUTEX_PRIVATE_FLAG (128)
+    uint32_t value = uint32_t(va_next_gp(list));
+    auto* timeout = reinterpret_cast<const Timespec*>(va_next_gp(list));
+    if (op == 0) {  // FUTEX_WAIT
+      if (*word != value) {
+        result = fail(kEAGAIN);
+      } else {
+        DWORD ms = timeout ? DWORD(timeout->tv_sec * 1000 + timeout->tv_nsec / 1000000) : INFINITE;
+        if (!WaitOnAddress(word, &value, sizeof(value), ms) && GetLastError() == ERROR_TIMEOUT) {
+          result = fail(kETIMEDOUT);
+        } else {
+          result = 0;
+        }
+      }
+    } else if (op == 1) {  // FUTEX_WAKE: the count of woken waiters is not known; report the request
+      if (value == 1) WakeByAddressSingle(const_cast<uint32_t*>(word));
+      else WakeByAddressAll(const_cast<uint32_t*>(word));
+      result = 0;
+    } else {
+      result = fail(kENOSYS);
+    }
+  } else if (number == kSysGettid) {
+    result = int64_t(GetCurrentThreadId());
+  } else if (number == kSysGetrandom) {
+    auto* buf = reinterpret_cast<uint8_t*>(va_next_gp(list));
+    size_t n = size_t(va_next_gp(list));
+    result = BCryptGenRandom(nullptr, buf, ULONG(n), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 ? int64_t(n) : fail(kEIO);
+  } else {
+    result = fail(kENOSYS);
+  }
+  AA_SYSV_VA_END(ap);
+  return result;
+}
+
 // pthread_once_t is an int, PTHREAD_ONCE_INIT 0: 1 while the routine runs, 2 when done.
 int AA_SYSV bi_once(std::atomic<uint32_t>* once, void(AA_SYSV* routine)()) {
   for (;;) {
@@ -276,6 +414,17 @@ void add_threads(Table& t) {
   t["gettid"] = addr(&bi_gettid);
   t["getpid"] = addr(&bi_getpid);
   t["sched_yield"] = addr(&bi_sched_yield);
+  t["pthread_cond_timedwait"] = addr(&bi_cond_timedwait);
+  t["pthread_rwlock_init"] = addr(&bi_rwlock_init);
+  t["pthread_rwlock_destroy"] = addr(&bi_rwlock_destroy);
+  t["pthread_rwlock_rdlock"] = addr(&bi_rwlock_rdlock);
+  t["pthread_rwlock_tryrdlock"] = addr(&bi_rwlock_tryrdlock);
+  t["pthread_rwlock_wrlock"] = addr(&bi_rwlock_wrlock);
+  t["pthread_rwlock_trywrlock"] = addr(&bi_rwlock_trywrlock);
+  t["pthread_rwlock_unlock"] = addr(&bi_rwlock_unlock);
+  t["pthread_join"] = addr(&bi_join);
+  t["pthread_detach"] = addr(&bi_detach);
+  t["syscall"] = addr(&bi_syscall);
   // ELF TLS of the general-dynamic model (bionic's libc exports it): runtime/elf/elf_tls.h.
   t["__tls_get_addr"] = addr(&elf::tls_get_addr);
 }

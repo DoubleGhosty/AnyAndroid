@@ -258,3 +258,17 @@ TEST(bionic_fortify_and_abort_end_the_process) {
            std::string());
   CHECK_EQ(std::string(ok), std::string("fits"));
 }
+
+// What libc++_shared.so and other NDK libraries need beyond the basics (libaa_posixtest.so,
+// built with a stack protector): locales, multibyte and wide characters, sscanf, directories and
+// paths, read-write locks and timed waits, sysconf, strftime, dl_iterate_phdr, syscall, __sF.
+TEST(bionic_posix_locales_wide_scanf_directories) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_posixtest.so");
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "locales")(), 0);
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "wide")(), 0);
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "scanning")(), 0);
+  CHECK_EQ(fn<int(AA_SYSV*)(const char*)>(lib, "directories")("/data"), 0);
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "locks")(), 0);
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "misc")(), 0);
+}

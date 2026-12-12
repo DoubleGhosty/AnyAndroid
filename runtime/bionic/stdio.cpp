@@ -2,11 +2,12 @@
 // (format.cpp), after bionic's libc/stdio/stdio.cpp (android-17.0.0_r1). FILE is opaque to an
 // LP64 .so (stdio.h declares struct __sFILE only), so the stream is the shims' own structure;
 // stdin, stdout and stderr are the FILE* variables bionic exports since API 23.
-// Not here: scanf, wide-character streams, popen, tmpfile, the pre-23 __sF array.
+// Not here: scanf on streams, wide-character streams, popen, tmpfile.
 
 #include <climits>
 #include <cstdio>
 #include <mutex>
+#include <new>
 #include <set>
 #include <string>
 #include <vector>
@@ -29,7 +30,14 @@ struct Stream {
   std::recursive_mutex lock;
 };
 
-Stream g_stdin{0, true, false}, g_stdout{1, false, true}, g_stderr{2, false, true};
+// bionic's __sF[3] (stdin, stdout, stderr of libraries built before API 23: `stdout` is
+// &__sF[1]): the three standard streams lie at intervals of sizeof(FILE), 152 bytes on LP64.
+constexpr size_t kBionicFileSize = 152;
+static_assert(sizeof(Stream) <= kBionicFileSize);
+alignas(16) unsigned char g_sF[3][kBionicFileSize];
+Stream& g_stdin = *new (g_sF[0]) Stream{0, true, false};
+Stream& g_stdout = *new (g_sF[1]) Stream{1, false, true};
+Stream& g_stderr = *new (g_sF[2]) Stream{2, false, true};
 Stream* g_stdin_ptr = &g_stdin;
 Stream* g_stdout_ptr = &g_stdout;
 Stream* g_stderr_ptr = &g_stderr;
@@ -420,6 +428,7 @@ size_t AA_SYSV bi_fwrite_chk(const void* p, size_t size, size_t n, Stream* f, si
 
 void add_stdio(Table& t) {
   t["stdin"] = &g_stdin_ptr;
+  t["__sF"] = g_sF;
   t["stdout"] = &g_stdout_ptr;
   t["stderr"] = &g_stderr_ptr;
   t["fopen"] = addr(&bi_fopen);

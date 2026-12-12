@@ -85,6 +85,10 @@ class Library {
   const std::vector<std::string>& needed() const { return needed_; }
   uintptr_t base() const { return base_; }
   size_t size() const { return size_; }
+  // The program headers in memory (dl_iterate_phdr): inside the mapping when a segment holds them.
+  const void* phdrs() const { return phdr_; }
+  uint16_t phnum() const { return phnum_; }
+  size_t tls_module() const { return tls_module_; }
   // Whether `address` lies in the library's mapping.
   bool contains(uintptr_t address) const { return address >= base_ + min_vaddr_ && address < base_ + min_vaddr_ + size_; }
 
@@ -110,6 +114,9 @@ class Library {
   size_t init_array_count_ = 0, fini_array_count_ = 0;
   bool initialized_ = false;
   size_t tls_module_ = 0;  // ELF TLS module id (elf_tls.h), 0 without PT_TLS
+  const void* phdr_ = nullptr;
+  uint16_t phnum_ = 0;
+  std::vector<uint8_t> phdr_copy_;  // when no segment maps them
   std::vector<std::pair<uintptr_t, uintptr_t>> code_;  // executable ranges registered for %fs
 };
 

@@ -4,11 +4,13 @@
 // system libraries the shims stand for (libc.so...) and dlopen(nullptr) give handles whose
 // symbols are every loaded library's then the shims'. Libraries are not unloaded: dlclose only
 // checks its handle.
-// Not here: dl_iterate_phdr, dladdr's symbol name, android_dlopen_ext, namespaces.
+// Not here: dladdr's symbol name, android_dlopen_ext, namespaces.
 
 #include <cstdio>
 #include <exception>
 #include <string>
+
+#include <vector>
 
 #include "bionic/internal.h"
 
@@ -153,9 +155,38 @@ int AA_SYSV bi_dladdr(const void* address, DlInfo* info) {
   return 1;
 }
 
+// dl_iterate_phdr: one call per loaded library, in load order, with bionic's dl_phdr_info
+// (the API 30 fields included); the C++ unwinder finds .eh_frame_hdr through it.
+struct PhdrInfo {
+  uint64_t addr;
+  const char* name;
+  const void* phdr;
+  uint16_t phnum;
+  unsigned long long adds, subs;
+  size_t tls_modid;
+  void* tls_data;
+};
+int AA_SYSV bi_dl_iterate_phdr(int(AA_SYSV* callback)(PhdrInfo*, size_t, void*), void* data) {
+  elf::Linker* l = process().linker;
+  if (!l) return 0;
+  std::vector<PhdrInfo> infos = under_lock([&] {
+    std::vector<PhdrInfo> v;
+    for (const auto& lib : l->libraries()) {
+      v.push_back(PhdrInfo{lib->base(), lib->name().c_str(), lib->phdrs(), lib->phnum(), 0, 0, lib->tls_module(), nullptr});
+    }
+    for (auto& i : v) i.adds = v.size();
+    return v;
+  });
+  for (PhdrInfo& info : infos) {
+    if (int r = callback(&info, sizeof(PhdrInfo), data)) return r;
+  }
+  return 0;
+}
+
 }  // namespace
 
 void add_dl(Table& t) {
+  t["dl_iterate_phdr"] = addr(&bi_dl_iterate_phdr);
   t["dlopen"] = addr(&bi_dlopen);
   t["dlsym"] = addr(&bi_dlsym);
   t["dlclose"] = addr(&bi_dlclose);

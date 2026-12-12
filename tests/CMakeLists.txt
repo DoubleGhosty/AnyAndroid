@@ -111,6 +111,14 @@ aa_e2e(basic-inspect-json CODE 0 MATCH "\"verdict\": \"compatible\""
 # G4: native load (dlopen on the bionic shims, initializers run) of the TLS test libraries: one
 # with a stack protector and ELF TLS loads; one using the initial-exec model is refused with
 # bionic's message for a dlopened library.
+# With microG's GmsCore (AA_MICROG_GMS): the NDK's real libc++_shared.so loads (its
+# initializers run), and C++ exceptions cross a library linked against it.
+if(AA_MICROG_GMS)
+  aa_e2e(native-load-libcxx CODE 0 MATCH "libc\\+\\+_shared.so : chargée"
+    ARGS native load ${AA_MICROG_GMS} --lib libc++_shared.so)
+  aa_e2e(native-cxx-exceptions CODE 0 MATCH "cxx_exceptions\\(\\) = 421"
+    ARGS native load ${AA_ELF_TEST_DIR}/libaa_cxxexceptions.so ${AA_GMS_LIBCXX} --call cxx_exceptions)
+endif()
 aa_e2e(native-load CODE 0 MATCH "libaa_elftls.so : chargée \\([0-9]+ Kio, 0 dépendances\\)"
   ARGS native load ${AA_ELF_TEST_DIR}/libaa_elftls.so)
 aa_e2e(native-load-ie CODE 4 MATCH "TLS symbol \"ie\" in dlopened \"libaa_elftls_ie.so\" referenced from \"libaa_elftls_ie.so\" using IE access model"

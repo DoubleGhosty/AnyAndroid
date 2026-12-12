@@ -6,8 +6,10 @@ add_library(aa_bionic STATIC
   error_text.cpp
   files.cpp
   format.cpp
+  locale.cpp
   log.cpp
   math.cpp
+  scan.cpp
   stdio.cpp
   stdlib.cpp
   string.cpp
@@ -15,5 +17,5 @@ add_library(aa_bionic STATIC
   time.cpp)
 target_link_libraries(aa_bionic PUBLIC aa_elf aa_vfs aa_common)
 if(WIN32)
-  target_link_libraries(aa_bionic PRIVATE bcrypt synchronization)
+  target_link_libraries(aa_bionic PRIVATE bcrypt synchronization quadmath)
 endif()

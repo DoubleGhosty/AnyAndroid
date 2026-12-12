@@ -58,6 +58,8 @@ void add_threads(Table& t);
 void add_time(Table& t);
 void add_log(Table& t);
 void add_dl(Table& t);
+void add_scan(Table& t);
+void add_locale(Table& t);  // last: its *_l aliases name the other tables' functions
 
 template <typename F>
 void* addr(F f) {

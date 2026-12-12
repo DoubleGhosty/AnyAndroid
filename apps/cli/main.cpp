@@ -86,10 +86,10 @@ void usage() {
       "  inspect <fichier.apk> [--json] [--all-apis] [--manifest] [--classes] [--disasm <classe|all>]\n"
       "      Analyse statique : manifeste, DEX, bibliothèques natives, API utilisées, verdict.\n"
       "      Aucun code de l'APK n'est exécuté.\n"
-      "  native load <fichier.apk|fichier.so>... [--lib <nom.so>[,...]]\n"
+      "  native load <fichier.apk|fichier.so>... [--lib <nom.so>[,...]] [--call <symbole>]\n"
       "      Charge chaque bibliothèque x86_64 (lib/x86_64 d'un APK, ou les .so donnés) comme dlopen sur\n"
       "      les shims bionic, initialiseurs compris, et rapporte le résultat ou l'erreur de bionic.\n"
-      "      Exécute le code des initialiseurs.\n"
+      "      Exécute le code des initialiseurs ; --call appelle une fonction int(void) de la première.\n"
       "  run <fichier.apk> [--yes] [--force] [--activity <classe>] [--headless] [--script <fichier>]\n"
       "                    [--do \"<commandes>\"] [--max-instructions <n>] [--locale <bcp47>]\n"
       "      Lance l'activité principale dans une fenêtre Windows (ou sans fenêtre avec --headless).\n"
@@ -167,7 +167,7 @@ bool parse_args(const std::vector<std::string>& argv, Args& a) {
                                                    "--script",    "--do",       "--max-instructions", "--top", "--output",
                                                    "--partition", "--bootclasspath", "--system-image", "--data-dir", "--host-dex",
                                                    "--get",       "--locale",   "--density", "--frame-out", "--title",
-                                                   "--input", "--wall-clock", "--lib"};
+                                                   "--input", "--wall-clock", "--lib", "--call"};
   for (size_t i = 1; i < argv.size(); ++i) {
     const std::string& s = argv[i];
     if (a.command.empty() && !text::starts_with(s, "--")) {
@@ -1450,6 +1450,19 @@ int cmd_native(const Args& a) {
       out(std::string("échec : ") + e.what() + "\n");
       ++failed;
     }
+  }
+  // --call: an int(void) function of the first library, run on this thread (attached).
+  if (!failed && a.has("--call")) {
+    std::string sym = a.get("--call");
+    elf::Library* first = linker.find_loaded(order.front());
+    void* f = first ? linker.symbol(*first, sym) : nullptr;
+    if (!f) {
+      err("symbole introuvable : " + sym);
+      return kAppError;
+    }
+    elf::attach_thread();
+    int result = reinterpret_cast<int(AA_SYSV*)()>(f)();
+    out(sym + "() = " + std::to_string(result) + "\n");
   }
   out("accès %fs corrigés : " + std::to_string(elf::patched_fs_sites()) + "\n");
   return failed ? kRefused : kOk;

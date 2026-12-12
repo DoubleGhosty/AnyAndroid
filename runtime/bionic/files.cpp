@@ -10,6 +10,10 @@
 #include <mutex>
 #include <string>
 
+#include <algorithm>
+#include <span>
+#include <vector>
+#include "common/clock.h"
 #include "bionic/internal.h"
 #include "vfs/vfs.h"
 
@@ -358,6 +362,285 @@ int64_t fd_seek(int fd, int64_t offset, int whence) {
   return on_vfs<int64_t>(-1, [&](vfs::Vfs& v) { return v.lseek(fd, offset, whence); });
 }
 
+namespace {
+
+// --- Directories (dirent.h) -------------------------------------------------------------------------
+
+// bionic's struct dirent on LP64 (d_name of 256): 280 bytes. readdir lists "." and ".." first,
+// as getdents64 does, then the entries with their type (DT_DIR 4, DT_REG 8, DT_LNK 10...).
+struct LinuxDirent {
+  uint64_t d_ino;
+  int64_t d_off;
+  uint16_t d_reclen;
+  uint8_t d_type;
+  char d_name[256];
+};
+static_assert(sizeof(LinuxDirent) == 280);
+struct Dir {
+  std::string path;
+  std::vector<std::string> names;
+  size_t next = 0;
+  int fd = -1;
+  LinuxDirent entry;
+};
+uint8_t dirent_type(vfs::NodeType t) {
+  switch (t) {
+    case vfs::NodeType::kDirectory: return 4;
+    case vfs::NodeType::kFile: return 8;
+    case vfs::NodeType::kSymlink: return 10;
+    default: return 0;
+  }
+}
+Dir* open_dir(const std::string& path, int fd) {
+  return on_vfs<Dir*>(nullptr, [&](vfs::Vfs& v) {
+    if (v.stat(path, true).type != vfs::NodeType::kDirectory) throw vfs::VfsError{kENOTDIR, path};
+    auto* d = new Dir();
+    d->path = path;
+    d->fd = fd;
+    d->names = {".", ".."};
+    for (const auto& n : v.list(path)) d->names.push_back(n);
+    return d;
+  });
+}
+Dir* AA_SYSV bi_opendir(const char* path) { return open_dir(absolute(path), -1); }
+Dir* AA_SYSV bi_fdopendir(int fd) {
+  if (is_std(fd)) return set_errno(kENOTDIR), nullptr;
+  std::string path = on_vfs<std::string>(std::string(), [&](vfs::Vfs& v) { return v.fd_path(fd); });
+  if (path.empty()) return nullptr;
+  return open_dir(path, fd);
+}
+LinuxDirent* AA_SYSV bi_readdir(Dir* d) {
+  if (d->next >= d->names.size()) return nullptr;  // end: errno unchanged
+  const std::string& name = d->names[d->next++];
+  LinuxDirent& e = d->entry;
+  std::memset(&e, 0, sizeof e);
+  e.d_off = int64_t(d->next);
+  e.d_reclen = sizeof(LinuxDirent);
+  size_t n = std::min<size_t>(name.size(), 255);
+  std::memcpy(e.d_name, name.data(), n);
+  std::string full = name == "." ? d->path : name == ".." ? vfs::Vfs::normalize(d->path + "/..") : d->path + "/" + name;
+  int saved = error_number();
+  on_vfs(0, [&](vfs::Vfs& v) {
+    vfs::VStat st = v.stat(full, false);
+    e.d_ino = st.ino;
+    e.d_type = dirent_type(st.type);
+    return 0;
+  });
+  error_number() = saved;  // a vanished entry keeps DT_UNKNOWN, not an error
+  return &e;
+}
+int AA_SYSV bi_closedir(Dir* d) {
+  if (!d) return fail(kEINVAL);
+  if (d->fd >= 0) fd_close(d->fd);
+  delete d;
+  return 0;
+}
+void AA_SYSV bi_rewinddir(Dir* d) { d->next = 0; }
+int AA_SYSV bi_dirfd(Dir* d) { return d->fd >= 0 ? d->fd : fail(kEINVAL); }
+
+// --- Attributes, links, paths ---------------------------------------------------------------------
+
+int AA_SYSV bi_chmod(const char* path, uint32_t mode) {
+  return on_vfs(-1, [&](vfs::Vfs& v) {
+    v.chmod(absolute(path), mode);
+    return 0;
+  });
+}
+int AA_SYSV bi_fchmod(int fd, uint32_t mode) {
+  if (is_std(fd)) return fail(kEPERM);
+  return on_vfs(-1, [&](vfs::Vfs& v) {
+    v.fchmod(fd, mode);
+    return 0;
+  });
+}
+int AA_SYSV bi_fchmodat(int dirfd, const char* path, uint32_t mode, int flags) {
+  if (dirfd != kAtFdCwd && path && path[0] != '/') return fail(kEBADF);
+  if (flags & ~kAtSymlinkNoFollow) return fail(kEINVAL);
+  if (flags & kAtSymlinkNoFollow) return fail(95);  // EOPNOTSUPP: Linux has no lchmod
+  return bi_chmod(path, mode);
+}
+int AA_SYSV bi_link(const char* from, const char* to) {
+  return on_vfs(-1, [&](vfs::Vfs& v) {
+    v.link(absolute(from), absolute(to));
+    return 0;
+  });
+}
+int AA_SYSV bi_symlink(const char* target, const char* path) {
+  return on_vfs(-1, [&](vfs::Vfs& v) {
+    v.symlink(target, absolute(path));
+    return 0;
+  });
+}
+int AA_SYSV bi_truncate(const char* path, int64_t size) {
+  if (size < 0) return fail(kEINVAL);
+  return on_vfs(-1, [&](vfs::Vfs& v) {
+    int32_t fd = v.open(absolute(path), vfs::kO_WRONLY, 0);
+    try {
+      v.ftruncate(fd, uint64_t(size));
+    } catch (...) {
+      v.close(fd);
+      throw;
+    }
+    v.close(fd);
+    return 0;
+  });
+}
+// utimensat: the modification time (UTIME_NOW 0x3fffffff, UTIME_OMIT 0x3ffffffe); the VFS keeps
+// no access time.
+int AA_SYSV bi_utimensat(int dirfd, const char* path, const int64_t* times, int) {
+  if (dirfd != kAtFdCwd && path && path[0] != '/') return fail(kEBADF);
+  constexpr int64_t kNow = 0x3fffffff, kOmit = 0x3ffffffe;
+  int64_t seconds;
+  if (!times || times[3] == kNow) seconds = clock::unix_millis() / 1000;
+  else if (times[3] == kOmit) seconds = -1;
+  else seconds = times[2];
+  return on_vfs(-1, [&](vfs::Vfs& v) {
+    std::string p = absolute(path);
+    v.stat(p, true);  // ENOENT
+    if (seconds >= 0) v.set_mtime(p, seconds);
+    return 0;
+  });
+}
+// realpath: every link resolved, the file must exist; a buffer of PATH_MAX (4096) or malloc'ed.
+char* AA_SYSV bi_realpath(const char* path, char* resolved) {
+  if (!path) return set_errno(kEINVAL), nullptr;
+  std::string out = on_vfs<std::string>(std::string(), [&](vfs::Vfs& v) {
+    std::string r = v.resolve(absolute(path), true);
+    v.stat(r, false);
+    return r;
+  });
+  if (out.empty()) return nullptr;
+  if (out.size() >= 4096) return set_errno(kENAMETOOLONG), nullptr;
+  char* buf = resolved ? resolved : static_cast<char*>(allocate(out.size() + 1));
+  if (buf) std::memcpy(buf, out.c_str(), out.size() + 1);
+  return buf;
+}
+// pathconf and statvfs as on Android's /data (f2fs): 4096-byte blocks, names of 255 bytes. The
+// capacities are the libcore's fixed ones (Os.statvfs); read-only outside the writable areas.
+long pathconf_value(int name) {
+  switch (name) {
+    case 0: return 64;     // _PC_FILESIZEBITS
+    case 1: return 127;    // _PC_LINK_MAX (LINK_MAX)
+    case 2: case 3: return 255;  // _PC_MAX_CANON, _PC_MAX_INPUT
+    case 4: return 255;    // _PC_NAME_MAX
+    case 5: return 4096;   // _PC_PATH_MAX
+    case 6: return 4096;   // _PC_PIPE_BUF
+    case 7: return 1;      // _PC_2_SYMLINKS
+    case 8: case 12: return 4096;  // _PC_ALLOC_SIZE_MIN, _PC_REC_XFER_ALIGN
+    case 11: return 4096;  // _PC_REC_MIN_XFER_SIZE
+    case 14: return 1;     // _PC_CHOWN_RESTRICTED
+    case 15: return 1;     // _PC_NO_TRUNC
+    case 16: return 0;     // _PC_VDISABLE
+    case 9: case 10: case 13: case 17: case 18: case 19: return -1;
+    default: return fail(kEINVAL);
+  }
+}
+int64_t AA_SYSV bi_pathconf(const char* path, int name) {
+  if (on_vfs(-1, [&](vfs::Vfs& v) { v.stat(absolute(path), true); return 0; }) != 0) return -1;
+  return pathconf_value(name);
+}
+int64_t AA_SYSV bi_fpathconf(int, int name) { return pathconf_value(name); }
+struct LinuxStatvfs {
+  uint64_t f_bsize, f_frsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree, f_favail, f_fsid, f_flag, f_namemax;
+  uint32_t reserved[6];
+};
+static_assert(sizeof(LinuxStatvfs) == 112);
+void fill_statvfs(LinuxStatvfs* out, bool writable) {
+  *out = LinuxStatvfs{4096, 4096, uint64_t(1) << 22, uint64_t(1) << 21, uint64_t(1) << 21, uint64_t(1) << 20,
+                      uint64_t(1) << 19, uint64_t(1) << 19, 0, writable ? 0u : 1u, 255, {}};
+}
+int AA_SYSV bi_statvfs(const char* path, LinuxStatvfs* out) {
+  return on_vfs(-1, [&](vfs::Vfs& v) {
+    std::string p = absolute(path);
+    v.stat(p, true);
+    fill_statvfs(out, v.writable(p));
+    return 0;
+  });
+}
+int AA_SYSV bi_fstatvfs(int fd, LinuxStatvfs* out) {
+  if (is_std(fd)) return fill_statvfs(out, false), 0;
+  return on_vfs(-1, [&](vfs::Vfs& v) {
+    fill_statvfs(out, v.writable(v.fd_path(fd)));
+    return 0;
+  });
+}
+// sendfile: from a file descriptor to another, at *offset (unchanged descriptor offset) or at
+// the input's offset.
+int64_t AA_SYSV bi_sendfile(int out_fd, int in_fd, int64_t* offset, size_t count) {
+  std::vector<uint8_t> buf(std::min<size_t>(count, 1 << 20));
+  int64_t done = 0;
+  while (size_t(done) < count) {
+    size_t want = std::min(buf.size(), count - size_t(done));
+    int64_t n = offset ? on_vfs<int64_t>(-1, [&](vfs::Vfs& v) {
+      return int64_t(v.pread(in_fd, std::span<uint8_t>(buf.data(), want), uint64_t(*offset + done)));
+    }) : fd_read(in_fd, buf.data(), want);
+    if (n < 0) return done ? done : -1;
+    if (n == 0) break;
+    int64_t w = fd_write(out_fd, buf.data(), size_t(n));
+    if (w < 0) return done ? done : -1;
+    done += w;
+    if (w < n) break;
+  }
+  if (offset) *offset += done;
+  return done;
+}
+// ioctl: FIONREAD (0x541b) on a file (bytes left), FIOCLEX/FIONCLEX (0x5451/0x5450) accepted;
+// a terminal request is ENOTTY, as on a file; others EINVAL.
+int AA_SYSV bi_ioctl(int fd, int request, ...) {
+  AA_SYSV_VA_START(ap, request);
+  uint64_t arg = va_next_gp(AA_SYSV_VA_PTR(ap));
+  AA_SYSV_VA_END(ap);
+  uint32_t r = uint32_t(request);
+  if (r == 0x5451 || r == 0x5450) return 0;
+  if (r == 0x541b) {
+    if (is_std(fd)) return fail(kENOTTY);
+    return on_vfs(-1, [&](vfs::Vfs& v) {
+      int64_t pos = v.lseek(fd, 0, 1);
+      int64_t size = int64_t(v.fstat(fd).size);
+      int value = int(std::max<int64_t>(0, size - pos));
+      std::memcpy(reinterpret_cast<void*>(arg), &value, 4);
+      return 0;
+    });
+  }
+  if ((r & 0xff00) == 0x5400) return fail(kENOTTY);
+  return fail(kEINVAL);
+}
+// fcntl: F_GETFD/F_SETFD (no FD_CLOEXEC kept), F_GETFL/F_SETFL (O_APPEND and O_NONBLOCK),
+// F_DUPFD and F_DUPFD_CLOEXEC; others EINVAL.
+int AA_SYSV bi_fcntl(int fd, int cmd, ...) {
+  AA_SYSV_VA_START(ap, cmd);
+  uint64_t arg = va_next_gp(AA_SYSV_VA_PTR(ap));
+  AA_SYSV_VA_END(ap);
+  switch (cmd) {
+    case 1: return 0;  // F_GETFD
+    case 2: return 0;  // F_SETFD
+    case 3:            // F_GETFL
+      if (is_std(fd)) return fd == 0 ? vfs::kO_RDONLY : vfs::kO_WRONLY;
+      return on_vfs(-1, [&](vfs::Vfs& v) { return v.open_flags(fd); });
+    case 4:            // F_SETFL
+      if (is_std(fd)) return 0;
+      return on_vfs(-1, [&](vfs::Vfs& v) {
+        v.set_status_flags(fd, int32_t(arg));
+        return 0;
+      });
+    case 0: case 1030: {  // F_DUPFD, F_DUPFD_CLOEXEC: the lowest free descriptor >= arg
+      if (is_std(fd)) return fail(kEBADF);
+      return on_vfs(-1, [&](vfs::Vfs& v) {
+        int32_t d = v.dup(fd);
+        if (d >= int32_t(arg)) return d;
+        int32_t target = int32_t(arg);
+        while (v.is_open(target)) ++target;
+        v.dup2(fd, target);
+        v.close(d);
+        return target;
+      });
+    }
+    default: return fail(kEINVAL);
+  }
+}
+
+}  // namespace
+
 void add_files(Table& t) {
   t["open"] = addr(&bi_open);
   t["open64"] = addr(&bi_open);
@@ -403,6 +686,32 @@ void add_files(Table& t) {
   t["chdir"] = addr(&bi_chdir);
   t["__read_chk"] = addr(&bi_read_chk);
   t["__write_chk"] = addr(&bi_write_chk);
+  t["opendir"] = addr(&bi_opendir);
+  t["fdopendir"] = addr(&bi_fdopendir);
+  t["readdir"] = addr(&bi_readdir);
+  t["readdir64"] = addr(&bi_readdir);
+  t["closedir"] = addr(&bi_closedir);
+  t["rewinddir"] = addr(&bi_rewinddir);
+  t["dirfd"] = addr(&bi_dirfd);
+  t["chmod"] = addr(&bi_chmod);
+  t["fchmod"] = addr(&bi_fchmod);
+  t["fchmodat"] = addr(&bi_fchmodat);
+  t["link"] = addr(&bi_link);
+  t["symlink"] = addr(&bi_symlink);
+  t["truncate"] = addr(&bi_truncate);
+  t["truncate64"] = addr(&bi_truncate);
+  t["utimensat"] = addr(&bi_utimensat);
+  t["realpath"] = addr(&bi_realpath);
+  t["pathconf"] = addr(&bi_pathconf);
+  t["fpathconf"] = addr(&bi_fpathconf);
+  t["statvfs"] = addr(&bi_statvfs);
+  t["statvfs64"] = addr(&bi_statvfs);
+  t["fstatvfs"] = addr(&bi_fstatvfs);
+  t["fstatvfs64"] = addr(&bi_fstatvfs);
+  t["sendfile"] = addr(&bi_sendfile);
+  t["sendfile64"] = addr(&bi_sendfile);
+  t["ioctl"] = addr(&bi_ioctl);
+  t["fcntl"] = addr(&bi_fcntl);
 }
 
 }  // namespace aa::bionic

@@ -80,6 +80,43 @@ int AA_SYSV bi_log_buf_print(int log_id, int priority, const char* tag, const ch
   fatal(text);
 }
 
+// syslog (bionic's syslog.cpp): to the log, with the tag of openlog (else the program name) and
+// the Android priority of the syslog one; LOG_PERROR also writes "tag: message" to stderr.
+const char* g_syslog_tag = nullptr;
+int g_syslog_options = 0, g_syslog_mask = 0xff;
+constexpr int kLogPerror = 0x20, kLogPrimask = 7, kLogErr = 3, kLogWarning = 4, kLogInfo = 6;
+void AA_SYSV bi_openlog(const char* tag, int options, int) {
+  g_syslog_tag = tag;
+  g_syslog_options = options;
+}
+void AA_SYSV bi_closelog() {
+  g_syslog_tag = nullptr;
+  g_syslog_options = 0;
+}
+int AA_SYSV bi_setlogmask(int mask) {
+  int old = g_syslog_mask;
+  if (mask) g_syslog_mask = mask;
+  return old;
+}
+void AA_SYSV bi_vsyslog(int priority, const char* fmt, SysvVaList* ap) {
+  if ((g_syslog_mask & (1 << (priority & kLogPrimask))) == 0) return;
+  const char* tag = g_syslog_tag ? g_syslog_tag : "app_process64";
+  priority &= kLogPrimask;
+  int android = priority <= kLogErr ? 6 : priority == kLogWarning ? 5 : priority <= kLogInfo ? 4 : 3;
+  std::string line = format(fmt, ap);
+  if (line.size() > 1023) line.resize(1023);
+  sink(android, tag, line);
+  if (g_syslog_options & kLogPerror) {
+    bool newline = !line.empty() && line.back() == '\n';
+    std::fprintf(stderr, "%s: %s%s", tag, line.c_str(), newline ? "" : "\n");
+  }
+}
+void AA_SYSV bi_syslog(int priority, const char* fmt, ...) {
+  AA_SYSV_VA_START(ap, fmt);
+  bi_vsyslog(priority, fmt, AA_SYSV_VA_PTR(ap));
+  AA_SYSV_VA_END(ap);
+}
+
 int AA_SYSV bi_log_is_loggable(int priority, const char*, int default_priority) { return priority >= default_priority; }
 int AA_SYSV bi_log_is_loggable_len(int priority, const char*, size_t, int default_priority) {
   return priority >= default_priority;
@@ -89,6 +126,11 @@ int AA_SYSV bi_log_is_loggable_len(int priority, const char*, size_t, int defaul
 
 void add_log(Table& t) {
   t["__android_log_write"] = addr(&bi_log_write);
+  t["openlog"] = addr(&bi_openlog);
+  t["closelog"] = addr(&bi_closelog);
+  t["setlogmask"] = addr(&bi_setlogmask);
+  t["syslog"] = addr(&bi_syslog);
+  t["vsyslog"] = addr(&bi_vsyslog);
   t["__android_log_buf_write"] = addr(&bi_log_buf_write);
   t["__android_log_print"] = addr(&bi_log_print);
   t["__android_log_buf_print"] = addr(&bi_log_buf_print);

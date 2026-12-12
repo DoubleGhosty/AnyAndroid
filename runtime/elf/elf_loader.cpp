@@ -223,6 +223,22 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
   for (const Phdr& ph : p.ph) {
     if (ph.type == kPtLoad && ph.filesz) std::memcpy(reinterpret_cast<void*>(base + ph.vaddr), file.data() + ph.offset, ph.filesz);
   }
+  // The program headers as the loaded image holds them (PT_PHDR, else the PT_LOAD whose file
+  // range covers them), else a copy: what dl_iterate_phdr reports.
+  lib->phnum_ = p.eh.phnum;
+  const uint64_t phsize = uint64_t(p.eh.phnum) * sizeof(Phdr);
+  for (const Phdr& ph : p.ph) {
+    if (ph.type == 6 /* PT_PHDR */) lib->phdr_ = reinterpret_cast<const void*>(base + ph.vaddr);
+  }
+  for (const Phdr& ph : p.ph) {
+    if (!lib->phdr_ && ph.type == kPtLoad && p.eh.phoff >= ph.offset && p.eh.phoff + phsize <= ph.offset + ph.filesz) {
+      lib->phdr_ = reinterpret_cast<const void*>(base + ph.vaddr + (p.eh.phoff - ph.offset));
+    }
+  }
+  if (!lib->phdr_) {
+    lib->phdr_copy_.assign(file.data() + p.eh.phoff, file.data() + p.eh.phoff + phsize);
+    lib->phdr_ = lib->phdr_copy_.data();
+  }
 
   const uintptr_t map_lo = base + lo, map_hi = base + hi;
   auto in_map = [&](uint64_t vaddr, uint64_t len) {
