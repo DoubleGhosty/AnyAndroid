@@ -7,7 +7,7 @@
 Couche de compatibilité qui exécute des applications Android (bytecode DEX) **comme des processus
 Windows**, sans machine virtuelle, sans hyperviseur et sans noyau Linux invité.
 
-> **Avancement : ≈ 66 % vers « Android natif sur Windows »** · dernière campagne de tests
+> **Avancement : ≈ 70 % vers « Android natif sur Windows »** · dernière campagne de tests
 > rapportée : [24 octobre 2026](docs/reports/tests-2026-10-24.md) ; le 10 décembre 2026, `ctest`
 > complet passe sous Windows 11 natif (61 suites, 204 tests unitaires) et G2 est terminée
 > 📊 Détail des jalons et carte complète dans [docs/STATUS.md](docs/STATUS.md) · [Données brutes](docs/progress.json).
@@ -48,7 +48,8 @@ Windows**, sans machine virtuelle, sans hyperviseur et sans noyau Linux invité.
   de l'APK, appelle `JNI_OnLoad` et lie les méthodes `native` à leurs symboles `Java_`, comme ART
   (e2e `process-native-lib`) ; protecteur de pile et emplacements `%fs` de bionic (instructions
   corrigées vers le TEB à leur première faute), TLS ELF par `__tls_get_addr` ; le vrai
-  `libc++_shared.so` du NDK se charge et les exceptions C++ le traversent.
+  `libc++_shared.so` du NDK se charge et les exceptions C++ le traversent ; fils natifs
+  (`pthread_create`), sockets sur Winsock, `poll`, `mmap` (le conscrypt de GmsCore se charge).
 - **Fenêtre Win32 native** (contrôles standard, DPI par écran, toasts, Échap/Alt+← = Retour) et
   **mode headless scriptable** pour les tests.
 - **Analyse d'écart** (`gaps`) pour mesurer ce qui manque aux GApps sur de vrais APK.
@@ -115,7 +116,7 @@ Windows**, sans machine virtuelle, sans hyperviseur et sans noyau Linux invité.
 
 Ressources limitées en mode pont (chaînes, couleurs, dimensions, entiers, booléens et mises en page :
 pas d'images, de styles, de thèmes ni de tableaux), bibliothèques natives limitées aux `.so`
-x86_64 (pas encore de TLS initial-exec, de fils natifs ni de `.so` ARM : G4), pas de `WebView` (donc pas
+x86_64 (pas encore de signaux, d'AF_UNIX natif ni de `.so` ARM : G4), pas de `WebView` (donc pas
 encore de connexion à un compte Google dans microG), Binder local seulement (pas de transactions entre processus) et
 services système encore partiels, annotations limitées aux annotations système (classes
 internes), pas de parallélisme du code Java (verrou global), rendu limité aux contrôles standard

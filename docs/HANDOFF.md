@@ -393,9 +393,12 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    [--call f]` pour mesurer un vrai `.so` ; entrée de test facultative `AA_MICROG_GMS` (GmsCore de
    microG : `libc++_shared.so` réel, e2e `native-load-libcxx` et `native-cxx-exceptions`). Shims
    ajoutés pour libc++ : `runtime/bionic/locale.cpp` (locales, caractères larges, `strftime`),
-   `scan.cpp` (`sscanf`, `swprintf`), répertoires et chemins dans `files.cpp`. Suite :
-   `pthread_create` (attacher le nouveau fil par `elf::attach_thread`), sockets, `mmap`, `poll`
-   (conscrypt n'attend plus que cela), puis `libandroid`/`libjnigraphics`, et les `.so` ARM. L'[évaluation d'ANDROWIN](evaluations/ANDROWIN.md)
+   `scan.cpp` (`sscanf`, `swprintf`), répertoires et chemins dans `files.cpp`. Fils, sockets et
+   `mmap` faits le même jour (`pthread.cpp`, `net.cpp`, `mman.cpp` ; e2e `native-load-conscrypt`).
+   Piège corrigé : `AA_SYSV_VA_START` doit faire échapper l'adresse du `va_list` (asm vide), sinon
+   GCC ne sauve aucun registre d'argument (aucun `va_arg` visible) et un shim variadique lit des
+   valeurs au hasard selon l'optimisation. Suite : signaux (`sigaction` sans délivrance ?),
+   `epoll`/`eventfd`/`ALooper` pour Cronet, `libandroid`/`libjnigraphics`, puis les `.so` ARM. L'[évaluation d'ANDROWIN](evaluations/ANDROWIN.md)
    décrit ntdroid (ART réel dans un processus Windows par interception d'appels système) : c'est
    la référence pour un **processus hôte isolé** dédié au code natif ; l'option « ART réel à la
    place de notre interpréteur » est archivée.

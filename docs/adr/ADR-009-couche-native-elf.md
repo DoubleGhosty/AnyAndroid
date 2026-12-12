@@ -124,6 +124,16 @@ exceptions C++ le traversent (`dl_iterate_phdr` ajouté aux shims) ; 84 symboles
 manquaient, ajoutés (locales, caractères larges, `sscanf`, répertoires, `rwlock`…). Commande
 `anyandroid native load <apk|.so> [--call f]` pour mesurer un `.so` réel.
 
+Fils natifs, sockets et `mmap` le 12 décembre (`runtime/bionic/pthread.cpp`, `net.cpp`, `mman.cpp`).
+Un fil de `pthread_create` est un fil Windows dont la zone de fil de bionic est posée avant la
+routine ; `pthread_t` pointe vers l'enregistrement du fil, comme `pthread_internal_t*`. Les sockets
+sont des descripteurs du VFS, comme ceux de la libcore, avec qui ils partagent les conversions de
+`common/linux_net.h` ; un `vfs::OpenFile` expose son socket Windows (`host_socket`), si bien que le
+code natif lit et écrit aussi les sockets créés en Java, et les appels qui attendent ne prennent pas
+le verrou global. `mmap` de fichier copie le contenu (pas de cache de pages partagé avec le VFS) ;
+une projection partagée accessible en écriture est réécrite par `msync` et `munmap`. Écarts : aucun
+signal n'est délivré, AF_UNIX et AF_NETLINK natifs refusés (EAFNOSUPPORT), pas de `SCM_RIGHTS`.
+
 - **G4-J1** : Parseur ELF-64 et validation de structure (`elf_types.h`, `elf_reader.h`/`.cpp`).
 - **G4-J2** : Projection mémoire et gestion des segments `PT_LOAD` (`elf_image.h`/`.cpp`).
 - **G4-J3** : Moteur de réallocations dynamiques x86_64 (`elf_reloc.h`/`.cpp`).
