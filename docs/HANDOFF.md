@@ -388,8 +388,14 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `%fs` corrigés vers le TEB à leur première faute par un gestionnaire VEH, TLS ELF par
    `__tls_get_addr`) ; piège : ses registres sont des statiques jamais détruites, car les
    destructeurs de `Library` les touchent à la sortie après les statiques locales construites
-   plus tard (sinon `0xc0000374`, corruption du tas). Suite : `pthread_create` (attacher le
-   nouveau fil par `elf::attach_thread`), le TLS initial-exec, puis les `.so` ARM. L'[évaluation d'ANDROWIN](evaluations/ANDROWIN.md)
+   plus tard (sinon `0xc0000374`, corruption du tas). J8 fini le même jour : TLS d'une autre
+   bibliothèque, initial-exec refusé comme bionic, `anyandroid native load <apk|.so> [--lib a.so,b.so]
+   [--call f]` pour mesurer un vrai `.so` ; entrée de test facultative `AA_MICROG_GMS` (GmsCore de
+   microG : `libc++_shared.so` réel, e2e `native-load-libcxx` et `native-cxx-exceptions`). Shims
+   ajoutés pour libc++ : `runtime/bionic/locale.cpp` (locales, caractères larges, `strftime`),
+   `scan.cpp` (`sscanf`, `swprintf`), répertoires et chemins dans `files.cpp`. Suite :
+   `pthread_create` (attacher le nouveau fil par `elf::attach_thread`), sockets, `mmap`, `poll`
+   (conscrypt n'attend plus que cela), puis `libandroid`/`libjnigraphics`, et les `.so` ARM. L'[évaluation d'ANDROWIN](evaluations/ANDROWIN.md)
    décrit ntdroid (ART réel dans un processus Windows par interception d'appels système) : c'est
    la référence pour un **processus hôte isolé** dédié au code natif ; l'option « ART réel à la
    place de notre interpréteur » est archivée.

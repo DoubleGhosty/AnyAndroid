@@ -116,6 +116,13 @@ modèle initial-exec (`R_X86_64_TPOFF64`, refusé avec un message), les variable
 bibliothèque, un accès `%fs` par registre ou à un déplacement négatif (signalé, la faute reste
 fatale), et la validation sur un `.so` du NDK compilé par un tiers. Prouvé par les tests unitaires
 `elf_tls_*` et l'e2e `process-native-lib` (`-fstack-protector-strong`, compteur `__thread`).
+Fin de J8 le 12 décembre, d'après `linker_relocate.cpp` de bionic : variables TLS d'une autre
+bibliothèque résolues dans sa portée ; modèle initial-exec refusé pour toute bibliothèque ouverte
+par `dlopen`, avec le message de bionic (les accès `%fs` par registre ne viennent que de ce modèle).
+Validation : le `libc++_shared.so` de GmsCore (microG), compilé par Google, se charge et les
+exceptions C++ le traversent (`dl_iterate_phdr` ajouté aux shims) ; 84 symboles de libc lui
+manquaient, ajoutés (locales, caractères larges, `sscanf`, répertoires, `rwlock`…). Commande
+`anyandroid native load <apk|.so> [--call f]` pour mesurer un `.so` réel.
 
 - **G4-J1** : Parseur ELF-64 et validation de structure (`elf_types.h`, `elf_reader.h`/`.cpp`).
 - **G4-J2** : Projection mémoire et gestion des segments `PT_LOAD` (`elf_image.h`/`.cpp`).
