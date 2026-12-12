@@ -88,6 +88,8 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   private static volatile ActivityTaskService sInstance;
   public static volatile Object sApplicationThread;
   public static volatile PackageService sPackageService;
+  /** Prepares the package of another application's activity before it runs here. */
+  public static volatile ActivityService sActivityService;
   public static volatile String sPackageName;
   public static volatile Runnable onResumed;
   public static volatile Runnable onStackEmpty;
@@ -157,6 +159,10 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       // Instrumentation.checkStartActivityResult turns both into ActivityNotFoundException.
       return intent.getComponent() != null ? START_CLASS_NOT_FOUND : START_INTENT_NOT_RESOLVED;
     }
+    // An activity of another package (a system application's): it runs in this process, on
+    // the main thread, with its package's Application, uid and data, as its providers do.
+    ActivityService activityService = sActivityService;
+    if (activityService != null) activityService.preparePackage(info.applicationInfo);
     int launchFlags = intent.getFlags();
     int launchMode = info.launchMode;
     boolean singleTaskLike = launchMode == LAUNCH_SINGLE_TASK || launchMode == LAUNCH_SINGLE_INSTANCE
@@ -1122,6 +1128,12 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       service.onActivityStopped(token);
     }
 
+    /** enableTaskLocaleOverride: the task keeps the application's locale (one locale here). */
+    public void enableTaskLocaleOverride(IBinder token) {}
+
+    /** reportActivityFullyDrawn: an ActivityMetricsLogger event; no launch metrics are kept. */
+    public void reportActivityFullyDrawn(IBinder token, boolean restoredFromBundle) {}
+
     @Override
     public void activityDestroyed(IBinder token) {
       service.onActivityDestroyed(token);
@@ -1181,4 +1193,10 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       if (callback != null) callback.requestFinish();  // a local callback: no RemoteException
     }
   }
+
+  /** getLockTaskModeState: LOCK_TASK_MODE_NONE (no task is pinned or locked). */
+  public int getLockTaskModeState() {
+    return 0;
+  }
+
 }

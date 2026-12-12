@@ -207,4 +207,9 @@ public final class DevicePolicyService extends android.app.admin.IDevicePolicyMa
   public int getContentProtectionPolicy(ComponentName who, String callerPackageName, int userId) {
     return 0;  // CONTENT_PROTECTION_DISABLED
   }
+
+  public java.util.List getEnforcingAdminsForPolicy(String policyIdentifier, int userId) {
+    return new ArrayList<>();
+  }
+
 }

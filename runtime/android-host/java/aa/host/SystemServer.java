@@ -68,6 +68,7 @@ public final class SystemServer {
     aa.host.services.SystemBroadcasts.start(activity);
     aa.host.services.DisplayService.startSensor();
     ServiceManager.addService("account", new AccountService(packages, activity));
+    ActivityTaskService.sActivityService = activity;
     ServiceManager.addService("activity_task", new ActivityTaskService());
     ServiceManager.addService("shortcut", new ShortcutService());
     ServiceManager.addService("user", new UserService(packages));
@@ -80,6 +81,12 @@ public final class SystemServer {
     ServiceManager.addService("device_policy", new aa.host.services.DevicePolicyService());
     ServiceManager.addService("network_management", new aa.host.services.NetworkManagementService());
     ServiceManager.addService("appwidget", new aa.host.services.AppWidgetService());
+    ServiceManager.addService("batterystats", new aa.host.services.BatteryStatsService(packages));
+    ServiceManager.addService("batteryproperties", new aa.host.services.BatteryPropertiesService());
+    ServiceManager.addService("safety_center", new aa.host.services.SafetyCenterService(packages));
+    ServiceManager.addService("slice", new aa.host.services.SliceService(packages));
+    ServiceManager.addService("usb", new aa.host.services.UsbService());
+    ServiceManager.addService("storagestats", new aa.host.services.StorageStatsService(packages));
     ServiceManager.addService("power", new PowerService(packages));
     ServiceManager.addService("thermalservice", new ThermalService());
     ServiceManager.addService("platform_compat", new PlatformCompatService(packages));

@@ -93,4 +93,15 @@ public final class UserService extends IUserManager.Stub {
     if (userId == 0) out.add(owner());
     return out;
   }
+
+  /** hasBaseUserRestriction: no restriction is set by the device's base configuration. */
+  public boolean hasBaseUserRestriction(String restriction, int userId) {
+    return false;
+  }
+
+  /** isAdminUser: user 0, the system user, is the admin. */
+  public boolean isAdminUser(int userId) {
+    return userId == 0;
+  }
+
 }

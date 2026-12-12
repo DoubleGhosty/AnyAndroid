@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -91,6 +92,7 @@ struct SystemPackage {
   std::string package;
   std::string apk;
   std::string authorities;  // the providers', separated by ';'
+  std::string actions;      // the actions of its activities' intent filters, separated by ';'
 };
 
 // PackageManagerService's scan of the system partitions (InitAppsHelper: the app and priv-app
@@ -139,12 +141,17 @@ std::vector<SystemPackage> scan_system_packages(Runtime&) {
         fd = -1;
         if (bytes.empty()) continue;
         apk::Manifest m = apk::parse_manifest(apk::parse_axml(bytes));
-        SystemPackage p{m.package, apk, {}};
+        SystemPackage p{m.package, apk, {}, {}};
         for (const apk::Component& c : m.providers) {
           if (c.authorities.empty()) continue;
           if (!p.authorities.empty()) p.authorities += ';';
           p.authorities += c.authorities;
         }
+        std::set<std::string> actions;
+        for (const apk::Component& c : m.activities) {
+          for (const apk::IntentFilter& f : c.filters) actions.insert(f.actions.begin(), f.actions.end());
+        }
+        for (const std::string& a : actions) p.actions += (p.actions.empty() ? "" : ";") + a;
         out.push_back(std::move(p));
       } catch (const std::exception& e) {
         if (fd >= 0) fs.close(fd);
@@ -236,7 +243,8 @@ void register_framework_packages(rt::NativeRegistry& r) {
            }
            return rt::ret_obj(string_array(rt, lines));
          });
-  // "package\tAPK path\tauthorities" for each package of the system image, scanned once.
+  // "package\tAPK path\tauthorities\tactivity actions" for each package of the system image,
+  // scanned once.
   r.bind("Laa/host/services/PackageService;", "nativeSystemPackages", "()[Ljava/lang/String;",
          [](Runtime& rt, NativeArgs&) -> uint64_t {
            static std::mutex lock;
@@ -245,7 +253,7 @@ void register_framework_packages(rt::NativeRegistry& r) {
            {
              std::lock_guard<std::mutex> guard(lock);
              if (!scanned) {
-               for (const SystemPackage& p : scan_system_packages(rt)) lines.push_back(p.package + '\t' + p.apk + '\t' + p.authorities);
+               for (const SystemPackage& p : scan_system_packages(rt)) lines.push_back(p.package + '\t' + p.apk + '\t' + p.authorities + '\t' + p.actions);
                scanned = true;
              }
            }

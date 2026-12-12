@@ -499,6 +499,19 @@ quit"
              --input "after-frames 1\nsettle 4000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/Contacts.apk aa.host.ProcessLauncher com.android.contacts)
       set_tests_properties(e2e-process-contacts PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # J3, an activity of another application: Contacts' "+" opens its editor, which asks for
+      # android.provider.action.SET_DEFAULT_ACCOUNT, an exported activity of Settings: resolved
+      # among the system's packages, it runs in this process with Settings' Application, uid
+      # (android.uid.system) and data. "Device only" is chosen there. Probes: the back button,
+      # a stroke of the "Where to save contacts" header, the card, the radio button selected
+      # (its center filled), the page.
+      aa_e2e(process-contacts-default-account CODE 0 MATCH "activité au premier plan"
+        FRAME 1080x1920 "115,35,#E1E2ED" "70,411,#4C5E8B" "540,480,#FAF8FE" "113,578,#4C5E8B" "136,578,#4C5E8B"
+              "540,1200,#EDEDF6"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 4000\ntap 930 1805\nsettle 8000\ntap 540 578\nsettle 6000\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/Contacts.apk aa.host.ProcessLauncher com.android.contacts)
+      set_tests_properties(e2e-process-contacts-default-account PROPERTIES FIXTURES_REQUIRED gsi-apps)
       # Dialer (its FileProvider read through resolveContentProvider, ContactsProvider in the
       # process): the favorites tab. Probes: the blue bar and the white search field, the
       # background, the selected star of Favorites, the pink dial pad button.

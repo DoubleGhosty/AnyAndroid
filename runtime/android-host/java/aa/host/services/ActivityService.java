@@ -444,6 +444,39 @@ public final class ActivityService extends IActivityManager.Stub {
     return app;
   }
 
+  /**
+   * The package of another application's activity, before ActivityThread launches it
+   * (LaunchActivityItem takes its LoadedApk through getPackageInfoNoCheck, then
+   * performLaunchActivity makes its Application): its data directories, its LoadedApk with its
+   * code, whose class loader calls the services with the package's uid. Nothing for the
+   * application's own package.
+   */
+  synchronized void preparePackage(android.content.pm.ApplicationInfo ai) {
+    if (ai == null || packages.ours(ai.packageName) || preparedPackages.contains(ai.packageName)) return;
+    if (packageApplications.containsKey(ai.packageName)) {
+      preparedPackages.add(ai.packageName);
+      return;
+    }
+    PackageService.nativeMountPackageData(ai.packageName);
+    try {
+      Class<?> threadType = aa.host.Reflect.type("android.app.ActivityThread");
+      Object thread = aa.host.Reflect.callStatic(threadType, "currentActivityThread");
+      Class<?> compatType = aa.host.Reflect.type("android.content.res.CompatibilityInfo");
+      Object compat = aa.host.Reflect.getStatic(compatType, "DEFAULT_COMPATIBILITY_INFO");
+      Object loadedApk = threadType.getMethod("getPackageInfo", android.content.pm.ApplicationInfo.class, compatType, int.class)
+          .invoke(thread, ai, compat, 1 | 2);  // CONTEXT_INCLUDE_CODE | CONTEXT_IGNORE_SECURITY
+      unshareIdentityCaches();
+      ClassLoader loader = (ClassLoader) aa.host.Reflect.call(loadedApk, "getClassLoader");
+      PackageService.nativeRegisterCodeUid(loader, ai.uid);
+      packages.markRunning(ai.packageName);
+      preparedPackages.add(ai.packageName);
+    } catch (ReflectiveOperationException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private final java.util.Set<String> preparedPackages = new java.util.HashSet<>();
+
   /** Applications of system packages whose onCreate is due once their first provider exists. */
   private final java.util.List<Object> pendingOnCreate = new java.util.ArrayList<>();
 
@@ -556,4 +589,15 @@ public final class ActivityService extends IActivityManager.Stub {
     aa.host.Reflect.set(holder, "mLocal", true);
     return holder;
   }
+
+  /** getCurrentUserId: user 0, the only one. */
+  public int getCurrentUserId() {
+    return 0;
+  }
+
+  /** getLockTaskModeState: LOCK_TASK_MODE_NONE (no task is pinned or locked). */
+  public int getLockTaskModeState() {
+    return 0;
+  }
+
 }

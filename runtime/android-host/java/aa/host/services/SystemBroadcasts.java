@@ -36,6 +36,11 @@ public final class SystemBroadcasts {
 
   /** The battery state last sent: plugged, low (for the job constraints, BatteryController). */
   static volatile boolean sPlugged = true, sLow = false;
+  /** Whether the battery charges now (BatteryManager.BATTERY_STATUS_CHARGING). */
+  static volatile boolean sCharging = false;
+  /** The last level (0-100), status (BatteryManager.BATTERY_STATUS_*) and presence sent. */
+  static volatile int sLevel = 100, sStatus = 1;
+  static volatile boolean sPresent = false;
   /** Called when that state changes (JobSchedulerService re-evaluates its jobs). */
   static volatile Runnable onBatteryChanged;
 
@@ -109,6 +114,10 @@ public final class SystemBroadcasts {
     if (state.equals(lastState)) return;
     lastState = state;
     sPlugged = plugged;
+    sCharging = status == STATUS_CHARGING;
+    sLevel = level;
+    sStatus = status;
+    sPresent = present;
     sLow = low;
     Runnable changed = onBatteryChanged;
     if (changed != null) changed.run();

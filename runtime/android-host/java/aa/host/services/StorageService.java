@@ -40,4 +40,33 @@ public final class StorageService extends android.os.storage.IStorageManager.Stu
       throw new IllegalStateException(e);
     }
   }
+
+  /**
+   * getVolumes: the volumes StorageManagerService knows, as vold reports them for a device
+   * with internal storage only: the private internal volume ("private", /data) and the
+   * emulated shared one ("emulated;0", /storage/emulated), both mounted (VolumeInfo.STATE_MOUNTED).
+   */
+  public android.os.storage.VolumeInfo[] getVolumes(int flags) {
+    try {
+      Class<?> type = aa.host.Reflect.type("android.os.storage.VolumeInfo");
+      Class<?> disk = aa.host.Reflect.type("android.os.storage.DiskInfo");
+      java.lang.reflect.Constructor<?> make = type.getConstructor(String.class, int.class, disk, String.class);
+      Object priv = make.newInstance("private", 1 /* TYPE_PRIVATE */, null, null);
+      aa.host.Reflect.set(priv, "state", 2);  // STATE_MOUNTED
+      aa.host.Reflect.set(priv, "path", "/data");
+      aa.host.Reflect.set(priv, "fsType", "f2fs");
+      Object emulated = make.newInstance("emulated;0", 2 /* TYPE_EMULATED */, null, "private");
+      aa.host.Reflect.set(emulated, "state", 2);
+      aa.host.Reflect.set(emulated, "path", "/storage/emulated");
+      aa.host.Reflect.set(emulated, "internalPath", "/data/media");
+      aa.host.Reflect.set(emulated, "mountFlags", 1 | 2);  // MOUNT_FLAG_PRIMARY | MOUNT_FLAG_VISIBLE_FOR_READ
+      android.os.storage.VolumeInfo[] out = (android.os.storage.VolumeInfo[]) java.lang.reflect.Array.newInstance(type, 2);
+      out[0] = (android.os.storage.VolumeInfo) priv;
+      out[1] = (android.os.storage.VolumeInfo) emulated;
+      return out;
+    } catch (ReflectiveOperationException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
 }

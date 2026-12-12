@@ -93,6 +93,8 @@ public final class PlatformProbe {
     check("capteurs", PlatformProbe::sensors);
     check("DRM", PlatformProbe::drm);
     check("mémoire", PlatformProbe::memory);
+    check("batterie", PlatformProbe::battery);
+    check("stockage et USB", PlatformProbe::storageAndUsb);
     check("type d'un contenu", PlatformProbe::contentTypes);
     check("FileObserver", PlatformProbe::fileObserver);
     check("identité Binder", PlatformProbe::identity);
@@ -302,6 +304,49 @@ public final class PlatformProbe {
   }
 
   // --- Debug.getMemInfo ------------------------------------------------------------------------
+
+  // --- BatteryManager, BatteryStatsManager ---------------------------------------------------
+
+  static String battery() throws Exception {
+    Object bm = service("batterymanager");
+    long charge = (Long) call(bm, "computeChargeTimeRemaining");
+    Object stats = service("batterystats");
+    String usage;
+    try {
+      usage = String.valueOf(call(stats, "getBatteryUsageStats"));
+    } catch (java.lang.reflect.InvocationTargetException e) {
+      usage = e.getCause().getClass().getSimpleName() + " (" + e.getCause().getMessage() + ")";
+    }
+    int status = (Integer) call(bm, "getIntProperty", new Class<?>[] {int.class}, 6);  // BATTERY_PROPERTY_STATUS
+    long current = (Long) call(bm, "getLongProperty", new Class<?>[] {int.class}, 2);  // CURRENT_NOW
+    return "état connu " + (status >= 1 && status <= 5) + ", courant " + (current == Long.MIN_VALUE ? "inconnu" : "mesuré")
+        + ", temps de charge restant " + charge + ", statistiques d'usage : " + usage;
+  }
+
+  // --- StorageStatsManager, UsbManager ---------------------------------------------------------
+
+  static String storageAndUsb() throws Exception {
+    Object ssm = service("storagestats");
+    long total = (Long) call(ssm, "getTotalBytes", new Class<?>[] {java.util.UUID.class},
+        type("android.os.storage.StorageManager").getField("UUID_DEFAULT").get(null));
+    long free = (Long) call(ssm, "getFreeBytes", new Class<?>[] {java.util.UUID.class},
+        type("android.os.storage.StorageManager").getField("UUID_DEFAULT").get(null));
+    Object own = call(ssm, "queryStatsForPackage", new Class<?>[] {java.util.UUID.class, String.class, type("android.os.UserHandle")},
+        type("android.os.storage.StorageManager").getField("UUID_DEFAULT").get(null), pkg,
+        type("android.os.Process").getMethod("myUserHandle").invoke(null));
+    String other;
+    try {
+      call(ssm, "queryStatsForUid", new Class<?>[] {java.util.UUID.class, int.class},
+          type("android.os.storage.StorageManager").getField("UUID_DEFAULT").get(null), 1000);
+      other = "acceptée";
+    } catch (java.lang.reflect.InvocationTargetException e) {
+      other = e.getCause().getClass().getSimpleName();
+    }
+    Object usb = service("usb");
+    java.util.Map<?, ?> devices = (java.util.Map<?, ?>) call(usb, "getDeviceList");
+    return "total " + total + ", libre " + free + ", données de l'application " + call(own, "getDataBytes")
+        + ", autre uid " + other + ", périphériques USB " + devices.size() + ", accessoires " + call(usb, "getAccessoryList");
+  }
 
   static String memory() throws Exception {
     long[] info = new long[40];

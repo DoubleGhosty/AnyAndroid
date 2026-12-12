@@ -21,4 +21,8 @@ public final class NetworkManagementService extends android.os.INetworkManagemen
   public String[] listInterfaces() {
     return new String[] {"lo"};
   }
+
+  /** setUidCleartextNetworkPolicy: kept by netd's firewall; nothing enforces it here. */
+  public void setUidCleartextNetworkPolicy(int uid, int policy) {}
+
 }

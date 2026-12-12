@@ -67,7 +67,7 @@ public final class PackageService extends IPackageManager.Stub {
     return pkg;
   }
 
-  private boolean ours(String packageName) {
+  boolean ours(String packageName) {
     return packageName != null && packageName.equals(pkg().packageName);
   }
 
@@ -542,10 +542,75 @@ public final class PackageService extends IPackageManager.Stub {
       }
       return out;
     }
-    if (intent.getPackage() != null && !ours(intent.getPackage())) return out;
     String type = resolvedType != null ? resolvedType : intent.getType();
-    for (PackageParser.Activity a : receivers ? pkg().receivers : pkg().activities) {
+    if (intent.getPackage() == null || ours(intent.getPackage())) matchComponents(pkg(), intent, type, flags, userId, receivers, false, out);
+    // Then the exported activities of the system's packages that declare the action
+    // (ComputerEngine.queryIntentActivitiesInternal over every package): they run in this process
+    // (ActivityService.preparePackage), as their providers do.
+    String action = intent.getAction();
+    if (!receivers && action != null) {
+      String[][] index = systemIndex();
+      for (String[] e : index) {
+        if (e.length < 4 || e[3].isEmpty() || ours(e[0])) continue;
+        if (intent.getPackage() != null && !intent.getPackage().equals(e[0])) continue;
+        if (!java.util.Arrays.asList(e[3].split(";")).contains(action)) continue;
+        PackageParser.Package p = systemPackage(e[0]);
+        if (p != null) matchComponents(p, intent, type, flags, userId, false, true, out);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * queryIntentServices: the service of an explicit intent, else the services of the
+   * application, then the exported ones of the system's packages, whose filters match.
+   */
+  public ParceledListSlice queryIntentServices(Intent intent, String resolvedType, long flags, int userId) {
+    List<ResolveInfo> out = new ArrayList<>();
+    if (intent == null) return new ParceledListSlice<>(out);
+    ComponentName component = intent.getComponent();
+    if (component != null) {
+      ServiceInfo info = getServiceInfo(component, flags, userId);
+      if (info != null) {
+        ResolveInfo ri = new ResolveInfo();
+        ri.serviceInfo = info;
+        out.add(ri);
+      }
+      return new ParceledListSlice<>(out);
+    }
+    String type = resolvedType != null ? resolvedType : intent.getType();
+    if (intent.getPackage() == null || ours(intent.getPackage())) matchServices(pkg(), intent, type, flags, userId, false, out);
+    if (intent.getPackage() != null && !ours(intent.getPackage())) {
+      PackageParser.Package p = systemPackage(intent.getPackage());
+      if (p != null) matchServices(p, intent, type, flags, userId, true, out);
+    }
+    return new ParceledListSlice<>(out);
+  }
+
+  private void matchServices(PackageParser.Package owner, Intent intent, String type, long flags, int userId,
+      boolean exportedOnly, List<ResolveInfo> out) {
+    for (PackageParser.Service s : owner.services) {
+      if (s.intents == null || (exportedOnly && !s.info.exported)) continue;
+      for (PackageParser.ServiceIntentInfo filter : s.intents) {
+        int match = filter.match(intent.getAction(), type, intent.getScheme(), intent.getData(), intent.getCategories(), "AnyAndroid");
+        if (match < 0) continue;
+        ResolveInfo ri = new ResolveInfo();
+        ri.serviceInfo = PackageParser.generateServiceInfo(s, (int) flags, FrameworkPackageUserState.DEFAULT, userId);
+        ri.filter = filter;
+        ri.match = match;
+        ri.priority = filter.getPriority();
+        out.add(ri);
+        break;
+      }
+    }
+  }
+
+  /** The components of `owner` matching the intent (exported ones only when `exportedOnly`). */
+  private void matchComponents(PackageParser.Package owner, Intent intent, String type, long flags, int userId,
+      boolean receivers, boolean exportedOnly, List<ResolveInfo> out) {
+    for (PackageParser.Activity a : receivers ? owner.receivers : owner.activities) {
       if (a.intents == null) continue;
+      if (exportedOnly && !a.info.exported) continue;
       for (PackageParser.ActivityIntentInfo filter : a.intents) {
         int match = filter.match(
             intent.getAction(), type, intent.getScheme(), intent.getData(), intent.getCategories(), "AnyAndroid");
@@ -562,7 +627,6 @@ public final class PackageService extends IPackageManager.Stub {
         break;
       }
     }
-    return out;
   }
 
   /** ComponentResolver.queryReceivers: the matching receivers, highest priority first. */

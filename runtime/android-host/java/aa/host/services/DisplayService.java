@@ -221,4 +221,33 @@ public final class DisplayService extends IDisplayManager.Stub {
 
   /** WindowConfiguration.WINDOWING_MODE_FULLSCREEN and ACTIVITY_TYPE_STANDARD. */
   private static final int WINDOWING_MODE_FULLSCREEN = 1, ACTIVITY_TYPE_STANDARD = 1;
+
+  /** The display's brightness (0 to 1, linear), its BrightnessInfo default until set. */
+  private volatile float brightness = 0.5f;
+
+  public float getBrightness(int displayId) {
+    return brightness;
+  }
+
+  public void setBrightness(int displayId, float value) {
+    if (Float.isNaN(value) || value < 0f || value > 1f) return;  // DMS ignores an invalid value
+    brightness = value;
+  }
+
+  /**
+   * getBrightnessByUnit (DisplayManagerService): as a percentage, the brightness normalized on
+   * its range then on the user-perception scale (BrightnessUtils.convertLinearToGamma, the HLG
+   * curve); in nits, the display has no brightness-to-nits mapping (-1, INVALID_NITS).
+   */
+  public float getBrightnessByUnit(int displayId, int unit) {
+    if (unit == 1) {  // BRIGHTNESS_UNIT_PERCENTAGE
+      float normalized = brightness * 12f;
+      float gamma = normalized <= 1f ? (float) Math.sqrt(normalized) * 0.5f
+          : 0.17883277f * (float) Math.log(normalized - 0.28466892f) + 0.55991073f;
+      return gamma * 100f;
+    }
+    if (unit == 2) return -1f;  // BRIGHTNESS_UNIT_NITS
+    throw new IllegalArgumentException("Invalid brightness unit: " + unit);
+  }
+
 }

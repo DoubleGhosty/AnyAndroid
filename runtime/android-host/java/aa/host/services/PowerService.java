@@ -119,4 +119,15 @@ public final class PowerService extends IPowerManager.Stub {
   public boolean isInteractive() {
     return true;
   }
+
+  /** isPowerSaveMode: battery saver is off (it is never turned on here). */
+  public boolean isPowerSaveMode() {
+    return false;
+  }
+
+  /** isAmbientDisplaySuppressed: no ambient display to suppress. */
+  public boolean isAmbientDisplaySuppressed() {
+    return false;
+  }
+
 }

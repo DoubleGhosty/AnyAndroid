@@ -97,6 +97,173 @@ public final class SettingsProvider extends ContentProvider {
     }
   }
 
+  /**
+   * The defaults the platform's SettingsProvider writes when it creates its tables
+   * (DatabaseHelper.loadSystemSettings, loadSecureSettings, loadGlobalSettings at
+   * android-17.0.0_r1): table, Settings class, constant, kind, resource of the image's
+   * SettingsProvider.apk ("android:" for the framework's) or literal value, fraction base.
+   * Generated from DatabaseHelper.java; the defaults its later upgrade steps
+   * (SettingsProvider.UpgradeController) add are not seeded.
+   */
+  private static final String[][] DEFAULTS = {
+      {"system", "System", "HAPTIC_FEEDBACK_ENABLED", "BOOLEAN", "def_haptic_feedback", "0"},
+      {"system", "System", "DTMF_TONE_WHEN_DIALING", "BOOLEAN", "def_dtmf_tones_enabled", "0"},
+      {"system", "System", "SOUND_EFFECTS_ENABLED", "BOOLEAN", "def_sound_effects_enabled", "0"},
+      {"system", "System", "LOCKSCREEN_SOUNDS_ENABLED", "INTEGER", "def_lockscreen_sounds_enabled", "0"},
+      {"system", "System", "DIM_SCREEN", "BOOLEAN", "def_dim_screen", "0"},
+      {"system", "System", "SCREEN_OFF_TIMEOUT", "INTEGER", "def_screen_off_timeout", "0"},
+      {"system", "System", "DTMF_TONE_TYPE_WHEN_DIALING", "LITERAL", "0", "0"},
+      {"system", "System", "HEARING_AID_COMPATIBILITY", "LITERAL", "0", "0"},
+      {"system", "System", "TTY_MODE", "LITERAL", "0", "0"},
+      {"system", "System", "SCREEN_BRIGHTNESS", "INTEGER", "def_screen_brightness", "0"},
+      {"system", "System", "SCREEN_BRIGHTNESS_MODE", "BOOLEAN", "def_screen_brightness_automatic_mode", "0"},
+      {"system", "System", "ACCELEROMETER_ROTATION", "BOOLEAN", "def_accelerometer_rotation", "0"},
+      {"system", "System", "USER_ROTATION", "INTEGER", "def_user_rotation", "0"},
+      {"system", "System", "NOTIFICATION_LIGHT_PULSE", "BOOLEAN", "def_notification_pulse", "0"},
+      {"system", "System", "POINTER_SPEED", "INTEGER", "def_pointer_speed", "0"},
+      {"secure", "Secure", "BACKUP_ENABLED", "BOOLEAN", "def_backup_enabled", "0"},
+      {"secure", "Secure", "BACKUP_TRANSPORT", "STRING", "def_backup_transport", "0"},
+      {"secure", "Secure", "ADB_ENABLED", "LITERAL", "0", "0"},
+      {"secure", "Secure", "ALLOW_MOCK_LOCATION", "MOCK", null, "0"},
+      {"secure", "Secure", "MOUNT_PLAY_NOTIFICATION_SND", "BOOLEAN", "def_mount_play_notification_snd", "0"},
+      {"secure", "Secure", "MOUNT_UMS_AUTOSTART", "BOOLEAN", "def_mount_ums_autostart", "0"},
+      {"secure", "Secure", "MOUNT_UMS_PROMPT", "BOOLEAN", "def_mount_ums_prompt", "0"},
+      {"secure", "Secure", "MOUNT_UMS_NOTIFY_ENABLED", "BOOLEAN", "def_mount_ums_notify_enabled", "0"},
+      {"secure", "Secure", "LONG_PRESS_TIMEOUT", "INTEGER", "def_long_press_timeout_millis", "0"},
+      {"secure", "Secure", "TOUCH_EXPLORATION_ENABLED", "BOOLEAN", "def_touch_exploration_enabled", "0"},
+      {"secure", "Secure", "ACCESSIBILITY_SPEAK_PASSWORD", "BOOLEAN", "def_accessibility_speak_password", "0"},
+      {"secure", "System", "LOCKSCREEN_DISABLED", "LITERAL", "1", "0"},
+      {"secure", "Secure", "ACCESSIBILITY_DISPLAY_MAGNIFICATION_ENABLED", "BOOLEAN", "def_accessibility_display_magnification_enabled", "0"},
+      {"secure", "Secure", "ACCESSIBILITY_DISPLAY_MAGNIFICATION_SCALE", "FRACTION", "def_accessibility_display_magnification_scale", "1"},
+      {"secure", "Secure", "USER_SETUP_COMPLETE", "BOOLEAN", "def_user_setup_complete", "0"},
+      {"secure", "Secure", "IMMERSIVE_MODE_CONFIRMATIONS", "STRING", "def_immersive_mode_confirmations", "0"},
+      {"secure", "Secure", "INSTALL_NON_MARKET_APPS", "BOOLEAN", "def_install_non_market_apps", "0"},
+      {"secure", "Secure", "WAKE_GESTURE_ENABLED", "BOOLEAN", "def_wake_gesture_enabled", "0"},
+      {"secure", "Secure", "LOCK_SCREEN_SHOW_NOTIFICATIONS", "INTEGER", "def_lock_screen_show_notifications", "0"},
+      {"secure", "Secure", "LOCK_SCREEN_ALLOW_PRIVATE_NOTIFICATIONS", "BOOLEAN", "def_lock_screen_allow_private_notifications", "0"},
+      {"secure", "Secure", "SLEEP_TIMEOUT", "INTEGER", "def_sleep_timeout", "0"},
+      {"global", "System", "WINDOW_ANIMATION_SCALE", "FRACTION", "def_window_animation_scale", "1"},
+      {"global", "System", "TRANSITION_ANIMATION_SCALE", "FRACTION", "def_window_transition_scale", "1"},
+      {"global", "Global", "AIRPLANE_MODE_ON", "BOOLEAN", "def_airplane_mode_on", "0"},
+      {"global", "Global", "THEATER_MODE_ON", "BOOLEAN", "def_theater_mode_on", "0"},
+      {"global", "Global", "AIRPLANE_MODE_RADIOS", "STRING", "def_airplane_mode_radios", "0"},
+      {"global", "Global", "SATELLITE_MODE_RADIOS", "STRING", "def_satellite_mode_radios", "0"},
+      {"global", "Global", "SATELLITE_MODE_ENABLED", "INTEGER", "def_satellite_mode_enabled", "0"},
+      {"global", "Global", "AIRPLANE_MODE_TOGGLEABLE_RADIOS", "STRING", "airplane_mode_toggleable_radios", "0"},
+      {"global", "Global", "ASSISTED_GPS_ENABLED", "BOOLEAN", "assisted_gps_enabled", "0"},
+      {"global", "Global", "AUTO_TIME", "BOOLEAN", "def_auto_time", "0"},
+      {"global", "Global", "AUTO_TIME_ZONE", "BOOLEAN", "def_auto_time_zone", "0"},
+      {"global", "Global", "STAY_ON_WHILE_PLUGGED_IN", "STAY_ON", null, "0"},
+      {"global", "Global", "WIFI_SLEEP_POLICY", "INTEGER", "def_wifi_sleep_policy", "0"},
+      {"global", "Global", "MODE_RINGER", "LITERAL", "2", "0"},
+      {"global", "Global", "WIFI_ON", "BOOLEAN", "def_wifi_on", "0"},
+      {"global", "Global", "WIFI_NETWORKS_AVAILABLE_NOTIFICATION_ON", "BOOLEAN", "def_networks_available_notification_on", "0"},
+      {"global", "Global", "BLUETOOTH_ON", "BOOLEAN", "def_bluetooth_on", "0"},
+      {"global", "Global", "CELL_ON", "INTEGER", "def_cell_on", "0"},
+      {"global", "Global", "CDMA_CELL_BROADCAST_SMS", "LITERAL", "1", "0"},
+      {"global", "Global", "DATA_ROAMING", "LITERAL", "0", "0"},
+      {"global", "Global", "DEVICE_PROVISIONED", "BOOLEAN", "def_device_provisioned", "0"},
+      {"global", "Global", "MOBILE_DATA", "LITERAL", "1", "0"},
+      {"global", "Global", "NETSTATS_ENABLED", "BOOLEAN", "def_netstats_enabled", "0"},
+      {"global", "Global", "USB_MASS_STORAGE_ENABLED", "BOOLEAN", "def_usb_mass_storage_enabled", "0"},
+      {"global", "Global", "WIFI_MAX_DHCP_RETRY_COUNT", "INTEGER", "def_max_dhcp_retries", "0"},
+      {"global", "Global", "WIFI_DISPLAY_ON", "BOOLEAN", "def_wifi_display_on", "0"},
+      {"global", "Global", "LOCK_SOUND", "STRING", "def_lock_sound", "0"},
+      {"global", "Global", "UNLOCK_SOUND", "STRING", "def_unlock_sound", "0"},
+      {"global", "Global", "TRUSTED_SOUND", "STRING", "def_trusted_sound", "0"},
+      {"global", "Global", "POWER_SOUNDS_ENABLED", "INTEGER", "def_power_sounds_enabled", "0"},
+      {"global", "Global", "LOW_BATTERY_SOUND", "STRING", "def_low_battery_sound", "0"},
+      {"global", "Global", "DOCK_SOUNDS_ENABLED", "INTEGER", "def_dock_sounds_enabled", "0"},
+      {"global", "Global", "DOCK_SOUNDS_ENABLED_WHEN_ACCESSIBILITY", "INTEGER", "def_dock_sounds_enabled_when_accessibility", "0"},
+      {"global", "Global", "DESK_DOCK_SOUND", "STRING", "def_desk_dock_sound", "0"},
+      {"global", "Global", "DESK_UNDOCK_SOUND", "STRING", "def_desk_undock_sound", "0"},
+      {"global", "Global", "CAR_DOCK_SOUND", "STRING", "def_car_dock_sound", "0"},
+      {"global", "Global", "CAR_UNDOCK_SOUND", "STRING", "def_car_undock_sound", "0"},
+      {"global", "Global", "DOCK_AUDIO_MEDIA_ENABLED", "INTEGER", "def_dock_audio_media_enabled", "0"},
+      {"global", "Global", "SET_INSTALL_LOCATION", "LITERAL", "0", "0"},
+      {"global", "Global", "DEFAULT_INSTALL_LOCATION", "LITERAL", "0", "0"},
+      {"global", "Global", "EMERGENCY_TONE", "LITERAL", "0", "0"},
+      {"global", "Global", "CALL_AUTO_RETRY", "LITERAL", "0", "0"},
+      {"global", "Global", "LOW_BATTERY_SOUND_TIMEOUT", "INTEGER", "def_low_battery_sound_timeout", "0"},
+      {"global", "Global", "WIFI_SCAN_ALWAYS_AVAILABLE", "INTEGER", "def_wifi_scan_always_available", "0"},
+      {"global", "Global", "HEADS_UP_NOTIFICATIONS_ENABLED", "INTEGER", "def_heads_up_enabled", "0"},
+      {"global", "Global", "DEVICE_NAME", "DEVICE_NAME", null, "0"},
+      {"secure", "Secure", "SCREENSAVER_ENABLED", "BOOLEAN", "android:config_dreamsEnabledByDefault", "0"},
+      {"secure", "Secure", "SCREENSAVER_ACTIVATE_ON_DOCK", "BOOLEAN", "android:config_dreamsActivatedOnDockByDefault", "0"},
+      {"secure", "Secure", "SCREENSAVER_ACTIVATE_ON_SLEEP", "BOOLEAN", "android:config_dreamsActivatedOnSleepByDefault", "0"},
+      {"secure", "Secure", "SCREENSAVER_DEFAULT_COMPONENT", "STRING", "android:config_dreamsDefaultComponent", "0"},
+  };
+
+  private boolean defaultsLoaded;
+
+  /** Seeds the defaults once the provider has its context: values already set are kept. */
+  private synchronized void loadDefaults() {
+    if (defaultsLoaded) return;
+    Object context = aa.host.Reflect.call(this, "getContext");
+    if (context == null) return;
+    defaultsLoaded = true;
+    Object own;
+    try {
+      Object pm = aa.host.Reflect.call(context, "getPackageManager");
+      own = pm.getClass().getMethod("getResourcesForApplication", String.class).invoke(pm, "com.android.providers.settings");
+    } catch (ReflectiveOperationException | RuntimeException e) {
+      System.err.println("W/SettingsProvider: [AnyAndroid] ressources de SettingsProvider illisibles : " + e);
+      return;
+    }
+    Object system = aa.host.Reflect.callStatic(aa.host.Reflect.type("android.content.res.Resources"), "getSystem");
+    for (String[] d : DEFAULTS) {
+      String key;
+      try {
+        key = (String) Class.forName("android.provider.Settings$" + d[1]).getField(d[2]).get(null);
+      } catch (ReflectiveOperationException e) {
+        continue;  // a constant this framework no longer has
+      }
+      String value = defaultValue(d, own, system);
+      if (value != null) tables.get(d[0]).putIfAbsent(key, value);
+    }
+  }
+
+  private static int resId(Object res, String name, String type, String pkg) {
+    return (Integer) aa.host.Reflect.call(res, "getIdentifier", name, type, pkg);
+  }
+
+  private static String defaultValue(String[] d, Object own, Object system) {
+    String settings = "com.android.providers.settings";
+    switch (d[3]) {
+      case "LITERAL": return d[4];
+      case "MOCK": {
+        Object v = aa.host.Reflect.callStatic(aa.host.Reflect.type("android.os.SystemProperties"), "get", "ro.allow.mock.location");
+        return "1".equals(v) ? "1" : "0";
+      }
+      case "STAY_ON": {  // BatteryManager.BATTERY_PLUGGED_ANY when def_stay_on_while_plugged_in
+        int id = resId(own, "def_stay_on_while_plugged_in", "bool", settings);
+        return id != 0 && (Boolean) aa.host.Reflect.call(own, "getBoolean", id) ? "15" : "0";
+      }
+      case "DEVICE_NAME": {  // getDefaultDeviceName: def_device_name_simple with Build.MODEL
+        int id = resId(own, "def_device_name_simple", "string", settings);
+        if (id == 0) return null;
+        String model = (String) aa.host.Reflect.getStatic(aa.host.Reflect.type("android.os.Build"), "MODEL");
+        return (String) aa.host.Reflect.call(own, "getString", id, new Object[] {model});
+      }
+      default: break;
+    }
+    boolean framework = d[4].startsWith("android:");
+    Object res = framework ? system : own;
+    String name = framework ? d[4].substring(8) : d[4];
+    String type = d[3].equals("BOOLEAN") ? "bool" : d[3].equals("INTEGER") ? "integer" : d[3].equals("STRING") ? "string" : "fraction";
+    int id = resId(res, name, type, framework ? "android" : settings);
+    if (id == 0) return null;
+    switch (d[3]) {
+      case "BOOLEAN": return (Boolean) aa.host.Reflect.call(res, "getBoolean", id) ? "1" : "0";
+      case "INTEGER": return Integer.toString((Integer) aa.host.Reflect.call(res, "getInteger", id));
+      case "STRING": return (String) aa.host.Reflect.call(res, "getString", id);
+      default: {
+        int base = Integer.parseInt(d[5]);
+        return Float.toString((Float) aa.host.Reflect.call(res, "getFraction", id, base, base));
+      }
+    }
+  }
+
   /** Settings.Secure.ANDROID_ID: 16 lowercase hexadecimal digits, drawn once. */
   private String androidId() {
     Map<String, String> secure = tables.get("secure");
@@ -118,6 +285,7 @@ public final class SettingsProvider extends ContentProvider {
 
   @Override
   public Bundle call(String method, String arg, Bundle extras) {
+    loadDefaults();
     int sep = method.indexOf('_');
     Map<String, String> table = sep < 0 ? null : tables.get(method.substring(sep + 1));
     if (table == null) return null;
