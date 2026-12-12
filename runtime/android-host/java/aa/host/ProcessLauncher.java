@@ -37,6 +37,8 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
   }
 
   private final String pkg;
+  /** --data URI: the data of the launch intent (a page for a browser), as an "am start -d". */
+  private static String launchData;
 
   private ProcessLauncher(String pkg) {
     this.pkg = pkg;
@@ -75,6 +77,9 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
 
   public static void main(String[] args) {
     dumpStacksLater();
+    for (int i = 1; i + 1 < args.length; i++) {
+      if (args[i].equals("--data")) launchData = args[i + 1];
+    }
     ActivityService.onAttach(new ProcessLauncher(args[0]));
     boolean untilResumed = args.length > 1 && args[1].equals("--until-resumed");
     // --probe <class>: once the activity is in the foreground, <class>.run(Application) on the
@@ -111,6 +116,8 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     // application's target SDK. Without them, every change reads as enabled, those gated on a
     // newer target SDK too: ENFORCE_EDGE_TO_EDGE then drew the content under the action bar.
     Reflect.callStatic(Reflect.type("com.android.internal.compat.CompatibilityRules"), "loadSystemRules");
+    // The application's WebView over WebView2, when it is there (ADR-010).
+    aa.host.webkit.WebViewHost.install();
     Launcher.log("démarrage : ActivityThread.main");
     try {
       ActivityThread.main(new String[0]);
@@ -179,6 +186,7 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     if (ri == null) throw new IllegalStateException("[AnyAndroid] pas d'activité de lancement dans " + pkg);
     ActivityInfo info = ri.activityInfo;
     intent.setComponent(new ComponentName(pkg, info.name));
+    if (launchData != null) Reflect.call(intent, "setData", android.net.Uri.parse(launchData));
     IBinder token = new Binder();
     Object client = Reflect.call(Reflect.callStatic(Reflect.type("android.app.ActivityTaskManager"), "getService"),
         "getActivityClientController");

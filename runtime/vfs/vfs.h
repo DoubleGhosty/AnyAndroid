@@ -143,6 +143,9 @@ class Vfs {
   // under the application's host area (packages/<package>). False without a sandbox layout or
   // for an invalid package name; mounting twice is harmless.
   bool mount_package_data(const std::string& package);
+  // The application's host area (the folder of its sandbox), empty without a sandbox layout:
+  // host-only state such as the data of the WebView2 browser (ADR-010).
+  std::filesystem::path host_area() const { return packages_root_.empty() ? packages_root_ : packages_root_.parent_path(); }
 
   // Absolute, normalised path ("." and ".." resolved lexically).
   static std::string normalize(std::string_view path, std::string_view cwd = "/");

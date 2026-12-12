@@ -26,9 +26,18 @@ import android.os.Looper;
 public final class Launcher {
   private Launcher() {}
 
-  /** A line of the launch's trace, on standard output. */
+  /**
+   * A line of the launch's trace, on standard output. The host's own writing: outside the
+   * application's StrictMode policy (Browser2 dies on any disk write of its main thread).
+   */
   public static void log(String s) {
-    System.out.println(s);
+    Class<?> strictMode = Reflect.type("android.os.StrictMode");
+    Object policy = Reflect.callStatic(strictMode, "allowThreadDiskWrites");
+    try {
+      System.out.println(s);
+    } finally {
+      Reflect.callStatic(strictMode, "setThreadPolicy", policy);
+    }
   }
 
   public static void main(String[] args) throws Exception {

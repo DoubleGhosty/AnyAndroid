@@ -12,12 +12,20 @@ import java.util.List;
  * granted. The mouse stands in for a touch screen.
  */
 public final class SystemFeatures {
-  private static final List<String> NAMES = Collections.unmodifiableList(Arrays.asList(
-      "android.hardware.faketouch",
-      "android.hardware.screen.landscape",
-      "android.hardware.screen.portrait",
-      "android.hardware.touchscreen",
-      "android.software.app_widgets"));
+  private static final List<String> NAMES = names();
+
+  // The WebView only with WebView2 (ADR-010): otherwise a device without WebView, whose
+  // WebViewFactory refuses to make one.
+  private static List<String> names() {
+    List<String> names = new ArrayList<>(Arrays.asList(
+        "android.hardware.faketouch",
+        "android.hardware.screen.landscape",
+        "android.hardware.screen.portrait",
+        "android.hardware.touchscreen",
+        "android.software.app_widgets"));
+    if (aa.host.webkit.WebViewHost.available()) names.add("android.software.webview");
+    return Collections.unmodifiableList(names);
+  }
 
   private SystemFeatures() {}
 

@@ -1,6 +1,7 @@
 add_library(aa_bridge STATIC
   android_app.cpp
   android_res.cpp
+  android_webkit.cpp
   android_widget.cpp
   bridge.cpp
   framework_appmem.cpp
@@ -61,4 +62,4 @@ target_link_libraries(aa_bridge PRIVATE aa_expat aa_miniz aa_regex aa_skia aa_sq
 if(WIN32)
   target_link_libraries(aa_bridge PRIVATE ws2_32 iphlpapi winmm)  # winmm: waveOut (audio_flinger.cpp)  # sockets and interfaces of libcore (libcore_net.cpp)
 endif()
-target_link_libraries(aa_bridge PUBLIC aa_dex aa_vfs aa_res aa_text aa_elf aa_bionic)
+target_link_libraries(aa_bridge PUBLIC aa_dex aa_vfs aa_res aa_text aa_elf aa_bionic aa_webview)

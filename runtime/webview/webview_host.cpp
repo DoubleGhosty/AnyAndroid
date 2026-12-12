@@ -1,0 +1,1294 @@
+// WebView host on WebView2 (ADR-010); see webview_host.h.
+//
+// One thread (the "WebView2" thread) owns the environment and every view: a hidden, off-screen
+// top-level window per view hosts its controller. Work reaches the thread as tasks posted to a
+// message-only window; WebView2's events run there too and become Events for the Java side.
+// Images: CapturePreview (PNG) decoded by WIC, at most one capture at a time per view, often
+// after activity (navigation, input, scripts), then once a second.
+#include "webview_host.h"
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <future>
+#include <cstdlib>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+
+#ifdef _WIN32
+#include <windows.h>
+#include <objbase.h>
+#include <oleauto.h>
+#include <shlwapi.h>
+#include <wincodec.h>
+
+#include <atomic>
+#include <cstdio>
+#include <thread>
+
+#include "aa_webview2_uuids.h"
+#endif
+
+namespace aa::webview {
+
+namespace {
+
+// --- Events (any thread) ----------------------------------------------------------------------
+
+std::mutex g_events_lock;
+std::condition_variable g_events_cv;
+std::deque<Event> g_events;
+
+void push_event(int32_t view, EventKind kind, int64_t id = 0, std::string a = {}, std::string b = {},
+                std::string c = {}) {
+  {
+    std::lock_guard<std::mutex> guard(g_events_lock);
+    g_events.push_back(Event{view, kind, id, std::move(a), std::move(b), std::move(c)});
+  }
+  g_events_cv.notify_all();
+}
+
+// --- Frames (the WebView2 thread writes, Java threads read) -------------------------------------
+
+struct Frame {
+  std::vector<uint32_t> pixels;
+  int32_t width = 0, height = 0;
+  uint64_t hash = 0;
+};
+std::mutex g_frames_lock;
+std::map<int32_t, Frame> g_frames;
+
+std::string json_quote(const std::string& s) {
+  std::string out = "\"";
+  for (unsigned char ch : s) {
+    switch (ch) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (ch < 0x20) {
+          char buf[8];
+          std::snprintf(buf, sizeof buf, "\\u%04x", ch);
+          out += buf;
+        } else {
+          out += char(ch);
+        }
+    }
+  }
+  return out + "\"";
+}
+
+}  // namespace
+
+#ifndef _WIN32
+
+std::string browser_version() { return {}; }
+void set_user_data_dir(const std::string&) {}
+int32_t create(int32_t, int32_t, double) {
+  push_event(0, EventKind::kFailed, 0, "WebView2 n'existe que sous Windows");
+  return 0;
+}
+void destroy(int32_t) {}
+void resize(int32_t, int32_t, int32_t) {}
+void navigate(int32_t, const std::string&, const std::vector<std::string>&) {}
+void load_html(int32_t, const std::string&, const std::string&) {}
+void post_url(int32_t, const std::string&, const std::vector<uint8_t>&) {}
+void reload(int32_t) {}
+void stop(int32_t) {}
+void go_back(int32_t) {}
+void go_forward(int32_t) {}
+void apply_settings(int32_t, const Settings&) {}
+void evaluate(int32_t, const std::string&, int64_t) {}
+void add_interface(int32_t, const std::string&, const std::vector<std::string>&) {}
+void remove_interface(int32_t, const std::string&) {}
+void reply_call(int64_t, bool, const std::string&) {}
+void decide_navigation(int64_t, bool) {}
+void touch(int32_t, int32_t, float, float) {}
+void insert_text(int32_t, const std::string&) {}
+void press_key(int32_t, const std::string&) {}
+bool copy_frame(int32_t, std::vector<uint32_t>&, int32_t&, int32_t&) { return false; }
+std::string get_cookies(const std::string&, int32_t) { return {}; }
+void set_cookie(const std::string&, const std::string&) {}
+void remove_all_cookies() {}
+
+#else
+
+namespace {
+
+std::wstring widen(const std::string& s) {
+  if (s.empty()) return {};
+  int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
+  std::wstring w(size_t(n), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n);
+  return w;
+}
+
+std::string narrow(const wchar_t* w) {
+  if (!w || !*w) return {};
+  int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+  std::string s(size_t(n > 0 ? n - 1 : 0), '\0');
+  if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+  return s;
+}
+
+// A string WebView2 allocated (CoTaskMemAlloc), as UTF-8.
+std::string take(LPWSTR w) {
+  std::string s = narrow(w);
+  CoTaskMemFree(w);
+  return s;
+}
+
+// A COM handler of WebView2 (completion or event) around a function.
+template <class I, class... A>
+struct Handler final : I {
+  std::atomic<ULONG> refs{1};
+  std::function<HRESULT(A...)> fn;
+  explicit Handler(std::function<HRESULT(A...)> f) : fn(std::move(f)) {}
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** p) override {
+    if (riid == IID_IUnknown || riid == __uuidof(I)) {
+      *p = static_cast<I*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *p = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG r = --refs;
+    if (!r) delete this;
+    return r;
+  }
+  HRESULT STDMETHODCALLTYPE Invoke(A... a) override { return fn(a...); }
+};
+
+// Handlers passed to WebView2, which takes its own reference: ours is released at once.
+template <class I, class... A, class F>
+I* handler(F&& f) {
+  return new Handler<I, A...>(std::function<HRESULT(A...)>(std::forward<F>(f)));
+}
+template <class T>
+void release(T*& p) {
+  if (p) p->Release();
+  p = nullptr;
+}
+
+// --- Loader ------------------------------------------------------------------------------------
+
+using CreateEnvFn = HRESULT(STDAPICALLTYPE*)(PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions*,
+                                             ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
+using VersionFn = HRESULT(STDAPICALLTYPE*)(PCWSTR, LPWSTR*);
+
+struct Loader {
+  CreateEnvFn create = nullptr;
+  VersionFn version = nullptr;
+  std::string browser;
+};
+
+const Loader& loader() {
+  static Loader* l = [] {
+    auto* r = new Loader();
+    std::wstring path;
+    if (const wchar_t* env = _wgetenv(L"AA_WEBVIEW2_LOADER"); env && *env) {
+      path = env;
+    } else {
+      wchar_t exe[MAX_PATH];
+      DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+      path.assign(exe, n);
+      size_t slash = path.find_last_of(L"\\/");
+      path = (slash == std::wstring::npos ? L"" : path.substr(0, slash + 1)) + L"WebView2Loader.dll";
+    }
+    HMODULE m = LoadLibraryW(path.c_str());
+    if (!m) return r;
+    r->create = reinterpret_cast<CreateEnvFn>(
+        reinterpret_cast<void*>(GetProcAddress(m, "CreateCoreWebView2EnvironmentWithOptions")));
+    r->version = reinterpret_cast<VersionFn>(
+        reinterpret_cast<void*>(GetProcAddress(m, "GetAvailableCoreWebView2BrowserVersionString")));
+    LPWSTR v = nullptr;
+    if (r->create && r->version && SUCCEEDED(r->version(nullptr, &v)) && v) r->browser = take(v);
+    return r;
+  }();
+  return *l;
+}
+
+// --- The WebView2 thread -------------------------------------------------------------------------
+
+constexpr UINT kTaskMessage = WM_APP + 1;
+constexpr UINT_PTR kCaptureTimer = 1;
+
+std::mutex g_tasks_lock;
+std::deque<std::function<void()>> g_tasks;
+HWND g_msg_window = nullptr;
+std::once_flag g_thread_once;
+std::wstring g_user_data_dir;
+
+ICoreWebView2Environment* g_env = nullptr;
+bool g_env_failed = false;
+std::vector<std::function<void()>> g_env_waiters;
+
+struct View;
+std::map<int32_t, std::unique_ptr<View>> g_views;  // WebView2 thread only
+std::atomic<int32_t> g_next_view{1};
+
+void run_tasks() {
+  while (true) {
+    std::function<void()> fn;
+    {
+      std::lock_guard<std::mutex> guard(g_tasks_lock);
+      if (g_tasks.empty()) return;
+      fn = std::move(g_tasks.front());
+      g_tasks.pop_front();
+    }
+    fn();
+  }
+}
+
+void capture_tick();
+
+LRESULT CALLBACK msg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == kTaskMessage) {
+    run_tasks();
+    return 0;
+  }
+  if (msg == WM_TIMER && wp == kCaptureTimer) {
+    capture_tick();
+    return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void thread_main(std::promise<void>* started);
+
+void start_thread() {
+  std::call_once(g_thread_once, [] {
+    std::promise<void> started;
+    std::future<void> f = started.get_future();
+    std::thread(thread_main, &started).detach();
+    f.wait();
+  });
+}
+
+void post_task(std::function<void()> fn) {
+  start_thread();
+  {
+    std::lock_guard<std::mutex> guard(g_tasks_lock);
+    g_tasks.push_back(std::move(fn));
+  }
+  PostMessageW(g_msg_window, kTaskMessage, 0, 0);
+}
+
+// Pumps the thread's messages until done() (a synchronous call of the page waiting for Java).
+void pump_until(const std::function<bool()>& done) {
+  while (!done()) {
+    MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
+    MSG m;
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&m);
+      DispatchMessageW(&m);
+    }
+    run_tasks();
+  }
+}
+
+void with_env(std::function<void()> fn) {
+  if (g_env || g_env_failed) {
+    fn();
+    return;
+  }
+  g_env_waiters.push_back(std::move(fn));
+  if (g_env_waiters.size() > 1) return;
+  const Loader& l = loader();
+  auto fail = [] {
+    g_env_failed = true;
+    auto waiters = std::move(g_env_waiters);
+    for (auto& w : waiters) w();
+  };
+  if (!l.create) {
+    fail();
+    return;
+  }
+  HRESULT hr = l.create(nullptr, g_user_data_dir.empty() ? nullptr : g_user_data_dir.c_str(), nullptr,
+      handler<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, HRESULT, ICoreWebView2Environment*>(
+          [fail](HRESULT r, ICoreWebView2Environment* env) -> HRESULT {
+            if (FAILED(r) || !env) {
+              std::fprintf(stderr, "[AnyAndroid] WebView2 : environnement refusé (0x%08lx)\n", r);
+              fail();
+              return S_OK;
+            }
+            g_env = env;
+            g_env->AddRef();
+            auto waiters = std::move(g_env_waiters);
+            for (auto& w : waiters) w();
+            return S_OK;
+          }));
+  if (FAILED(hr)) fail();
+}
+
+// --- Views -------------------------------------------------------------------------------------
+
+class Bridge;
+
+struct View {
+  int32_t id = 0;
+  int32_t width = 1, height = 1;
+  double scale = 1;
+  HWND hwnd = nullptr;
+  ICoreWebView2Controller* controller = nullptr;
+  ICoreWebView2* web = nullptr;
+  bool ready = false;
+  std::vector<std::function<void(View&)>> pending;
+  Settings settings;
+  int app_navigations = 0;  // navigations started by the application (no shouldOverrideUrlLoading)
+  std::map<std::string, std::vector<std::string>> interfaces;
+  std::wstring interface_script;  // id of the script of the interfaces
+  Bridge* bridge = nullptr;
+  // loadDataWithBaseURL with an http(s) base: the document served for that URL, once.
+  std::wstring html_url;
+  std::string html;
+  // Captures.
+  bool capturing = false, capture_again = false;
+  ULONGLONG active_until = 0, next_capture = 0;
+};
+
+View* find_view(int32_t id) {
+  auto it = g_views.find(id);
+  return it == g_views.end() ? nullptr : it->second.get();
+}
+
+// Runs fn on the view once it is ready (on the WebView2 thread).
+void on_view(int32_t id, std::function<void(View&)> fn) {
+  post_task([id, fn = std::move(fn)]() mutable {
+    View* v = find_view(id);
+    if (!v) return;
+    if (v->ready) {
+      fn(*v);
+    } else {
+      v->pending.push_back(std::move(fn));
+    }
+  });
+}
+
+void activity(View& v) {
+  ULONGLONG now = GetTickCount64();
+  v.active_until = now + 5000;
+  v.next_capture = 0;
+}
+
+// --- Images ----------------------------------------------------------------------------------
+
+IWICImagingFactory* wic() {
+  static IWICImagingFactory* f = [] {
+    IWICImagingFactory* p = nullptr;
+    CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory,
+                     reinterpret_cast<void**>(&p));
+    return p;
+  }();
+  return f;
+}
+
+bool decode_png(IStream* stream, Frame& out) {
+  IWICImagingFactory* f = wic();
+  if (!f) return false;
+  IWICBitmapDecoder* dec = nullptr;
+  IWICBitmapFrameDecode* frame = nullptr;
+  IWICFormatConverter* conv = nullptr;
+  bool ok = false;
+  LARGE_INTEGER zero{};
+  stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+  if (SUCCEEDED(f->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &dec)) &&
+      SUCCEEDED(dec->GetFrame(0, &frame)) && SUCCEEDED(f->CreateFormatConverter(&conv)) &&
+      SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0,
+                                 WICBitmapPaletteTypeCustom))) {
+    UINT w = 0, h = 0;
+    conv->GetSize(&w, &h);
+    out.width = int32_t(w);
+    out.height = int32_t(h);
+    out.pixels.assign(size_t(w) * h, 0);
+    ok = SUCCEEDED(conv->CopyPixels(nullptr, w * 4, UINT(out.pixels.size() * 4),
+                                    reinterpret_cast<BYTE*>(out.pixels.data())));
+  }
+  release(conv);
+  release(frame);
+  release(dec);
+  return ok;
+}
+
+void capture(View& v);
+
+void request_capture(View& v) {
+  if (v.capturing) {
+    v.capture_again = true;
+    return;
+  }
+  capture(v);
+}
+
+void capture(View& v) {
+  if (!v.ready) return;
+  IStream* stream = SHCreateMemStream(nullptr, 0);
+  if (!stream) return;
+  v.capturing = true;
+  v.capture_again = false;
+  int32_t id = v.id;
+  HRESULT hr = v.web->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, stream,
+      handler<ICoreWebView2CapturePreviewCompletedHandler, HRESULT>([id, stream](HRESULT r) -> HRESULT {
+        Frame frame;
+        bool ok = SUCCEEDED(r) && decode_png(stream, frame);
+        stream->Release();
+        View* view = find_view(id);
+        if (!view) return S_OK;
+        view->capturing = false;
+        if (ok) {
+          uint64_t h = 1469598103934665603ull;
+          for (size_t i = 0; i < frame.pixels.size(); i += 7) h = (h ^ frame.pixels[i]) * 1099511628211ull;
+          h ^= uint64_t(frame.width) << 32 | uint32_t(frame.height);
+          frame.hash = h;
+          bool changed = false;
+          {
+            std::lock_guard<std::mutex> guard(g_frames_lock);
+            Frame& f = g_frames[id];
+            changed = f.hash != h || f.pixels.empty();
+            if (changed) f = std::move(frame);
+          }
+          if (changed) push_event(id, EventKind::kFrame);
+        }
+        if (view->capture_again) capture(*view);
+        return S_OK;
+      }));
+  if (FAILED(hr)) {
+    stream->Release();
+    v.capturing = false;
+  }
+}
+
+void capture_tick() {
+  ULONGLONG now = GetTickCount64();
+  for (auto& [id, v] : g_views) {
+    if (!v->ready || v->capturing || now < v->next_capture) continue;
+    v->next_capture = now + (now < v->active_until ? 150 : 1000);
+    capture(*v);
+  }
+}
+
+// --- DevTools protocol (input, console) ----------------------------------------------------
+
+void devtools(View& v, const char* method, const std::string& params) {
+  v.web->CallDevToolsProtocolMethod(widen(method).c_str(), widen(params).c_str(),
+      handler<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, HRESULT, LPCWSTR>(
+          [](HRESULT, LPCWSTR) -> HRESULT { return S_OK; }));
+}
+
+// --- JavaScript interfaces -----------------------------------------------------------------
+
+std::mutex g_calls_lock;
+std::map<int64_t, std::pair<bool, std::string>> g_replies;
+std::atomic<int64_t> g_next_call{1};
+
+// The host object of a view: call(interface, method, argumentsJson) answers synchronously with
+// {"v": value}, {} (void) or {"e": message}, once the Java thread replied.
+class Bridge final : public IDispatch {
+ public:
+  explicit Bridge(int32_t view) : view_(view) {}
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** p) override {
+    if (riid == IID_IUnknown || riid == IID_IDispatch) {
+      *p = static_cast<IDispatch*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *p = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG r = --refs_;
+    if (!r) delete this;
+    return r;
+  }
+  HRESULT STDMETHODCALLTYPE GetTypeInfoCount(UINT* n) override {
+    *n = 0;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetTypeInfo(UINT, LCID, ITypeInfo**) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE GetIDsOfNames(REFIID, LPOLESTR* names, UINT count, LCID, DISPID* ids) override {
+    HRESULT hr = S_OK;
+    for (UINT i = 0; i < count; ++i) {
+      if (i == 0 && names[i] && wcscmp(names[i], L"call") == 0) {
+        ids[i] = 1;
+      } else {
+        ids[i] = DISPID_UNKNOWN;
+        hr = DISP_E_UNKNOWNNAME;
+      }
+    }
+    return hr;
+  }
+  HRESULT STDMETHODCALLTYPE Invoke(DISPID id, REFIID, LCID, WORD, DISPPARAMS* params, VARIANT* result,
+                                   EXCEPINFO*, UINT*) override {
+    if (id != 1) return DISP_E_MEMBERNOTFOUND;
+    if (!params || params->cArgs != 3) return DISP_E_BADPARAMCOUNT;
+    std::string args[3];
+    for (UINT i = 0; i < 3; ++i) {  // rgvarg is in reverse order
+      VARIANT& var = params->rgvarg[2 - i];
+      if (var.vt != VT_BSTR) return DISP_E_TYPEMISMATCH;
+      args[i] = narrow(var.bstrVal);
+    }
+    int64_t call = g_next_call++;
+    push_event(view_, EventKind::kJsCall, call, args[0], args[1], args[2]);
+    std::pair<bool, std::string> reply;
+    pump_until([&] {
+      std::lock_guard<std::mutex> guard(g_calls_lock);
+      auto it = g_replies.find(call);
+      if (it == g_replies.end()) return false;
+      reply = std::move(it->second);
+      g_replies.erase(it);
+      return true;
+    });
+    std::string out = !reply.first ? "{\"e\":" + reply.second + "}"
+                      : reply.second.empty() ? std::string("{}")
+                                             : "{\"v\":" + reply.second + "}";
+    if (result) {
+      VariantInit(result);
+      result->vt = VT_BSTR;
+      result->bstrVal = SysAllocString(widen(out).c_str());
+    }
+    return S_OK;
+  }
+
+ private:
+  std::atomic<ULONG> refs_{1};
+  int32_t view_;
+};
+
+void update_interfaces(View& v) {
+  if (!v.interface_script.empty()) {
+    v.web->RemoveScriptToExecuteOnDocumentCreated(v.interface_script.c_str());
+    v.interface_script.clear();
+  }
+  if (v.interfaces.empty()) return;
+  std::string defs = "{";
+  for (const auto& [name, methods] : v.interfaces) {
+    if (defs.size() > 1) defs += ",";
+    defs += json_quote(name) + ":[";
+    for (size_t i = 0; i < methods.size(); ++i) defs += (i ? "," : "") + json_quote(methods[i]);
+    defs += "]";
+  }
+  defs += "}";
+  std::string script =
+      "(function(){if(!window.chrome||!chrome.webview||!chrome.webview.hostObjects)return;"
+      "var h=chrome.webview.hostObjects.sync.aaBridge;var defs=" + defs + ";"
+      "function mk(n,m){return function(){var r=JSON.parse(h.call(n,m,JSON.stringify("
+      "Array.prototype.slice.call(arguments))));if(r.e!==undefined)throw new Error(r.e);return r.v;};}"
+      "for(var n in defs){var o={};defs[n].forEach(function(m){o[m]=mk(n,m);});"
+      "Object.defineProperty(window,n,{value:o,configurable:true,writable:true});}})();";
+  int32_t id = v.id;
+  v.web->AddScriptToExecuteOnDocumentCreated(widen(script).c_str(),
+      handler<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler, HRESULT, LPCWSTR>(
+          [id](HRESULT r, LPCWSTR script_id) -> HRESULT {
+            View* view = find_view(id);
+            if (view && SUCCEEDED(r) && script_id) view->interface_script = script_id;
+            return S_OK;
+          }));
+}
+
+// --- Navigation decisions ----------------------------------------------------------------------
+
+// NavigationStarting has no deferral: the thread waits for shouldOverrideUrlLoading's answer.
+std::mutex g_decisions_lock;
+std::map<int64_t, bool> g_decisions;  // navigation -> cancel
+int64_t g_next_navigation = 1;
+
+void apply_settings_now(View& v) {
+  ICoreWebView2Settings* s = nullptr;
+  if (FAILED(v.web->get_Settings(&s)) || !s) return;
+  s->put_IsScriptEnabled(v.settings.javascript);
+  ICoreWebView2Settings2* s2 = nullptr;
+  if (!v.settings.user_agent.empty() &&
+      SUCCEEDED(s->QueryInterface(__uuidof(ICoreWebView2Settings2), reinterpret_cast<void**>(&s2)))) {
+    s2->put_UserAgent(widen(v.settings.user_agent).c_str());
+    release(s2);
+  }
+  release(s);
+}
+
+void setup_view(View& v) {
+  ICoreWebView2Settings* s = nullptr;
+  if (SUCCEEDED(v.web->get_Settings(&s)) && s) {
+    s->put_AreDefaultContextMenusEnabled(FALSE);
+    s->put_AreDefaultScriptDialogsEnabled(FALSE);
+    s->put_IsStatusBarEnabled(FALSE);
+    s->put_IsZoomControlEnabled(FALSE);
+    s->put_AreHostObjectsAllowed(TRUE);
+    s->put_IsWebMessageEnabled(TRUE);
+    s->put_AreDevToolsEnabled(FALSE);
+    ICoreWebView2Settings3* s3 = nullptr;
+    if (SUCCEEDED(s->QueryInterface(__uuidof(ICoreWebView2Settings3), reinterpret_cast<void**>(&s3)))) {
+      s3->put_AreBrowserAcceleratorKeysEnabled(FALSE);
+      release(s3);
+    }
+    ICoreWebView2Settings4* s4 = nullptr;
+    if (SUCCEEDED(s->QueryInterface(__uuidof(ICoreWebView2Settings4), reinterpret_cast<void**>(&s4)))) {
+      s4->put_IsPasswordAutosaveEnabled(FALSE);
+      s4->put_IsGeneralAutofillEnabled(FALSE);
+      release(s4);
+    }
+    release(s);
+  }
+  apply_settings_now(v);
+  int32_t id = v.id;
+  EventRegistrationToken token;
+  v.web->add_NavigationStarting(
+      handler<ICoreWebView2NavigationStartingEventHandler, ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs*>(
+          [id](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+            View* view = find_view(id);
+            if (!view) return S_OK;
+            activity(*view);
+            LPWSTR uri = nullptr;
+            args->get_Uri(&uri);
+            std::string url = take(uri);
+            BOOL redirect = FALSE, gesture = FALSE;
+            args->get_IsRedirected(&redirect);
+            args->get_IsUserInitiated(&gesture);
+            push_event(id, EventKind::kProgress, 10);
+            if (!redirect && view->app_navigations > 0) {
+              --view->app_navigations;
+              return S_OK;
+            }
+            int64_t nav = g_next_navigation++;
+            push_event(id, EventKind::kShouldOverride, nav, url,
+                       std::string(redirect ? "redirect" : "") + "," + (gesture ? "gesture" : ""));
+            bool cancel = false;
+            pump_until([&] {
+              std::lock_guard<std::mutex> guard(g_decisions_lock);
+              auto it = g_decisions.find(nav);
+              if (it == g_decisions.end()) return false;
+              cancel = it->second;
+              g_decisions.erase(it);
+              return true;
+            });
+            if (cancel) args->put_Cancel(TRUE);
+            return S_OK;
+          }),
+      &token);
+  v.web->add_ContentLoading(
+      handler<ICoreWebView2ContentLoadingEventHandler, ICoreWebView2*, ICoreWebView2ContentLoadingEventArgs*>(
+          [id](ICoreWebView2* web, ICoreWebView2ContentLoadingEventArgs*) -> HRESULT {
+            LPWSTR src = nullptr;
+            web->get_Source(&src);
+            push_event(id, EventKind::kPageStarted, 0, take(src));
+            return S_OK;
+          }),
+      &token);
+  v.web->add_NavigationCompleted(
+      handler<ICoreWebView2NavigationCompletedEventHandler, ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*>(
+          [id](ICoreWebView2* web, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+            View* view = find_view(id);
+            BOOL ok = FALSE;
+            args->get_IsSuccess(&ok);
+            COREWEBVIEW2_WEB_ERROR_STATUS status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+            args->get_WebErrorStatus(&status);
+            LPWSTR src = nullptr;
+            web->get_Source(&src);
+            std::string url = take(src);
+            if (!ok && status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) {
+              push_event(id, EventKind::kError, int64_t(status), url, "net::ERR (WebView2 " + std::to_string(int(status)) + ")");
+            }
+            if (ok || status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) {
+              push_event(id, EventKind::kProgress, 100);
+              push_event(id, EventKind::kPageFinished, ok ? 1 : 0, url);
+            }
+            if (view) {
+              activity(*view);
+              request_capture(*view);
+            }
+            return S_OK;
+          }),
+      &token);
+  auto history = [id](ICoreWebView2* web) {
+    BOOL back = FALSE, forward = FALSE;
+    web->get_CanGoBack(&back);
+    web->get_CanGoForward(&forward);
+    LPWSTR src = nullptr;
+    web->get_Source(&src);
+    push_event(id, EventKind::kUrlChanged, (back ? 1 : 0) | (forward ? 2 : 0), take(src));
+  };
+  v.web->add_SourceChanged(
+      handler<ICoreWebView2SourceChangedEventHandler, ICoreWebView2*, ICoreWebView2SourceChangedEventArgs*>(
+          [history](ICoreWebView2* web, ICoreWebView2SourceChangedEventArgs*) -> HRESULT {
+            history(web);
+            return S_OK;
+          }),
+      &token);
+  v.web->add_HistoryChanged(handler<ICoreWebView2HistoryChangedEventHandler, ICoreWebView2*, IUnknown*>(
+                                [history](ICoreWebView2* web, IUnknown*) -> HRESULT {
+                                  history(web);
+                                  return S_OK;
+                                }),
+                            &token);
+  v.web->add_DocumentTitleChanged(handler<ICoreWebView2DocumentTitleChangedEventHandler, ICoreWebView2*, IUnknown*>(
+                                      [id](ICoreWebView2* web, IUnknown*) -> HRESULT {
+                                        LPWSTR title = nullptr;
+                                        web->get_DocumentTitle(&title);
+                                        push_event(id, EventKind::kTitle, 0, take(title));
+                                        return S_OK;
+                                      }),
+                                  &token);
+  // Without multiple windows (WebSettings.setSupportMultipleWindows(false), the default), a
+  // new window opens in the same view.
+  v.web->add_NewWindowRequested(
+      handler<ICoreWebView2NewWindowRequestedEventHandler, ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs*>(
+          [](ICoreWebView2* web, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+            LPWSTR uri = nullptr;
+            args->get_Uri(&uri);
+            args->put_Handled(TRUE);
+            if (uri) web->Navigate(uri);
+            CoTaskMemFree(uri);
+            return S_OK;
+          }),
+      &token);
+  v.web->add_ScriptDialogOpening(
+      handler<ICoreWebView2ScriptDialogOpeningEventHandler, ICoreWebView2*, ICoreWebView2ScriptDialogOpeningEventArgs*>(
+          [id](ICoreWebView2*, ICoreWebView2ScriptDialogOpeningEventArgs* args) -> HRESULT {
+            LPWSTR message = nullptr;
+            args->get_Message(&message);
+            push_event(id, EventKind::kConsole, 0, "dialog", take(message));
+            return S_OK;
+          }),
+      &token);
+  v.web->add_WebResourceRequested(
+      handler<ICoreWebView2WebResourceRequestedEventHandler, ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs*>(
+          [id](ICoreWebView2* web, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+            View* view = find_view(id);
+            if (!view || view->html_url.empty() || !g_env) return S_OK;
+            ICoreWebView2WebResourceRequest* request = nullptr;
+            args->get_Request(&request);
+            LPWSTR uri = nullptr;
+            if (request) request->get_Uri(&uri);
+            release(request);
+            std::wstring url = uri ? uri : L"";
+            CoTaskMemFree(uri);
+            if (url != view->html_url) return S_OK;
+            IStream* body = SHCreateMemStream(reinterpret_cast<const BYTE*>(view->html.data()), UINT(view->html.size()));
+            ICoreWebView2WebResourceResponse* response = nullptr;
+            g_env->CreateWebResourceResponse(body, 200, L"OK", L"Content-Type: text/html; charset=utf-8", &response);
+            if (response) args->put_Response(response);
+            release(response);
+            release(body);
+            web->RemoveWebResourceRequestedFilter(view->html_url.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT);
+            view->html_url.clear();
+            view->html.clear();
+            return S_OK;
+          }),
+      &token);
+  ICoreWebView2_4* web4 = nullptr;
+  if (SUCCEEDED(v.web->QueryInterface(__uuidof(ICoreWebView2_4), reinterpret_cast<void**>(&web4)))) {
+    web4->add_DownloadStarting(
+        handler<ICoreWebView2DownloadStartingEventHandler, ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs*>(
+            [](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args) -> HRESULT {
+              args->put_Cancel(TRUE);  // a download goes through DownloadListener, not to the host
+              return S_OK;
+            }),
+        &token);
+    release(web4);
+  }
+  // The console of the page (logcat's "chromium" lines) and touch input.
+  ICoreWebView2DevToolsProtocolEventReceiver* receiver = nullptr;
+  if (SUCCEEDED(v.web->GetDevToolsProtocolEventReceiver(L"Runtime.consoleAPICalled", &receiver)) && receiver) {
+    receiver->add_DevToolsProtocolEventReceived(
+        handler<ICoreWebView2DevToolsProtocolEventReceivedEventHandler, ICoreWebView2*,
+                ICoreWebView2DevToolsProtocolEventReceivedEventArgs*>(
+            [id](ICoreWebView2*, ICoreWebView2DevToolsProtocolEventReceivedEventArgs* args) -> HRESULT {
+              LPWSTR json = nullptr;
+              args->get_ParameterObjectAsJson(&json);
+              push_event(id, EventKind::kConsole, 0, "console", take(json));
+              return S_OK;
+            }),
+        &token);
+    release(receiver);
+  }
+  devtools(v, "Runtime.enable", "{}");
+  devtools(v, "Emulation.setTouchEmulationEnabled", "{\"enabled\":true,\"maxTouchPoints\":5}");
+  v.bridge = new Bridge(v.id);
+  VARIANT var;
+  VariantInit(&var);
+  var.vt = VT_DISPATCH;
+  var.pdispVal = v.bridge;
+  v.web->AddHostObjectToScript(L"aaBridge", &var);
+}
+
+void create_view(View& v) {
+  static ATOM cls = [] {
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"AnyAndroidWebView";
+    return RegisterClassW(&wc);
+  }();
+  (void)cls;
+  // A top-level window out of every screen: WebView2 draws only in a visible window.
+  v.hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"AnyAndroidWebView", L"", WS_POPUP, -32000, -32000,
+                           v.width, v.height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+  ShowWindow(v.hwnd, SW_SHOWNOACTIVATE);
+  int32_t id = v.id;
+  with_env([id] {
+    View* view = find_view(id);
+    if (!view) return;
+    if (!g_env) {
+      push_event(id, EventKind::kFailed, 0, "WebView2 indisponible");
+      return;
+    }
+    g_env->CreateCoreWebView2Controller(view->hwnd,
+        handler<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
+            [id](HRESULT r, ICoreWebView2Controller* c) -> HRESULT {
+              View* v2 = find_view(id);
+              if (!v2) return S_OK;
+              if (FAILED(r) || !c) {
+                push_event(id, EventKind::kFailed, 0, "contrôleur WebView2 refusé");
+                return S_OK;
+              }
+              v2->controller = c;
+              c->AddRef();
+              c->get_CoreWebView2(&v2->web);
+              ICoreWebView2Controller3* c3 = nullptr;
+              if (SUCCEEDED(c->QueryInterface(__uuidof(ICoreWebView2Controller3), reinterpret_cast<void**>(&c3)))) {
+                c3->put_ShouldDetectMonitorScaleChanges(FALSE);
+                c3->put_RasterizationScale(v2->scale);
+                release(c3);
+              }
+              RECT rc{0, 0, v2->width, v2->height};
+              c->put_Bounds(rc);
+              c->put_IsVisible(TRUE);
+              setup_view(*v2);
+              v2->ready = true;
+              push_event(id, EventKind::kReady, 0, loader().browser);
+              auto pending = std::move(v2->pending);
+              for (auto& fn : pending) fn(*v2);
+              activity(*v2);
+              return S_OK;
+            }));
+  });
+}
+
+void destroy_view(View& v) {
+  if (v.controller) v.controller->Close();
+  release(v.web);
+  release(v.controller);
+  if (v.bridge) v.bridge->Release();
+  if (v.hwnd) DestroyWindow(v.hwnd);
+}
+
+void thread_main(std::promise<void>* started) {
+  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  // Sizes are physical pixels (the view's), whatever the scale of the host's screens.
+  SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  WNDCLASSW wc{};
+  wc.lpfnWndProc = msg_proc;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.lpszClassName = L"AnyAndroidWebViewThread";
+  RegisterClassW(&wc);
+  g_msg_window = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+  SetTimer(g_msg_window, kCaptureTimer, 50, nullptr);
+  started->set_value();
+  MSG m;
+  while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+    TranslateMessage(&m);
+    DispatchMessageW(&m);
+  }
+}
+
+// The cookie manager needs a view: the first one, or a hidden one of its own.
+int32_t g_cookie_view = 0;
+
+void with_cookies(std::function<void(ICoreWebView2CookieManager*)> fn) {
+  auto run = [fn](View& v) {
+    ICoreWebView2_2* web2 = nullptr;
+    ICoreWebView2CookieManager* cm = nullptr;
+    if (SUCCEEDED(v.web->QueryInterface(__uuidof(ICoreWebView2_2), reinterpret_cast<void**>(&web2)))) {
+      web2->get_CookieManager(&cm);
+      release(web2);
+    }
+    fn(cm);
+    release(cm);
+  };
+  post_task([run] {
+    for (auto& [id, v] : g_views) {
+      if (v->ready) {
+        run(*v);
+        return;
+      }
+    }
+    if (!g_cookie_view) {
+      g_cookie_view = g_next_view++;
+      auto v = std::make_unique<View>();
+      v->id = g_cookie_view;
+      View& ref = *v;
+      g_views[g_cookie_view] = std::move(v);
+      create_view(ref);
+    }
+    View* v = find_view(g_cookie_view);
+    if (v && v->ready) {
+      run(*v);
+    } else if (v) {
+      v->pending.push_back(run);
+    }
+  });
+}
+
+}  // namespace
+
+std::string browser_version() { return loader().browser; }
+
+void set_user_data_dir(const std::string& host_dir_utf8) {
+  g_user_data_dir = widen(host_dir_utf8);
+  // Rendering of a window out of every screen: Chromium would take it as hidden (occluded).
+  SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                          L"--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows");
+}
+
+int32_t create(int32_t width, int32_t height, double scale) {
+  int32_t id = g_next_view++;
+  post_task([id, width, height, scale] {
+    auto v = std::make_unique<View>();
+    v->id = id;
+    v->width = std::max(1, width);
+    v->height = std::max(1, height);
+    v->scale = scale > 0 ? scale : 1;
+    View& ref = *v;
+    g_views[id] = std::move(v);
+    create_view(ref);
+  });
+  return id;
+}
+
+void destroy(int32_t view) {
+  post_task([view] {
+    auto it = g_views.find(view);
+    if (it == g_views.end()) return;
+    destroy_view(*it->second);
+    g_views.erase(it);
+    std::lock_guard<std::mutex> guard(g_frames_lock);
+    g_frames.erase(view);
+  });
+}
+
+void resize(int32_t view, int32_t width, int32_t height) {
+  post_task([view, width, height] {
+    View* v = find_view(view);
+    if (!v) return;
+    v->width = std::max(1, width);
+    v->height = std::max(1, height);
+    SetWindowPos(v->hwnd, nullptr, 0, 0, v->width, v->height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (v->ready) {
+      RECT rc{0, 0, v->width, v->height};
+      v->controller->put_Bounds(rc);
+      activity(*v);
+    }
+  });
+}
+
+void navigate(int32_t view, const std::string& url, const std::vector<std::string>& headers) {
+  on_view(view, [url, headers](View& v) {
+    ++v.app_navigations;
+    activity(v);
+    std::wstring wurl = widen(url);
+    if (!headers.empty() && g_env) {
+      ICoreWebView2Environment2* env2 = nullptr;
+      ICoreWebView2_2* web2 = nullptr;
+      if (SUCCEEDED(g_env->QueryInterface(__uuidof(ICoreWebView2Environment2), reinterpret_cast<void**>(&env2))) &&
+          SUCCEEDED(v.web->QueryInterface(__uuidof(ICoreWebView2_2), reinterpret_cast<void**>(&web2)))) {
+        std::string h;
+        for (const auto& line : headers) h += line + "\r\n";
+        ICoreWebView2WebResourceRequest* req = nullptr;
+        if (SUCCEEDED(env2->CreateWebResourceRequest(wurl.c_str(), L"GET", nullptr, widen(h).c_str(), &req))) {
+          web2->NavigateWithWebResourceRequest(req);
+          release(req);
+          release(env2);
+          release(web2);
+          return;
+        }
+      }
+      release(env2);
+      release(web2);
+    }
+    if (FAILED(v.web->Navigate(wurl.c_str()))) {
+      --v.app_navigations;
+      push_event(v.id, EventKind::kError, -2, url, "net::ERR_INVALID_URL");
+    }
+  });
+}
+
+void load_html(int32_t view, const std::string& html, const std::string& base_url) {
+  on_view(view, [html, base_url](View& v) {
+    ++v.app_navigations;
+    activity(v);
+    bool web_base = base_url.rfind("http://", 0) == 0 || base_url.rfind("https://", 0) == 0;
+    if (!web_base) {
+      v.web->NavigateToString(widen(html).c_str());
+      return;
+    }
+    v.html_url = widen(base_url);
+    v.html = html;
+    v.web->AddWebResourceRequestedFilter(v.html_url.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT);
+    v.web->Navigate(v.html_url.c_str());
+  });
+}
+
+void post_url(int32_t view, const std::string& url, const std::vector<uint8_t>& body) {
+  on_view(view, [url, body](View& v) {
+    ++v.app_navigations;
+    activity(v);
+    ICoreWebView2Environment2* env2 = nullptr;
+    ICoreWebView2_2* web2 = nullptr;
+    if (g_env && SUCCEEDED(g_env->QueryInterface(__uuidof(ICoreWebView2Environment2), reinterpret_cast<void**>(&env2))) &&
+        SUCCEEDED(v.web->QueryInterface(__uuidof(ICoreWebView2_2), reinterpret_cast<void**>(&web2)))) {
+      IStream* stream = SHCreateMemStream(body.data(), UINT(body.size()));
+      ICoreWebView2WebResourceRequest* req = nullptr;
+      if (SUCCEEDED(env2->CreateWebResourceRequest(widen(url).c_str(), L"POST", stream,
+                                                   L"Content-Type: application/x-www-form-urlencoded", &req))) {
+        web2->NavigateWithWebResourceRequest(req);
+      }
+      release(req);
+      release(stream);
+    }
+    release(env2);
+    release(web2);
+  });
+}
+
+void reload(int32_t view) {
+  on_view(view, [](View& v) {
+    ++v.app_navigations;
+    v.web->Reload();
+  });
+}
+void stop(int32_t view) {
+  on_view(view, [](View& v) { v.web->Stop(); });
+}
+void go_back(int32_t view) {
+  on_view(view, [](View& v) {
+    ++v.app_navigations;
+    v.web->GoBack();
+  });
+}
+void go_forward(int32_t view) {
+  on_view(view, [](View& v) {
+    ++v.app_navigations;
+    v.web->GoForward();
+  });
+}
+
+void apply_settings(int32_t view, const Settings& settings) {
+  post_task([view, settings] {
+    View* v = find_view(view);
+    if (!v) return;
+    v->settings = settings;
+    if (v->ready) apply_settings_now(*v);
+  });
+}
+
+void evaluate(int32_t view, const std::string& script, int64_t callback) {
+  on_view(view, [script, callback](View& v) {
+    activity(v);
+    int32_t id = v.id;
+    v.web->ExecuteScript(widen(script).c_str(),
+        handler<ICoreWebView2ExecuteScriptCompletedHandler, HRESULT, LPCWSTR>([id, callback](HRESULT r, LPCWSTR json) -> HRESULT {
+          push_event(id, EventKind::kEvalResult, callback, SUCCEEDED(r) && json ? narrow(json) : "null");
+          return S_OK;
+        }));
+  });
+}
+
+void add_interface(int32_t view, const std::string& name, const std::vector<std::string>& methods) {
+  on_view(view, [name, methods](View& v) {
+    v.interfaces[name] = methods;
+    update_interfaces(v);
+  });
+}
+
+void remove_interface(int32_t view, const std::string& name) {
+  on_view(view, [name](View& v) {
+    v.interfaces.erase(name);
+    update_interfaces(v);
+  });
+}
+
+void reply_call(int64_t call, bool ok, const std::string& value) {
+  {
+    std::lock_guard<std::mutex> guard(g_calls_lock);
+    g_replies[call] = {ok, value};
+  }
+  post_task([] {});  // wakes the thread's wait
+}
+
+void decide_navigation(int64_t navigation, bool cancel) {
+  {
+    std::lock_guard<std::mutex> guard(g_decisions_lock);
+    g_decisions[navigation] = cancel;
+  }
+  post_task([] {});  // wakes the thread's wait
+}
+
+void touch(int32_t view, int32_t action, float x, float y) {
+  on_view(view, [action, x, y](View& v) {
+    activity(v);
+    static const char* types[] = {"touchStart", "touchEnd", "touchMove", "touchCancel"};
+    if (action < 0 || action > 3) return;
+    char point[96];
+    std::snprintf(point, sizeof point, "{\"x\":%.2f,\"y\":%.2f}", double(x) / v.scale, double(y) / v.scale);
+    std::string params = std::string("{\"type\":\"") + types[action] + "\",\"touchPoints\":[" +
+                         (action == 1 || action == 3 ? "" : point) + "]}";
+    devtools(v, "Input.dispatchTouchEvent", params);
+  });
+}
+
+void insert_text(int32_t view, const std::string& text) {
+  on_view(view, [text](View& v) {
+    activity(v);
+    devtools(v, "Input.insertText", "{\"text\":" + json_quote(text) + "}");
+  });
+}
+
+void press_key(int32_t view, const std::string& key) {
+  on_view(view, [key](View& v) {
+    activity(v);
+    static const std::map<std::string, int> codes = {
+        {"Backspace", 8}, {"Tab", 9}, {"Enter", 13}, {"Escape", 27}, {"ArrowLeft", 37},
+        {"ArrowUp", 38}, {"ArrowRight", 39}, {"ArrowDown", 40}, {"Delete", 46}};
+    auto it = codes.find(key);
+    int code = it == codes.end() ? 0 : it->second;
+    std::string common = "\"key\":" + json_quote(key) + ",\"code\":" + json_quote(key) +
+                         ",\"windowsVirtualKeyCode\":" + std::to_string(code);
+    std::string text = key == "Enter" ? ",\"text\":\"\\r\"" : "";
+    devtools(v, "Input.dispatchKeyEvent", "{\"type\":\"keyDown\"," + common + text + "}");
+    devtools(v, "Input.dispatchKeyEvent", "{\"type\":\"keyUp\"," + common + "}");
+  });
+}
+
+bool copy_frame(int32_t view, std::vector<uint32_t>& pixels, int32_t& width, int32_t& height) {
+  std::lock_guard<std::mutex> guard(g_frames_lock);
+  auto it = g_frames.find(view);
+  if (it == g_frames.end() || it->second.pixels.empty()) return false;
+  pixels = it->second.pixels;
+  width = it->second.width;
+  height = it->second.height;
+  return true;
+}
+
+std::string get_cookies(const std::string& url, int32_t timeout_ms) {
+  auto state = std::make_shared<std::pair<std::mutex, std::condition_variable>>();
+  auto result = std::make_shared<std::pair<bool, std::string>>(false, std::string());
+  with_cookies([url, state, result](ICoreWebView2CookieManager* cm) {
+    auto finish = [state, result](std::string s) {
+      {
+        std::lock_guard<std::mutex> guard(state->first);
+        result->first = true;
+        result->second = std::move(s);
+      }
+      state->second.notify_all();
+    };
+    if (!cm || FAILED(cm->GetCookies(widen(url).c_str(),
+                   handler<ICoreWebView2GetCookiesCompletedHandler, HRESULT, ICoreWebView2CookieList*>(
+                       [finish](HRESULT r, ICoreWebView2CookieList* list) -> HRESULT {
+                         std::string out;
+                         UINT n = 0;
+                         if (SUCCEEDED(r) && list) list->get_Count(&n);
+                         for (UINT i = 0; i < n; ++i) {
+                           ICoreWebView2Cookie* c = nullptr;
+                           if (FAILED(list->GetValueAtIndex(i, &c)) || !c) continue;
+                           LPWSTR name = nullptr, value = nullptr;
+                           c->get_Name(&name);
+                           c->get_Value(&value);
+                           if (!out.empty()) out += "; ";
+                           out += take(name) + "=" + take(value);
+                           c->Release();
+                         }
+                         finish(out);
+                         return S_OK;
+                       })))) {
+      finish({});
+    }
+  });
+  std::unique_lock<std::mutex> lock(state->first);
+  state->second.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] { return result->first; });
+  return result->second;
+}
+
+void set_cookie(const std::string& url, const std::string& cookie) {
+  // "name=value; Domain=...; Path=...; Max-Age=...; Secure; HttpOnly", as Set-Cookie.
+  std::string host;
+  size_t sep = url.find("://");
+  if (sep != std::string::npos) {
+    size_t end = url.find_first_of("/?#", sep + 3);
+    host = url.substr(sep + 3, end == std::string::npos ? std::string::npos : end - sep - 3);
+    size_t at = host.rfind('@');
+    if (at != std::string::npos) host = host.substr(at + 1);
+    size_t colon = host.find(':');
+    if (colon != std::string::npos) host = host.substr(0, colon);
+  }
+  auto trim = [](std::string s) {
+    size_t b = s.find_first_not_of(" \t"), e = s.find_last_not_of(" \t");
+    return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
+  };
+  std::vector<std::string> parts;
+  size_t start = 0;
+  while (start <= cookie.size()) {
+    size_t semi = cookie.find(';', start);
+    parts.push_back(trim(cookie.substr(start, semi == std::string::npos ? std::string::npos : semi - start)));
+    if (semi == std::string::npos) break;
+    start = semi + 1;
+  }
+  if (parts.empty() || parts[0].find('=') == std::string::npos) return;
+  std::string name = trim(parts[0].substr(0, parts[0].find('='))), value = trim(parts[0].substr(parts[0].find('=') + 1));
+  std::string domain = host, path = "/";
+  bool secure = false, http_only = false;
+  double max_age = -1;
+  for (size_t i = 1; i < parts.size(); ++i) {
+    std::string key = parts[i].substr(0, parts[i].find('=')), val;
+    if (parts[i].find('=') != std::string::npos) val = trim(parts[i].substr(parts[i].find('=') + 1));
+    for (auto& ch : key) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    key = trim(key);
+    if (key == "domain" && !val.empty()) domain = val;
+    else if (key == "path" && !val.empty()) path = val;
+    else if (key == "secure") secure = true;
+    else if (key == "httponly") http_only = true;
+    else if (key == "max-age") max_age = std::atof(val.c_str());
+  }
+  with_cookies([=](ICoreWebView2CookieManager* cm) {
+    if (!cm) return;
+    ICoreWebView2Cookie* c = nullptr;
+    if (FAILED(cm->CreateCookie(widen(name).c_str(), widen(value).c_str(), widen(domain).c_str(), widen(path).c_str(), &c)) || !c) return;
+    c->put_IsSecure(secure);
+    c->put_IsHttpOnly(http_only);
+    if (max_age >= 0) {
+      FILETIME ft;
+      GetSystemTimeAsFileTime(&ft);
+      double now = double((uint64_t(ft.dwHighDateTime) << 32 | ft.dwLowDateTime) - 116444736000000000ull) / 1e7;
+      c->put_Expires(now + max_age);
+    }
+    cm->AddOrUpdateCookie(c);
+    c->Release();
+  });
+}
+
+void remove_all_cookies() {
+  with_cookies([](ICoreWebView2CookieManager* cm) {
+    if (cm) cm->DeleteAllCookies();
+  });
+}
+
+#endif  // _WIN32
+
+bool next_event(Event& out, int32_t timeout_ms, const bool* stop) {
+  std::unique_lock<std::mutex> lock(g_events_lock);
+  g_events_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                       [&] { return !g_events.empty() || (stop && *stop); });
+  if (g_events.empty()) return false;
+  out = std::move(g_events.front());
+  g_events.pop_front();
+  return true;
+}
+
+}  // namespace aa::webview

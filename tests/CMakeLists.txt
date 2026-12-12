@@ -136,6 +136,19 @@ if(AA_MICROG_GMS)
     ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
          --trace-services --input "after-frames 1\nsettle 8000\ntap 400 878\nsettle 8000\nquit"
          ${AA_MICROG_GMS} aa.host.ProcessLauncher com.google.android.gms)
+  # With the WebView (ADR-010): "Add Google account" opens LoginActivity, which makes its WebView
+  # (without one, WebViewFactory refuses: UnsupportedOperationException) and shows its
+  # introduction. Probes: the blue header, a stroke of "microG Services", the page, the text,
+  # the bottom bar with strokes of CANCEL and SIGN IN.
+  if(AA_WEBVIEW2_LOADER)
+    aa_e2e(process-microg-login CODE 0 MATCH "cycle : org.microg.gms.auth.login.LoginActivity.onResume"
+      FRAME 1080x1920 "540,300,#4285F4" "105,610,#FFFFFF" "540,1200,#FAFAFA" "120,735,#212121" "540,1790,#E4E7E9"
+            "104,1850,#1E1E1E" "840,1840,#1F1F1F"
+      ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+           --input "after-frames 1\nsettle 8000\ntap 400 878\nsettle 8000\ntap 400 746\nsettle 8000\nquit"
+           ${AA_MICROG_GMS} aa.host.ProcessLauncher com.google.android.gms)
+    set_tests_properties(e2e-process-microg-login PROPERTIES ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
+  endif()
   aa_e2e(native-cxx-exceptions CODE 0 MATCH "cxx_exceptions\\(\\) = 421"
     ARGS native load ${AA_ELF_TEST_DIR}/libaa_cxxexceptions.so ${AA_GMS_LIBCXX} --call cxx_exceptions)
 endif()
@@ -554,6 +567,35 @@ quit"
              --input "after-frames 1\nsettle 6000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/messaging.apk aa.host.ProcessLauncher com.android.messaging)
       set_tests_properties(e2e-process-messaging PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # G5, ADR-010: the WebView over WebView2, with its loader (AA_WEBVIEW2_LOADER, outside the
+      # repository: tools/fetch-android-inputs.sh --webview2). Browser2, AOSP's WebView browser
+      # of the GSI, opens a local page (launch intent's data, no network). Page: the script ran
+      # ("JS 3", not "Bonjour"), the page at the device's density under Browser2's own bar.
+      # Probes: the title bar, the URL field, the page's background, strokes of "JS 3".
+      if(AA_WEBVIEW2_LOADER)
+        add_test(NAME e2e-gsi-Browser2 COMMAND ${CLI} image cat ${AA_SYSTEM_IMAGE}
+                 /system/product/app/Browser2/Browser2.apk --output ${CMAKE_CURRENT_BINARY_DIR}/gsi/Browser2.apk)
+        set_tests_properties(e2e-gsi-Browser2 PROPERTIES FIXTURES_SETUP gsi-apps)
+        set(browser2 ${CMAKE_CURRENT_BINARY_DIR}/gsi/Browser2.apk aa.host.ProcessLauncher org.chromium.webview_shell)
+        aa_e2e(process-webview-page CODE 0 MATCH "WebView : WebView2 [0-9.]+"
+          FRAME 1080x1920 "540,30,#8F8E8F" "540,120,#FFFFFF" "540,1000,#123456" "600,320,#123456" "150,300,#FFFFFF"
+                "330,310,#FFFFFF"
+          ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               --input "after-frames 1\nsettle 6000\nquit" ${browser2}
+               --data "data:text/html,<body style='margin:0%3Bbackground:%23123456%3Bcolor:white%3Bfont-size:40px'><h1 id=t>Bonjour</h1><script>t.textContent='JS '+(1+2)</script></body>")
+        # Input: a tap focuses the field, the typed text and DEL go to it, a tap on OK runs its
+        # onclick (title, background, console.log reported). Probes: the field with "abc 4"
+        # (the "2" erased), "OK", "[abc 4]", the green background.
+        aa_e2e(process-webview-input CODE 0 MATCH "WebView : console log : clic 2"
+          FRAME 1080x1920 "540,1000,#336633" "900,250,#336633" "600,240,#FFFFFF" "60,245,#000000" "245,240,#FFFFFF"
+                "110,350,#000000" "100,600,#000000" "230,610,#000000"
+          ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               --input "after-frames 1\nsettle 5000\ntap 200 230\nsettle 1500\ntext abc 42\nsettle 1500\nkey DEL\nsettle 1000\ntap 60 320\nsettle 3000\nquit"
+               ${browser2}
+               --data "data:text/html,<body style='margin:0%3Bfont-size:30px'><input id=i style='font-size:30px%3Bwidth:300px%3Bdisplay:block'><button style='font-size:30px%3Bdisplay:block' onclick='t.textContent=\"[\"+i.value+\"]\"%3Bdocument.body.style.background=\"%23336633\"%3Bconsole.log(\"clic\",1+1)'>OK</button><h1 id=t>vide</h1></body>")
+        set_tests_properties(e2e-process-webview-page e2e-process-webview-input PROPERTIES
+          FIXTURES_REQUIRED gsi-apps ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
+      endif()
       # Messaging, usage: "+" opens ConversationActivity on the contact picker (its empty-state
       # image decoded by BitmapFactory.nativeDecodeAsset). The caret of the "To" field blinks,
       # so the script sleeps instead of waiting for a still screen. Probes: the toolbar, the

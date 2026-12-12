@@ -1,0 +1,178 @@
+// Natives of aa.host.webkit.WebViewHost: the application's WebViewFactoryProvider (host DEX)
+// over the WebView2 host of runtime/webview (ADR-010). Every call only queues work for the
+// WebView2 thread, except nativeGetCookies and nativeNextEvent, which wait with the GIL released.
+#include <cstring>
+
+#include "framework-bridge/internal.h"
+#include "webview_host.h"
+
+namespace aa::bridge {
+
+using rt::Handle;
+using rt::kNull;
+using rt::NativeArgs;
+using rt::Runtime;
+
+namespace {
+
+std::vector<std::string> string_array(Runtime& rt, Handle h) {
+  std::vector<std::string> out;
+  if (h == kNull) return out;
+  auto& arr = rt.array(h, "String[]");
+  for (uint32_t i = 0; i < arr.length; ++i) {
+    Handle s = kNull;
+    std::memcpy(&s, arr.data.data() + size_t(i) * 4, 4);
+    if (s != kNull) out.push_back(rt.string_utf8(s));
+  }
+  return out;
+}
+
+std::string utf8(Runtime& rt, Handle h) { return h == kNull ? std::string() : rt.string_utf8(h); }
+
+}  // namespace
+
+void register_android_webkit(rt::NativeRegistry& r) {
+  using S = rt::ApiStatus;
+  const char* c = "Laa/host/webkit/WebViewHost;";
+  r.bind(c, "nativeBrowserVersion", "()Ljava/lang/String;", [](Runtime& rt, NativeArgs&) -> uint64_t {
+    std::string v = webview::browser_version();
+    return v.empty() ? kNull : rt.new_string_utf8(v);
+  });
+  // The browser's data: beside the application's data in its host area, which the application
+  // does not see (Chromium's own files), or the default folder of WebView2 without a sandbox.
+  r.bind(c, "nativeInit", "()V", [](Runtime&, NativeArgs&) -> uint64_t {
+    auto& vfs = libcore_config().vfs;
+    std::filesystem::path area = vfs ? vfs->host_area() : std::filesystem::path();
+    std::string dir;
+    if (!area.empty()) {
+      std::u8string u = (area / "webview2").u8string();
+      dir.assign(u.begin(), u.end());
+    }
+    webview::set_user_data_dir(dir);
+    return 0;
+  });
+  r.bind(c, "nativeCreate", "(IIF)I", [](Runtime&, NativeArgs& a) -> uint64_t {
+    return rt::ret_int(webview::create(a.i32(0), a.i32(1), double(a.f32(2))));
+  });
+  r.bind(c, "nativeDestroy", "(I)V", [](Runtime&, NativeArgs& a) -> uint64_t {
+    webview::destroy(a.i32(0));
+    return 0;
+  });
+  r.bind(c, "nativeResize", "(III)V", [](Runtime&, NativeArgs& a) -> uint64_t {
+    webview::resize(a.i32(0), a.i32(1), a.i32(2));
+    return 0;
+  });
+  r.bind(c, "nativeNavigate", "(ILjava/lang/String;[Ljava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    webview::navigate(a.i32(0), utf8(rt, a.h(1)), string_array(rt, a.h(2)));
+    return 0;
+  });
+  r.bind(c, "nativeLoadHtml", "(ILjava/lang/String;Ljava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    webview::load_html(a.i32(0), utf8(rt, a.h(1)), utf8(rt, a.h(2)));
+    return 0;
+  });
+  r.bind(c, "nativePostUrl", "(ILjava/lang/String;[B)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::vector<uint8_t> body;
+    if (a.h(2) != kNull) body = rt.array(a.h(2), "byte[]").data;
+    webview::post_url(a.i32(0), utf8(rt, a.h(1)), body);
+    return 0;
+  });
+  // 0 reload, 1 stop, 2 back, 3 forward.
+  r.bind(c, "nativeCommand", "(II)V", [](Runtime&, NativeArgs& a) -> uint64_t {
+    int32_t v = a.i32(0);
+    switch (a.i32(1)) {
+      case 0: webview::reload(v); break;
+      case 1: webview::stop(v); break;
+      case 2: webview::go_back(v); break;
+      case 3: webview::go_forward(v); break;
+      default: break;
+    }
+    return 0;
+  });
+  r.bind(c, "nativeSettings", "(IZLjava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    webview::Settings s;
+    s.javascript = a.z(1);
+    s.user_agent = utf8(rt, a.h(2));
+    webview::apply_settings(a.i32(0), s);
+    return 0;
+  });
+  r.bind(c, "nativeEvaluate", "(ILjava/lang/String;J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    webview::evaluate(a.i32(0), utf8(rt, a.h(1)), a.i64(2));
+    return 0;
+  });
+  r.bind(c, "nativeAddInterface", "(ILjava/lang/String;[Ljava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    webview::add_interface(a.i32(0), utf8(rt, a.h(1)), string_array(rt, a.h(2)));
+    return 0;
+  });
+  r.bind(c, "nativeRemoveInterface", "(ILjava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    webview::remove_interface(a.i32(0), utf8(rt, a.h(1)));
+    return 0;
+  });
+  r.bind(c, "nativeReplyCall", "(JZLjava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    webview::reply_call(a.i64(0), a.z(2), utf8(rt, a.h(3)));
+    return 0;
+  });
+  r.bind(c, "nativeDecideNavigation", "(JZ)V", [](Runtime&, NativeArgs& a) -> uint64_t {
+    webview::decide_navigation(a.i64(0), a.z(2));
+    return 0;
+  });
+  r.bind(c, "nativeTouch", "(IIFF)V", [](Runtime&, NativeArgs& a) -> uint64_t {
+    webview::touch(a.i32(0), a.i32(1), a.f32(2), a.f32(3));
+    return 0;
+  });
+  r.bind(c, "nativeInsertText", "(ILjava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    webview::insert_text(a.i32(0), utf8(rt, a.h(1)));
+    return 0;
+  });
+  r.bind(c, "nativePressKey", "(ILjava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    webview::press_key(a.i32(0), utf8(rt, a.h(1)));
+    return 0;
+  });
+  // The last image: its ARGB pixels, its size in size[0] and size[1]; null before the first.
+  r.bind(c, "nativeCopyFrame", "(I[I)[I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::vector<uint32_t> pixels;
+    int32_t w = 0, h = 0;
+    if (!webview::copy_frame(a.i32(0), pixels, w, h)) return kNull;
+    auto& size = rt.array(a.h(1), "int[]");
+    if (size.length >= 2) {
+      std::memcpy(size.data.data(), &w, 4);
+      std::memcpy(size.data.data() + 4, &h, 4);
+    }
+    Handle out = rt.new_array("[I", int32_t(pixels.size()));
+    std::memcpy(rt.array(out, "int[]").data.data(), pixels.data(), pixels.size() * 4);
+    return out;
+  });
+  r.bind(c, "nativeGetCookies", "(Ljava/lang/String;)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::string url = utf8(rt, a.h(0)), out;
+    rt.run_blocking([&] { out = webview::get_cookies(url, 10000); });
+    return out.empty() ? kNull : rt.new_string_utf8(out);
+  });
+  r.bind(c, "nativeSetCookie", "(Ljava/lang/String;Ljava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    webview::set_cookie(utf8(rt, a.h(0)), utf8(rt, a.h(1)));
+    return 0;
+  });
+  r.bind(c, "nativeRemoveAllCookies", "()V", [](Runtime&, NativeArgs&) -> uint64_t {
+    webview::remove_all_cookies();
+    return 0;
+  });
+  // The next event, {view, kind, id, a, b, c}, or null after timeoutMs.
+  r.bind(c, "nativeNextEvent", "(I)[Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    webview::Event e;
+    int32_t timeout = a.i32(0);
+    bool got = false;
+    rt.run_blocking([&] {
+      bool stop = rt.shutting_down();
+      got = webview::next_event(e, timeout, &stop);
+    });
+    if (!got) return kNull;
+    std::string fields[6] = {std::to_string(e.view), std::to_string(int32_t(e.kind)), std::to_string(e.id), e.a, e.b, e.c};
+    Handle arr = rt.new_array("[Ljava/lang/String;", 6);
+    rt::GlobalRef keep(rt, arr);
+    for (int i = 0; i < 6; ++i) {
+      Handle s = rt.new_string_utf8(fields[i]);
+      std::memcpy(rt.array(arr, "String[]").data.data() + size_t(i) * 4, &s, 4);
+    }
+    return arr;
+  }, S::kSupported);
+}
+
+}  // namespace aa::bridge

@@ -59,6 +59,9 @@ aa_elf_test_lib(libaa_elftls_dep.so SOURCES tls_dep.c OPTIONS -fno-emulated-tls)
 aa_elf_test_lib(libaa_elftls_user.so SOURCES tls_user.c DEPENDS ${tls_dep} OPTIONS -fno-emulated-tls ${tls_dep})
 # With microG's GmsCore APK (optional input, AA_MICROG_GMS): its lib/x86_64/libc++_shared.so,
 # the NDK's own, compiled by Google, and a C++ library linked against it (cxx_exceptions.cpp).
+# WebView2's loader (WebView2Loader.dll of the NuGet package Microsoft.Web.WebView2, ADR-010):
+# the WebView e2e (Browser2) when set.
+set(AA_WEBVIEW2_LOADER "" CACHE FILEPATH "WebView2Loader.dll x64 (tests WebView facultatifs, ADR-010)")
 set(AA_MICROG_GMS "" CACHE FILEPATH "APK GmsCore de microG (tests G4 facultatifs : vrais .so du NDK)")
 if(AA_MICROG_GMS)
   set(gms_dir ${CMAKE_CURRENT_BINARY_DIR}/gms)
