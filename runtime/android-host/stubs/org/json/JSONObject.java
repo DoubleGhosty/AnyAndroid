@@ -9,6 +9,9 @@ public class JSONObject {
   public Object opt(String name) {
     throw new RuntimeException("stub");
   }
+  public JSONObject optJSONObject(String name) {
+    throw new RuntimeException("stub");
+  }
   public org.json.JSONArray optJSONArray(String name) {
     throw new RuntimeException("stub");
   }

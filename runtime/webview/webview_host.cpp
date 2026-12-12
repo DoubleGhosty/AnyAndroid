@@ -489,7 +489,8 @@ std::mutex g_calls_lock;
 std::map<int64_t, std::pair<bool, std::string>> g_replies;
 std::atomic<int64_t> g_next_call{1};
 
-// The host object of a view: call(interface, method, argumentsJson) answers synchronously with
+// The host object of a view: aaInvoke(interface, method, argumentsJson) answers synchronously with
+// (not "call", which the proxy takes for Function.prototype.call)
 // {"v": value}, {} (void) or {"e": message}, once the Java thread replied.
 class Bridge final : public IDispatch {
  public:
@@ -517,7 +518,7 @@ class Bridge final : public IDispatch {
   HRESULT STDMETHODCALLTYPE GetIDsOfNames(REFIID, LPOLESTR* names, UINT count, LCID, DISPID* ids) override {
     HRESULT hr = S_OK;
     for (UINT i = 0; i < count; ++i) {
-      if (i == 0 && names[i] && wcscmp(names[i], L"call") == 0) {
+      if (i == 0 && names[i] && wcscmp(names[i], L"aaInvoke") == 0) {
         ids[i] = 1;
       } else {
         ids[i] = DISPID_UNKNOWN;
@@ -577,13 +578,17 @@ void update_interfaces(View& v) {
     defs += "]";
   }
   defs += "}";
+  // Runs in every new document, frames made by the page's own script included, synchronously
+  // inside that script: it must never throw. The host object is looked up at each call (a frame
+  // gets it from FrameCreated, after its first document may exist).
   std::string script =
-      "(function(){if(!window.chrome||!chrome.webview||!chrome.webview.hostObjects)return;"
-      "var h=chrome.webview.hostObjects.sync.aaBridge;var defs=" + defs + ";"
-      "function mk(n,m){return function(){var r=JSON.parse(h.call(n,m,JSON.stringify("
-      "Array.prototype.slice.call(arguments))));if(r.e!==undefined)throw new Error(r.e);return r.v;};}"
+      "(function(){try{var defs=" + defs + ";"
+      "function mk(n,m){return function(){var w=window.chrome&&chrome.webview&&chrome.webview.hostObjects;"
+      "if(!w)throw new Error('Java bridge unavailable');"
+      "var r=JSON.parse(w.sync.aaBridge.aaInvoke(n,m,JSON.stringify(Array.prototype.slice.call(arguments))));"
+      "if(r.e!==undefined)throw new Error(r.e);return r.v;};}"
       "for(var n in defs){var o={};defs[n].forEach(function(m){o[m]=mk(n,m);});"
-      "Object.defineProperty(window,n,{value:o,configurable:true,writable:true});}})();";
+      "Object.defineProperty(window,n,{value:o,configurable:true,writable:true});}}catch(e){}})();";
   int32_t id = v.id;
   v.web->AddScriptToExecuteOnDocumentCreated(widen(script).c_str(),
       handler<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler, HRESULT, LPCWSTR>(
@@ -600,6 +605,33 @@ void update_interfaces(View& v) {
 std::mutex g_decisions_lock;
 std::map<int64_t, bool> g_decisions;  // navigation -> cancel
 int64_t g_next_navigation = 1;
+
+// The host object in a frame (and, through FrameCreated of ICoreWebView2Frame7, its children).
+void add_bridge_to_frame(View& v, ICoreWebView2Frame* frame) {
+  VARIANT var;
+  VariantInit(&var);
+  var.vt = VT_DISPATCH;
+  var.pdispVal = v.bridge;
+  LPCWSTR origins[] = {L"*"};
+  frame->AddHostObjectToScriptWithOrigins(L"aaBridge", &var, 1, origins);
+  ICoreWebView2Frame7* frame7 = nullptr;
+  if (SUCCEEDED(frame->QueryInterface(__uuidof(ICoreWebView2Frame7), reinterpret_cast<void**>(&frame7)))) {
+    int32_t id = v.id;
+    EventRegistrationToken token;
+    frame7->add_FrameCreated(
+        handler<ICoreWebView2FrameChildFrameCreatedEventHandler, ICoreWebView2Frame*, ICoreWebView2FrameCreatedEventArgs*>(
+            [id](ICoreWebView2Frame*, ICoreWebView2FrameCreatedEventArgs* args) -> HRESULT {
+              View* view = find_view(id);
+              ICoreWebView2Frame* child = nullptr;
+              if (!view || FAILED(args->get_Frame(&child)) || !child) return S_OK;
+              add_bridge_to_frame(*view, child);
+              child->Release();
+              return S_OK;
+            }),
+        &token);
+    release(frame7);
+  }
+}
 
 void apply_settings_now(View& v) {
   ICoreWebView2Settings* s = nullptr;
@@ -809,6 +841,21 @@ void setup_view(View& v) {
         &token);
     release(receiver);
   }
+  // Uncaught exceptions of the page (logcat's "Uncaught ..." console lines of Chromium).
+  ICoreWebView2DevToolsProtocolEventReceiver* thrown = nullptr;
+  if (SUCCEEDED(v.web->GetDevToolsProtocolEventReceiver(L"Runtime.exceptionThrown", &thrown)) && thrown) {
+    thrown->add_DevToolsProtocolEventReceived(
+        handler<ICoreWebView2DevToolsProtocolEventReceivedEventHandler, ICoreWebView2*,
+                ICoreWebView2DevToolsProtocolEventReceivedEventArgs*>(
+            [id](ICoreWebView2*, ICoreWebView2DevToolsProtocolEventReceivedEventArgs* args) -> HRESULT {
+              LPWSTR json = nullptr;
+              args->get_ParameterObjectAsJson(&json);
+              push_event(id, EventKind::kConsole, 0, "exception", take(json));
+              return S_OK;
+            }),
+        &token);
+    release(thrown);
+  }
   devtools(v, "Runtime.enable", "{}");
   devtools(v, "Emulation.setTouchEmulationEnabled", "{\"enabled\":true,\"maxTouchPoints\":5}");
   v.bridge = new Bridge(v.id);
@@ -817,6 +864,23 @@ void setup_view(View& v) {
   var.vt = VT_DISPATCH;
   var.pdispVal = v.bridge;
   v.web->AddHostObjectToScript(L"aaBridge", &var);
+  // AddHostObjectToScript reaches the main frame only; Android's interfaces are in every frame
+  // (Chromium's JavaBridge injects them into all of them): each iframe gets the object too.
+  ICoreWebView2_4* frames = nullptr;
+  if (SUCCEEDED(v.web->QueryInterface(__uuidof(ICoreWebView2_4), reinterpret_cast<void**>(&frames)))) {
+    frames->add_FrameCreated(
+        handler<ICoreWebView2FrameCreatedEventHandler, ICoreWebView2*, ICoreWebView2FrameCreatedEventArgs*>(
+            [id](ICoreWebView2*, ICoreWebView2FrameCreatedEventArgs* args) -> HRESULT {
+              View* view = find_view(id);
+              ICoreWebView2Frame* frame = nullptr;
+              if (!view || FAILED(args->get_Frame(&frame)) || !frame) return S_OK;
+              add_bridge_to_frame(*view, frame);
+              frame->Release();
+              return S_OK;
+            }),
+        &token);
+    release(frames);
+  }
 }
 
 void create_view(View& v) {

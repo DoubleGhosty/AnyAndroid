@@ -163,6 +163,7 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
     synchronized (interfaces) {
       interfaces.put(name, object);
     }
+    Launcher.log("WebView : interface « " + name + " », " + methods.size() + " méthodes");
     WebViewHost.nativeAddInterface(id, name, methods.toArray(new String[0]));
   }
 

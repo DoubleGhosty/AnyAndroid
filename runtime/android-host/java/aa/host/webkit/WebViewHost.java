@@ -125,6 +125,19 @@ public final class WebViewHost {
       Launcher.log("WebView : dialogue « " + json + " »");
       return;
     }
+    if (what.equals("exception")) {
+      String text = json;
+      try {
+        org.json.JSONObject details = new org.json.JSONObject(json).optJSONObject("exceptionDetails");
+        org.json.JSONObject exception = details == null ? null : details.optJSONObject("exception");
+        text = exception != null ? exception.optString("description") : details != null ? details.optString("text") : json;
+        if (details != null && !details.optString("url").isEmpty()) text += " (" + details.optString("url") + ")";
+      } catch (org.json.JSONException e) {
+        // the raw parameters
+      }
+      Launcher.log("WebView : exception non rattrapée : " + text);
+      return;
+    }
     StringBuilder text = new StringBuilder();
     String level = "log";
     try {
