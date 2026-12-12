@@ -119,6 +119,23 @@ if(AA_MICROG_GMS)
   # GmsCore's conscrypt (BoringSSL inside): sockets, mmap, poll, getaddrinfo, threads.
   aa_e2e(native-load-conscrypt CODE 0 MATCH "libconscrypt_gmscore_jni.so : chargée"
     ARGS native load ${AA_MICROG_GMS} --lib libconscrypt_gmscore_jni.so)
+  # G5, microG: GmsCore (its own APK, AA_MICROG_GMS) starts on the real framework and shows
+  # "microG Settings"; "Google Accounts" opens the account settings, which ask the "account"
+  # service (getAccountsAsUser): no account ("None"), "Add Google account". Probes: icons and
+  # title strokes of the settings; then the back arrow, the menu, the title, the grey "None",
+  # the "+", the divider and the three switches (on, off, on: their thumbs).
+  aa_e2e(process-microg-settings CODE 0 MATCH "activité au premier plan"
+    FRAME 1080x1920 "50,333,#30323A" "75,520,#5D5F68" "540,645,#DBD9DF" "85,1255,#5D5F68" "60,1440,#5D5F68"
+          "74,1605,#5D5F68" "540,1000,#FAF8FE"
+    ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+         --input "after-frames 1\nsettle 8000\nquit"
+         ${AA_MICROG_GMS} aa.host.ProcessLauncher com.google.android.gms)
+  aa_e2e(process-microg-accounts CODE 0 MATCH "service : AccountService.getAccountsAsUser"
+    FRAME 1080x1920 "70,82,#5D5F68" "1022,82,#5D5F68" "100,333,#30323A" "238,606,#ADADB3" "73,746,#5D5F68"
+          "540,817,#DBD9DF" "970,1126,#F9F8FF" "940,1451,#787A84" "970,1775,#F9F8FF"
+    ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+         --trace-services --input "after-frames 1\nsettle 8000\ntap 400 878\nsettle 8000\nquit"
+         ${AA_MICROG_GMS} aa.host.ProcessLauncher com.google.android.gms)
   aa_e2e(native-cxx-exceptions CODE 0 MATCH "cxx_exceptions\\(\\) = 421"
     ARGS native load ${AA_ELF_TEST_DIR}/libaa_cxxexceptions.so ${AA_GMS_LIBCXX} --call cxx_exceptions)
 endif()
