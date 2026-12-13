@@ -24,7 +24,8 @@
 #       log("statique : " + track.write(tone, 0, tone.length) + " échantillons écrits, état " + track.getState());
 #       track.setNotificationMarkerPosition(5512);
 #       track.setPlaybackPositionUpdateListener(this);
-#       track.play();
+#       // Une seconde après : le marqueur vient après le premier plan (voir Play).
+#       new Handler(Looper.getMainLooper()).postDelayed(new Play(track), 1000);
 #     }
 #
 #     @Override public void onMarkerReached(AudioTrack track) {
@@ -181,7 +182,14 @@
     invoke-static {v6}, Lcom/anyandroid/samples/sound/MainActivity;->log(Ljava/lang/String;)V
     invoke-virtual {v4, v0}, Landroid/media/AudioTrack;->setNotificationMarkerPosition(I)I
     invoke-virtual {v4, p0}, Landroid/media/AudioTrack;->setPlaybackPositionUpdateListener(Landroid/media/AudioTrack$OnPlaybackPositionUpdateListener;)V
-    invoke-virtual {v4}, Landroid/media/AudioTrack;->play()V
+    new-instance v0, Landroid/os/Handler;
+    invoke-static {}, Landroid/os/Looper;->getMainLooper()Landroid/os/Looper;
+    move-result-object v1
+    invoke-direct {v0, v1}, Landroid/os/Handler;-><init>(Landroid/os/Looper;)V
+    new-instance v1, Lcom/anyandroid/samples/sound/Play;
+    invoke-direct {v1, v4}, Lcom/anyandroid/samples/sound/Play;-><init>(Landroid/media/AudioTrack;)V
+    const-wide/16 v2, 0x3e8
+    invoke-virtual {v0, v1, v2, v3}, Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z
     return-void
 .end method
 

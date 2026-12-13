@@ -596,13 +596,14 @@ quit"
                --input "after-frames 1\nsettle 6000\nquit" ${browser2}
                --data "data:text/html,<body style='margin:0%3Bbackground:%23123456%3Bcolor:white%3Bfont-size:40px'><h1 id=t>Bonjour</h1><script>t.textContent='JS '+(1+2)</script></body>")
         # Input: a tap focuses the field, the typed text and DEL go to it, a tap on OK runs its
-        # onclick (title, background, console.log reported). Probes: the field with "abc 4"
+        # onclick (title, background, console.log reported). The waits leave Chromium's renderer
+        # time to focus the field (settle only waits for the Android side) under ctest -j. Probes: the field with "abc 4"
         # (the "2" erased), "OK", "[abc 4]", the green background.
         aa_e2e(process-webview-input CODE 0 MATCH "WebView : console log : clic 2"
           FRAME 1080x1920 "540,1000,#336633" "900,250,#336633" "600,240,#FFFFFF" "60,245,#000000" "245,240,#FFFFFF"
                 "110,350,#000000" "100,600,#000000" "230,610,#000000"
           ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-               --input "after-frames 1\nsettle 5000\ntap 200 230\nsettle 1500\ntext abc 42\nsettle 1500\nkey DEL\nsettle 1000\ntap 60 320\nsettle 3000\nquit"
+               --input "after-frames 1\nsettle 5000\ntap 200 230\nsettle 4000\ntext abc 42\nsettle 2500\nkey DEL\nsettle 1500\ntap 60 320\nsettle 3000\nquit"
                ${browser2}
                --data "data:text/html,<body style='margin:0%3Bfont-size:30px'><input id=i style='font-size:30px%3Bwidth:300px%3Bdisplay:block'><button style='font-size:30px%3Bdisplay:block' onclick='t.textContent=\"[\"+i.value+\"]\"%3Bdocument.body.style.background=\"%23336633\"%3Bconsole.log(\"clic\",1+1)'>OK</button><h1 id=t>vide</h1></body>")
         set_tests_properties(e2e-process-webview-page e2e-process-webview-input PROPERTIES
