@@ -19,6 +19,8 @@ mémoire : total positif true, libre ≤ total true, disponible = libre true, ta
 batterie : état connu true, courant inconnu, temps de charge restant -1, statistiques d'usage : SecurityException (Access denied, requires: android.permission.BATTERY_STATS)
 signatures : application aucune, com.android.settings 1 signature(s) (1 signataire(s)), sans drapeau aucune
 résolution d'un service : com.anyandroid.samples.platform.SyncService, action inconnue null
+configuration de l'appareil : toucher 3, clavier 1, navigation 1, entrées 0, OpenGL ES 0.0
+EGL : affichage EGL_NO_DISPLAY, initialisé false, erreur 0x3008
 réseau : actif 100, ETHERNET connecté true, Ethernet true, internet true, validé true, facturé false, interface eth0
 rappel du réseau par défaut : disponible 100, capacités, liens, bloqué false
 stockage et USB : total 32000000000, libre 8589934592, données de l'application 0, autre uid SecurityException, périphériques USB 0, accessoires null

@@ -96,6 +96,8 @@ public final class PlatformProbe {
     check("batterie", PlatformProbe::battery);
     check("signatures", PlatformProbe::signatures);
     check("résolution d'un service", PlatformProbe::resolveService);
+    check("configuration de l'appareil", PlatformProbe::deviceConfiguration);
+    check("EGL", PlatformProbe::egl);
     check("réseau", PlatformProbe::network);
     check("rappel du réseau par défaut", PlatformProbe::defaultNetworkCallback);
     check("stockage et USB", PlatformProbe::storageAndUsb);
@@ -342,6 +344,30 @@ public final class PlatformProbe {
     Object none = call(pm, "resolveService", new Class<?>[] {intentClass, int.class},
         call(intentClass.getConstructor(String.class).newInstance("aa.inconnue"), "setPackage", new Class<?>[] {String.class}, pkg), 0);
     return (ri == null ? "null" : String.valueOf(Reflect.get(Reflect.get(ri, "serviceInfo"), "name"))) + ", action inconnue " + none;
+  }
+
+  /**
+   * ActivityManager.getDeviceConfigurationInfo: touch screen, keyboard, navigation and input
+   * features of the global configuration, OpenGL ES version (none: 0).
+   */
+  static String deviceConfiguration() throws Exception {
+    Object info = call(service("activity"), "getDeviceConfigurationInfo");
+    return "toucher " + Reflect.get(info, "reqTouchScreen") + ", clavier " + Reflect.get(info, "reqKeyboardType")
+        + ", navigation " + Reflect.get(info, "reqNavigation") + ", entrées " + Reflect.get(info, "reqInputFeatures")
+        + ", OpenGL ES " + call(info, "getGlEsVersion");
+  }
+
+  /** EGL 1.0 (EGLContext.getEGL) without an OpenGL driver: no display, EGL_BAD_DISPLAY. */
+  static String egl() throws Exception {
+    Class<?> eglClass = Class.forName("javax.microedition.khronos.egl.EGL10");
+    Object egl = Class.forName("javax.microedition.khronos.egl.EGLContext").getMethod("getEGL").invoke(null);
+    Object display = eglClass.getMethod("eglGetDisplay", Object.class).invoke(egl, Reflect.getStatic(eglClass, "EGL_DEFAULT_DISPLAY"));
+    boolean none = display == Reflect.getStatic(eglClass, "EGL_NO_DISPLAY");
+    Class<?> displayClass = Class.forName("javax.microedition.khronos.egl.EGLDisplay");
+    Object init = eglClass.getMethod("eglInitialize", displayClass, int[].class).invoke(egl, display, new int[2]);
+    int error = (Integer) eglClass.getMethod("eglGetError").invoke(egl);
+    return "affichage " + (none ? "EGL_NO_DISPLAY" : String.valueOf(display)) + ", initialisé " + init
+        + ", erreur 0x" + Integer.toHexString(error);
   }
 
   /** The device's network as ConnectivityManager reports it: one Ethernet network, connected. */

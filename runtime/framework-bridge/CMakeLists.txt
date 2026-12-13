@@ -7,6 +7,7 @@ add_library(aa_bridge STATIC
   framework_appmem.cpp
   framework_canvas.cpp
   framework_effects.cpp
+  framework_egl.cpp
   framework_fonts.cpp
   framework_graphics.cpp
   framework_images.cpp

@@ -990,6 +990,27 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   }
 
   /**
+   * getDeviceConfigurationInfo (ActivityTaskManagerService): the input of the global
+   * configuration (touch screen, keyboard, navigation and the features they imply) and the
+   * OpenGL ES version of ro.opengles.version, which the vendor partition sets on a phone: absent
+   * here, GL_ES_VERSION_UNDEFINED (AnyAndroid draws without OpenGL).
+   */
+  public android.content.pm.ConfigurationInfo getDeviceConfigurationInfo() {
+    android.content.res.Configuration global = (android.content.res.Configuration) DisplayService.displayConfiguration();
+    android.content.pm.ConfigurationInfo config = new android.content.pm.ConfigurationInfo();
+    config.reqTouchScreen = (Integer) aa.host.Reflect.get(global, "touchscreen");
+    config.reqKeyboardType = (Integer) aa.host.Reflect.get(global, "keyboard");
+    config.reqNavigation = (Integer) aa.host.Reflect.get(global, "navigation");
+    // Configuration.NAVIGATION_DPAD (2), NAVIGATION_TRACKBALL (3): INPUT_FEATURE_FIVE_WAY_NAV;
+    // a keyboard other than KEYBOARD_UNDEFINED (0) and KEYBOARD_NOKEYS (1): INPUT_FEATURE_HARD_KEYBOARD.
+    if (config.reqNavigation == 2 || config.reqNavigation == 3) config.reqInputFeatures |= 2;
+    if (config.reqKeyboardType != 0 && config.reqKeyboardType != 1) config.reqInputFeatures |= 1;
+    config.reqGlEsVersion = (Integer) aa.host.Reflect.callStatic(aa.host.Reflect.type("android.os.SystemProperties"),
+        "getInt", "ro.opengles.version", 0);
+    return config;
+  }
+
+  /**
    * ActivityTaskManagerService.getTasks (ActivityManager.getRunningTasks): the tasks from the
    * front, as RunningTaskInfo (id, base and top activity, number of activities, visible).
    */

@@ -49,6 +49,8 @@ void register_libcore_files(rt::NativeRegistry& r);
 void register_framework_natives(rt::NativeRegistry& r);
 // aa.host.webkit.WebViewHost over WebView2 (android_webkit.cpp, ADR-010).
 void register_android_webkit(rt::NativeRegistry& r);
+// EGLImpl without an OpenGL driver (framework_egl.cpp).
+void register_framework_egl(rt::NativeRegistry& r);
 void register_framework_graphics(rt::NativeRegistry& r);
 // Paint (framework_paint.cpp), registered by register_framework_graphics.
 void register_framework_paint(rt::NativeRegistry& r);

@@ -183,4 +183,4 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 578 méthodes dans 50 classes, toutes reconnues
+surcharges : 579 méthodes dans 50 classes, toutes reconnues
