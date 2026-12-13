@@ -231,6 +231,15 @@ std::vector<std::string> scan_overlays() {
 }  // namespace
 
 void register_framework_packages(rt::NativeRegistry& r) {
+  // IncrementalManager (android_os_incremental_IncrementalManager.cpp): the v4 signature of a
+  // file of incremental file system, null for any other file (incfs::getSignature fails),
+  // which is every file here: ApkSignatureVerifier then reads the APK's own signing block.
+  r.bind("Landroid/os/incremental/IncrementalManager;", "nativeUnsafeGetFileSignature", "(Ljava/lang/String;)[B",
+         [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_obj(rt::kNull); });
+  r.bind("Landroid/os/incremental/IncrementalManager;", "nativeIsIncrementalPath", "(Ljava/lang/String;)Z",
+         [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(false); });
+  r.bind("Landroid/os/incremental/IncrementalManager;", "nativeIsIncrementalFd", "(I)Z",
+         [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(false); });
   r.bind("Laa/host/services/OverlayService;", "nativeOverlays", "()[Ljava/lang/String;",
          [](Runtime& rt, NativeArgs&) -> uint64_t {
            static std::mutex lock;

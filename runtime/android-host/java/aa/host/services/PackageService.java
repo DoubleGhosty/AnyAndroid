@@ -40,6 +40,36 @@ public final class PackageService extends IPackageManager.Stub {
     this.apkPath = apkPath;
   }
 
+  /** PackageManager.GET_SIGNATURES, GET_SIGNING_CERTIFICATES. */
+  private static final long GET_SIGNATURES = 0x40, GET_SIGNING_CERTIFICATES = 0x8000000;
+  /** The packages whose certificates were collected. */
+  private final java.util.Set<PackageParser.Package> signed =
+      java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+
+  /**
+   * The signing details PackageManagerService records at installation (PackageParser
+   * .collectCertificates), collected when first asked for: verified for the application, as
+   * installPackageLI verifies them; read without verification for the system partition's
+   * packages, which the boot scan trusts. An APK without a valid signature, which
+   * PackageManagerService would not install, keeps none, with a warning.
+   */
+  private void ensureCertificates(PackageParser.Package p) {
+    synchronized (signed) {
+      if (!signed.add(p)) return;
+    }
+    String apk = p.applicationInfo.sourceDir;
+    collectCertificates(p, apk, (p.applicationInfo.flags & FLAG_SYSTEM) != 0);
+  }
+
+  private static void collectCertificates(PackageParser.Package p, String apk, boolean skipVerify) {
+    try {
+      Reflect.callStatic(PackageParser.class, "collectCertificates", p, skipVerify);
+    } catch (RuntimeException e) {
+      Throwable cause = e.getCause() != null ? e.getCause() : e;
+      System.err.println("W/PackageManager: [AnyAndroid] signatures illisibles, paquet sans signature : " + apk + " : " + cause);
+    }
+  }
+
   private synchronized PackageParser.Package pkg() {
     if (pkg == null) {
       try {
@@ -325,6 +355,7 @@ public final class PackageService extends IPackageManager.Stub {
   public PackageInfo getPackageInfo(String packageName, long flags, int userId) {
     PackageParser.Package p = anyPackage(packageName);
     if (p == null) return null;
+    if ((flags & (GET_SIGNATURES | GET_SIGNING_CERTIFICATES)) != 0) ensureCertificates(p);
     return PackageParser.generatePackageInfo(
         p, null, (int) flags, 0L, 0L, Collections.emptySet(), FrameworkPackageUserState.DEFAULT, userId);
   }
@@ -559,6 +590,15 @@ public final class PackageService extends IPackageManager.Stub {
       }
     }
     return out;
+  }
+
+  /**
+   * resolveService (ComputerEngine.resolveServiceInternal): the first service queryIntentServices
+   * finds, null when none matches.
+   */
+  public ResolveInfo resolveService(Intent intent, String resolvedType, long flags, int userId) {
+    List<?> found = queryIntentServices(intent, resolvedType, flags, userId).getList();
+    return found.isEmpty() ? null : (ResolveInfo) found.get(0);
   }
 
   /**

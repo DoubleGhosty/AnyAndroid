@@ -3,6 +3,8 @@
 #   public class MainActivity extends Activity implements AudioTrack.OnPlaybackPositionUpdateListener {
 #     AudioAttributes attrs;
 #     AudioTrack stream;
+#     AudioTrack tone;  // gardée jusqu'au marqueur : sans référence, le GC peut la collecter
+#                       // et l'événement du marqueur (WeakReference) serait perdu
 #
 #     @Override protected void onCreate(Bundle state) {
 #       super.onCreate(state);
@@ -18,7 +20,7 @@
 #           .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
 #       AudioFormat mono = new AudioFormat.Builder().setSampleRate(22050)
 #           .setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build();
-#       AudioTrack track = new AudioTrack(attrs, mono, 11024, AudioTrack.MODE_STATIC, 0);
+#       AudioTrack track = tone = new AudioTrack(attrs, mono, 11024, AudioTrack.MODE_STATIC, 0);
 #       log("statique : " + track.write(tone, 0, tone.length) + " échantillons écrits, état " + track.getState());
 #       track.setNotificationMarkerPosition(5512);
 #       track.setPlaybackPositionUpdateListener(this);
@@ -62,6 +64,7 @@
 .field static context:Landroid/content/Context;
 .field attrs:Landroid/media/AudioAttributes;
 .field stream:Landroid/media/AudioTrack;
+.field tone:Landroid/media/AudioTrack;
 
 .method public constructor <init>()V
     .registers 1
@@ -160,6 +163,7 @@
     const/4 v8, 0x0
     const/4 v9, 0x0
     invoke-direct/range {v4 .. v9}, Landroid/media/AudioTrack;-><init>(Landroid/media/AudioAttributes;Landroid/media/AudioFormat;III)V
+    iput-object v4, p0, Lcom/anyandroid/samples/sound/MainActivity;->tone:Landroid/media/AudioTrack;
     const/4 v5, 0x0
     invoke-virtual {v4, v1, v5, v0}, Landroid/media/AudioTrack;->write([SII)I
     move-result v5

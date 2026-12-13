@@ -774,6 +774,15 @@ Prochains bloquants de microG, relevés sur la trace :
   fournisseur sur WebView2 ([ADR-010](adr/ADR-010-webview-sur-webview2.md), e2e `process-microg-login`) ;
   « Sign in » vérifie ensuite `ConnectivityManager.getActiveNetworkInfo().isConnected()` : fait le
   12 décembre (réseau Ethernet du service `connectivity`), la page de connexion de Google s'affiche ;
+- après l'e-mail, la page de Google dialogue avec microG par `window.mm` (fait le 13 décembre :
+  interfaces JavaScript dans toutes les frames) puis demande un résultat DroidGuard
+  (`getDroidGuardResult`, « minute_maid »). Le service DroidGuard de microG est trouvé et lié
+  depuis que `PackageInfo` porte les signatures (`collectCertificates` à la demande) et que
+  `resolveService` est implémenté (e2e `host-platform`). Il refuse ensuite le calcul local :
+  le réglage « Device Attestation » de microG est désactivé par défaut, comme sur un téléphone, et
+  le mode distant de cette version de microG n'est pas implémenté (`DGFallback`) : la page attend.
+  Prochaine étape : réglage activé par l'utilisateur, puis le DroidGuard embarqué (machine
+  virtuelle de Google téléchargée, code natif : G4) ;
 - `netstats` fait le 10 décembre (voir plus bas) ;
 - les tâches de `jobscheduler` s'exécutent depuis le 10 décembre (voir « Exécution des tâches »).
 

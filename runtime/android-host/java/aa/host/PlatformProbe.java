@@ -94,6 +94,8 @@ public final class PlatformProbe {
     check("DRM", PlatformProbe::drm);
     check("mémoire", PlatformProbe::memory);
     check("batterie", PlatformProbe::battery);
+    check("signatures", PlatformProbe::signatures);
+    check("résolution d'un service", PlatformProbe::resolveService);
     check("réseau", PlatformProbe::network);
     check("rappel du réseau par défaut", PlatformProbe::defaultNetworkCallback);
     check("stockage et USB", PlatformProbe::storageAndUsb);
@@ -308,6 +310,39 @@ public final class PlatformProbe {
   // --- Debug.getMemInfo ------------------------------------------------------------------------
 
   // --- BatteryManager, BatteryStatsManager ---------------------------------------------------
+
+  /**
+   * getPackageInfo with GET_SIGNATURES and GET_SIGNING_CERTIFICATES: the certificates
+   * PackageManagerService records at installation, of the application and of a system package.
+   */
+  static String signatures() throws Exception {
+    Object pm = call(context, "getPackageManager");
+    StringBuilder out = new StringBuilder();
+    for (String p : new String[] {pkg, "com.android.settings"}) {
+      Object own = call(pm, "getPackageInfo", new Class<?>[] {String.class, int.class}, p, 0x40);
+      Object[] sigs = (Object[]) Reflect.get(own, "signatures");
+      Object signing = Reflect.get(call(pm, "getPackageInfo", new Class<?>[] {String.class, int.class}, p, 0x8000000), "signingInfo");
+      Object[] signers = signing == null ? null : (Object[]) call(signing, "getApkContentsSigners");
+      if (out.length() > 0) out.append(", ");
+      out.append(p.equals(pkg) ? "application" : p).append(' ')
+          .append(sigs == null ? "aucune" : sigs.length + " signature(s)")
+          .append(signers == null ? "" : " (" + signers.length + " signataire(s))");
+    }
+    Object none = call(pm, "getPackageInfo", new Class<?>[] {String.class, int.class}, pkg, 0);
+    return out + ", sans drapeau " + (Reflect.get(none, "signatures") == null ? "aucune" : "présentes");
+  }
+
+  /** resolveService: the application's sync adapter by its action, nothing for an unknown one. */
+  static String resolveService() throws Exception {
+    Object pm = call(context, "getPackageManager");
+    Class<?> intentClass = Class.forName("android.content.Intent");
+    Object intent = call(intentClass.getConstructor(String.class).newInstance("android.content.SyncAdapter"),
+        "setPackage", new Class<?>[] {String.class}, pkg);
+    Object ri = call(pm, "resolveService", new Class<?>[] {intentClass, int.class}, intent, 0);
+    Object none = call(pm, "resolveService", new Class<?>[] {intentClass, int.class},
+        call(intentClass.getConstructor(String.class).newInstance("aa.inconnue"), "setPackage", new Class<?>[] {String.class}, pkg), 0);
+    return (ri == null ? "null" : String.valueOf(Reflect.get(Reflect.get(ri, "serviceInfo"), "name"))) + ", action inconnue " + none;
+  }
 
   /** The device's network as ConnectivityManager reports it: one Ethernet network, connected. */
   static String network() throws Exception {
