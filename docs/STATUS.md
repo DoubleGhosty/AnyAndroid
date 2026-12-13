@@ -798,6 +798,11 @@ Prochains bloquants de microG, relevés sur la trace :
   signale ainsi, WebView2 non : reproduit. **La connexion aboutit** : microG crée le compte
   (`addAccountExplicitly`, `setAuthToken`, `setUserData`), visible dans « Google Accounts »
   (vérifié à la main par l'utilisateur, réseau et identifiants requis) ;
+- **Cloud Messaging** (13 décembre, réglage activé par l'utilisateur, vérifié à la main) : sans
+  correctif, microG ouvre sa connexion MCS (`mtalk.google.com:5228`, TLS de conscrypt),
+  s'identifie (`LoginRequest`, « Logged in »), obtient l'identifiant GCM de GmsCore et tient la
+  connexion : l'alarme du heartbeat (`AlarmManager`, 300 s) part, `HeartbeatPing` puis
+  `HeartbeatAck` de Google. Pas encore vu : un message poussé vers une application ;
 - `netstats` fait le 10 décembre (voir plus bas) ;
 - les tâches de `jobscheduler` s'exécutent depuis le 10 décembre (voir « Exécution des tâches »).
 
