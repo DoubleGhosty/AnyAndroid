@@ -309,6 +309,21 @@ void register_shaders(rt::NativeRegistry& r) {
     }
     return rt::ret_long(add(tables().shaders, std::move(shader)));
   });
+  // Android 17 (android_graphics_RuntimeShader.cpp): the shader in its working color space, the
+  // third argument (a ColorSpace.Rgb native handle, 0 for none): makeWithWorkingColorSpace.
+  r.bind(rts, "nativeCreateShader", "(JJJ)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto b = tables().shader_builders.get(a.i64(0));
+    if (!b) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] RuntimeShader builder invalide");
+    std::optional<SkMatrix> m = local_matrix(rt, a.i64(2));
+    sk_sp<SkShader> shader = b->makeShader(m ? &*m : nullptr);
+    if (!shader) {
+      rt.throw_new("Ljava/lang/IllegalArgumentException;", "impossible de construire le shader d'exécution");
+    }
+    if (sk_sp<SkColorSpace> working = skia_color_space(rt, a.i64(4))) {
+      shader = shader->makeWithWorkingColorSpace(std::move(working));
+    }
+    return rt::ret_long(add(tables().shaders, std::move(shader)));
+  });
   r.bind(rts, "nativeUpdateUniforms", "(JLjava/lang/String;FFFFI)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto b = tables().shader_builders.get(a.i64(0));
     if (!b) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] RuntimeShader builder invalide");
