@@ -355,6 +355,7 @@ struct View {
   std::wstring interface_script;  // id of the script of the interfaces
   Bridge* bridge = nullptr;
   // loadDataWithBaseURL with an http(s) base: the document served for that URL, once.
+  std::string source;  // the main frame's URL at the last SourceChanged
   std::wstring html_url;
   std::string html;
   // Captures.
@@ -756,8 +757,24 @@ void setup_view(View& v) {
   };
   v.web->add_SourceChanged(
       handler<ICoreWebView2SourceChangedEventHandler, ICoreWebView2*, ICoreWebView2SourceChangedEventArgs*>(
-          [history](ICoreWebView2* web, ICoreWebView2SourceChangedEventArgs*) -> HRESULT {
+          [history, id](ICoreWebView2* web, ICoreWebView2SourceChangedEventArgs* args) -> HRESULT {
             history(web);
+            // AwWebContentsObserver: a main-frame anchor navigation (same document, only the
+            // fragment differs) fires onPageFinished, as the classic WebView did; WebView2 sends
+            // no NavigationCompleted for it.
+            View* view = find_view(id);
+            LPWSTR src = nullptr;
+            web->get_Source(&src);
+            std::string url = take(src);
+            BOOL new_document = TRUE;
+            args->get_IsNewDocument(&new_document);
+            if (view) {
+              auto base = [](const std::string& u) { return u.substr(0, u.find('#')); };
+              bool fragment = !new_document && url != view->source && url.find('#') != std::string::npos &&
+                              base(url) == base(view->source);
+              view->source = url;
+              if (fragment) push_event(id, EventKind::kPageFinished, 1, url);
+            }
             return S_OK;
           }),
       &token);
