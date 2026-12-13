@@ -15,3 +15,7 @@ unbindService A
 unbindService B
 service : onUnbind
 service : onDestroy
+distant : onTransact sur un fil de liaison true
+distant : message servi par le fil principal
+distant : réponse 42
+unbindService distant

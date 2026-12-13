@@ -707,12 +707,18 @@ void register_process_binder(rt::NativeRegistry& r) {
   });
   // Diagnostics of the host's launcher: AA_STACKS_AFTER_MS of the host's environment (an
   // application never sees the host's environment; this native is the host code's only).
-  r.bind("Laa/host/ProcessLauncher;", "nativeStacksAfterMs", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
-    const char* v = std::getenv("AA_STACKS_AFTER_MS");
-    if (!v || !*v) return rt::ret_long(-1);
+  static auto env_ms = [](const char* name) -> int64_t {
+    const char* v = std::getenv(name);
+    if (!v || !*v) return -1;
     char* end = nullptr;
     long long ms = std::strtoll(v, &end, 10);
-    return rt::ret_long(end && *end == 0 && ms >= 0 ? int64_t(ms) : -1);
+    return end && *end == 0 && ms >= 0 ? int64_t(ms) : -1;
+  };
+  r.bind("Laa/host/ProcessLauncher;", "nativeStacksAfterMs", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
+    return rt::ret_long(env_ms("AA_STACKS_AFTER_MS"));
+  });
+  r.bind("Laa/host/ProcessLauncher;", "nativeStacksEveryMs", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
+    return rt::ret_long(env_ms("AA_STACKS_EVERY_MS"));
   });
   // The host's PackageService: the class loader of a system package whose code runs here.
   r.bind("Laa/host/services/PackageService;", "nativeRegisterCodeUid", "(Ljava/lang/ClassLoader;I)V",

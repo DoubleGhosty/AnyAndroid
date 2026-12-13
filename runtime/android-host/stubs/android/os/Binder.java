@@ -13,6 +13,21 @@ public class Binder implements IBinder {
   }
 
   public void attachInterface(IInterface owner, String descriptor) {}
+  public static long clearCallingIdentity() {
+    throw new RuntimeException("stub");
+  }
+  public static void restoreCallingIdentity(long token) {
+    throw new RuntimeException("stub");
+  }
+  public String getInterfaceDescriptor() {
+    throw new RuntimeException("stub");
+  }
+  public final boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+    throw new RuntimeException("stub");
+  }
+  protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+    throw new RuntimeException("stub");
+  }
 
   @Override
   public IInterface queryLocalInterface(String descriptor) {

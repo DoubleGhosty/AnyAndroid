@@ -51,22 +51,30 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
    */
   /**
    * Diagnostics: with AA_STACKS_AFTER_MS set, every thread's Java stack is written to the error
-   * output once that many milliseconds have passed (a process that hangs shows where).
+   * output once that many milliseconds have passed (a process that hangs shows where); with
+   * AA_STACKS_EVERY_MS too, again at that interval (a hang whose moment is not known, in an
+   * interactive session).
    */
   private static void dumpStacksLater() {
     // The host's environment, which System.getenv does not show (the Android environment).
     long after = nativeStacksAfterMs();
     if (after < 0) return;
+    long every = nativeStacksEveryMs();
     Thread t = new Thread(() -> {
-      try {
-        Thread.sleep(after);
-      } catch (InterruptedException e) {
-        return;
-      }
-      for (java.util.Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
-        System.err.println("pile de « " + e.getKey().getName() + " » (" + e.getKey().getState() + ") :");
-        for (StackTraceElement f : e.getValue()) System.err.println("    at " + f);
-      }
+      long wait = after;
+      do {
+        try {
+          Thread.sleep(wait);
+        } catch (InterruptedException e) {
+          return;
+        }
+        System.err.println("piles des fils (" + System.nanoTime() / 1000000 + " ms) :");
+        for (java.util.Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
+          System.err.println("pile de « " + e.getKey().getName() + " » (" + e.getKey().getState() + ") :");
+          for (StackTraceElement f : e.getValue()) System.err.println("    at " + f);
+        }
+        wait = every;
+      } while (every > 0);
     }, "AnyAndroid-stacks");
     t.setDaemon(true);
     t.start();
@@ -74,6 +82,9 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
 
   /** AA_STACKS_AFTER_MS of the host's environment, -1 when unset (framework_natives.cpp). */
   private static native long nativeStacksAfterMs();
+
+  /** AA_STACKS_EVERY_MS of the host's environment, -1 when unset. */
+  private static native long nativeStacksEveryMs();
 
   public static void main(String[] args) {
     dumpStacksLater();

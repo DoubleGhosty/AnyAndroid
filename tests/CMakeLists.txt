@@ -341,7 +341,10 @@ if(AA_LIBCORE_DIR)
       # G5: bound services (ActiveServices.bindServiceLocked): an implicit intent limited to the
       # package creates the service (BIND_AUTO_CREATE), onBind's binder reaches the first
       # connection, a second connection of the same intent gets it without another onBind, the
-      # last unbind calls onUnbind and, nothing keeping the service, onDestroy.
+      # last unbind calls onUnbind and, nothing keeping the service, onDestroy. Then a service of
+      # another process (android:process=":remote"), called from the main thread: the call runs
+      # on a binder thread, and its wait for a message of the main thread (Volley's case) is
+      # served while the caller waits (ProcessBinder; without it, a deadlock).
       aa_e2e(process-bind CODE 0 GOLDEN process-bind.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nsettle 1500\nquit"

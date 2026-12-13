@@ -283,8 +283,15 @@ void post_task(std::function<void()> fn) {
 }
 
 // Pumps the thread's messages until done() (a synchronous call of the page waiting for Java).
-void pump_until(const std::function<bool()>& done) {
+// A wait past 5 s is reported once: the page is frozen meanwhile.
+void pump_until(const char* what, const std::function<bool()>& done) {
+  ULONGLONG start = GetTickCount64();
+  bool reported = false;
   while (!done()) {
+    if (!reported && GetTickCount64() - start > 5000) {
+      reported = true;
+      std::fprintf(stderr, "[AnyAndroid] WebView2 : %s synchrone de la page en attente de Java depuis 5 s\n", what);
+    }
     MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
     MSG m;
     while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
@@ -540,7 +547,7 @@ class Bridge final : public IDispatch {
     int64_t call = g_next_call++;
     push_event(view_, EventKind::kJsCall, call, args[0], args[1], args[2]);
     std::pair<bool, std::string> reply;
-    pump_until([&] {
+    pump_until("appel JavaScript", [&] {
       std::lock_guard<std::mutex> guard(g_calls_lock);
       auto it = g_replies.find(call);
       if (it == g_replies.end()) return false;
@@ -693,7 +700,7 @@ void setup_view(View& v) {
             push_event(id, EventKind::kShouldOverride, nav, url,
                        std::string(redirect ? "redirect" : "") + "," + (gesture ? "gesture" : ""));
             bool cancel = false;
-            pump_until([&] {
+            pump_until("décision de navigation", [&] {
               std::lock_guard<std::mutex> guard(g_decisions_lock);
               auto it = g_decisions.find(nav);
               if (it == g_decisions.end()) return false;

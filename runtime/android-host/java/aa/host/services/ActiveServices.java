@@ -325,6 +325,11 @@ final class ActiveServices {
     List<ConnectionRecord> targets = new ArrayList<>();
     synchronized (byName) {
       if (b.service.token != token || b.received) return;
+      // A service of another process (android:process): its calls as on a binder thread of
+      // that process (ProcessBinder).
+      String own = b.service.serviceInfo.applicationInfo.processName;
+      String process = b.service.serviceInfo.processName;
+      if (service != null && process != null && !process.equals(own)) service = new ProcessBinder(service, process);
       b.binder = service;
       b.requested = true;
       b.received = true;

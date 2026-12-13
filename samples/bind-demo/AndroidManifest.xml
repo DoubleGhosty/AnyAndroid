@@ -11,6 +11,12 @@
         <category android:name="android.intent.category.LAUNCHER"/>
       </intent-filter>
     </activity>
+    <!-- Un service d'un autre processus : ses appels arrivent sur un fil de liaison. -->
+    <service android:name=".RemoteService" android:process=":remote" android:exported="false">
+      <intent-filter>
+        <action android:name="com.anyandroid.samples.bind.REMOTE"/>
+      </intent-filter>
+    </service>
     <service android:name=".EchoService" android:exported="false">
       <intent-filter>
         <action android:name="com.anyandroid.samples.bind.ECHO"/>

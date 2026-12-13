@@ -27,6 +27,9 @@
 #         System.out.println("unbindService A");
 #         unbindService(second);
 #         System.out.println("unbindService B");
+#         // Puis le service d'un autre processus, appelé depuis le fil principal.
+#         bindService(new Intent("com.anyandroid.samples.bind.REMOTE").setPackage(getPackageName()),
+#             new RemoteConn(this), BIND_AUTO_CREATE);
 #       }
 #     }
 #   }
@@ -105,5 +108,15 @@
     invoke-virtual {p0, v0}, Lcom/anyandroid/samples/bind/MainActivity;->unbindService(Landroid/content/ServiceConnection;)V
     const-string v1, "unbindService B"
     invoke-virtual {v2, v1}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    new-instance v0, Landroid/content/Intent;
+    const-string v1, "com.anyandroid.samples.bind.REMOTE"
+    invoke-direct {v0, v1}, Landroid/content/Intent;-><init>(Ljava/lang/String;)V
+    invoke-virtual {p0}, Lcom/anyandroid/samples/bind/MainActivity;->getPackageName()Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Landroid/content/Intent;->setPackage(Ljava/lang/String;)Landroid/content/Intent;
+    new-instance v1, Lcom/anyandroid/samples/bind/RemoteConn;
+    invoke-direct {v1, p0}, Lcom/anyandroid/samples/bind/RemoteConn;-><init>(Lcom/anyandroid/samples/bind/MainActivity;)V
+    const/4 v2, 0x1
+    invoke-virtual {p0, v0, v1, v2}, Lcom/anyandroid/samples/bind/MainActivity;->bindService(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z
     return-void
 .end method

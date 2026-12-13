@@ -783,6 +783,16 @@ Prochains bloquants de microG, relevés sur la trace :
   le mode distant de cette version de microG n'est pas implémenté (`DGFallback`) : la page attend.
   Prochaine étape : réglage activé par l'utilisateur, puis le DroidGuard embarqué (machine
   virtuelle de Google téléchargée, code natif : G4) ;
+- 13 décembre, réglages activés par l'utilisateur : le checkin réussit (« Registered », après
+  `getDeviceConfigurationInfo` et un EGL sans pilote), DroidGuard calcule et la page passe au
+  mot de passe ; l'application se figeait ensuite : le service DroidGuard est déclaré dans un
+  autre processus (`com.google.android.gms.unstable`) et son appel, fait sur le fil principal,
+  attendait une réponse de Volley livrée… sur le fil principal. Un service d'un autre processus
+  reçoit désormais ses appels sur un fil de liaison de ce processus (`ProcessBinder`) et un
+  appelant sur le fil principal continue d'en servir les messages pendant l'attente, à la place
+  du fil principal de l'autre processus (e2e `process-bind`, service `:remote`). Écart connu :
+  cette ré-entrance du fil principal de l'appelant n'existe pas sur un téléphone ; les vrais
+  processus multiples restent à faire ;
 - `netstats` fait le 10 décembre (voir plus bas) ;
 - les tâches de `jobscheduler` s'exécutent depuis le 10 décembre (voir « Exécution des tâches »).
 
