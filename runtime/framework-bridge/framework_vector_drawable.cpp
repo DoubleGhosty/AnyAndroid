@@ -324,6 +324,21 @@ HandleTable<Holder>& holders() {
 
 constexpr int64_t kAnimatorSetKind = 0x112E;
 
+// CanvasProperty (android_graphics_CanvasProperty.cpp): HWUI's CanvasPropertyPrimitive (a float)
+// and CanvasPropertyPaint, VirtualLightRefBase objects held by VirtualRefBasePtr. Only a
+// hardware canvas animates them (RenderNodeAnimator); RippleDrawable makes them on every
+// hotspot change even with a software canvas, where they are kept and never read.
+struct CanvasPropertyValue {
+  float value = 0;
+  int64_t paint = 0;  // the Paint's native handle at creation (HWUI copies the SkPaint)
+  int32_t strong = 0;
+};
+constexpr int64_t kCanvasPropertyKind = 0x1137;
+HandleTable<CanvasPropertyValue>& canvas_properties() {
+  static auto* t = new HandleTable<CanvasPropertyValue>(0x1137);  // never destroyed
+  return *t;
+}
+
 std::shared_ptr<AnimatorSet> animator_set(Runtime& rt, int64_t h) {
   auto set = animator_sets().get(h);
   if (!set) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] PropertyValuesAnimatorSet invalide");
@@ -368,10 +383,26 @@ void destroy_set_locked(const std::shared_ptr<AnimatorSet>& set) {
 
 void register_framework_vector_drawable(rt::NativeRegistry& r) {
   const char* ref = "Lcom/android/internal/util/VirtualRefBasePtr;";
+  r.bind("Landroid/graphics/CanvasProperty;", "nCreateFloat", "(F)J", [](Runtime&, NativeArgs& a) -> uint64_t {
+    auto p = std::make_shared<CanvasPropertyValue>();
+    p->value = a.f32(0);
+    return rt::ret_long(canvas_properties().add(p));
+  });
+  r.bind("Landroid/graphics/CanvasProperty;", "nCreatePaint", "(J)J", [](Runtime&, NativeArgs& a) -> uint64_t {
+    auto p = std::make_shared<CanvasPropertyValue>();
+    p->paint = a.i64(0);
+    return rt::ret_long(canvas_properties().add(p));
+  });
   // The VirtualLightRefBase objects handed out: VectorDrawable trees and
   // AnimatedVectorDrawable's animator sets.
   r.bind(ref, "nIncStrong", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::lock_guard<std::mutex> guard(vd_lock());
+    if ((a.i64(0) >> 48) == kCanvasPropertyKind) {
+      auto p = canvas_properties().get(a.i64(0));
+      if (!p) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] CanvasProperty invalide");
+      ++p->strong;
+      return 0;
+    }
     if ((a.i64(0) >> 48) == kAnimatorSetKind) {
       ++animator_set(rt, a.i64(0))->strong;
       return 0;
@@ -382,6 +413,12 @@ void register_framework_vector_drawable(rt::NativeRegistry& r) {
   });
   r.bind(ref, "nDecStrong", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::lock_guard<std::mutex> guard(vd_lock());
+    if ((a.i64(0) >> 48) == kCanvasPropertyKind) {
+      auto p = canvas_properties().get(a.i64(0));
+      if (!p) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] CanvasProperty invalide");
+      if (--p->strong <= 0) canvas_properties().remove(a.i64(0));
+      return 0;
+    }
     if ((a.i64(0) >> 48) == kAnimatorSetKind) {
       auto set = animator_set(rt, a.i64(0));
       if (--set->strong <= 0) destroy_set_locked(set);

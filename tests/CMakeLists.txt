@@ -136,6 +136,15 @@ if(AA_MICROG_GMS)
     ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
          --trace-services --input "after-frames 1\nsettle 8000\ntap 400 878\nsettle 8000\nquit"
          ${AA_MICROG_GMS} aa.host.ProcessLauncher com.google.android.gms)
+  # A switch of microG's preferences toggled ("Allow apps to find accounts", a local setting):
+  # SwitchCompat moves the hotspot of its RippleDrawable, which makes HWUI's CanvasProperty
+  # objects even with a software canvas (they crashed: nCreateFloat). Probes: the switch's
+  # track now in the accent colour (#787A84 before, process-microg-accounts) and its thumb.
+  aa_e2e(process-microg-switch CODE 0 MATCH "activité au premier plan"
+    FRAME 1080x1920 "940,1451,#4C5E8B" "970,1451,#F9F8FF" "970,1126,#F9F8FF"
+    ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+         --input "after-frames 1\nsettle 8000\ntap 400 878\nsettle 8000\ntap 940 1451\nsettle 6000\nquit"
+         ${AA_MICROG_GMS} aa.host.ProcessLauncher com.google.android.gms)
   # With the WebView (ADR-010): "Add Google account" opens LoginActivity, which makes its WebView
   # (without one, WebViewFactory refuses: UnsupportedOperationException) and shows its
   # introduction. Probes: the blue header, a stroke of "microG Services", the page, the text,
