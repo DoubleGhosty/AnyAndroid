@@ -104,5 +104,10 @@ public final class SystemServer {
     ServiceManager.addService("legacy_permission", new aa.host.services.LegacyPermissionService(packages));
     ServiceManager.addService("crossprofileapps", new aa.host.services.CrossProfileAppsService(packages));
     ServiceManager.addService("uimode", new aa.host.services.UiModeService());
+    // keystore2, then the JCA providers that reach it, as ZygoteInit.warmUpJcaProviders installs
+    // them in every process before it becomes an application's.
+    ServiceManager.addService(aa.host.services.KeystoreService.NAME, new aa.host.services.KeystoreService());
+    ServiceManager.addService(aa.host.services.GateKeeperService.NAME, new aa.host.services.GateKeeperService());
+    Reflect.callStatic(Reflect.type("android.security.keystore2.AndroidKeyStoreProvider"), "install");
   }
 }

@@ -456,7 +456,16 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    (`ParcelFileDescriptor.dup`), `/data/misc_ce` et `/data/misc_de`, uid et données de GSF
    (même `sharedUserId` que GmsCore), propriétés système et `ATrace` pour les `.so`, alarmes
    avec `WorkSource`, écouteur d'état thermique, et une vingtaine de méthodes de services.
-   Suite : le Keystore Android (`AndroidKeyStore`, ≈ 185 erreurs par session), le service
+   Le Keystore Android est fait le même jour : `KeystoreService` est keystore2
+   (`android.system.keystore2.IKeystoreService/default`) avec un KeyMint logiciel sur conscrypt
+   (AES GCM/CBC/CTR/ECB, HMAC, ECDSA, ECDH, RSA PKCS#1/PSS/OAEP/brut, certificat X.509 fait
+   par le service, clés dans `/data/misc/keystore/aa-keystore.bin` du sandbox), et
+   `SystemServer.start` installe `AndroidKeyStoreProvider` comme `ZygoteInit` ; e2e
+   `host-keystore` (`KeystoreProbe`). Chaque clé se dit `SecurityLevel.SOFTWARE` ; pas
+   d'attestation (`ATTESTATION_KEYS_NOT_PROVISIONED`), pas de StrongBox, pas de clé liée à
+   l'authentification (`gatekeeper` : aucun identifiant enrôlé). Un probe d'hôte n'a pas
+   d'`Application` : `setUserAuthenticationRequired` y échoue dans `addSids`, pas dans une
+   application. GmsCore connecté génère et utilise sa clé sans erreur. Suite : le service
    `app_search` (absent : `AppSearchManager` nul), Cronet natif (libcronet demande epoll,
    eventfd, timerfd et `ALooper_addFd` ; GmsCore se rabat sur Cronet en Java).
 

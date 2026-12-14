@@ -256,6 +256,12 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-crypto CODE 0 GOLDEN host-crypto.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/net-demo.apk aa.host.CryptoProbe)
+      # G5: AndroidKeyStore on AnyAndroid's keystore2 (a software KeyMint over conscrypt), through
+      # the framework's provider: AES-GCM and CBC, HMAC, ECDSA, ECDH, RSA OAEP and PKCS#1, KeyInfo,
+      # KeyMint's refusals (purpose, attestation, StrongBox), aliases, certificate entries.
+      aa_e2e(host-keystore CODE 0 GOLDEN host-keystore.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/net-demo.apk aa.host.KeystoreProbe)
       # G2: libcore's NIO channels (pipes, socket and datagram channels, the poll selector).
       aa_e2e(host-nio CODE 0 GOLDEN host-nio.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

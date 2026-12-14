@@ -8,7 +8,7 @@
 Pas d'émulateur, pas de machine virtuelle, pas de Linux caché : AnyAndroid lit l'APK et exécute
 directement son code, avec le vrai framework d'Android 17.
 
-> **Avancement : ≈ 77 % vers « Android natif sur Windows »** · détail dans
+> **Avancement : ≈ 78 % vers « Android natif sur Windows »** · détail dans
 > [docs/STATUS.md](docs/STATUS.md).
 >
 > **Prototype de recherche.** Plusieurs applications d'Android 17 fonctionnent déjà, mais

@@ -1622,6 +1622,8 @@ std::shared_ptr<Vfs> make_android_vfs(const LayoutOptions& o) {
   // vold's per-user directories of the system's modules (/data/misc_de/0, /data/misc_ce/0):
   // GmsCore keeps its checkin backup in /data/misc_ce/0/checkin.
   vfs->mount("/data/misc_de", host_mount(app / "misc_de", false));
+  // /data/misc: the system's own state (keystore2's keys, /data/misc/keystore).
+  vfs->mount("/data/misc", host_mount(app / "misc", false));
   vfs->mount("/data/misc_ce", host_mount(app / "misc_ce", false));
   vfs->mount("/storage/emulated/0", host_mount(app / "sdcard", false));
   vfs->mount("/sdcard", host_mount(app / "sdcard", false));
