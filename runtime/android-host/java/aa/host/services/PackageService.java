@@ -228,6 +228,11 @@ public final class PackageService extends IPackageManager.Stub {
     return pkg().packageName;
   }
 
+  /** The application's main process (android:process of its <application>, else its package). */
+  String processName() {
+    return pkg().applicationInfo.processName;
+  }
+
   /**
    * ComputerEngine.queryIntentServicesInternal reduced to resolveService: the explicit component,
    * else the first service of the application whose intent filter matches (the intent must name

@@ -59,6 +59,9 @@ public final class SystemServer {
     ServiceManager.addService("input_method", new InputMethodService());
     ServiceManager.addService("accessibility", new AccessibilityService());
     ServiceManager.addService("trust", new TrustService());
+    ServiceManager.addService("supervision", new aa.host.services.SupervisionService());
+    ServiceManager.addService("device_identifiers", new aa.host.services.DeviceIdentifiersService(packages));
+    ServiceManager.addService("grammatical_inflection", new aa.host.services.GrammaticalInflectionService(packages));
     AlarmService alarms = new AlarmService(packages);
     ServiceManager.addService("alarm", alarms);
     ServiceManager.addService("audio", new AudioService());

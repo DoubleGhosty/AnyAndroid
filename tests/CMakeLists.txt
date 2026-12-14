@@ -178,6 +178,20 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
     ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
          --input "after-frames 1\nsleep 40000\nsettle 5000\nquit"
          ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --action com.android.settings.action.EXTRA_SETTINGS)
+  # "Sign in" opens Google's own add-account flow: AccountPickerActivity (getAccountsByFeatures
+  # through the authenticator, its caller from getLaunchedFromPackage), addAccount on the
+  # authenticator of another process (ACCOUNT_MANAGER as system_server), then the activities of
+  # auth.uiflows (the "supervision" service, SetupWizard's provider on its own main Looper) up
+  # to PreAddAccountActivity on screen. What it shows next depends on Google's servers: once the
+  # device's checkin succeeds, Google's sign-in page in a WebView (MinuteMaidActivity), which
+  # GmsCore cannot do without (WebView2, ADR-010).
+  if(AA_WEBVIEW2_LOADER)
+    aa_e2e(process-gmscore-add-account CODE 0 MATCH "cycle : auth.uiflows.addaccount.PreAddAccountActivity.onResume"
+      ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+           --input "after-frames 1\nsleep 70000\nsettle 3000\ntap 910 600\nsleep 60000\nquit"
+           ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --action com.android.settings.action.EXTRA_SETTINGS)
+    set_tests_properties(e2e-process-gmscore-add-account PROPERTIES ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
+  endif()
 endif()
 aa_e2e(native-load CODE 0 MATCH "libaa_elftls.so : chargée \\([0-9]+ Kio, 0 dépendances\\)"
   ARGS native load ${AA_ELF_TEST_DIR}/libaa_elftls.so)
@@ -284,14 +298,15 @@ if(AA_LIBCORE_DIR)
       # G4 (J6, J7): native-lib's real lib/x86_64/libnative.so, served at its nativeLibraryDir
       # (/data/app/<package>/lib/x86_64) and loaded by System.loadLibrary through the real
       # framework and libcore (BaseDexClassLoader.findLibrary, Runtime.nativeLoad) on the bionic
-      # shims. JNI_OnLoad registers add() (RegisterNatives) and logs through liblog;
+      # shims. JNI_OnLoad registers add() (RegisterNatives), logs through liblog, and makes a
+      # direct ByteBuffer over its own bytes (NewDirectByteBuffer) that Java reads (getInt);
       # stringFromJNI() is bound to its Java_ symbol on its first call, formats with snprintf, and
       # writes then reads back a file of its data directory (the file shims take the GIL back:
       # native code runs without it).
       # Probes: the action bar, strokes of the "4" and of the "2" of "42" (add(40, 2)), the
       # background after the text and below it.
       aa_e2e(process-native-lib CODE 0 MATCH "activité au premier plan"
-        ERROR_MATCH "I/native-lib: JNI_OnLoad : 1 méthode enregistrée.*I/native-lib: fichier : 24 octets relus \\(Bonjour du code natif : \\), appel 1 de ce fil"
+        ERROR_MATCH "I/native-lib: JNI_OnLoad : 1 méthode enregistrée.*I/native-lib: tampon direct : même adresse 1, capacité 16, getInt\\(0\\) 0x12345678.*I/native-lib: fichier : 24 octets relus \\(Bonjour du code natif : \\), appel 1 de ce fil"
         FRAME 1080x1920 "540,70,#1A1B20" "390,165,#787A84" "414,170,#787A84" "1000,175,#EDEDF6" "540,500,#EDEDF6"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/native-lib.apk aa.host.ProcessLauncher com.anyandroid.samples.nativelib --until-resumed)

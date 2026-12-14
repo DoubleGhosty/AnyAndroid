@@ -60,6 +60,9 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     ActivityRecord resultTo;
     String resultWho;
     int requestCode = -1;
+    /** ActivityRecord.launchedFromPackage, launchedFromUid: who started it (none for the launcher's). */
+    String launchedFromPackage;
+    int launchedFromUid = -1;
     /** ActivityRecord.results: the ResultInfo waiting for this activity's next resume. */
     java.util.List<Object> results;
     /** ActivityRecord.newIntents: the ReferrerIntent waiting for this activity's next resume. */
@@ -154,6 +157,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       ProfilerInfo profilerInfo,
       Bundle options) {
     if (intent == null) return START_INTENT_NOT_RESOLVED;
+    launchingPackage = callingPackage;
     ActivityInfo info = resolveActivity(intent, resolvedType);
     if (info == null) {
       // Instrumentation.checkStartActivityResult turns both into ActivityNotFoundException.
@@ -399,6 +403,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
    * one is started (the others start when it finishes, as the history below it).
    */
   synchronized int startActivitiesInPackage(String packageName, Intent[] intents, String[] resolvedTypes) {
+    launchingPackage = packageName;
     ActivityInfo[] infos = new ActivityInfo[intents.length];
     for (int i = 0; i < intents.length; i++) {
       infos[i] = resolveActivity(intents[i], resolvedTypes != null ? resolvedTypes[i] : null);
@@ -451,9 +456,14 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   }
 
   /** A new ActivityRecord on top of its task (a new one when null), the task in front. */
+  /** The calling package of the start in progress (startActivity, startActivities), for addRecord. */
+  private String launchingPackage;
+
   private ActivityRecord addRecord(Intent intent, ActivityInfo info, int launchFlags, ActivityRecord resultTo,
       String resultWho, int requestCode, Task task) {
     ActivityRecord next = new ActivityRecord(new Binder(), intent, info);
+    next.launchedFromPackage = launchingPackage;
+    next.launchedFromUid = Binder.getCallingUid();
     if (task == null) task = new Task(affinityOf(info), info.launchMode == LAUNCH_SINGLE_INSTANCE);
     if (task != frontTask() && !stack.isEmpty()) bringTaskToFront(task);
     next.task = task;
@@ -1127,6 +1137,46 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
 
     @Override
     public void setTaskDescription(IBinder token, ActivityManager.TaskDescription description) {}
+
+    /** getCallingActivity: the activity that gets this one's result (its resultTo). */
+    public android.content.ComponentName getCallingActivity(IBinder token) {
+      synchronized (service) {
+        ActivityRecord r = service.activities.get(token);
+        return r == null || r.resultTo == null ? null : r.resultTo.intent.getComponent();
+      }
+    }
+
+    /** getCallingPackage: the package of the activity that gets the result. */
+    public String getCallingPackage(IBinder token) {
+      synchronized (service) {
+        ActivityRecord r = service.activities.get(token);
+        return r == null || r.resultTo == null ? null : r.resultTo.info.packageName;
+      }
+    }
+
+    /**
+     * getLaunchedFromPackage, getLaunchedFromUid (ActivityClientController): who started the
+     * activity, for the system or for the uid that started it (canGetLaunchedFromLocked; identity
+     * sharing by ActivityOptions is not kept).
+     */
+    public String getLaunchedFromPackage(IBinder token) {
+      ActivityRecord r = launchedFrom(token);
+      return r == null ? null : r.launchedFromPackage;
+    }
+
+    public int getLaunchedFromUid(IBinder token) {
+      ActivityRecord r = launchedFrom(token);
+      return r == null ? -1 : r.launchedFromUid;
+    }
+
+    private ActivityRecord launchedFrom(IBinder token) {
+      int uid = Binder.getCallingUid();
+      synchronized (service) {
+        ActivityRecord r = service.activities.get(token);
+        if (r == null || (uid != 1000 && uid != 0 && uid != r.launchedFromUid)) return null;
+        return r;
+      }
+    }
 
     @Override
     public void activityResumed(IBinder token, boolean handleSplashScreenExit) {

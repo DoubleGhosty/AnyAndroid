@@ -37,6 +37,9 @@ struct Region {
   uint64_t lazy_size = 0;
   uint64_t charged = 0;              // bytes counted against the budget
   rt::ArrayObject* array = nullptr;  // regions over a Java array (see ArrayRegion)
+  // Regions over memory native code owns (JNI NewDirectByteBuffer), released with their buffer.
+  uint8_t* external = nullptr;
+  uint64_t external_size = 0;
 };
 
 // The lock is never held while calling into the runtime: raising a Java
@@ -206,11 +209,13 @@ std::optional<Found> lookup(int64_t address) {
   Region* r = find(m, *d);
   if (!r) return std::nullopt;
   Found f;
-  f.data = r->array ? std::span<uint8_t>(r->array->data)
-                    : r->bytes ? std::span<uint8_t>(*r->bytes) : std::span<uint8_t>();
+  f.data = r->array      ? std::span<uint8_t>(r->array->data)
+           : r->external ? std::span<uint8_t>(r->external, size_t(r->external_size))
+           : r->bytes    ? std::span<uint8_t>(*r->bytes)
+                         : std::span<uint8_t>();
   f.offset = d->offset;
   f.writable = r->writable;
-  f.owned = r->array == nullptr;
+  f.owned = r->array == nullptr && r->external == nullptr;
   f.lazy = r->loader != nullptr;
   return f;
 }
@@ -290,7 +295,10 @@ bool native_range_mapped(int64_t address, uint64_t size) {
   std::lock_guard<std::mutex> guard(m.lock);
   Region* r = find(m, *d);
   if (!r) return false;
-  uint64_t total = r->bytes ? r->bytes->size() : r->loader ? r->lazy_size : r->array ? r->array->data.size() : 0;
+  uint64_t total = r->bytes ? r->bytes->size()
+                   : r->loader ? r->lazy_size
+                   : r->array ? r->array->data.size()
+                   : r->external_size;
   return d->offset <= total && size <= total - d->offset;
 }
 
@@ -312,7 +320,7 @@ bool native_try_free(int64_t address) {
   Memory& m = memory();
   std::lock_guard<std::mutex> guard(m.lock);
   Region* r = find(m, *d);
-  if (!r || r->array) return false;  // array regions die with their array
+  if (!r || r->array || r->external) return false;  // array and external regions die with their object
   release(m, d->id);
   return true;
 }
@@ -337,6 +345,45 @@ int64_t native_realloc(rt::Runtime& rt, int64_t address, uint64_t size) {
   if (n) std::memcpy(native_span(rt, fresh, n, true).data(), old.data.data(), n);
   native_free(rt, address);
   return fresh;
+}
+
+int64_t native_wrap_external(rt::Runtime& rt, uint8_t* data, uint64_t size) {
+  if (size > kMaxRegionSize) rt.throw_new("Ljava/lang/IllegalArgumentException;", "NewDirectByteBuffer : capacité trop grande");
+  bool full = false, no_memory = false;
+  int64_t address = 0;
+  try {
+    Memory& m = memory();
+    std::lock_guard<std::mutex> guard(m.lock);
+    if (auto id = take_slot(m)) {
+      Region& r = m.regions[*id];
+      r.external = data;
+      r.external_size = size;
+      address = encode(*id, r.gen, 0);
+    } else {
+      full = true;
+    }
+  } catch (const std::bad_alloc&) {
+    no_memory = true;
+  }
+  if (full) no_slot(rt);
+  if (no_memory) out_of_memory(rt, "NewDirectByteBuffer");
+  return address;
+}
+
+void native_tie_external(rt::Runtime& rt, int64_t address, rt::Handle owner) {
+  auto d = decode(address);
+  if (!d) return;
+  rt::Object* o = owner == rt::kNull ? nullptr : rt.object(owner);
+  if (!o || o->peer) {  // no buffer (its constructor failed), or one with other native state
+    Memory& m = memory();
+    std::lock_guard<std::mutex> guard(m.lock);
+    if (!o && find(m, *d)) release(m, d->id);
+    return;
+  }
+  auto peer = std::make_unique<ArrayRegion>();  // releases the region when the buffer is collected
+  peer->id = d->id;
+  peer->gen = d->gen;
+  o->peer = std::move(peer);
 }
 
 int64_t native_address_of(rt::Runtime& rt, rt::Handle array) {

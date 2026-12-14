@@ -42,6 +42,9 @@ service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions
@@ -130,6 +133,17 @@ service : UiModeService.isUiModeLocked
 service : UiModeService.getContrast
 service : UiModeService.getForceInvertState
 mode d'interface : type 1, nuit 1, verrouillé false, contraste 0.0, inversion 0
+Parcel : appendFrom 1, premier binder true, binder copié identique true, suite 9
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+service : DeviceIdentifiersService.getSerialForPackage
+service : GrammaticalInflectionService.peekSystemGrammaticalGenderByUserId
+service : SupervisionService.isSupervisionEnabledForUser
+service : ActivityService.getServices
+service : ActivityService.isUserAMonkey
+identifiants : série SecurityException (getSerial: The uid 10000 does not meet the requirements to access device identifiers.), genre grammatical 0, supervision false, services en cours 0, singe false
 service : LocalServiceManager.checkService2
 service : TrustService.isDeviceSecure
 service : TrustService.isDeviceLocked
@@ -190,4 +204,7 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 606 méthodes dans 51 classes, toutes reconnues
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+surcharges : 629 méthodes dans 55 classes, toutes reconnues

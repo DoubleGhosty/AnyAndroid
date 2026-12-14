@@ -354,6 +354,12 @@ JavaVM* java_vm(Runtime& rt);
 // not know how native memory is emulated; the bridge supplies this (one per process).
 using DirectBufferResolver = void* (*)(Runtime& rt, uint32_t buffer, int64_t* capacity);
 void set_direct_buffer_resolver(DirectBufferResolver resolver);
+// NewDirectByteBuffer: `wrap` gives the native address (emulated memory) of native code's
+// bytes, which the java.nio.DirectByteBuffer(long, int) made from it holds; `tie` binds the
+// address to that buffer (or releases it when the buffer could not be made: kNull).
+using DirectBufferWrap = int64_t (*)(Runtime& rt, void* data, int64_t capacity);
+using DirectBufferTie = void (*)(Runtime& rt, int64_t address, uint32_t buffer);
+void set_direct_buffer_factory(DirectBufferWrap wrap, DirectBufferTie tie);
 
 // Holds the GIL while host code that native code calls (the bionic shims of a loaded .so: files
 // on the VFS) touches state the runtime's lock guards. As a JNI function does: nothing to take

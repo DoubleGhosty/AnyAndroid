@@ -572,6 +572,12 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
 
   public void setOverScrollMode(int mode) {}
 
+  /** The trackball's moves stay those of the page: WebView2 has no trackball to map. */
+  public void setMapTrackballToArrowKeys(boolean setMap) {}
+
+  /** WebView2 draws the page's scroll bars itself, inside its own surface. */
+  public void onDrawVerticalScrollBar(Canvas canvas, android.graphics.drawable.Drawable scrollBar, int l, int t, int r, int b) {}
+
   public void setScrollBarStyle(int style) {}
 
   public void setLayerType(int layerType, android.graphics.Paint paint) {}

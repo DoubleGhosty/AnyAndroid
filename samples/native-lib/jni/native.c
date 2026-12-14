@@ -6,6 +6,9 @@
 // writes and reads back a file of the application's data directory: native code runs without the
 // runtime's lock, which the file shims take back for the VFS. Built with -fstack-protector-strong
 // (its local arrays are guarded by %fs:0x28) and a __thread counter of its calls (ELF TLS).
+// JNI_OnLoad also makes a direct ByteBuffer over a static array (NewDirectByteBuffer 229,
+// GetDirectBufferAddress 230, GetDirectBufferCapacity 231) and reads it from Java (FindClass,
+// GetMethodID 33, CallIntMethodA 51: ByteBuffer.getInt, big-endian).
 #include <stddef.h>
 #include <stdint.h>
 
@@ -41,6 +44,18 @@ typedef jint (*GetEnvFn)(JavaVM*, void**, jint);
 typedef jclass (*FindClassFn)(JNIEnv*, const char*);
 typedef jstring (*NewStringUTFFn)(JNIEnv*, const char*);
 typedef jint (*RegisterNativesFn)(JNIEnv*, jclass, const JNINativeMethod*, jint);
+typedef void* jmethodID;
+typedef union {
+  int64_t j;
+  jint i;
+} jvalue;
+typedef jobject (*NewDirectByteBufferFn)(JNIEnv*, void*, int64_t);
+typedef void* (*GetDirectBufferAddressFn)(JNIEnv*, jobject);
+typedef int64_t (*GetDirectBufferCapacityFn)(JNIEnv*, jobject);
+typedef jmethodID (*GetMethodIDFn)(JNIEnv*, jclass, const char*, const char*);
+typedef jint (*CallIntMethodAFn)(JNIEnv*, jobject, jmethodID, const jvalue*);
+
+static unsigned char direct_bytes[16] = {0x12, 0x34, 0x56, 0x78};
 
 static jint add(JNIEnv* env, jclass cls, jint a, jint b) { return a + b; }
 
@@ -71,5 +86,16 @@ jint JNI_OnLoad(JavaVM* vm, void* reserved) {
   static const JNINativeMethod methods[] = {{"add", "(II)I", (void*)add}};
   if (((RegisterNativesFn)(*env)[215])(env, cls, methods, 1) != 0) return JNI_ERR;
   __android_log_print(ANDROID_LOG_INFO, "native-lib", "JNI_OnLoad : %d méthode enregistrée", 1);
+  jobject buffer = ((NewDirectByteBufferFn)(*env)[229])(env, direct_bytes, sizeof(direct_bytes));
+  if (buffer) {
+    void* address = ((GetDirectBufferAddressFn)(*env)[230])(env, buffer);
+    int64_t capacity = ((GetDirectBufferCapacityFn)(*env)[231])(env, buffer);
+    jclass bb = ((FindClassFn)(*env)[6])(env, "java/nio/ByteBuffer");
+    jmethodID get_int = bb ? ((GetMethodIDFn)(*env)[33])(env, bb, "getInt", "(I)I") : NULL;
+    jvalue at = {.i = 0};
+    jint value = get_int ? ((CallIntMethodAFn)(*env)[51])(env, buffer, get_int, &at) : 0;
+    __android_log_print(ANDROID_LOG_INFO, "native-lib", "tampon direct : même adresse %d, capacité %ld, getInt(0) 0x%x",
+                        address == direct_bytes, (long)capacity, (unsigned)value);
+  }
   return JNI_VERSION_1_6;
 }

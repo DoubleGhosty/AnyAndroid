@@ -7,6 +7,7 @@
 // on Android, where it is the application's.
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -190,9 +191,22 @@ int AA_SYSV bi_prlimit(int pid, int resource, const RLimit* new_limit, RLimit* o
   return 0;
 }
 
+// __progname: points into a buffer the process name is copied to (bionic's argv[0] basename).
+char g_progname_buffer[128] = "app_process64";
+const char* g_progname = g_progname_buffer;
+const char* AA_SYSV bi_getprogname() { return g_progname; }
+
 }  // namespace
 
+void set_program_name(std::string_view name) {
+  size_t n = std::min(name.size(), sizeof(g_progname_buffer) - 1);
+  std::memcpy(g_progname_buffer, name.data(), n);
+  g_progname_buffer[n] = 0;
+}
+
 void add_process(Table& t) {
+  t["__progname"] = &g_progname;
+  t["getprogname"] = addr(&bi_getprogname);
   t["getrlimit"] = addr(&bi_getrlimit);
   t["getrlimit64"] = addr(&bi_getrlimit);
   t["setrlimit"] = addr(&bi_setrlimit);

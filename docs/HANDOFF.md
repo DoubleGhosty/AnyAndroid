@@ -432,6 +432,17 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `AndroidKeyStore`, `getrlimit` et d'autres symboles de ses `.so`, `getInstalledApplications`,
    `getPackageInstaller`, le fournisseur `auth.accounts`, l'enregistrement auprès de Phenotype
    (« snapshot token »). Superpositions RRO de l'image non appliquées (`createIdmap` vide).
+   Ensuite (même jour) : « Sign in » (toucher 910,600 après 40 s) mène au parcours d'ajout de
+   compte (e2e `process-gmscore-add-account`). Avec le réseau et `AA_WEBVIEW2_LOADER`, le
+   checkin forcé réussit en ≈ 11 s mais GmsCore ne l'attend que 10 s (`CheckinHelper`) :
+   « Something went wrong », puis `key back` et un second « Sign in » ouvrent la page de
+   connexion Google (`MinuteMaidActivity`). Pièges levés : le marqueur « appel de system_server »
+   d'`AccountService` suit la transaction sur le fil `binder:` (`ProcessBinder`) ; un paquet
+   système hébergé (SetupWizard) a son propre Looper principal sur son fil `<paquet>:main`
+   (intrinsèque `Looper.getMainLooper`, Primes vérifie le fil principal) ; un fournisseur d'un
+   autre processus de l'application n'est pas installé avant que l'`Application` existe
+   (`GmsApplication.attachBaseContext`). Suite : la connexion elle-même (identifiants saisis par
+   l'utilisateur), le Keystore Android.
 
 ## 10. Savoir-faire technique
 

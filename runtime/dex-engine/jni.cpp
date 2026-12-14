@@ -953,10 +953,27 @@ JNI_ABI void DeleteWeakGlobalRef(JNIEnv* env, jweak obj) {
   guarded_void(env, [&](JniEnvImpl&, Runtime& rt) { vm_of(rt)->weak_globals.erase(H(obj)); });
 }
 
-JNI_ABI jobject NewDirectByteBuffer(JNIEnv* env, void*, jlong) {
-  return guarded(env, jobject(nullptr), [&](JniEnvImpl&, Runtime& rt) -> jobject {
-    rt.throw_new("Ljava/lang/UnsupportedOperationException;", "[AnyAndroid] java.nio.ByteBuffer direct non implémenté");
+DirectBufferWrap g_direct_wrap = nullptr;
+DirectBufferTie g_direct_tie = nullptr;
+
+// NewDirectByteBuffer (ART's: a java.nio.DirectByteBuffer(long, int) over the bytes, which stay
+// native code's): its address names a region of emulated memory over them.
+JNI_ABI jobject NewDirectByteBuffer(JNIEnv* env, void* data, jlong capacity) {
+  int64_t address = guarded(env, int64_t(0), [&](JniEnvImpl&, Runtime& rt) -> int64_t {
+    if (!g_direct_wrap) rt.throw_new("Ljava/lang/UnsupportedOperationException;", "[AnyAndroid] java.nio.ByteBuffer direct non implémenté");
+    if (capacity < 0 || capacity > INT32_MAX) {
+      rt.throw_new("Ljava/lang/IllegalArgumentException;", "NewDirectByteBuffer : capacité hors des limites d'un jint");
+    }
+    if (!data && capacity != 0) rt.throw_new("Ljava/lang/IllegalArgumentException;", "NewDirectByteBuffer : adresse nulle");
+    return g_direct_wrap(rt, data, capacity);
   });
+  if (impl(env)->pending) return nullptr;
+  jclass cls = FindClass(env, "java/nio/DirectByteBuffer");
+  jmethodID ctor = cls ? GetMethodID(env, cls, "<init>", "(JI)V") : nullptr;
+  jobject buffer = ctor ? NewObject(env, cls, ctor, jlong(address), jint(capacity)) : nullptr;
+  if (cls) DeleteLocalRef(env, cls);
+  guarded_void(env, [&](JniEnvImpl&, Runtime& rt) { g_direct_tie(rt, address, buffer ? H(buffer) : kNull); });
+  return buffer;
 }
 
 DirectBufferResolver g_direct_buffers = nullptr;
@@ -1305,6 +1322,11 @@ JNIEnv* jni_env(Runtime& rt) {
 JavaVM* java_vm(Runtime& rt) { return &vm_of(rt)->vm; }
 
 void set_direct_buffer_resolver(DirectBufferResolver resolver) { g_direct_buffers = resolver; }
+
+void set_direct_buffer_factory(DirectBufferWrap wrap, DirectBufferTie tie) {
+  g_direct_wrap = wrap;
+  g_direct_tie = tie;
+}
 
 NativeAccess::NativeAccess(Runtime& rt) : rt_(rt) {
   VmThread* t = JniBridge::attached(rt);

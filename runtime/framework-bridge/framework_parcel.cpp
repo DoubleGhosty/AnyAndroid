@@ -35,6 +35,8 @@ struct NativeParcel {
   uint32_t size = 0;
   uint32_t pos = 0;
   std::vector<rt::GlobalRef> binders;
+  // Where each binder's entry starts (libbinder's mObjects): appendFrom copies those in its range.
+  std::vector<uint32_t> binder_offsets;
   bool allow_fds = true;
 };
 
@@ -420,6 +422,7 @@ void register_parcel_natives(rt::NativeRegistry& r) {
     int32_t index = -1;
     if (a.h(2) != kNull) {
       p.binders.emplace_back(rt, a.h(2));
+      p.binder_offsets.push_back(p.pos);
       index = int32_t(p.binders.size() - 1);
     }
     write_i32(rt, p, kBinderTag);
@@ -439,8 +442,16 @@ void register_parcel_natives(rt::NativeRegistry& r) {
     return rt::ret_bool(!parcel(rt, a.i64(0)).binders.empty());
   });
   r.bind(pc, "nativeHasBindersInRange", "(JII)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    return rt::ret_bool(!parcel(rt, a.i64(0)).binders.empty());
-  }, S::kPartial, "approximation : présence dans tout le Parcel");
+    NativeParcel& p = parcel(rt, a.i64(0));
+    int32_t off = a.i32(2), len = a.i32(3);
+    if (off < 0 || len < 0 || uint64_t(off) + uint64_t(len) > p.size) {
+      rt.throw_new("Ljava/lang/IllegalArgumentException;", "hasBinders : plage invalide");
+    }
+    for (uint32_t o : p.binder_offsets) {
+      if (o >= uint32_t(off) && o < uint32_t(off) + uint32_t(len)) return rt::ret_bool(true);
+    }
+    return rt::ret_bool(false);
+  });
   r.bind(pc, "nativeMarkForBinder", "(JLandroid/os/IBinder;)V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(pc, "nativeMarkSensitive", "(J)V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(pc, "nativeIsForRpc", "(J)Z", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
@@ -475,6 +486,7 @@ void register_parcel_natives(rt::NativeRegistry& r) {
     p.size = uint32_t(p.data.size());
     p.pos = 0;
     p.binders.clear();
+    p.binder_offsets.clear();
     return 0;
   });
   r.bind(pc, "nativeAppendFrom", "(JJII)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -484,10 +496,23 @@ void register_parcel_natives(rt::NativeRegistry& r) {
     if (off < 0 || len < 0 || uint64_t(off) + uint64_t(len) > src.size) {
       rt.throw_new("Ljava/lang/IllegalArgumentException;", "appendFrom : plage invalide");
     }
-    if (!src.binders.empty()) rt.throw_unsupported("Landroid/os/Parcel;->appendFrom (Binder)", "Parcel contenant des Binder");
     std::vector<uint8_t> copy(src.data.begin() + off, src.data.begin() + off + len);
+    // Parcel::appendFrom: the binders whose entry lies in the range come along (acquired again),
+    // renumbered in the destination's table; an entry cut by the range is not copied as one.
+    std::vector<std::pair<uint32_t, rt::Handle>> moved;
+    for (size_t i = 0; i < src.binder_offsets.size(); ++i) {
+      uint32_t o = src.binder_offsets[i];
+      if (o >= uint32_t(off) && uint64_t(o) + 16 <= uint64_t(off) + uint64_t(len)) moved.emplace_back(o - uint32_t(off), src.binders[i].get());
+    }
+    uint32_t base = dst.pos;
     uint8_t* at = grow(rt, dst, uint32_t(len));
     if (len) std::memcpy(at, copy.data(), size_t(len));
+    for (auto& [rel, binder] : moved) {
+      int32_t index = int32_t(dst.binders.size());
+      dst.binders.emplace_back(rt, binder);
+      dst.binder_offsets.push_back(base + rel);
+      std::memcpy(dst.data.data() + base + rel + 4, &index, 4);
+    }
     return 0;
   });
   r.bind(pc, "nativeCompareData", "(JJ)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {

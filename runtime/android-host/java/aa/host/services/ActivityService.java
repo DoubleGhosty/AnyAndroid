@@ -348,6 +348,9 @@ public final class ActivityService extends IActivityManager.Stub {
 
   private final java.util.Map<String, Object> providerLocks = new java.util.HashMap<>();
 
+  /** Makes the current thread's Looper the main Looper of its process, for this thread. */
+  private static native void nativeSetProcessMainLooper(android.os.Looper looper);
+
   /** The main thread of each system package whose providers run here, by package. */
   private final java.util.Map<String, android.os.Handler> packageThreads = new java.util.HashMap<>();
 
@@ -367,6 +370,9 @@ public final class ActivityService extends IActivityManager.Stub {
         android.os.HandlerThread thread = new android.os.HandlerThread(packageName + ":main");
         thread.start();
         handler = new android.os.Handler(thread.getLooper());
+        // Its Looper is the main Looper of the package's process (Looper.getMainLooper there).
+        android.os.Looper looper = thread.getLooper();
+        handler.post(() -> nativeSetProcessMainLooper(looper));  // its first message
         packageThreads.put(packageName, handler);
       }
     }
@@ -470,12 +476,17 @@ public final class ActivityService extends IActivityManager.Stub {
       PackageService.nativeRegisterCodeUid(loader, ai.uid);
       packages.markRunning(ai.packageName);
       preparedPackages.add(ai.packageName);
+      synchronized (runningPackages) {
+        runningPackages.put(ai.packageName, ai);
+      }
     } catch (ReflectiveOperationException e) {
       throw new IllegalStateException(e);
     }
   }
 
   private final java.util.Set<String> preparedPackages = new java.util.HashSet<>();
+  /** The system packages whose code runs here (preparePackage), for getRunningAppProcesses. */
+  private final java.util.Map<String, android.content.pm.ApplicationInfo> runningPackages = new java.util.LinkedHashMap<>();
 
   /** Applications of system packages whose onCreate is due once their first provider exists. */
   private final java.util.List<Object> pendingOnCreate = new java.util.ArrayList<>();
@@ -572,16 +583,22 @@ public final class ActivityService extends IActivityManager.Stub {
    * in the caller's process (ContentProviderRecord.canRunHere: multiprocess or the same process,
    * the same uid), so the holder carries its information without a provider object and
    * ActivityThread installs its own instance. A provider of another of the application's
-   * processes would need that process started: not supported (one process).
+   * processes (android:process) is installed here as well: AnyAndroid runs those processes in
+   * this one, as it runs their services (ProcessBinder); on a phone the caller would reach the
+   * single instance of that process across Binder. Not before the application is created: its
+   * component factory builds the provider.
    */
   private ContentProviderHolder applicationProvider(String name) {
     ProviderInfo info = packages.providerForAuthority(name, 0x400 | 0x800);  // STOCK_PM_FLAGS | GET_URI_PERMISSION_PATTERNS
     if (info == null) return null;
     if (!info.packageName.equals(packages.packageName())) return systemProvider(info);
     String processName = info.applicationInfo == null ? null : info.applicationInfo.processName;
-    if (!info.multiprocess && info.processName != null && !info.processName.equals(processName)) {
+    if (!info.multiprocess && info.processName != null && !info.processName.equals(processName)
+        && aa.host.Reflect.callStatic(aa.host.Reflect.type("android.app.ActivityThread"), "currentApplication") == null) {
+      // Before the application exists (its attachBaseContext), the instance of that other
+      // process cannot be built here: its component factory needs the Application.
       System.err.println("W/ActivityManager: [AnyAndroid] fournisseur " + name + " du processus " + info.processName
-          + " : un seul processus, non démarré");
+          + " : demandé avant l'application, non installé");
       return null;
     }
     ContentProviderHolder holder = new ContentProviderHolder(info);
@@ -598,6 +615,42 @@ public final class ActivityService extends IActivityManager.Stub {
   /** getLockTaskModeState: LOCK_TASK_MODE_NONE (no task is pinned or locked). */
   public int getLockTaskModeState() {
     return 0;
+  }
+
+  /**
+   * getRunningAppProcesses (ActivityManagerService): the processes of the caller's uid. The
+   * application's own process; for the code of a system package that runs here (its provider,
+   * see systemProvider), that package's process. All of them are this foreground process (an
+   * activity of the application is on screen while it runs).
+   */
+  public java.util.List<android.app.ActivityManager.RunningAppProcessInfo> getRunningAppProcesses() {
+    java.util.List<android.app.ActivityManager.RunningAppProcessInfo> out = new java.util.ArrayList<>();
+    int uid = android.os.Binder.getCallingUid();
+    if (uid == aa.host.SystemServer.APP_UID) out.add(processInfo(packages.processName(), uid, packages.packageName()));
+    synchronized (runningPackages) {
+      for (android.content.pm.ApplicationInfo ai : runningPackages.values()) {
+        if (ai.uid == uid) out.add(processInfo(ai.processName != null ? ai.processName : ai.packageName, uid, ai.packageName));
+      }
+    }
+    return out;
+  }
+
+  private static android.app.ActivityManager.RunningAppProcessInfo processInfo(String processName, int uid, String pkg) {
+    android.app.ActivityManager.RunningAppProcessInfo info =
+        new android.app.ActivityManager.RunningAppProcessInfo(processName, android.os.Process.myPid(), new String[] {pkg});
+    info.uid = uid;
+    info.importance = android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+    return info;
+  }
+
+  /** getServices (ActivityManager.getRunningServices): the running services of the caller's uid. */
+  public java.util.List<android.app.ActivityManager.RunningServiceInfo> getServices(int maxNum, int flags) {
+    return activeServices().runningServices(maxNum, android.os.Binder.getCallingUid());
+  }
+
+  /** isUserAMonkey: no UI exerciser (monkey) drives this device. */
+  public boolean isUserAMonkey() {
+    return false;
   }
 
   /** isUserRunning (ActivityManagerService): only user 0 runs, unlocked. */

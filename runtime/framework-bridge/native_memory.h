@@ -55,6 +55,11 @@ using RangeReader = std::function<size_t(uint64_t offset, std::span<uint8_t> out
 int64_t native_wrap_lazy(rt::Runtime& rt, uint64_t size, std::function<std::vector<uint8_t>()> load,
                          RangeReader read = {});
 
+// Writable region over `size` bytes that native code owns (JNI NewDirectByteBuffer): they are
+// neither copied nor freed here. native_tie_external then releases the region with the Java
+// buffer that holds its address (or at once, when `owner` is null).
+int64_t native_wrap_external(rt::Runtime& rt, uint8_t* data, uint64_t size);
+void native_tie_external(rt::Runtime& rt, int64_t address, rt::Handle owner);
 bool is_native_address(int64_t address);
 // Whether `size` bytes from `address` lie in one live region (madvise,
 // mlock, msync and mincore report ENOMEM otherwise); never throws.

@@ -55,16 +55,19 @@ final class ProcessBinder extends Binder {
 
   @Override
   protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+    // The caller's identity goes with the transaction: a call of system_server to an account
+    // authenticator stays one on the binder thread (AccountService.isCallingAuthenticator).
+    boolean fromAccounts = AccountService.isCallingAuthenticator();
     if ((flags & FLAG_ONEWAY) != 0) {
       Parcel copy = Parcel.obtain();
       copy.appendFrom(data, 0, data.dataSize());
-      pool.execute(() -> {
+      pool.execute(() -> AccountService.asAuthenticatorCaller(fromAccounts, () -> {
         try {
           Reflect.call(target, "transact", code, copy, null, flags);
         } finally {
           copy.recycle();
         }
-      });
+      }));
       return true;
     }
     Looper main = Looper.getMainLooper();
@@ -72,7 +75,8 @@ final class ProcessBinder extends Binder {
     java.util.concurrent.CompletableFuture<Object> call = new java.util.concurrent.CompletableFuture<>();
     pool.execute(() -> {
       try {
-        call.complete(Reflect.call(target, "transact", code, data, reply, flags));
+        AccountService.asAuthenticatorCaller(fromAccounts,
+            () -> call.complete(Reflect.call(target, "transact", code, data, reply, flags)));
       } catch (Throwable t) {
         call.completeExceptionally(t);
       }

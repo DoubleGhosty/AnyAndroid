@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "bionic/bionic.h"
 #include "common/clock.h"
 #include "common/log.h"
 #include "common/text.h"
@@ -525,6 +526,9 @@ int32_t app_uid() { return libcore_config().uid; }
 // to that code's own uid until restoreCallingIdentity, for the frames of that transaction only:
 // a boundary crossed later (above the depth of the clear) starts again from its caller, as a
 // new transaction does.
+// The Looper of the thread that is a system package's main thread (never freed: those threads
+// live as long as the process).
+thread_local rt::GlobalRef* t_process_main_looper = nullptr;
 std::mutex g_code_uid_lock;
 std::map<Handle, int32_t> g_code_uids;  // class loader -> uid
 std::vector<rt::GlobalRef>* g_code_loaders = nullptr;
@@ -600,7 +604,11 @@ void register_process_binder(rt::NativeRegistry& r) {
          "priorités Linux sans effet");
   r.bind(proc, "getThreadPriority", "(I)I", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(proc, "getThreadScheduler", "(I)I", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
-  r.bind(proc, "setArgV0Native", "(Ljava/lang/String;)V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
+  // Process.setArgV0: the process's name for native code (__progname of the bionic shims).
+  r.bind(proc, "setArgV0Native", "(Ljava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(0) != kNull) bionic::set_program_name(rt.string_utf8(a.h(0)));
+    return 0;
+  });
   r.bind(proc, "getUidForName", "(Ljava/lang/String;)I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(-1); });
   r.bind(proc, "getGidForName", "(Ljava/lang/String;)I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(-1); });
   r.bind(proc, "getTotalMemory", "()J", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_long(int64_t(4) << 30); },
@@ -720,6 +728,24 @@ void register_process_binder(rt::NativeRegistry& r) {
   r.bind("Laa/host/ProcessLauncher;", "nativeStacksEveryMs", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
     return rt::ret_long(env_ms("AA_STACKS_EVERY_MS"));
   });
+  // The main thread of a system package's process (ActivityService.onPackageThread): there,
+  // Looper.getMainLooper() is that thread's Looper, as in the package's own process, where the
+  // main thread is the one that runs its Application and providers (code that checks it is on
+  // the main thread compares with getMainLooper().getThread()). Elsewhere, sMainLooper.
+  r.bind("Laa/host/services/ActivityService;", "nativeSetProcessMainLooper", "(Landroid/os/Looper;)V",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           if (a.h(0) == kNull) rt.throw_npe("looper");
+           if (!t_process_main_looper) t_process_main_looper = new rt::GlobalRef(rt, a.h(0));  // the thread's life
+           return 0;
+         });
+  r.intrinsic("Landroid/os/Looper;", "getMainLooper", "()Landroid/os/Looper;", [](Runtime& rt, NativeArgs&) -> uint64_t {
+    if (t_process_main_looper) return rt::ret_obj(t_process_main_looper->get());
+    rt::Class* looper = rt.find_class("Landroid/os/Looper;");
+    rt.ensure_initialized(looper);
+    rt::Field* main = find_field(looper, "sMainLooper", "Landroid/os/Looper;");
+    if (!main || !main->is_static()) rt.throw_new("Ljava/lang/IllegalStateException;", "Looper.sMainLooper introuvable");
+    return rt::ret_obj(looper->statics.at(main->slot));
+  }, "Looper principal du processus du paquet système sur son fil principal");
   // The host's PackageService: the class loader of a system package whose code runs here.
   r.bind("Laa/host/services/PackageService;", "nativeRegisterCodeUid", "(Ljava/lang/ClassLoader;I)V",
          [](Runtime& rt, NativeArgs& a) -> uint64_t {

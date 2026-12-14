@@ -110,6 +110,14 @@ public final class UserService extends IUserManager.Stub {
     return out;
   }
 
+  /**
+   * getUserRestrictions: the restrictions in force for the user (UserManager.DISALLOW_*): none, no
+   * device administrator or base configuration sets any.
+   */
+  public android.os.Bundle getUserRestrictions(int userId) {
+    return new android.os.Bundle();
+  }
+
   /** isMainUser: user 0, the system user of a phone that is not headless, is the main user. */
   public boolean isMainUser(int userId) {
     return userId == 0;

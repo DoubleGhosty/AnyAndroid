@@ -335,6 +335,41 @@ public final class ServicesProbe {
         + ", contraste " + outcome(() -> unwrap(uc.getMethod("getContrast", int.class), ui, 0))
         + ", inversion " + outcome(() -> unwrap(uc.getMethod("getForceInvertState", int.class), ui, 0)));
 
+    // Parcel.appendFrom of a range holding a binder (an IAccountManagerResponse in a Bundle, as
+    // GmsCore's account picker passes it): the same object comes out of the copy, renumbered.
+    android.os.Parcel from = android.os.Parcel.obtain();
+    android.os.Binder token = new android.os.Binder();
+    from.writeInt(7);
+    from.writeStrongBinder(token);
+    from.writeInt(9);
+    android.os.Parcel to = android.os.Parcel.obtain();
+    to.writeInt(1);
+    to.writeStrongBinder(new android.os.Binder());
+    to.appendFrom(from, 4, from.dataSize() - 4);
+    to.setDataPosition(0);
+    System.out.println("Parcel : appendFrom " + to.readInt() + ", premier binder " + (to.readStrongBinder() != token)
+        + ", binder copié identique " + (to.readStrongBinder() == token) + ", suite " + to.readInt());
+    from.recycle();
+    to.recycle();
+
+    // Services of recent Android versions GmsCore asks: the serial number (device_identifiers,
+    // refused without READ_PRIVILEGED_PHONE_STATE to an application targeting Android 10+),
+    // the grammatical gender, supervision; the running services (getServices).
+    Object identifiers = ServiceManager.getService("device_identifiers");
+    Class<?> ic = Class.forName("android.os.IDeviceIdentifiersPolicyService");
+    Object gender = ServiceManager.getService("grammatical_inflection");
+    Class<?> gc = Class.forName("android.app.IGrammaticalInflectionManager");
+    Class<?> attribution = Class.forName("android.content.AttributionSource");
+    Object supervision = ServiceManager.getService("supervision");
+    Class<?> sc = Class.forName("android.app.supervision.ISupervisionManager");
+    Object am = ServiceManager.getService("activity");
+    System.out.println("identifiants : série " + outcome(() -> unwrap(ic.getMethod("getSerialForPackage", String.class, String.class), identifiers, pkg, null))
+        + ", genre grammatical " + outcome(() -> unwrap(gc.getMethod("peekSystemGrammaticalGenderByUserId", attribution, int.class), gender, null, 0))
+        + ", supervision " + outcome(() -> unwrap(sc.getMethod("isSupervisionEnabledForUser", int.class), supervision, 0))
+        + ", services en cours " + outcome(() -> ((java.util.List<?>) unwrap(Class.forName("android.app.IActivityManager")
+            .getMethod("getServices", int.class, int.class), am, 10, 0)).size())
+        + ", singe " + outcome(() -> unwrap(Class.forName("android.app.IActivityManager").getMethod("isUserAMonkey"), am)));
+
     // What KeyguardManager.isDeviceSecure and isDeviceLocked ask the "trust" service: no credential.
     Object trust = ServiceManager.getService("trust");
     Class<?> tc = Class.forName("android.app.trust.ITrustManager");

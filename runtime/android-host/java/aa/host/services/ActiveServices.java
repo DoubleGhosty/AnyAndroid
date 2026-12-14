@@ -99,10 +99,40 @@ final class ActiveServices {
     android.app.Notification foregroundNoti;
     int foregroundServiceType;
 
+    /** ServiceRecord.createRealTime: when it was created (SystemClock.elapsedRealtime). */
+    final long createRealTime = android.os.SystemClock.elapsedRealtime();
+
     ServiceRecord(ComponentName name, ServiceInfo serviceInfo) {
       this.name = name;
       this.serviceInfo = serviceInfo;
     }
+  }
+
+  /**
+   * getRunningServiceInfoLocked for a caller without INTERACT_ACROSS_USERS: the services of its
+   * uid that run (makeRunningServiceInfoLocked: started, foreground, clients), at most maxNum.
+   */
+  synchronized List<android.app.ActivityManager.RunningServiceInfo> runningServices(int maxNum, int callingUid) {
+    List<android.app.ActivityManager.RunningServiceInfo> out = new ArrayList<>();
+    for (ServiceRecord r : byName.values()) {
+      if (out.size() >= maxNum) break;
+      if (!r.created || r.serviceInfo.applicationInfo == null || r.serviceInfo.applicationInfo.uid != callingUid) continue;
+      android.app.ActivityManager.RunningServiceInfo info = new android.app.ActivityManager.RunningServiceInfo();
+      info.service = r.name;
+      info.pid = android.os.Process.myPid();
+      info.uid = r.serviceInfo.applicationInfo.uid;
+      info.process = r.serviceInfo.processName;
+      info.foreground = r.isForeground;
+      info.activeSince = r.createRealTime;
+      info.started = r.startRequested;
+      int clients = 0;
+      for (IntentBindRecord b : r.bindings) clients += b.connections.size();
+      info.clientCount = clients;
+      info.lastActivityTime = r.createRealTime;
+      info.flags = (r.startRequested ? 1 : 0) | (r.isForeground ? 2 : 0);  // FLAG_STARTED, FLAG_FOREGROUND
+      out.add(info);
+    }
+    return out;
   }
 
   /** Notification.FLAG_FOREGROUND_SERVICE; Service.STOP_FOREGROUND_REMOVE, STOP_FOREGROUND_DETACH. */

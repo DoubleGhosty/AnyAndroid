@@ -1,6 +1,9 @@
 // android.os.Debug natives that describe the device's memory (android_os_Debug.cpp). The device
 // is the host: its physical memory and page file stand for /proc/meminfo.
 #include <windows.h>
+// GetProcessMemoryInfo as kernel32's K32GetProcessMemoryInfo (no psapi.lib).
+#define PSAPI_VERSION 2
+#include <psapi.h>
 
 #include <cstdint>
 #include <cstring>
@@ -34,6 +37,25 @@ void register_framework_debug(rt::NativeRegistry& r) {
     for (int i = 0; i < kCount; ++i) std::memcpy(&out.data[size_t(i) * 8], &values[i], 8);
     return 0;
   });
+  // getNativeHeapSize, getNativeHeapAllocatedSize, getNativeHeapFreeSize: mallinfo's arena,
+  // uordblks and fordblks in Android. Here native allocations (the bionic shims' malloc, the
+  // runtime's own) share the host process's private memory, which stands for the heap: its
+  // size and what is allocated are that commit charge, nothing is counted as free.
+  auto private_bytes = []() -> int64_t {
+    PROCESS_MEMORY_COUNTERS_EX c{};
+    c.cb = sizeof(c);
+    if (!GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&c), sizeof(c))) return 0;
+    return int64_t(c.PrivateUsage);
+  };
+  r.bind("Landroid/os/Debug;", "getNativeHeapSize", "()J", [private_bytes](Runtime&, NativeArgs&) -> uint64_t {
+    return rt::ret_long(private_bytes());
+  }, rt::ApiStatus::kPartial, "mémoire privée du processus hôte");
+  r.bind("Landroid/os/Debug;", "getNativeHeapAllocatedSize", "()J", [private_bytes](Runtime&, NativeArgs&) -> uint64_t {
+    return rt::ret_long(private_bytes());
+  }, rt::ApiStatus::kPartial, "mémoire privée du processus hôte");
+  r.bind("Landroid/os/Debug;", "getNativeHeapFreeSize", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
+    return rt::ret_long(0);
+  }, rt::ApiStatus::kPartial, "aucune mémoire libre comptée dans le tas");
 }
 
 }  // namespace aa::bridge

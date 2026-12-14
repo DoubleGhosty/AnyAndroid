@@ -53,6 +53,10 @@ struct Process {
   std::vector<std::pair<std::string, std::string>> environment;
 };
 
+// The process's name as native code sees it (__progname, getprogname): "app_process64" until
+// the runtime names the process (Process.setArgV0, as zygote renames argv[0] for an app).
+void set_program_name(std::string_view name);
+
 // Installs `process` for every shim (replaces the previous one). Not thread-safe against shims
 // running at the same time.
 void attach(Process process);

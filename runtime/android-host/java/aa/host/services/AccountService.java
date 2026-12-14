@@ -948,6 +948,24 @@ public final class AccountService extends IAccountManager.Stub {
   }
 
   /**
+   * Runs `call` on this thread as part of such a call when `authenticatorCall` is set: a
+   * transaction to a service of another process (ProcessBinder) carries its caller with it.
+   */
+  static void asAuthenticatorCaller(boolean authenticatorCall, Runnable call) {
+    if (!authenticatorCall) {
+      call.run();
+      return;
+    }
+    int[] depth = AUTHENTICATOR_CALLS.get();
+    depth[0]++;
+    try {
+      call.run();
+    } finally {
+      depth[0]--;
+    }
+  }
+
+  /**
    * AccountManagerService.Session: binds to the authenticator of the account type, runs the
    * operation once connected, and hands the authenticator's answer to the caller's response.
    */
@@ -1398,8 +1416,76 @@ public final class AccountService extends IAccountManager.Stub {
   }
 
   /**
+   * GetAccountsByTypeAndFeatureSession: the authenticator is asked, account by account
+   * (hasFeatures), whether each visible account of the type has the features; those it confirms
+   * are delivered once all are checked (no account: at once, the authenticator bound all the
+   * same, as AccountManagerService does).
+   */
+  private class FeatureSession extends Session {
+    private final String[] features;
+    private final String packageName;
+    private final boolean includeManagedNotVisible;
+    private Account[] ofType;
+    private final java.util.List<Account> withFeatures = new java.util.ArrayList<>();
+    private int current;
+
+    FeatureSession(IAccountManagerResponse response, String accountType, String[] features, String packageName,
+        boolean includeManagedNotVisible) {
+      super(response, accountType, false, true);
+      this.features = features;
+      this.packageName = packageName;
+      this.includeManagedNotVisible = includeManagedNotVisible;
+    }
+
+    @Override
+    void run() throws android.os.RemoteException {
+      ofType = accountsAsUserForPackage(accountType, 0, packageName, includeManagedNotVisible);
+      current = 0;
+      checkAccount();
+    }
+
+    private void checkAccount() {
+      if (current >= ofType.length) {
+        IAccountManagerResponse r = getResponseAndClose();
+        if (r != null) deliver(r, withFeatures.toArray(new Account[0]));
+        return;
+      }
+      android.accounts.IAccountAuthenticator a = authenticator;
+      if (a == null) return;  // the session was closed meanwhile
+      try {
+        a.hasFeatures(this, ofType[current], features);
+      } catch (android.os.RemoteException e) {
+        onError(ERROR_CODE_REMOTE_EXCEPTION, "remote exception");
+      }
+    }
+
+    @Override
+    public void onResult(Bundle result) {
+      Bundle.setDefusable(result, true);
+      if (result == null) {
+        onError(ERROR_CODE_INVALID_RESPONSE, "null bundle");
+        return;
+      }
+      if (result.getBoolean(KEY_BOOLEAN_RESULT, false)) withFeatures.add(ofType[current]);
+      current++;
+      checkAccount();
+    }
+
+    /** sendResult: the accounts found, in KEY_ACCOUNTS. */
+    void deliver(IAccountManagerResponse r, Account[] found) {
+      Bundle result = new Bundle();
+      Reflect.call(result, "putParcelableArray", "accounts", found);
+      try {
+        r.onResult(result);
+      } catch (android.os.RemoteException e) {
+        // the caller is gone
+      }
+    }
+  }
+
+  /**
    * getAccountsByFeatures without features needs no authenticator: the visible accounts of the
-   * type, in KEY_ACCOUNTS. With features, each account would be asked to the authenticator.
+   * type, in KEY_ACCOUNTS. With features, the authenticator checks each one (FeatureSession).
    */
   @Override
   public void getAccountsByFeatures(IAccountManagerResponse response, String accountType, String[] features,
@@ -1407,8 +1493,7 @@ public final class AccountService extends IAccountManager.Stub {
     if (response == null) throw new IllegalArgumentException("response is null");
     if (accountType == null) throw new IllegalArgumentException("accountType is null");
     if (features != null && features.length > 0) {
-      // GetAccountsByTypeAndFeatureSession would ask the authenticator account by account.
-      unsupported(response, "getAccountsByFeatures avec fonctions");
+      new FeatureSession(response, accountType, features, opPackageName, false).bind();
       return;
     }
     Account[] accounts = accountsAsUserForPackage(accountType, 0, opPackageName, false);
@@ -1425,7 +1510,8 @@ public final class AccountService extends IAccountManager.Stub {
    * getAccountByTypeAndFeatures without features: no account gives an empty bundle, one account
    * its name and type (handleGetAccountsResult). Several accounts, or one the user must allow,
    * need ChooseAccountActivity, which the host cannot start: the answer says so
-   * (ERROR_CODE_UNSUPPORTED_OPERATION). With features, the authenticator would be asked.
+   * (ERROR_CODE_UNSUPPORTED_OPERATION). With features, the authenticator first keeps those
+   * that have them (FeatureSession), then the same rule applies.
    */
   @Override
   public void getAccountByTypeAndFeatures(IAccountManagerResponse response, String accountType, String[] features,
@@ -1433,10 +1519,19 @@ public final class AccountService extends IAccountManager.Stub {
     if (response == null) throw new IllegalArgumentException("response is null");
     if (accountType == null) throw new IllegalArgumentException("accountType is null");
     if (features != null && features.length > 0) {
-      unsupported(response, "getAccountByTypeAndFeatures avec fonctions");
+      new FeatureSession(response, accountType, features, opPackageName, true) {
+        @Override
+        void deliver(IAccountManagerResponse r, Account[] found) {
+          handleGetAccountsResult(r, found, opPackageName);
+        }
+      }.bind();
       return;
     }
-    Account[] accounts = accountsAsUserForPackage(accountType, 0, opPackageName, true);
+    handleGetAccountsResult(response, accountsAsUserForPackage(accountType, 0, opPackageName, true), opPackageName);
+  }
+
+  /** handleGetAccountsResult: none, one account (its name and type), or the chooser. */
+  private void handleGetAccountsResult(IAccountManagerResponse response, Account[] accounts, String opPackageName) {
     try {
       boolean chooser = accounts.length > 1;
       if (accounts.length == 1) {

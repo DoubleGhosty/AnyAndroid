@@ -11,6 +11,24 @@ public final class Parcel {
   public void appendFrom(Parcel parcel, int offset, int length) {
     throw new RuntimeException("stub");
   }
+  public void writeInt(int value) {
+    throw new RuntimeException("stub");
+  }
+  public int readInt() {
+    throw new RuntimeException("stub");
+  }
+  public void writeStrongBinder(IBinder binder) {
+    throw new RuntimeException("stub");
+  }
+  public IBinder readStrongBinder() {
+    throw new RuntimeException("stub");
+  }
+  public void setDataPosition(int position) {
+    throw new RuntimeException("stub");
+  }
+  public boolean hasFileDescriptors() {
+    throw new RuntimeException("stub");
+  }
   public void recycle() {
     throw new RuntimeException("stub");
   }
