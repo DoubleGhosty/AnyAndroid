@@ -3642,4 +3642,6 @@ void start_libcore(rt::Runtime& rt) {
   }
 }
 
+std::vector<std::pair<std::string, std::string>> process_environment() { return android_environment(); }
+
 }  // namespace aa::bridge

@@ -50,6 +50,8 @@ public class PackageParser {
     public ArrayList<Provider> providers;
     public ArrayList<String> requestedPermissions;
     public ArrayList<Permission> permissions;
+    public ArrayList<String> usesLibraries;
+    public ArrayList<String> usesOptionalLibraries;
   }
 
   public abstract static class Component<II extends IntentInfo> {

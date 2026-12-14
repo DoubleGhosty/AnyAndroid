@@ -28,6 +28,8 @@
 #include "include/core/SkBitmap.h"
 #include "include/core/SkBlurTypes.h"
 #include "include/core/SkCanvas.h"
+#include "include/core/SkDrawable.h"
+#include "include/core/SkPictureRecorder.h"
 #include "include/core/SkFontMetrics.h"
 #include "include/core/SkGraphics.h"
 #include "include/core/SkImage.h"
@@ -85,11 +87,21 @@ struct PaintFlagsFilter {
   int32_t clear = 0, set = 0;
 };
 
+// A canvas the state owns (raster), or one a picture recorder owns (RecordingCanvas).
+struct CanvasDeleter {
+  bool owned = true;
+  void operator()(SkCanvas* c) const {
+    if (owned) delete c;
+  }
+};
+using CanvasPtr = std::unique_ptr<SkCanvas, CanvasDeleter>;
+
 struct CanvasState {
   std::mutex lock;
   PixelTarget target;  // keeps the pixels alive while the canvas draws into them
   SkBitmap bitmap;
-  std::unique_ptr<SkCanvas> canvas;
+  std::unique_ptr<SkPictureRecorder> recorder;  // RecordingCanvas: the display list being recorded
+  CanvasPtr canvas;
   struct SaveRec {
     int save_count;
     int32_t flags;
@@ -113,9 +125,32 @@ struct CanvasState {
     } else {
       target = PixelTarget{};
     }
-    canvas = std::make_unique<SkCanvas>(bitmap);
+    canvas = CanvasPtr(new SkCanvas(bitmap), CanvasDeleter{true});
+    recorder.reset();
     save_stack.clear();
     clip_stack.clear();
+  }
+
+  // RecordingCanvas (SkiaRecordingCanvas::initDisplayList): a fresh display list of the size of
+  // the node, recorded as an SkPicture.
+  void start_recording(int32_t width, int32_t height) {
+    canvas.reset();
+    target = PixelTarget{};
+    bitmap.reset();
+    recorder = std::make_unique<SkPictureRecorder>();
+    SkCanvas* c = recorder->beginRecording(SkRect::MakeWH(float(std::max(width, 0)), float(std::max(height, 0))));
+    canvas = CanvasPtr(c, CanvasDeleter{false});
+    save_stack.clear();
+    clip_stack.clear();
+  }
+  // SkiaRecordingCanvas::finishRecording: the picture; the canvas draws nowhere until reset.
+  sk_sp<SkPicture> finish_recording() {
+    if (!recorder) return nullptr;
+    canvas.reset();
+    sk_sp<SkPicture> picture = recorder->finishRecordingAsPicture();
+    recorder.reset();
+    set_target(PixelTarget{});
+    return picture;
   }
 
   // Paint filtering (SkiaCanvas::onFilterPaint, PaintFlagsFilter::filterFullPaint).
@@ -1236,9 +1271,105 @@ void canvas_target_surface(Runtime& rt, Handle canvas_object, const PixelTarget&
   });
 }
 
+// A child RenderNode in a display list (RecordingCanvas.drawRenderNode): drawn when the picture is
+// played, with the node's properties and display list of that moment, as HWUI's
+// RenderNodeDrawable.
+class RenderNodeDrawable final : public SkDrawable {
+ public:
+  explicit RenderNodeDrawable(int64_t node) : node_(node) {}
+
+ protected:
+  SkRect onGetBounds() override { return SkRect::MakeLTRB(-1e7f, -1e7f, 1e7f, 1e7f); }
+  void onDraw(SkCanvas* canvas) override { draw_render_node(node_, canvas); }
+
+ private:
+  int64_t node_;
+};
+
+// android.graphics.RecordingCanvas (android_graphics_DisplayListCanvas.cpp) over a picture
+// recorder: HWUI's software path. The drawing operations of BaseRecordingCanvas are those of
+// BaseCanvas, the same natives.
+void register_recording_canvas(rt::NativeRegistry& r) {
+  using S = rt::ApiStatus;
+  const char* rc = "Landroid/graphics/RecordingCanvas;";
+  r.bind(rc, "nCreateDisplayListCanvas", "(JII)J", [](Runtime&, NativeArgs& a) -> uint64_t {
+    auto c = std::make_shared<CanvasState>();
+    c->start_recording(a.i32(1), a.i32(2));
+    return rt::ret_long(canvases().add(std::move(c)));
+  });
+  r.bind(rc, "nResetDisplayListCanvas", "(JJII)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    draw(rt, a.i64(0), [&](CanvasState& c) { c.start_recording(a.i32(4), a.i32(5)); });
+    return 0;
+  });
+  r.bind(rc, "nFinishRecording", "(JJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    sk_sp<SkPicture> picture;
+    draw(rt, a.i64(0), [&](CanvasState& c) { picture = c.finish_recording(); });
+    set_render_node_display_list(rt, a.i64(2), std::move(picture));
+    return 0;
+  });
+  r.bind(rc, "nDrawRenderNode", "(JJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int64_t node = a.i64(2);
+    draw(rt, a.i64(0), [&](CanvasState& c) { c.canvas->drawDrawable(sk_make_sp<RenderNodeDrawable>(node).get()); });
+    return 0;
+  });
+  // The largest texture of the GPU: no GPU, a raster limit as HWUI's default (16384).
+  r.bind(rc, "nGetMaximumTextureWidth", "()I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(16384); });
+  r.bind(rc, "nGetMaximumTextureHeight", "()I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(16384); });
+  // Z ordering of children (elevation shadows) is a GPU pipeline step: drawn in order here.
+  r.bind(rc, "nEnableZ", "(JZ)V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; }, S::kPartial,
+         "enfants dessinés dans l'ordre, sans tri par Z ni ombres");
+  // CanvasProperty circle and round rectangle (RippleDrawable, RenderNodeAnimator): their values
+  // at recording time.
+  r.bind(rc, "nDrawCircle", "(JJJJJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    float cx = 0, cy = 0, radius = 0;
+    canvas_property_float(a.i64(2), cx);
+    canvas_property_float(a.i64(4), cy);
+    canvas_property_float(a.i64(6), radius);
+    int64_t paint = canvas_property_paint(a.i64(8));
+    if (!paint) return 0;
+    SkiaPaint p = skia_paint_of(rt, paint);
+    draw(rt, a.i64(0), [&](CanvasState& c) { c.canvas->drawCircle(cx, cy, radius, p.paint); });
+    return 0;
+  }, S::kPartial, "valeurs des CanvasProperty au moment de l'enregistrement");
+  r.bind(rc, "nDrawRoundRect", "(JJJJJJJJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    float v[6] = {};
+    for (int i = 0; i < 6; ++i) canvas_property_float(a.i64(2 + 2 * uint32_t(i)), v[i]);
+    int64_t paint = canvas_property_paint(a.i64(14));
+    if (!paint) return 0;
+    SkiaPaint p = skia_paint_of(rt, paint);
+    SkRRect rr = SkRRect::MakeRectXY(SkRect::MakeLTRB(v[0], v[1], v[2], v[3]), v[4], v[5]);
+    draw(rt, a.i64(0), [&](CanvasState& c) { c.canvas->drawRRect(rr, p.paint); });
+    return 0;
+  }, S::kPartial, "valeurs des CanvasProperty au moment de l'enregistrement");
+  // The patterned ripple's shader, the texture layers and WebView functors are GPU-only.
+  r.bind(rc, "nDrawRipple", "(JJJJJJJIJ)V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; }, S::kPartial,
+         "onde à motif (shader GPU) non dessinée");
+  r.bind(rc, "nDrawTextureLayer", "(JJ)V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; }, S::kUnsupported,
+         "couches de texture (GPU)");
+  r.bind(rc, "nDrawWebViewFunctor", "(JI)V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; }, S::kUnsupported,
+         "foncteurs de WebView (GPU)");
+
+  // BaseRecordingCanvas declares again, as @CriticalNative, the drawing natives of BaseCanvas.
+  const char* bc = "Landroid/graphics/BaseCanvas;";
+  const char* brc = "Landroid/graphics/BaseRecordingCanvas;";
+  std::vector<std::pair<std::string, std::string>> shared;
+  for (const auto& [key, binding] : r.bindings()) {
+    std::string prefix = std::string(bc) + "->";
+    if (key.compare(0, prefix.size(), prefix) != 0) continue;
+    std::string rest = key.substr(prefix.size());
+    size_t paren = rest.find('(');
+    shared.emplace_back(rest.substr(0, paren), rest.substr(paren));
+  }
+  for (const auto& [name, sig] : shared) {
+    const rt::NativeBinding* b = r.binding(bc, name, sig);
+    if (b) r.bind(brc, name, sig, b->fn, b->status, b->note);
+  }
+}
+
 void register_framework_canvas(rt::NativeRegistry& r) {
   register_canvas_state(r);
   register_canvas_draw(r);
+  register_recording_canvas(r);
 }
 
 void with_skia_canvas(Runtime& rt, int64_t handle, const std::function<void(SkCanvas*)>& fn) {

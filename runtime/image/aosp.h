@@ -31,6 +31,10 @@ struct Apex {
   std::unique_ptr<FileSystem> fs;
 };
 Apex open_apex(std::vector<uint8_t> bytes);
+// The manifest of an APEX or .capex without opening its payload: a .capex keeps a copy of
+// apex_manifest.pb beside original_apex (apexer), read without inflating the inner APEX;
+// otherwise the inner APEX is read.
+ApexManifest read_apex_manifest(std::vector<uint8_t> bytes);
 
 // --- classpaths.pb (packages/modules/common/proto/classpaths.proto) ----------------
 

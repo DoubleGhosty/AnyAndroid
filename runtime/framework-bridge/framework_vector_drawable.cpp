@@ -381,6 +381,18 @@ void destroy_set_locked(const std::shared_ptr<AnimatorSet>& set) {
 
 }  // namespace
 
+bool canvas_property_float(int64_t handle, float& out) {
+  auto p = canvas_properties().get(handle);
+  if (!p || p->paint) return false;
+  out = p->value;
+  return true;
+}
+
+int64_t canvas_property_paint(int64_t handle) {
+  auto p = canvas_properties().get(handle);
+  return p ? p->paint : 0;
+}
+
 void register_framework_vector_drawable(rt::NativeRegistry& r) {
   const char* ref = "Lcom/android/internal/util/VirtualRefBasePtr;";
   r.bind("Landroid/graphics/CanvasProperty;", "nCreateFloat", "(F)J", [](Runtime&, NativeArgs& a) -> uint64_t {

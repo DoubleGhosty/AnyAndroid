@@ -10,6 +10,8 @@ add_library(aa_bionic STATIC
   log.cpp
   math.cpp
   net.cpp
+  process.cpp
+  zlib.cpp
   mman.cpp
   pthread.cpp
   scan.cpp
@@ -19,6 +21,7 @@ add_library(aa_bionic STATIC
   threads.cpp
   time.cpp)
 target_link_libraries(aa_bionic PUBLIC aa_elf aa_vfs aa_common)
+target_link_libraries(aa_bionic PRIVATE aa_miniz)
 if(WIN32)
   target_link_libraries(aa_bionic PRIVATE bcrypt synchronization quadmath ws2_32)
 endif()

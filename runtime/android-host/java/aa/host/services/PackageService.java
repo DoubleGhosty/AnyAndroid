@@ -89,6 +89,7 @@ public final class PackageService extends IPackageManager.Stub {
         for (PackageParser.Service sv : p.services) if (sv.info.processName == null) sv.info.processName = ai.processName;
         for (PackageParser.Provider pr : p.providers) if (pr.info.processName == null) pr.info.processName = ai.processName;
         ai.initForUser(0);
+        SharedLibraries.attach(p);
         pkg = p;
       } catch (PackageParser.PackageParserException e) {
         throw new IllegalStateException("[AnyAndroid] APK illisible par PackageParser : " + apkPath, e);

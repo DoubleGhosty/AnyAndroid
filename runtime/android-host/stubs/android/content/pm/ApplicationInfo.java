@@ -9,6 +9,8 @@ public class ApplicationInfo extends PackageItemInfo {
   public int uid;
   public int targetSdkVersion;
   public int flags;
+  public String[] sharedLibraryFiles;
+  public java.util.List<Object> sharedLibraryInfos;
 
   public void initForUser(int userId) {}
 }

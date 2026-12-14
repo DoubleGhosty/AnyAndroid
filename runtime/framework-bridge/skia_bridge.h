@@ -20,6 +20,7 @@
 #include "include/core/SkMaskFilter.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkPath.h"
+#include "include/core/SkPicture.h"
 #include "include/core/SkPathEffect.h"
 #include "include/core/SkPoint.h"
 #include "include/core/SkRegion.h"
@@ -29,6 +30,10 @@
 #include "text/layout.h"
 
 namespace aa::bridge {
+// A RenderNode's display list (RecordingCanvas.nFinishRecording) and its drawing into a canvas,
+// as HWUI's RenderNodeDrawable (framework_graphics.cpp).
+void set_render_node_display_list(rt::Runtime& rt, int64_t node, sk_sp<SkPicture> picture);
+void draw_render_node(int64_t node, SkCanvas* canvas);
 
 // GraphicsJNI::convertColorLong: a Color long (sRGB with 8-bit channels, or
 // half floats and a 10-bit alpha).

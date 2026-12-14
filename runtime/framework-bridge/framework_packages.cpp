@@ -231,6 +231,14 @@ std::vector<std::string> scan_overlays() {
 }  // namespace
 
 void register_framework_packages(rt::NativeRegistry& r) {
+  // OverlayConfig.createIdmap (com_android_internal_content_om_OverlayConfig.cpp, idmap2 in
+  // zygote): the idmaps of the immutable overlays of framework-res (the GMS image has some).
+  // AnyAndroid's resources do not apply overlays (RRO) yet: no idmap is made, the framework
+  // keeps its own resources, as on an image without overlays.
+  r.bind("Lcom/android/internal/content/om/OverlayConfig;", "createIdmap",
+         "(Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;Z)[Ljava/lang/String;",
+         [](Runtime& rt, NativeArgs&) -> uint64_t { return rt::ret_obj(rt.new_array("[Ljava/lang/String;", 0)); },
+         rt::ApiStatus::kPartial, "superpositions (RRO) non appliquées : aucune idmap");
   // IncrementalManager (android_os_incremental_IncrementalManager.cpp): the v4 signature of a
   // file of incremental file system, null for any other file (incfs::getSignature fails),
   // which is every file here: ApkSignatureVerifier then reads the APK's own signing block.

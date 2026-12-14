@@ -18,6 +18,7 @@ import aa.host.services.PackageService;
 import aa.host.services.PermissionService;
 import aa.host.services.ShortcutService;
 import aa.host.services.SystemCaches;
+import aa.host.services.TrustService;
 import aa.host.services.UserService;
 import aa.host.services.SystemFeatures;
 import aa.host.services.WindowService;
@@ -57,6 +58,7 @@ public final class SystemServer {
     ServiceManager.addService("input", new InputService());
     ServiceManager.addService("input_method", new InputMethodService());
     ServiceManager.addService("accessibility", new AccessibilityService());
+    ServiceManager.addService("trust", new TrustService());
     AlarmService alarms = new AlarmService(packages);
     ServiceManager.addService("alarm", alarms);
     ServiceManager.addService("audio", new AudioService());

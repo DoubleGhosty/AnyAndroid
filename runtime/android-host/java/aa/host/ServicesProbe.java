@@ -334,6 +334,13 @@ public final class ServicesProbe {
         + ", verrouillé " + outcome(() -> unwrap(uc.getMethod("isUiModeLocked"), ui))
         + ", contraste " + outcome(() -> unwrap(uc.getMethod("getContrast", int.class), ui, 0))
         + ", inversion " + outcome(() -> unwrap(uc.getMethod("getForceInvertState", int.class), ui, 0)));
+
+    // What KeyguardManager.isDeviceSecure and isDeviceLocked ask the "trust" service: no credential.
+    Object trust = ServiceManager.getService("trust");
+    Class<?> tc = Class.forName("android.app.trust.ITrustManager");
+    System.out.println("confiance : sécurisé " + outcome(() -> unwrap(tc.getMethod("isDeviceSecure", int.class, int.class), trust, 0, 0))
+        + ", verrouillé " + outcome(() -> unwrap(tc.getMethod("isDeviceLocked", int.class, int.class), trust, 0, 0))
+        + ", agents " + outcome(() -> unwrap(tc.getMethod("isTrustUsuallyManaged", int.class), trust, 0)));
   }
 
   /** The notification channels as NotificationManager.createNotificationChannels and getNotificationChannel call them. */

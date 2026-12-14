@@ -329,6 +329,30 @@ class ApexMount final : public Mount {
     if (slash == std::string::npos) return {rel.substr(1), "/"};
     return {rel.substr(1, slash - 1), rel.substr(slash)};
   }
+  // The file of each module of /system/apex by its manifest name, read once without opening the
+  // payloads (apexd's scan): a module is then opened alone. File names need not be the module's
+  // (com.google.android.art.capex holds com.android.art on a GMS image).
+  const std::map<std::string, std::string>& index() {
+    if (indexed_) return index_;
+    indexed_ = true;
+    std::string dir = system_->fs_path("/system/apex");
+    for (const auto& e : system_->apex_entries()) {
+      try {
+        image::Stat st = system_->fs().stat_inode(e.inode);
+        std::string name;
+        if (st.type == image::FileType::kDirectory) {
+          name = image::parse_apex_manifest(system_->fs().read_file(dir + "/" + e.name + "/apex_manifest.pb", 1u << 20)).name;
+        } else if (text::ends_with(e.name, ".apex") || text::ends_with(e.name, ".capex")) {
+          name = image::read_apex_manifest(system_->fs().read_file(dir + "/" + e.name, 1ull << 30)).name;
+        }
+        if (!name.empty() && !index_.count(name)) index_[name] = e.name;
+      } catch (const FormatError&) {
+        continue;
+      }
+    }
+    return index_;
+  }
+
   // Opens (once) the APEX whose manifest name is `name`.
   Mount* module(const std::string& name) {
     auto it = modules_.find(name);
@@ -336,14 +360,13 @@ class ApexMount final : public Mount {
     if (name.empty() || name.size() > kMaxName) return nullptr;
     std::unique_ptr<Mount> found;
     std::string dir = system_->fs_path("/system/apex");
-    auto entries = system_->apex_entries();
-    // Most likely files first: the module name itself, then the rest.
-    std::stable_sort(entries.begin(), entries.end(), [&](const image::DirEntry& a, const image::DirEntry& b) {
-      auto score = [&](const std::string& n) {
-        return n == name + ".apex" || n == name + ".capex" || n == name ? 0 : 1;
-      };
-      return score(a.name) < score(b.name);
-    });
+    auto where = index().find(name);
+    std::vector<image::DirEntry> entries;
+    if (where != index_.end()) {
+      for (const auto& e : system_->apex_entries()) {
+        if (e.name == where->second) entries.push_back(e);
+      }
+    }
     for (const auto& e : entries) {
       try {
         image::Stat st = system_->fs().stat_inode(e.inode);
@@ -371,6 +394,8 @@ class ApexMount final : public Mount {
 
   std::shared_ptr<image::SystemImage> system_;
   std::map<std::string, std::unique_ptr<Mount>> modules_;
+  std::map<std::string, std::string> index_;  // manifest name -> file of /system/apex
+  bool indexed_ = false;
 };
 
 // --- Host mount ----------------------------------------------------------------------------

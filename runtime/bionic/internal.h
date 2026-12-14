@@ -63,6 +63,12 @@ void add_scan(Table& t);
 void add_pthread(Table& t);
 void add_mman(Table& t);
 void add_net(Table& t);
+void add_process(Table& t);
+void add_zlib(Table& t);
+// __cxa_finalize(nullptr): every exit handler, before exit() ends the process (stdlib.cpp).
+void run_exit_handlers();
+// environ and getenv from Process::environment (attach).
+void seed_environment();
 void add_locale(Table& t);  // last: its *_l aliases name the other tables' functions
 
 template <typename F>

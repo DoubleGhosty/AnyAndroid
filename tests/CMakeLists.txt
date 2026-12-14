@@ -161,6 +161,19 @@ if(AA_MICROG_GMS)
   aa_e2e(native-cxx-exceptions CODE 0 MATCH "cxx_exceptions\\(\\) = 421"
     ARGS native load ${AA_ELF_TEST_DIR}/libaa_cxxexceptions.so ${AA_GMS_LIBCXX} --call cxx_exceptions)
 endif()
+# G5, GApps: Google's own GmsCore (PrebuiltGmsCore.apk of a GMS image, AA_GMS_CORE) on that
+# image (AA_GMS_SYSTEM_IMAGE, with the GApps' shared libraries and APEX), opened as the "Google"
+# entry of the Settings (it has no launcher activity): "Google services" loads its
+# recommendations, and without an account shows the "Sign in" card. Probes: the back arrow,
+# the menu, the "Recommended" pill and the "All services" one, the card, the G of its logo, the page.
+if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
+  aa_e2e(process-gmscore-settings CODE 0 MATCH "cycle : googlesettings.ui.GoogleSettingsActivity.onResume"
+    FRAME 1080x1920 "116,74,#5D5F68" "1006,74,#4C5E8B" "100,185,#4C5E8B" "900,185,#FAF8FE" "540,560,#FAF8FE"
+          "97,390,#30323A" "540,1400,#EDEDF6"
+    ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+         --input "after-frames 1\nsleep 40000\nsettle 5000\nquit"
+         ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --action com.android.settings.action.EXTRA_SETTINGS)
+endif()
 aa_e2e(native-load CODE 0 MATCH "libaa_elftls.so : chargée \\([0-9]+ Kio, 0 dépendances\\)"
   ARGS native load ${AA_ELF_TEST_DIR}/libaa_elftls.so)
 aa_e2e(native-load-ie CODE 4 MATCH "TLS symbol \"ie\" in dlopened \"libaa_elftls_ie.so\" referenced from \"libaa_elftls_ie.so\" using IE access model"

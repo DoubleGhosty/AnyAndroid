@@ -19,6 +19,8 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace aa::vfs {
 class Vfs;
@@ -45,6 +47,10 @@ struct Process {
   // android.permission.INTERNET: without it socket(AF_INET, AF_INET6) fails with EACCES and
   // getaddrinfo with EAI_NODATA, as on Android.
   bool internet = true;
+  // The application's uid (getuid, geteuid; getgid as its own group), and the environment the
+  // process starts with (environ, getenv): Android's, as the libcore sees it.
+  int uid = 10000;
+  std::vector<std::pair<std::string, std::string>> environment;
 };
 
 // Installs `process` for every shim (replaces the previous one). Not thread-safe against shims
@@ -56,7 +62,7 @@ void attach(Process process);
 void* lookup(std::string_view name);
 
 // Whether `name` is one of the libraries the shims stand for (libc.so, libm.so, libdl.so,
-// liblog.so, by DT_NEEDED name or path): the Linker satisfies such a dependency with the host.
+// liblog.so and libz.so, by DT_NEEDED name or path): the Linker satisfies such a dependency with the host.
 bool is_system_library(std::string_view name);
 
 // The calling thread's errno as the .so sees it (Linux values).

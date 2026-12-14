@@ -419,6 +419,19 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    --input "after-frames 1; settle 3000; tap 350 880; settle 3000; quit"
    <microg>/com.google.android.gms-*.apk aa.host.ProcessLauncher com.google.android.gms`
    (le toucher ouvre « Google Accounts » ; l'affichage de GmsCore demande `Path.nTransform`).
+5. **G5 : GApps**. Fait le 14 décembre : le vrai GmsCore de Google (`PrebuiltGmsCore.apk`,
+   extrait de l'image GMS par `tools/fetch-android-inputs.sh --gms`) affiche « Google services »
+   sur cette image. Entrées de test facultatives `AA_GMS_CORE` (l'APK) et `AA_GMS_SYSTEM_IMAGE`
+   (l'image GMS), e2e `process-gmscore-settings`. GmsCore n'a pas d'activité de lanceur :
+   `aa.host.ProcessLauncher <paquet> --action com.android.settings.action.EXTRA_SETTINGS`
+   l'ouvre comme l'entrée « Google » des Réglages. Pièges levés : la recherche d'un module APEX
+   décompressait chaque `.capex` (index par manifeste, `ApexMount::index`) ; une `.so` absente
+   (`VfsError`, qui ne dérive pas de `std::exception`) terminait le processus ; les
+   `<uses-library>` (`SharedLibraries`, lues dans `/system/etc/permissions` comme `SystemConfig`).
+   Manques suivants vus dans sa trace : `SQLiteRawStatement` (API SQLite d'Android 15),
+   `AndroidKeyStore`, `getrlimit` et d'autres symboles de ses `.so`, `getInstalledApplications`,
+   `getPackageInstaller`, le fournisseur `auth.accounts`, l'enregistrement auprès de Phenotype
+   (« snapshot token »). Superpositions RRO de l'image non appliquées (`createIdmap` vide).
 
 ## 10. Savoir-faire technique
 

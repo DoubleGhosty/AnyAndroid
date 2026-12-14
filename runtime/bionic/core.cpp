@@ -36,6 +36,8 @@ const Table& table() {
     add_pthread(t);
     add_mman(t);
     add_net(t);
+    add_process(t);
+    add_zlib(t);
     add_locale(t);
     return t;
   }();
@@ -51,7 +53,10 @@ std::string_view basename(std::string_view name) {
 
 Process& process() { return state(); }
 
-void attach(Process p) { state() = std::move(p); }
+void attach(Process p) {
+  state() = std::move(p);
+  seed_environment();
+}
 
 void* lookup(std::string_view name) {
   auto it = table().find(name);
@@ -60,7 +65,13 @@ void* lookup(std::string_view name) {
 
 bool is_system_library(std::string_view name) {
   std::string_view base = basename(name);
-  return base == "libc.so" || base == "libm.so" || base == "libdl.so" || base == "liblog.so";
+  // The NDK's platform libraries are always there on a phone: a .so that names them loads, and an
+  // import the shims do not provide fails as bionic reports it ("cannot locate symbol").
+  for (const char* lib : {"libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "libandroid.so", "libjnigraphics.so",
+                          "libEGL.so", "libGLESv2.so", "libGLESv3.so", "libmediandk.so"}) {
+    if (base == lib) return true;
+  }
+  return false;
 }
 
 int& error_number() {

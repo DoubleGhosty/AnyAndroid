@@ -94,6 +94,35 @@ public final class UserService extends IUserManager.Stub {
     return out;
   }
 
+  /**
+   * getUsers (UserManagerService.getUsers, checkQueryOrCreateUsersPermission): the users of the
+   * device, user 0 alone (never dying, never pre-created), for a caller holding MANAGE_USERS,
+   * CREATE_USERS or QUERY_USERS.
+   */
+  public java.util.List<android.content.pm.UserInfo> getUsers(boolean excludeDying) {
+    int caller = android.os.Binder.getCallingUid();
+    if (!holds("android.permission.MANAGE_USERS", caller) && !holds("android.permission.CREATE_USERS", caller)
+        && !holds("android.permission.QUERY_USERS", caller)) {
+      throw new SecurityException("You either need MANAGE_USERS, CREATE_USERS, or QUERY_USERS permission to: query users");
+    }
+    java.util.List<android.content.pm.UserInfo> out = new java.util.ArrayList<>();
+    out.add(owner());
+    return out;
+  }
+
+  /** isMainUser: user 0, the system user of a phone that is not headless, is the main user. */
+  public boolean isMainUser(int userId) {
+    return userId == 0;
+  }
+
+  /**
+   * getApplicationRestrictionsForUser: the restrictions a device administrator set for the
+   * package: none (no administrator), an empty Bundle.
+   */
+  public android.os.Bundle getApplicationRestrictionsForUser(String packageName, int userId) {
+    return new android.os.Bundle();
+  }
+
   /** hasBaseUserRestriction: no restriction is set by the device's base configuration. */
   public boolean hasBaseUserRestriction(String restriction, int userId) {
     return false;

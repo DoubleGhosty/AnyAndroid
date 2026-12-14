@@ -41,6 +41,7 @@ service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
+service : LocalServiceManager.addService
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions
@@ -130,6 +131,11 @@ service : UiModeService.getContrast
 service : UiModeService.getForceInvertState
 mode d'interface : type 1, nuit 1, verrouillé false, contraste 0.0, inversion 0
 service : LocalServiceManager.checkService2
+service : TrustService.isDeviceSecure
+service : TrustService.isDeviceLocked
+service : TrustService.isTrustUsuallyManaged
+confiance : sécurisé false, verrouillé false, agents false
+service : LocalServiceManager.checkService2
 service : ContentService.getIsSyncable
 service : ContentService.setMasterSyncAutomatically
 service : ContentService.isSyncActive
@@ -183,4 +189,5 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 579 méthodes dans 50 classes, toutes reconnues
+service : LocalServiceManager.checkService2
+surcharges : 596 méthodes dans 51 classes, toutes reconnues

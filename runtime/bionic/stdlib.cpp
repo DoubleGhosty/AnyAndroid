@@ -100,16 +100,32 @@ void* AA_SYSV bi_bsearch(const void* key, const void* base, size_t n, size_t siz
 // The process environment as the .so sees it. Strings are never freed: getenv's pointers stay
 // valid, as they do in bionic until the variable changes.
 std::mutex g_env_lock;
-std::map<std::string, const char*>& environment() {
-  static std::map<std::string, const char*> env;
-  return env;
-}
 const char* keep(std::string s) {
   static std::vector<std::unique_ptr<char[]>> kept;
   auto p = std::make_unique<char[]>(s.size() + 1);
   std::memcpy(p.get(), s.c_str(), s.size() + 1);
   kept.push_back(std::move(p));
   return kept.back().get();
+}
+// environ: "NAME=value" strings, the array rebuilt after each change (the previous ones stay
+// valid, as their strings do).
+char* g_empty_environ[] = {nullptr};
+char** g_environ = g_empty_environ;
+std::map<std::string, const char*>& environment();
+void rebuild_environ() {
+  static std::vector<std::unique_ptr<char*[]>> arrays;
+  auto& env = environment();
+  auto arr = std::make_unique<char*[]>(env.size() + 1);
+  size_t i = 0;
+  for (const auto& [name, value] : env) arr[i++] = const_cast<char*>(keep(name + "=" + value));
+  arr[i] = nullptr;
+  g_environ = arr.get();
+  arrays.push_back(std::move(arr));
+}
+// The process's environment (under g_env_lock), Process::environment at attach.
+std::map<std::string, const char*>& environment() {
+  static std::map<std::string, const char*> env;
+  return env;
 }
 
 char* AA_SYSV bi_getenv(const char* name) {
@@ -123,12 +139,14 @@ int AA_SYSV bi_setenv(const char* name, const char* value, int overwrite) {
   auto it = environment().find(name);
   if (it != environment().end() && !overwrite) return 0;
   environment()[name] = keep(value);
+  rebuild_environ();
   return 0;
 }
 int AA_SYSV bi_unsetenv(const char* name) {
   if (!name || !*name || std::strchr(name, '=')) return fail(kEINVAL);
   std::lock_guard<std::mutex> lock(g_env_lock);
   environment().erase(name);
+  rebuild_environ();
   return 0;
 }
 
@@ -241,9 +259,19 @@ void add_stdlib(Table& t) {
   t["srand"] = addr(&bi_srand);
   t["__cxa_atexit"] = addr(&bi_cxa_atexit);
   t["__cxa_finalize"] = addr(&bi_cxa_finalize);
+  t["environ"] = &g_environ;
   t["__assert2"] = addr(&bi_assert2);
   t["__assert"] = addr(&bi_assert);
   t["__stack_chk_fail"] = addr(&bi_stack_chk_fail);
+}
+
+void run_exit_handlers() { bi_cxa_finalize(nullptr); }
+
+void seed_environment() {
+  std::lock_guard<std::mutex> lock(g_env_lock);
+  environment().clear();
+  for (const auto& [name, value] : process().environment) environment()[name] = keep(value);
+  rebuild_environ();
 }
 
 }  // namespace aa::bionic

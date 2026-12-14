@@ -55,6 +55,12 @@ done
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 read -r -a CLI <<< "${AA_CLI:-build/apps/cli/anyandroid.exe}"
+# Under Windows (MSYS2, Git Bash): a Windows path for the output, and no automatic conversion of
+# the arguments, which turned the image's paths (/system/...) into C:/Program Files/Git/system/...
+if [ "${CLI[0]}" != wine ] && command -v cygpath > /dev/null; then
+  OUT=$(cygpath -m "$OUT")
+  export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+fi
 
 # Path as the CLI sees it (Wine maps / to Z:).
 cli_path() { if [ "${CLI[0]}" = wine ]; then echo "Z:$1"; else echo "$1"; fi; }

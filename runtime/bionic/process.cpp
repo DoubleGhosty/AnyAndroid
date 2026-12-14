@@ -1,0 +1,182 @@
+// The process and its threads as bionic reports them: ids, end of the process, prctl,
+// scheduling, signal sets and masks.
+//
+// Signals are not delivered (G4: no signal is raised in an AnyAndroid process): a thread's
+// mask is kept and read back, as sigprocmask and pthread_sigmask would. fork does not exist:
+// __register_atfork accepts handlers that never run. exit and _exit end the whole process, as
+// on Android, where it is the application's.
+#include <windows.h>
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#include "internal.h"
+
+namespace aa::bionic {
+
+namespace {
+
+// bionic x86_64: sigset_t is an unsigned long, one bit per signal 1 to 64 (bit sig - 1).
+using SigSet = uint64_t;
+constexpr int kNsig = 64;
+thread_local SigSet t_mask = 0;
+
+int AA_SYSV bi_sigemptyset(SigSet* set) {
+  if (!set) return fail(kEINVAL);
+  *set = 0;
+  return 0;
+}
+int AA_SYSV bi_sigfillset(SigSet* set) {
+  if (!set) return fail(kEINVAL);
+  *set = ~SigSet(0);
+  return 0;
+}
+int AA_SYSV bi_sigaddset(SigSet* set, int sig) {
+  if (!set || sig < 1 || sig > kNsig) return fail(kEINVAL);
+  *set |= SigSet(1) << (sig - 1);
+  return 0;
+}
+int AA_SYSV bi_sigdelset(SigSet* set, int sig) {
+  if (!set || sig < 1 || sig > kNsig) return fail(kEINVAL);
+  *set &= ~(SigSet(1) << (sig - 1));
+  return 0;
+}
+int AA_SYSV bi_sigismember(const SigSet* set, int sig) {
+  if (!set || sig < 1 || sig > kNsig) return fail(kEINVAL);
+  return (*set >> (sig - 1)) & 1 ? 1 : 0;
+}
+// SIG_BLOCK 0, SIG_UNBLOCK 1, SIG_SETMASK 2 (asm-generic). SIGKILL (9) and SIGSTOP (19) are never
+// blocked, as the kernel ignores them in a mask.
+int mask(int how, const SigSet* set, SigSet* old) {
+  if (old) *old = t_mask;
+  if (!set) return 0;
+  SigSet unblockable = (SigSet(1) << (9 - 1)) | (SigSet(1) << (19 - 1));
+  switch (how) {
+    case 0: t_mask |= *set; break;
+    case 1: t_mask &= ~*set; break;
+    case 2: t_mask = *set; break;
+    default: return kEINVAL;
+  }
+  t_mask &= ~unblockable;
+  return 0;
+}
+int AA_SYSV bi_pthread_sigmask(int how, const SigSet* set, SigSet* old) { return mask(how, set, old); }
+int AA_SYSV bi_sigprocmask(int how, const SigSet* set, SigSet* old) {
+  int e = mask(how, set, old);
+  return e ? fail(e) : 0;
+}
+
+// Ends the process: _exit at once, exit after the exit handlers (__cxa_finalize) and stdio.
+[[noreturn]] void AA_SYSV bi__exit(int status) {
+  std::fflush(nullptr);
+  TerminateProcess(GetCurrentProcess(), UINT(status & 0xff));
+  for (;;) {
+  }
+}
+[[noreturn]] void AA_SYSV bi_exit(int status) {
+  run_exit_handlers();
+  bi__exit(status);
+}
+
+int AA_SYSV bi_register_atfork(void(AA_SYSV*)(), void(AA_SYSV*)(), void(AA_SYSV*)(), void*) { return 0; }
+
+// prctl (linux/prctl.h): the thread's name (PR_SET_NAME, PR_GET_NAME, 16 bytes with the NUL),
+// options that only report or restrict and change nothing here; others EINVAL.
+int AA_SYSV bi_prctl(int option, ...) {
+  AA_SYSV_VA_START(ap, option);
+  uint64_t arg2 = va_next_gp(AA_SYSV_VA_PTR(ap));
+  AA_SYSV_VA_END(ap);
+  switch (option) {
+    case 15: {  // PR_SET_NAME
+      const char* name = reinterpret_cast<const char*>(arg2);
+      if (!name) return fail(kEFAULT);
+      std::string n(name, strnlen(name, 15));
+      std::wstring w(n.begin(), n.end());
+      SetThreadDescription(GetCurrentThread(), w.c_str());
+      return 0;
+    }
+    case 16: {  // PR_GET_NAME
+      char* out = reinterpret_cast<char*>(arg2);
+      if (!out) return fail(kEFAULT);
+      PWSTR w = nullptr;
+      std::string n;
+      if (SUCCEEDED(GetThreadDescription(GetCurrentThread(), &w)) && w) {
+        for (const wchar_t* p = w; *p && n.size() < 15; ++p) n.push_back(char(*p < 0x80 ? *p : '?'));
+        LocalFree(w);
+      }
+      std::memset(out, 0, 16);
+      std::memcpy(out, n.data(), n.size());
+      return 0;
+    }
+    case 3:  // PR_GET_DUMPABLE
+      return 1;
+    case 4:           // PR_SET_DUMPABLE
+    case 1:           // PR_SET_PDEATHSIG
+    case 29:          // PR_SET_TIMERSLACK
+    case 38:          // PR_SET_NO_NEW_PRIVS
+    case 0x53564d41:  // PR_SET_VMA (names of anonymous mappings)
+      return 0;
+    case 39:  // PR_GET_NO_NEW_PRIVS
+      return 0;
+    default:
+      return fail(kEINVAL);
+  }
+}
+
+// Scheduling: every thread is SCHED_OTHER (0) at priority 0; the real-time policies, which need
+// CAP_SYS_NICE, are refused (EPERM) as for an application.
+struct SchedParam {
+  int sched_priority;
+};
+int AA_SYSV bi_pthread_getschedparam(void*, int* policy, SchedParam* param) {
+  if (policy) *policy = 0;
+  if (param) param->sched_priority = 0;
+  return 0;
+}
+int AA_SYSV bi_pthread_setschedparam(void*, int policy, const SchedParam* param) {
+  if (policy != 0 && policy != 3 && policy != 5) return kEPERM;  // SCHED_OTHER, BATCH, IDLE
+  return param && param->sched_priority != 0 ? kEINVAL : 0;
+}
+int AA_SYSV bi_sched_get_priority_max(int policy) { return policy == 1 || policy == 2 ? 99 : 0; }
+int AA_SYSV bi_sched_get_priority_min(int policy) { return policy == 1 || policy == 2 ? 1 : 0; }
+// sched_getaffinity: every processor of the host (bit per CPU), as many as the mask holds.
+int AA_SYSV bi_sched_getaffinity(int, size_t size, uint8_t* mask) {
+  if (!mask) return fail(kEFAULT);
+  std::memset(mask, 0, size);
+  DWORD n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+  for (DWORD i = 0; i < n && i / 8 < size; ++i) mask[i / 8] |= uint8_t(1u << (i % 8));
+  return 0;
+}
+
+// The application's uid and gid (its own group), as Process::uid.
+unsigned AA_SYSV bi_getuid() { return unsigned(process().uid); }
+unsigned AA_SYSV bi_getgid() { return unsigned(process().uid); }
+
+}  // namespace
+
+void add_process(Table& t) {
+  t["sigemptyset"] = addr(&bi_sigemptyset);
+  t["sigfillset"] = addr(&bi_sigfillset);
+  t["sigaddset"] = addr(&bi_sigaddset);
+  t["sigdelset"] = addr(&bi_sigdelset);
+  t["sigismember"] = addr(&bi_sigismember);
+  t["pthread_sigmask"] = addr(&bi_pthread_sigmask);
+  t["sigprocmask"] = addr(&bi_sigprocmask);
+  t["_exit"] = addr(&bi__exit);
+  t["_Exit"] = addr(&bi__exit);
+  t["exit"] = addr(&bi_exit);
+  t["__register_atfork"] = addr(&bi_register_atfork);
+  t["prctl"] = addr(&bi_prctl);
+  t["pthread_getschedparam"] = addr(&bi_pthread_getschedparam);
+  t["pthread_setschedparam"] = addr(&bi_pthread_setschedparam);
+  t["sched_get_priority_max"] = addr(&bi_sched_get_priority_max);
+  t["sched_get_priority_min"] = addr(&bi_sched_get_priority_min);
+  t["sched_getaffinity"] = addr(&bi_sched_getaffinity);
+  t["getuid"] = addr(&bi_getuid);
+  t["geteuid"] = addr(&bi_getuid);
+  t["getgid"] = addr(&bi_getgid);
+  t["getegid"] = addr(&bi_getgid);
+}
+
+}  // namespace aa::bionic

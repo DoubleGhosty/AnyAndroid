@@ -39,6 +39,12 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
   private final String pkg;
   /** --data URI: the data of the launch intent (a page for a browser), as an "am start -d". */
   private static String launchData;
+  /**
+   * --action ACTION: the launch intent's action instead of MAIN with LAUNCHER, as an "am start
+   * -a" limited to the package (an application without a launcher icon: GmsCore, entered by
+   * Settings' "Google", com.android.settings.action.EXTRA_SETTINGS).
+   */
+  private static String launchAction;
 
   private ProcessLauncher(String pkg) {
     this.pkg = pkg;
@@ -90,6 +96,7 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     dumpStacksLater();
     for (int i = 1; i + 1 < args.length; i++) {
       if (args[i].equals("--data")) launchData = args[i + 1];
+      if (args[i].equals("--action")) launchAction = args[i + 1];
     }
     ActivityService.onAttach(new ProcessLauncher(args[0]));
     boolean untilResumed = args.length > 1 && args[1].equals("--until-resumed");
@@ -190,8 +197,8 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
 
   /** LaunchActivityItem then ResumeActivityItem, in one ClientTransaction. */
   private void launch(Object thread, IPackageManager pm) throws Exception {
-    Intent intent = new Intent("android.intent.action.MAIN");
-    intent.addCategory("android.intent.category.LAUNCHER");
+    Intent intent = new Intent(launchAction != null ? launchAction : "android.intent.action.MAIN");
+    if (launchAction == null) intent.addCategory("android.intent.category.LAUNCHER");
     intent.setPackage(pkg);
     ResolveInfo ri = pm.resolveIntent(intent, null, 0, 0);
     if (ri == null) throw new IllegalStateException("[AnyAndroid] pas d'activité de lancement dans " + pkg);

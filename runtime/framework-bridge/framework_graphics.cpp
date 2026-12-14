@@ -20,7 +20,9 @@
 #include <string>
 
 #include "framework-bridge/handles.h"
+#include "framework-bridge/skia_bridge.h"
 #include "include/core/SkMatrix.h"
+#include "include/core/SkPicture.h"
 #include "include/utils/SkCamera.h"
 
 namespace aa::bridge {
@@ -56,6 +58,8 @@ struct RenderNodeState {
   int32_t layer_type = 0, ambient_shadow = int32_t(0xFF000000), spot_shadow = int32_t(0xFF000000);
   int32_t clip_left = 0, clip_top = 0, clip_right = 0, clip_bottom = 0;
   bool has_static_matrix = false, has_animation_matrix = false;
+  // The display list (RecordingCanvas between beginRecording and endRecording), as a picture.
+  sk_sp<SkPicture> display_list;
 };
 
 // Kind tags: unique across the runtime (tests/check_handle_kinds.cmake).
@@ -147,6 +151,40 @@ bool set_changed(T& field, T value) {
   if (field == value) return false;
   field = value;
   return true;
+}
+
+// RenderProperties::updateMatrix: translation, then rotation and scale about the pivot (the
+// centre unless set), or Sk3DView for 3D rotations (rotationX/Y). Static and animation matrices
+// are not part of it.
+skmatrix::Values node_transform(const RenderNodeState& n) {
+  float px = n.pivot_x, py = n.pivot_y;
+  if (!n.pivot_explicit) {
+    px = float(n.right - n.left) / 2.0f;
+    py = float(n.bottom - n.top) / 2.0f;
+  }
+  SkMatrix matrix;
+  if (n.rotation_x == 0.0f && n.rotation_y == 0.0f) {
+    matrix.setTranslate(n.translation_x, n.translation_y);
+    matrix.preRotate(n.rotation, px, py);
+    matrix.preScale(n.scale_x, n.scale_y, px, py);
+  } else {
+    SkMatrix transform3D;
+    Sk3DView camera;
+    if (n.camera_distance != 0.0f) {
+      camera.setCameraLocation(0, 0, n.camera_distance);
+    }
+    matrix.preScale(n.scale_x, n.scale_y, px, py);
+    camera.rotateX(n.rotation_x);
+    camera.rotateY(n.rotation_y);
+    camera.rotateZ(-n.rotation);
+    camera.getMatrix(&transform3D);
+    transform3D.preTranslate(-px, -py);
+    transform3D.postTranslate(px + n.translation_x, py + n.translation_y);
+    matrix.postConcat(transform3D);
+  }
+  skmatrix::Values out;
+  matrix.get9(out.data());
+  return out;
 }
 
 void register_render_node(rt::NativeRegistry& r) {
@@ -338,36 +376,7 @@ void register_render_node(rt::NativeRegistry& r) {
   // RenderProperties::updateMatrix: translation, then rotation and scale
   // about the pivot (the centre unless set), or Sk3DView for 3D rotations (rotationX/Y).
   // Static and animation matrices are not part of it.
-  auto transform = [](const RenderNodeState& n) -> skmatrix::Values {
-    float px = n.pivot_x, py = n.pivot_y;
-    if (!n.pivot_explicit) {
-      px = float(n.right - n.left) / 2.0f;
-      py = float(n.bottom - n.top) / 2.0f;
-    }
-    SkMatrix matrix;
-    if (n.rotation_x == 0.0f && n.rotation_y == 0.0f) {
-      matrix.setTranslate(n.translation_x, n.translation_y);
-      matrix.preRotate(n.rotation, px, py);
-      matrix.preScale(n.scale_x, n.scale_y, px, py);
-    } else {
-      SkMatrix transform3D;
-      Sk3DView camera;
-      if (n.camera_distance != 0.0f) {
-        camera.setCameraLocation(0, 0, n.camera_distance);
-      }
-      matrix.preScale(n.scale_x, n.scale_y, px, py);
-      camera.rotateX(n.rotation_x);
-      camera.rotateY(n.rotation_y);
-      camera.rotateZ(-n.rotation);
-      camera.getMatrix(&transform3D);
-      transform3D.preTranslate(-px, -py);
-      transform3D.postTranslate(px + n.translation_x, py + n.translation_y);
-      matrix.postConcat(transform3D);
-    }
-    skmatrix::Values out;
-    matrix.get9(out.data());
-    return out;
-  };
+  auto transform = node_transform;
   r.bind(rn, "nGetTransformMatrix", "(JJ)V", [transform](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto n = node(rt, a.i64(0));
     skmatrix::Values m;
@@ -408,12 +417,23 @@ void register_render_node(rt::NativeRegistry& r) {
       return rt::ret_int(0);
     });
   }
+  r.bind(rn, "nDiscardDisplayList", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto n = node(rt, a.i64(0));
+    std::lock_guard<std::mutex> guard(n->lock);
+    n->display_list.reset();
+    return 0;
+  });
+  r.bind(rn, "nHasDisplayList", "(J)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto n = node(rt, a.i64(0));
+    std::lock_guard<std::mutex> guard(n->lock);
+    return rt::ret_bool(n->display_list != nullptr);
+  });
   auto noop = [](Runtime& rt, NativeArgs& a) -> uint64_t {
     node(rt, a.i64(0));
     return 0;
   };
   for (const auto& [name, sig] : std::initializer_list<std::pair<const char*, const char*>>{
-           {"nDiscardDisplayList", "(J)V"}, {"nOutput", "(J)V"}, {"nEndAllAnimators", "(J)V"},
+           {"nOutput", "(J)V"}, {"nEndAllAnimators", "(J)V"},
            {"nForceEndAnimators", "(J)V"}, {"nSetIsTextureView", "(J)V"}, {"nSetUsageHint", "(JI)V"},
            {"nAddAnimator", "(JJ)V"}, {"nRequestPositionUpdates", "(JLjava/lang/ref/WeakReference;)V"}}) {
     r.bind(rn, name, sig, noop, S::kStub, "sans objet avant le rendu (J7)");
@@ -551,6 +571,49 @@ void register_property_values_holder(rt::NativeRegistry& r) {
 }
 
 }  // namespace
+
+void set_render_node_display_list(rt::Runtime& rt, int64_t handle, sk_sp<SkPicture> picture) {
+  auto n = node(rt, handle);
+  std::lock_guard<std::mutex> guard(n->lock);
+  n->display_list = std::move(picture);
+}
+
+// HWUI's RenderNodeDrawable in software: the node at its position (left, top), its transform,
+// clipped to its bounds and its clip bounds, through a layer when translucent, then its display
+// list. A node without one draws nothing; an invalid handle is ignored (a picture may outlive it).
+void draw_render_node(int64_t handle, SkCanvas* canvas) {
+  auto n = tables().render_nodes.get(handle);
+  if (!n || !canvas) return;
+  sk_sp<SkPicture> picture;
+  skmatrix::Values m;
+  float alpha;
+  int32_t left, top, width, height;
+  bool clip_bounds, has_clip;
+  SkIRect clip;
+  {
+    std::lock_guard<std::mutex> guard(n->lock);
+    picture = n->display_list;
+    m = node_transform(*n);
+    alpha = n->alpha;
+    left = n->left;
+    top = n->top;
+    width = n->right - n->left;
+    height = n->bottom - n->top;
+    clip_bounds = n->clip_to_bounds;
+    has_clip = n->has_clip_bounds;
+    clip = SkIRect::MakeLTRB(n->clip_left, n->clip_top, n->clip_right, n->clip_bottom);
+  }
+  if (!picture || alpha <= 0.0f) return;
+  SkAutoCanvasRestore restore(canvas, true);
+  canvas->translate(float(left), float(top));
+  SkMatrix matrix;
+  matrix.set9(m.data());
+  canvas->concat(matrix);
+  if (clip_bounds) canvas->clipRect(SkRect::MakeWH(float(width), float(height)));
+  if (has_clip) canvas->clipRect(SkRect::Make(clip));
+  if (alpha < 1.0f) canvas->saveLayerAlphaf(nullptr, alpha);
+  canvas->drawPicture(picture);
+}
 
 void register_framework_graphics(rt::NativeRegistry& r) {
   register_hardware_renderer(r);

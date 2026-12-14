@@ -49,6 +49,12 @@ void register_libcore_files(rt::NativeRegistry& r);
 void register_framework_natives(rt::NativeRegistry& r);
 // aa.host.webkit.WebViewHost over WebView2 (android_webkit.cpp, ADR-010).
 void register_android_webkit(rt::NativeRegistry& r);
+// A CanvasProperty (framework_vector_drawable.cpp): its float, false if it holds none; its Paint's
+// native handle, 0 if none.
+bool canvas_property_float(int64_t handle, float& out);
+int64_t canvas_property_paint(int64_t handle);
+// The environment of the emulated Android process (Os.getenv, System.getenv; libcore_natives.cpp).
+std::vector<std::pair<std::string, std::string>> process_environment();
 // EGLImpl without an OpenGL driver (framework_egl.cpp).
 void register_framework_egl(rt::NativeRegistry& r);
 void register_framework_graphics(rt::NativeRegistry& r);

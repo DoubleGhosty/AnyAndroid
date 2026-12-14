@@ -125,11 +125,15 @@ TEST(bionic_loads_an_ndk_library_against_the_shims) {
   // Its system dependencies are the shims: only the library itself was loaded.
   CHECK_EQ(f.linker.libraries().size(), size_t(1));
   CHECK_EQ(lib.needed().size(), size_t(4));
-  for (const char* name : {"libc.so", "libm.so", "libdl.so", "liblog.so"}) {
+  // The shims' libraries and the NDK's platform libraries; an application's own is not one.
+  for (const char* name : {"libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "libandroid.so", "libEGL.so"}) {
     CHECK(bionic::is_system_library(name));
     CHECK(bionic::is_system_library(std::string("/system/lib64/") + name));
   }
-  CHECK(!bionic::is_system_library("libz.so"));
+  CHECK(!bionic::is_system_library("libnative.so"));
+  CHECK(!bionic::is_system_library("libcrypto.so"));
+  CHECK(bionic::lookup("inflate") != nullptr);  // libz.so
+  CHECK(bionic::lookup("environ") != nullptr);
   CHECK(bionic::lookup("malloc") != nullptr);
   CHECK(bionic::lookup("nowhere") == nullptr);
 }

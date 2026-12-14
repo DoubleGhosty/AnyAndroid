@@ -118,6 +118,20 @@ Apex open_apex(std::vector<uint8_t> bytes) {
   return apex;
 }
 
+ApexManifest read_apex_manifest(std::vector<uint8_t> bytes) {
+  apk::ZipLimits limits;
+  limits.max_archive_size = kMaxApexSize;
+  limits.max_entry_size = kMaxApexSize;
+  limits.max_entries = 4096;
+  auto zip = apk::ZipArchive::open(std::move(bytes), limits);
+  if (!zip->find("apex_manifest.pb") && zip->find("original_apex")) {
+    auto inner = zip->read("original_apex");
+    zip = apk::ZipArchive::open(std::move(inner), limits);
+  }
+  if (!zip->find("apex_manifest.pb")) throw_format("APEX sans apex_manifest.pb (format antérieur à Android 10 non pris en charge)");
+  return parse_apex_manifest(zip->read("apex_manifest.pb"));
+}
+
 // --- classpaths.pb ---------------------------------------------------------------------
 
 std::vector<ClasspathJar> parse_classpaths(std::span<const uint8_t> pb) {

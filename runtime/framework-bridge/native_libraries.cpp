@@ -51,6 +51,8 @@ std::vector<uint8_t> open_library(const std::string& name) {
   auto read = [&](const std::string& path) -> std::vector<uint8_t> {
     try {
       return v.read_file(path, 256u << 20);
+    } catch (const vfs::VfsError&) {  // absent: the next directory, then "library not found"
+      return {};
     } catch (const std::exception&) {
       return {};
     }
@@ -71,6 +73,8 @@ elf::Linker& linker(rt::Runtime& rt) {
     bionic::Process p;
     p.vfs = &libcore_vfs();
     p.internet = libcore_config().internet;
+    p.uid = libcore_config().uid;
+    p.environment = process_environment();
     p.linker = l.linker.get();
     // The GIL guards the VFS and the Linker; native code runs without it (invoke_jni).
     p.locked = [&rt](const std::function<void()>& work) {
