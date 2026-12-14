@@ -134,6 +134,8 @@ TEST(bionic_loads_an_ndk_library_against_the_shims) {
   CHECK(!bionic::is_system_library("libcrypto.so"));
   CHECK(bionic::lookup("inflate") != nullptr);  // libz.so
   CHECK(bionic::lookup("environ") != nullptr);
+  CHECK(bionic::lookup("getrlimit") != nullptr);
+  CHECK(bionic::lookup("prlimit64") != nullptr);
   CHECK(bionic::lookup("malloc") != nullptr);
   CHECK(bionic::lookup("nowhere") == nullptr);
 }

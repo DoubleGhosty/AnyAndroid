@@ -133,4 +133,18 @@ public final class UserService extends IUserManager.Stub {
     return userId == 0;
   }
 
+  /** getUserHandle: the user of a serial number; user 0's is 0, none other exists. */
+  public int getUserHandle(int userSerialNumber) {
+    return userSerialNumber == 0 ? 0 : -1;
+  }
+
+  /** isHeadlessSystemUserMode: the system user is a full user, as on a phone. */
+  public boolean isHeadlessSystemUserMode() {
+    return false;
+  }
+
+  /** getProfileParent: user 0 is not a profile, it has no parent. */
+  public android.content.pm.UserInfo getProfileParent(int userId) {
+    return null;
+  }
 }

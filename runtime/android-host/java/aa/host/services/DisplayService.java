@@ -250,4 +250,8 @@ public final class DisplayService extends IDisplayManager.Stub {
     throw new IllegalArgumentException("Invalid brightness unit: " + unit);
   }
 
+  /** getStableDisplaySize: the natural size of the default display, whatever its rotation. */
+  public android.graphics.Point getStableDisplaySize() {
+    return new android.graphics.Point(WIDTH, HEIGHT);
+  }
 }

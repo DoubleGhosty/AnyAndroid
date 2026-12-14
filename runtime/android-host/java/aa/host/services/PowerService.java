@@ -130,4 +130,25 @@ public final class PowerService extends IPowerManager.Stub {
     return false;
   }
 
+  /** isDisplayInteractive: the display's power group follows the screen, always on. */
+  public boolean isDisplayInteractive(int displayId) {
+    return true;
+  }
+
+  /**
+   * isDeviceIdleMode, isLightDeviceIdleMode: Doze never starts, the screen being on (the
+   * "deviceidle" service stays ACTIVE).
+   */
+  public boolean isDeviceIdleMode() {
+    return false;
+  }
+
+  public boolean isLightDeviceIdleMode() {
+    return false;
+  }
+
+  /** isLowPowerStandbyEnabled: Low Power Standby is off (the platform's default). */
+  public boolean isLowPowerStandbyEnabled() {
+    return false;
+  }
 }

@@ -153,9 +153,52 @@ int AA_SYSV bi_sched_getaffinity(int, size_t size, uint8_t* mask) {
 unsigned AA_SYSV bi_getuid() { return unsigned(process().uid); }
 unsigned AA_SYSV bi_getgid() { return unsigned(process().uid); }
 
+// Resource limits (struct rlimit: two 64-bit rlim_t), those of an application on Android: an
+// 8 MiB main stack, 32768 descriptors, no core file, the rest unlimited. setrlimit and prlimit
+// change nothing the host enforces: they are accepted as a process may lower its limits.
+struct RLimit {
+  uint64_t cur, max;
+};
+constexpr uint64_t kRlimInfinity = ~uint64_t(0);
+bool limit_of(int resource, RLimit* out) {
+  if (resource < 0 || resource > 15) return false;
+  switch (resource) {
+    case 3: *out = {8u << 20, kRlimInfinity}; break;  // RLIMIT_STACK
+    case 4: *out = {0, kRlimInfinity}; break;           // RLIMIT_CORE
+    case 7: *out = {32768, 32768}; break;               // RLIMIT_NOFILE
+    default: *out = {kRlimInfinity, kRlimInfinity}; break;
+  }
+  return true;
+}
+int AA_SYSV bi_getrlimit(int resource, RLimit* limit) {
+  if (!limit) return fail(kEFAULT);
+  if (!limit_of(resource, limit)) return fail(kEINVAL);
+  return 0;
+}
+int AA_SYSV bi_setrlimit(int resource, const RLimit* limit) {
+  RLimit current;
+  if (!limit) return fail(kEFAULT);
+  if (!limit_of(resource, &current) || limit->cur > limit->max) return fail(kEINVAL);
+  return 0;
+}
+int AA_SYSV bi_prlimit(int pid, int resource, const RLimit* new_limit, RLimit* old_limit) {
+  if (pid != 0 && pid != int(GetCurrentProcessId())) return fail(kESRCH);
+  RLimit current;
+  if (!limit_of(resource, &current)) return fail(kEINVAL);
+  if (new_limit && new_limit->cur > new_limit->max) return fail(kEINVAL);
+  if (old_limit) *old_limit = current;
+  return 0;
+}
+
 }  // namespace
 
 void add_process(Table& t) {
+  t["getrlimit"] = addr(&bi_getrlimit);
+  t["getrlimit64"] = addr(&bi_getrlimit);
+  t["setrlimit"] = addr(&bi_setrlimit);
+  t["setrlimit64"] = addr(&bi_setrlimit);
+  t["prlimit"] = addr(&bi_prlimit);
+  t["prlimit64"] = addr(&bi_prlimit);
   t["sigemptyset"] = addr(&bi_sigemptyset);
   t["sigfillset"] = addr(&bi_sigfillset);
   t["sigaddset"] = addr(&bi_sigaddset);

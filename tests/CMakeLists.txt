@@ -166,6 +166,11 @@ endif()
 # entry of the Settings (it has no launcher activity): "Google services" loads its
 # recommendations, and without an account shows the "Sign in" card. Probes: the back arrow,
 # the menu, the "Recommended" pill and the "All services" one, the card, the G of its logo, the page.
+# Google's GmsCore's LevelDB (JNI): file limits (getrlimit) among its imports.
+if(AA_GMS_CORE)
+  aa_e2e(native-load-leveldb CODE 0 MATCH "libleveldbjni.so : chargée"
+    ARGS native load ${AA_GMS_CORE} --lib libleveldbjni.so)
+endif()
 if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
   aa_e2e(process-gmscore-settings CODE 0 MATCH "cycle : googlesettings.ui.GoogleSettingsActivity.onResume"
     FRAME 1080x1920 "116,74,#5D5F68" "1006,74,#4C5E8B" "100,185,#4C5E8B" "900,185,#FAF8FE" "540,560,#FAF8FE"

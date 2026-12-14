@@ -600,4 +600,21 @@ public final class ActivityService extends IActivityManager.Stub {
     return 0;
   }
 
+  /** isUserRunning (ActivityManagerService): only user 0 runs, unlocked. */
+  public boolean isUserRunning(int userId, int flags) {
+    return userId == 0;
+  }
+
+  /**
+   * getMyMemoryState (ActivityManagerService.fillInProcMemInfoLOSP): the caller's process, in the
+   * foreground, never asked to trim its memory.
+   */
+  public void getMyMemoryState(android.app.ActivityManager.RunningAppProcessInfo outState) {
+    outState.pid = android.os.Process.myPid();
+    outState.uid = android.os.Binder.getCallingUid();
+    outState.importance = android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+    outState.importanceReasonCode = 0;
+    outState.lastTrimLevel = 0;
+    outState.lru = 0;
+  }
 }
