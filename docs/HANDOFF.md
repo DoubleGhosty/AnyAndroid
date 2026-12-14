@@ -465,8 +465,14 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    d'attestation (`ATTESTATION_KEYS_NOT_PROVISIONED`), pas de StrongBox, pas de clé liée à
    l'authentification (`gatekeeper` : aucun identifiant enrôlé). Un probe d'hôte n'a pas
    d'`Application` : `setUserAuthenticationRequired` y échoue dans `addSids`, pas dans une
-   application. GmsCore connecté génère et utilise sa clé sans erreur. Suite : le service
-   `app_search` (absent : `AppSearchManager` nul), Cronet natif (libcronet demande epoll,
+   application. GmsCore connecté génère et utilise sa clé sans erreur. Le service
+   `app_search` suit (`AppSearchService`, e2e `host-appsearch` par les requêtes AIDL du
+   framework, `AppSearchProbe` : un probe d'hôte n'a pas de `Context` pour `AppSearchManager`) :
+   une base par paquet et nom, schémas, documents gardés sous leur forme `Parcel` dans
+   `/data/system_ce/0/appsearch`, recherche réduite aux mots (tous requis, préfixe ou exact),
+   filtres et classements de `SearchSpec`, pages ; pas d'opérateurs du langage de requête, de
+   projections, de jointures, de visibilité entre paquets, d'observateurs appelés ni de blobs.
+   GmsCore y pose son schéma et ses documents sans erreur. Suite : Cronet natif (libcronet demande epoll,
    eventfd, timerfd et `ALooper_addFd` ; GmsCore se rabat sur Cronet en Java).
 
 ## 10. Savoir-faire technique

@@ -262,6 +262,13 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-keystore CODE 0 GOLDEN host-keystore.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/net-demo.apk aa.host.KeystoreProbe)
+      # G5: the app_search service through the framework's own AIDL requests and results: schema
+      # (a type left out deleted), documents (unknown type refused), reads, ranked searches and
+      # their pages, prefix and exact terms, namespaces, storage, removals, a caller whose package
+      # is not its own.
+      aa_e2e(host-appsearch CODE 0 GOLDEN host-appsearch.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/net-demo.apk aa.host.AppSearchProbe)
       # G2: libcore's NIO channels (pipes, socket and datagram channels, the poll selector).
       aa_e2e(host-nio CODE 0 GOLDEN host-nio.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

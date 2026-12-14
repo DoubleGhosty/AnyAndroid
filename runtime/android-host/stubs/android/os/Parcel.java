@@ -29,6 +29,24 @@ public final class Parcel {
   public boolean hasFileDescriptors() {
     throw new RuntimeException("stub");
   }
+  public byte[] marshall() {
+    throw new RuntimeException("stub");
+  }
+  public void unmarshall(byte[] data, int offset, int length) {
+    throw new RuntimeException("stub");
+  }
+  public void writeString(String value) {
+    throw new RuntimeException("stub");
+  }
+  public String readString() {
+    throw new RuntimeException("stub");
+  }
+  public void writeLong(long value) {
+    throw new RuntimeException("stub");
+  }
+  public long readLong() {
+    throw new RuntimeException("stub");
+  }
   public void recycle() {
     throw new RuntimeException("stub");
   }

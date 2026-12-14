@@ -108,6 +108,7 @@ public final class SystemServer {
     // them in every process before it becomes an application's.
     ServiceManager.addService(aa.host.services.KeystoreService.NAME, new aa.host.services.KeystoreService());
     ServiceManager.addService(aa.host.services.GateKeeperService.NAME, new aa.host.services.GateKeeperService());
+    ServiceManager.addService("app_search", new aa.host.services.AppSearchService(packages));
     Reflect.callStatic(Reflect.type("android.security.keystore2.AndroidKeyStoreProvider"), "install");
   }
 }
