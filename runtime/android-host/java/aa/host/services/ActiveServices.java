@@ -40,7 +40,8 @@ import java.util.Map;
  * unbind of an intent calls onUnbind (scheduleUnbindService), and onRebind follows when it
  * asked for it (unbindFinished). A service brought down tells its connections they are dead.
  *
- * <p>Not done: services of other packages (another process),
+ * <p>A service of a system package runs here too, its package prepared first (preparePackage).
+ * Not done: their own process (they share this one),
  * restarts of sticky services (the process never dies under them), the foreground-service
  * deadlines (startForegroundService without startForeground, short services), the deferral of
  * the notification, the background start restrictions, implicit intents (refused by
@@ -155,6 +156,16 @@ final class ActiveServices {
   private final Map<IBinder, List<ConnectionRecord>> connections = new HashMap<>();
   private long bindSeq;
 
+  /**
+   * Prepares the package of another application's service before ActivityThread creates it
+   * (ActivityService.preparePackage: its data directories, its uid, its place in the process).
+   */
+  private java.util.function.Consumer<android.content.pm.ApplicationInfo> packagePreparer;
+
+  void setPackagePreparer(java.util.function.Consumer<android.content.pm.ApplicationInfo> preparer) {
+    this.packagePreparer = preparer;
+  }
+
   ActiveServices(PackageService packages, NotificationService notifications) {
     this.packages = packages;
     this.notifications = notifications;
@@ -218,6 +229,11 @@ final class ActiveServices {
       for (IntentBindRecord b : r.bindings) {
         if (!b.requested && !b.connections.isEmpty()) toRequest.add(b);
       }
+    }
+    // A system package's service runs here (one process): its package is prepared as for its
+    // activities, else its Application would find no data directory and an unknown uid.
+    if (packagePreparer != null && !packages.ours(r.serviceInfo.packageName)) {
+      packagePreparer.accept(r.serviceInfo.applicationInfo);
     }
     Object compat = Reflect.getStatic(Reflect.type("android.content.res.CompatibilityInfo"), "DEFAULT_COMPATIBILITY_INFO");
     Reflect.call(thread(), "scheduleCreateService", r.token, r.serviceInfo, compat, PROCESS_STATE_TOP);

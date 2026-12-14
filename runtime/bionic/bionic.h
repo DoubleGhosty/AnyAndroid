@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -51,6 +52,9 @@ struct Process {
   // process starts with (environ, getenv): Android's, as the libcore sees it.
   int uid = 10000;
   std::vector<std::pair<std::string, std::string>> environment;
+  // The system properties (__system_property_get, _find, _read_callback): the value of a key,
+  // none when unset. Default: no property at all.
+  std::function<std::optional<std::string>(const std::string& key)> property;
 };
 
 // The process's name as native code sees it (__progname, getprogname): "app_process64" until

@@ -60,6 +60,23 @@ struct stat {  // x86_64 (__STAT64_BODY)
   struct timespec st_atim, st_mtim, st_ctim;
   long __pad3[3];
 };
+#define F_GETLK 5
+#define F_SETLK 6
+#define F_RDLCK 0
+#define F_WRLCK 1
+#define F_UNLCK 2
+struct flock {  // x86_64
+  short l_type, l_whence;
+  long l_start, l_len;
+  int l_pid;
+};
+extern int fcntl(int, int, ...);
+#define PROP_VALUE_MAX 92
+typedef struct prop_info prop_info;
+extern int __system_property_get(const char*, char*);
+extern const prop_info* __system_property_find(const char*);
+extern void __system_property_read_callback(const prop_info*,
+                                            void (*)(void*, const char*, const char*, uint32_t), void*);
 extern int open(const char*, int, ...);
 extern long read(int, void*, size_t);
 extern long write(int, const void*, size_t);
@@ -249,11 +266,40 @@ int files(const char* dir) {
   if (fseek(f, 0, SEEK_END) != 0 || ftell(f) != 20) return 15;
   if (fclose(f) != 0) return 16;
 
+  // Record locks (LevelDB's LOCK file): granted in the one process, none found by F_GETLK.
+  fd = open(path, O_RDWR);
+  if (fd < 3) return 20;
+  struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
+  if (fcntl(fd, F_SETLK, &lock) != 0) return 21;
+  struct flock probe = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
+  if (fcntl(fd, F_GETLK, &probe) != 0 || probe.l_type != F_UNLCK) return 22;
+  lock.l_type = F_UNLCK;
+  if (fcntl(fd, F_SETLK, &lock) != 0 || close(fd) != 0) return 23;
+
   if (unlink(path) != 0) return 17;
   errno = 0;
   if (open(path, O_RDONLY) != -1 || errno != 2) return 18;  // ENOENT, Linux's value
   errno = 0;
   if (close(12345) != -1 || errno != 9) return 19;  // EBADF
+  return 0;
+}
+
+// The system properties of the process (__system_property_get, _find, _read_callback).
+static void property_seen(void* cookie, const char* name, const char* value, uint32_t serial) {
+  (void)serial;
+  snprintf((char*)cookie, 128, "%s=%s", name, value);
+}
+
+int properties(void) {
+  char value[PROP_VALUE_MAX];
+  if (__system_property_get("ro.aa.test", value) != 3 || strcmp(value, "oui") != 0) return 1;
+  if (__system_property_get("ro.aa.absent", value) != 0 || value[0] != 0) return 2;
+  if (__system_property_find("ro.aa.absent") != NULL) return 3;
+  const prop_info* pi = __system_property_find("ro.aa.test");
+  if (!pi || __system_property_find("ro.aa.test") != pi) return 4;
+  char seen[128] = {0};
+  __system_property_read_callback(pi, property_seen, seen);
+  if (strcmp(seen, "ro.aa.test=oui") != 0) return 5;
   return 0;
 }
 

@@ -1619,6 +1619,10 @@ std::shared_ptr<Vfs> make_android_vfs(const LayoutOptions& o) {
   // accounts_ce.db of AccountManagerService, the ringtone caches of SettingsProvider).
   vfs->mount("/data/system_de", host_mount(app / "system_de", false));
   vfs->mount("/data/system_ce", host_mount(app / "system_ce", false));
+  // vold's per-user directories of the system's modules (/data/misc_de/0, /data/misc_ce/0):
+  // GmsCore keeps its checkin backup in /data/misc_ce/0/checkin.
+  vfs->mount("/data/misc_de", host_mount(app / "misc_de", false));
+  vfs->mount("/data/misc_ce", host_mount(app / "misc_ce", false));
   vfs->mount("/storage/emulated/0", host_mount(app / "sdcard", false));
   vfs->mount("/sdcard", host_mount(app / "sdcard", false));
   vfs->mount("/dev", dev_mount());

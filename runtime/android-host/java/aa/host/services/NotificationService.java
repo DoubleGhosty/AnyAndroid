@@ -306,6 +306,18 @@ public final class NotificationService extends INotificationManager.Stub {
     channels.deleteNotificationChannel(pkg, uid, channelId);
   }
 
+  /**
+   * deleteNotificationChannelGroup: each channel of the group is deleted with its notifications
+   * (refused while a foreground service posts on one), then the group.
+   */
+  public void deleteNotificationChannelGroup(String pkg, String groupId) {
+    int uid = checkCallerIsSameApp(pkg);
+    for (String channelId : channels.channelsOfGroup(pkg, uid, groupId)) {
+      if (!NotificationChannels.DEFAULT_CHANNEL_ID.equals(channelId)) deleteNotificationChannel(pkg, channelId);
+    }
+    channels.deleteNotificationChannelGroup(pkg, uid, groupId);
+  }
+
   @Override
   public boolean enqueueTextToast(String pkg, IBinder token, CharSequence text, int duration, boolean isUiContext,
       int displayId, ITransientNotificationCallback callback) {

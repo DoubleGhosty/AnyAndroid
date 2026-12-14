@@ -188,8 +188,15 @@ public final class PackageService extends IPackageManager.Stub {
       // What PackageManagerService completes for a system package: uid, paths, flags,
       // process names, data directories of user 0.
       ApplicationInfo ai = p.applicationInfo;
-      int shared = sharedUid((String) Reflect.get(p, "mSharedUserId"));
+      String sharedUserId = (String) Reflect.get(p, "mSharedUserId");
+      int shared = sharedUid(sharedUserId);
+      // A package sharing the application's shared user has its uid (GoogleServicesFramework
+      // with GmsCore, com.google.uid.shared): its data directories are the application's to
+      // use (createPackageContext then openFileOutput), so they are there.
+      boolean withApplication = sharedUserId != null && sharedUserId.equals(Reflect.get(pkg(), "mSharedUserId"));
+      if (withApplication) shared = pkg().applicationInfo.uid;
       ai.uid = shared >= 0 ? shared : FIRST_SYSTEM_PACKAGE_UID + i;
+      if (withApplication) nativeMountPackageData(p.packageName);
       ai.sourceDir = apk;
       ai.publicSourceDir = apk;
       ai.nativeLibraryDir = new File(new File(apk).getParentFile(), "lib/x86_64").getPath();
@@ -736,6 +743,45 @@ public final class PackageService extends IPackageManager.Stub {
     List<PackageInfo> list = new ArrayList<>();
     list.add(getPackageInfo(pkg().packageName, flags, userId));
     return new PackageInfoList(list);
+  }
+
+  /** getSystemSharedLibraryNames: the libraries of the image's permission files. */
+  public String[] getSystemSharedLibraryNames() {
+    return SharedLibraries.names();
+  }
+
+  /**
+   * getPropertyAsUser: a &lt;property&gt; of a package's manifest (or of one of its components).
+   * PackageParser of this version keeps none, so none is found (PackageManager.getProperty then
+   * throws NameNotFoundException, as for an undeclared property).
+   */
+  public android.content.pm.PackageManager.Property getPropertyAsUser(String propertyName, String packageName,
+      String className, int userId) {
+    return null;
+  }
+
+  /** The installed applications the application sees: itself (package visibility, as getInstalledPackages). */
+  public ParceledListSlice<ApplicationInfo> getInstalledApplications(long flags, int userId) {
+    List<ApplicationInfo> list = new ArrayList<>();
+    list.add(getApplicationInfo(pkg().packageName, flags, userId));
+    return new ParceledListSlice<>(list);
+  }
+
+  /**
+   * No installer: the application was installed by AnyAndroid (as by adb) and the system
+   * packages come with the image. An unknown package is refused, as PackageManagerService does.
+   */
+  public String getInstallerPackageName(String packageName) {
+    if (!"android".equals(packageName) && anyPackage(packageName) == null) {
+      throw new IllegalArgumentException("Unknown package: " + packageName);
+    }
+    return null;
+  }
+
+  /** The install source of a package: none (no initiating, originating or installing package); null if unknown. */
+  public android.content.pm.InstallSourceInfo getInstallSourceInfo(String packageName, int userId) {
+    if (!"android".equals(packageName) && anyPackage(packageName) == null) return null;
+    return new android.content.pm.InstallSourceInfo(null, null, null, null);
   }
 
   @Override

@@ -104,4 +104,16 @@ public final class LockSettingsService extends com.android.internal.widget.ILock
   public boolean hasSecureLockScreen() {
     return true;
   }
+
+  /**
+   * getRecoverySecretTypes (RecoverableKeyStoreManager, RECOVER_KEYSTORE): the lock screen
+   * secret types the caller's recovery agent registered; none was (setRecoverySecretTypeList).
+   */
+  public int[] getRecoverySecretTypes() {
+    int uid = android.os.Binder.getCallingUid();
+    if (uid != 1000 && packages.checkUidPermission("android.permission.RECOVER_KEYSTORE", uid) != 0) {
+      throw new SecurityException("Caller " + uid + " doesn't have RecoverKeyStore permission.");
+    }
+    return new int[0];
+  }
 }

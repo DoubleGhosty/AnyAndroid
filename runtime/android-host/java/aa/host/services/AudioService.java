@@ -101,6 +101,11 @@ public final class AudioService extends IAudioService.Stub {
     return streamType;
   }
 
+  /** getMode: AudioManager.MODE_NORMAL, no call or communication in progress. */
+  public int getMode() {
+    return 0;
+  }
+
   /** The stream's volume index: AudioSystem.DEFAULT_STREAM_VOLUME until a volume is set. */
   @Override
   public int getStreamVolume(int streamType) {

@@ -34,6 +34,29 @@ public final class UserService extends IUserManager.Stub {
     return userId == 0;
   }
 
+  /** isUserForeground: user 0 is the current user (the caller's own: no permission asked). */
+  public boolean isUserForeground(int userId) {
+    return userId == 0;
+  }
+
+  /** isUserOfType (checkQueryOrCreateUsersPermission): user 0 is the full system user. */
+  public boolean isUserOfType(int userId, String userType) {
+    int uid = android.os.Binder.getCallingUid();
+    if (!holds("android.permission.MANAGE_USERS", uid) && !holds("android.permission.CREATE_USERS", uid)
+        && !holds("android.permission.QUERY_USERS", uid)) {
+      throw new SecurityException("You either need MANAGE_USERS, CREATE_USERS, or QUERY_USERS permission to: check user type");
+    }
+    return userId == 0 && "android.os.usertype.full.SYSTEM".equals(userType);
+  }
+
+  /** getSeedAccountOptions (MANAGE_USERS): no user was created with a seed account. */
+  public android.os.PersistableBundle getSeedAccountOptions(int userId) {
+    if (!holds("android.permission.MANAGE_USERS", android.os.Binder.getCallingUid())) {
+      throw new SecurityException("You need MANAGE_USERS permission to: Cannot get seed account information");
+    }
+    return null;
+  }
+
   /**
    * UserManagerService.getUserPropertiesCopy: user 0, of type FULL_SYSTEM, has that type's
    * default properties (UserTypeFactory sets none: UserProperties.Builder's defaults), copied for

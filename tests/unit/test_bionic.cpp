@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -64,6 +65,10 @@ struct Fixture {
     p.fatal = [this](const std::string& message) {
       fatal = message;
       ExitThread(0);  // only ever reached on a thread made by fatal_message()
+    };
+    p.property = [](const std::string& key) -> std::optional<std::string> {
+      if (key == "ro.aa.test") return std::string("oui");
+      return std::nullopt;
     };
     bionic::attach(std::move(p));
   }
@@ -191,6 +196,12 @@ TEST(bionic_files_share_the_vfs) {
   CHECK_EQ(fn<long long(AA_SYSV*)(int, char*, size_t)>(lib, "read_descriptor")(fd, buf, sizeof(buf)), 4LL);
   CHECK_EQ(std::string(buf), std::string("java"));
   f.vfs.close(fd);
+}
+
+TEST(bionic_system_properties) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_bionictest.so");
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "properties")(), 0);
 }
 
 TEST(bionic_threads_and_clocks) {

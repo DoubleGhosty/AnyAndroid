@@ -1241,6 +1241,10 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
      */
     public void activityIdle(IBinder token, android.content.res.Configuration config, boolean stopProfiling) {}
 
+    /** overridePendingTransition: the custom animation is not played (no transition animations). */
+    public void overridePendingTransition(IBinder token, String packageName, int enterAnim, int exitAnim,
+        int backgroundColor) {}
+
     @Override
     public void setRequestedOrientation(IBinder token, int requestedOrientation) {
       service.setRequestedOrientation(token, requestedOrientation);

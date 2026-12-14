@@ -7,6 +7,18 @@ public class ActivityManager {
 
   public static class RecentTaskInfo {}
 
+  public static class MemoryInfo {
+    public long advertisedMem;
+    public long availMem;
+    public long totalMem;
+    public long threshold;
+    public boolean lowMemory;
+    public long hiddenAppThreshold;
+    public long secondaryServerThreshold;
+    public long visibleAppThreshold;
+    public long foregroundAppThreshold;
+  }
+
   public static class RunningServiceInfo {
     public android.content.ComponentName service;
     public int pid;

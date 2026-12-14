@@ -27,6 +27,12 @@ import android.os.Messenger;
  */
 public final class ConnectivityService extends android.net.IConnectivityManager.Stub {
   private static final int PERMISSION_GRANTED = 0;
+
+  /** getEnabledConnectivityManagerFeatures: none of the optional ConnectivityManager features. */
+  public long getEnabledConnectivityManagerFeatures() {
+    return 0;
+  }
+
   private static final int TYPE_NONE = -1;
   /** ConnectivityManager.TYPE_ETHERNET, NetworkCapabilities.TRANSPORT_ETHERNET. */
   private static final int TYPE_ETHERNET = 9;

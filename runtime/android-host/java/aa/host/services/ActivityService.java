@@ -90,6 +90,7 @@ public final class ActivityService extends IActivityManager.Stub {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
     this.services = new ActiveServices(packages, notifications);
+    this.services.setPackagePreparer(this::preparePackage);
     this.broadcasts = new BroadcastQueue(packages);
     this.intentSenders = new PendingIntentController(packages, alarms, services, broadcasts);
     ActivityTaskService.sIntentSenders = intentSenders;
@@ -648,6 +649,13 @@ public final class ActivityService extends IActivityManager.Stub {
     return activeServices().runningServices(maxNum, android.os.Binder.getCallingUid());
   }
 
+  /**
+   * revokeUriPermission: nothing to revoke, as no URI permission is ever granted here (the
+   * application's providers serve their own process, which needs none).
+   */
+  public void revokeUriPermission(android.app.IApplicationThread caller, String targetPackage, android.net.Uri uri,
+      int mode, int userId) {}
+
   /** isUserAMonkey: no UI exerciser (monkey) drives this device. */
   public boolean isUserAMonkey() {
     return false;
@@ -663,6 +671,44 @@ public final class ActivityService extends IActivityManager.Stub {
    * foreground, never asked to trim its memory.
    */
   public void getMyMemoryState(android.app.ActivityManager.RunningAppProcessInfo outState) {
+    getMyMemoryStateInto(outState);
+  }
+
+  /**
+   * getMemoryInfo (ActivityManagerService): the free and total memory Process reports, and
+   * ProcessList's out-of-memory levels of a device with plenty of memory (its mOomMinFreeHigh:
+   * 72, 90, 108 and 144 MB for the foreground, visible, service/home and cached levels).
+   */
+  public void getMemoryInfo(android.app.ActivityManager.MemoryInfo outInfo) {
+    long mb = 1024L * 1024L;
+    long home = 108 * mb, cached = 144 * mb;
+    outInfo.availMem = (Long) aa.host.Reflect.callStatic(android.os.Process.class, "getFreeMemory");
+    outInfo.totalMem = (Long) aa.host.Reflect.callStatic(android.os.Process.class, "getTotalMemory");
+    outInfo.advertisedMem = outInfo.totalMem;
+    outInfo.threshold = home;
+    outInfo.lowMemory = outInfo.availMem < home + (cached - home) / 2;
+    outInfo.hiddenAppThreshold = cached;
+    outInfo.secondaryServerThreshold = home;
+    outInfo.visibleAppThreshold = 90 * mb;
+    outInfo.foregroundAppThreshold = 72 * mb;
+  }
+
+  /**
+   * getUidProcessState (ActivityManager.PROCESS_STATE_*): the application's uid and those of the
+   * system packages whose code runs here are on top (its one process is in front); any other
+   * uid has no process.
+   */
+  public int getUidProcessState(int uid, String callingPackage) {
+    if (uid == aa.host.SystemServer.APP_UID) return 2;  // PROCESS_STATE_TOP
+    synchronized (runningPackages) {
+      for (android.content.pm.ApplicationInfo ai : runningPackages.values()) {
+        if (ai.uid == uid) return 2;
+      }
+    }
+    return 20;  // PROCESS_STATE_NONEXISTENT
+  }
+
+  private void getMyMemoryStateInto(android.app.ActivityManager.RunningAppProcessInfo outState) {
     outState.pid = android.os.Process.myPid();
     outState.uid = android.os.Binder.getCallingUid();
     outState.importance = android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;

@@ -607,6 +607,18 @@ int AA_SYSV bi_fcntl(int fd, int cmd, ...) {
         return target;
       });
     }
+    // Record locks (F_GETLK, F_SETLK, F_SETLKW and their OFD forms): POSIX locks of one process
+    // never conflict with each other, and this process is the only one using its sandbox, so
+    // a lock is always granted and F_GETLK finds none (l_type F_UNLCK, the first field of
+    // struct flock). LevelDB locks its LOCK file so.
+    case 5: case 36: {  // F_GETLK, F_OFD_GETLK
+      if (arg == 0) return fail(kEFAULT);
+      *reinterpret_cast<int16_t*>(arg) = 2;  // F_UNLCK
+      return 0;
+    }
+    case 6: case 7: case 37: case 38:  // F_SETLK, F_SETLKW, F_OFD_SETLK, F_OFD_SETLKW
+      if (arg == 0) return fail(kEFAULT);
+      return 0;
     default: return fail(kEINVAL);
   }
 }

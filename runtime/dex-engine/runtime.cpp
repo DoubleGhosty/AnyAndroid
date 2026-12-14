@@ -1302,6 +1302,18 @@ uint64_t Runtime::invoke(Method* m, const uint32_t* args, uint32_t nargs) {
   return execute(m, args, nargs);
 }
 
+uint64_t Runtime::invoke_bytecode(Method* m, const uint32_t* args, uint32_t nargs) {
+  if (!running_) throw std::logic_error("appel au runtime hors d'un Runtime::Scope");
+  if (nargs != m->arg_words || m->code_off == 0) {
+    throw_new("Ljava/lang/IncompatibleClassChangeError;", "pas de code d'octets pour " + m->pretty());
+  }
+  std::unique_ptr<MonitorGuard> sync;
+  if (m->access & dex::kAccSynchronized) {
+    sync = std::make_unique<MonitorGuard>(*this, m->is_static() ? class_mirror(m->owner) : args[0]);
+  }
+  return execute(m, args, nargs);
+}
+
 void Runtime::trace_service_call(VmThread* t, Method* m, Handle self, bool implemented) {
   Object* o = object(self);
   if (!o || !o->klass->host || m->name == "<init>") return;

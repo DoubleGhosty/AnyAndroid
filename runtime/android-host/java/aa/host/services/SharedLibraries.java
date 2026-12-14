@@ -43,6 +43,11 @@ final class SharedLibraries {
     return declared;
   }
 
+  /** The names of the libraries the image declares (getSystemSharedLibraryNames). */
+  static String[] names() {
+    return declared().keySet().toArray(new String[0]);
+  }
+
   /** SystemConfig.readPermissionsFromXml, its &lt;library name file dependency&gt; elements only. */
   /** XmlPullParser.END_DOCUMENT, START_TAG. */
   private static final int END_DOCUMENT = 1, START_TAG = 2;

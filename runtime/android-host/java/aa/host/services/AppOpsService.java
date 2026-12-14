@@ -58,6 +58,12 @@ public final class AppOpsService extends com.android.internal.app.IAppOpsService
     return mode(code, raw);
   }
 
+  /** shouldCollectNotes: no op is sampled for noted-op collection (AppOpsManager's messages). */
+  public boolean shouldCollectNotes(int opCode) {
+    verifyIncomingOp(opCode);
+    return false;
+  }
+
   public int checkOperation(int code, int uid, String packageName) {
     return check(code, uid, packageName, false);
   }

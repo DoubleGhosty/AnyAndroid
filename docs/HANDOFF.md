@@ -441,8 +441,24 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    système hébergé (SetupWizard) a son propre Looper principal sur son fil `<paquet>:main`
    (intrinsèque `Looper.getMainLooper`, Primes vérifie le fil principal) ; un fournisseur d'un
    autre processus de l'application n'est pas installé avant que l'`Application` existe
-   (`GmsApplication.attachBaseContext`). Suite : la connexion elle-même (identifiants saisis par
-   l'utilisateur), le Keystore Android.
+   (`GmsApplication.attachBaseContext`). Le 14 décembre toujours, l'utilisateur s'est connecté
+   à son compte Google dans GmsCore (vérifié à la main : `addAccountExplicitly`,
+   `LOGIN_ACCOUNTS_CHANGED`, données hors du dépôt dans `C:\aosp\runs\gms-login`). Pièges
+   levés ensuite : un service d'un paquet système (Google Photos, que GmsCore démarre) faisait
+   tourner son `Application` sans dossier de données ni uid (`ActiveServices` prépare son paquet
+   comme pour une activité) ; cette `Application` plaçait son fournisseur de sécurité en tête et
+   changeait les défauts SSL **du processus entier**, et toutes les connexions HTTPS de GmsCore
+   échouaient (« Unable to find a default SSL provider ») : les réglages globaux de sécurité
+   (`Security.insertProviderAt`, `removeProvider`, `setProperty`, `SSLContext.setDefault`,
+   `HttpsURLConnection.setDefault*`) sont ignorés quand le code appelant est celui d'un autre
+   paquet (intrinsèques, `Runtime::invoke_bytecode` garde le comportement d'origine pour
+   l'application). Aussi : verrous `fcntl` (LevelDB), `F_DUPFD_CLOEXEC`
+   (`ParcelFileDescriptor.dup`), `/data/misc_ce` et `/data/misc_de`, uid et données de GSF
+   (même `sharedUserId` que GmsCore), propriétés système et `ATrace` pour les `.so`, alarmes
+   avec `WorkSource`, écouteur d'état thermique, et une vingtaine de méthodes de services.
+   Suite : le Keystore Android (`AndroidKeyStore`, ≈ 185 erreurs par session), le service
+   `app_search` (absent : `AppSearchManager` nul), Cronet natif (libcronet demande epoll,
+   eventfd, timerfd et `ALooper_addFd` ; GmsCore se rabat sur Cronet en Java).
 
 ## 10. Savoir-faire technique
 

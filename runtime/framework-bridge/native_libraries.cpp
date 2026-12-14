@@ -75,6 +75,7 @@ elf::Linker& linker(rt::Runtime& rt) {
     p.internet = libcore_config().internet;
     p.uid = libcore_config().uid;
     p.environment = process_environment();
+    p.property = [](const std::string& key) { return system_property(key); };
     p.linker = l.linker.get();
     // The GIL guards the VFS and the Linker; native code runs without it (invoke_jni).
     p.locked = [&rt](const std::function<void()>& work) {

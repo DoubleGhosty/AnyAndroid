@@ -10,6 +10,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 
 #include "internal.h"
@@ -196,6 +199,64 @@ char g_progname_buffer[128] = "app_process64";
 const char* g_progname = g_progname_buffer;
 const char* AA_SYSV bi_getprogname() { return g_progname; }
 
+// --- System properties (sys/system_properties.h) ------------------------------------------------
+// A prop_info is opaque to callers: here the key it names, kept for the process's life (as the
+// property area's entries are); its value is read when asked, from the process's properties.
+struct PropInfo {
+  std::string name;
+};
+
+constexpr size_t kPropValueMax = 92;  // PROP_VALUE_MAX, terminator included
+
+std::optional<std::string> property_value(const std::string& key) {
+  const auto& get = process().property;
+  return get ? get(key) : std::nullopt;
+}
+
+const PropInfo* AA_SYSV bi_system_property_find(const char* name) {
+  if (!name || !property_value(name)) return nullptr;
+  static std::mutex lock;
+  static std::vector<std::unique_ptr<PropInfo>> infos;
+  std::lock_guard<std::mutex> guard(lock);
+  for (const auto& i : infos) if (i->name == name) return i.get();
+  infos.push_back(std::make_unique<PropInfo>(PropInfo{name}));
+  return infos.back().get();
+}
+
+// The value copied into a PROP_VALUE_MAX buffer, its length returned (0: unset or empty).
+int copy_value(const std::optional<std::string>& v, char* value) {
+  if (!value) return 0;
+  std::string text = v.value_or("");
+  if (text.size() >= kPropValueMax) text.resize(kPropValueMax - 1);
+  std::memcpy(value, text.c_str(), text.size() + 1);
+  return int(text.size());
+}
+
+int AA_SYSV bi_system_property_get(const char* name, char* value) {
+  return copy_value(name ? property_value(name) : std::nullopt, value);
+}
+
+int AA_SYSV bi_system_property_read(const PropInfo* pi, char* name, char* value) {
+  if (!pi) return 0;
+  if (name) {
+    size_t n = std::min(pi->name.size(), size_t(31));  // PROP_NAME_MAX, terminator included
+    std::memcpy(name, pi->name.c_str(), n);
+    name[n] = 0;
+  }
+  return copy_value(property_value(pi->name), value);
+}
+
+void AA_SYSV bi_system_property_read_callback(const PropInfo* pi,
+                                              void(AA_SYSV* callback)(void*, const char*, const char*, uint32_t),
+                                              void* cookie) {
+  if (!pi || !callback) return;
+  std::string v = property_value(pi->name).value_or("");
+  callback(cookie, pi->name.c_str(), v.c_str(), 0);  // serial 0: never changes
+}
+
+uint32_t AA_SYSV bi_system_property_serial(const PropInfo*) { return 0; }
+uint32_t AA_SYSV bi_system_property_area_serial() { return 0; }
+
 }  // namespace
 
 void set_program_name(std::string_view name) {
@@ -205,6 +266,12 @@ void set_program_name(std::string_view name) {
 }
 
 void add_process(Table& t) {
+  t["__system_property_find"] = addr(&bi_system_property_find);
+  t["__system_property_get"] = addr(&bi_system_property_get);
+  t["__system_property_read"] = addr(&bi_system_property_read);
+  t["__system_property_read_callback"] = addr(&bi_system_property_read_callback);
+  t["__system_property_serial"] = addr(&bi_system_property_serial);
+  t["__system_property_area_serial"] = addr(&bi_system_property_area_serial);
   t["__progname"] = &g_progname;
   t["getprogname"] = addr(&bi_getprogname);
   t["getrlimit"] = addr(&bi_getrlimit);

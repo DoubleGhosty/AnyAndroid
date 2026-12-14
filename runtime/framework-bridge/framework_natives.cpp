@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -746,6 +747,59 @@ void register_process_binder(rt::NativeRegistry& r) {
     if (!main || !main->is_static()) rt.throw_new("Ljava/lang/IllegalStateException;", "Looper.sMainLooper introuvable");
     return rt::ret_obj(looper->statics.at(main->slot));
   }, "Looper principal du processus du paquet système sur son fil principal");
+  // The process-wide security settings (the provider list, Security properties, the default
+  // SSLContext and HTTPS socket factory) belong to each process on a phone. A system package
+  // whose code runs here (a service or provider of another application) would change them for
+  // the application too: Google Photos' Application puts its own provider first, then GmsCore's
+  // HTTPS connections go through Photos' socket factory and fail. Its changes are ignored; the
+  // application's own code changes them as the original methods do.
+  static auto foreign_code = [](Runtime& rt) -> int32_t {
+    rt::VmThread* t = rt.current_thread();
+    if (!t) return -1;
+    int32_t uid = running_uid(t->frames, t->frames.size());
+    return uid == app_uid() ? -1 : uid;
+  };
+  static auto original = [](Runtime& rt) -> uint64_t {
+    const rt::Frame& f = rt.current_thread()->frames.back();
+    return rt.invoke_bytecode(f.method, f.regs, f.nregs);
+  };
+  struct SecurityGuard {
+    const char* cls;
+    const char* name;
+    const char* sig;
+    uint64_t ignored;  // what the ignored call answers
+  };
+  static const SecurityGuard guards[] = {
+      {"Ljava/security/Security;", "insertProviderAt", "(Ljava/security/Provider;I)I", 0},  // the position asked (below)
+      {"Ljava/security/Security;", "removeProvider", "(Ljava/lang/String;)V", 0},
+      {"Ljava/security/Security;", "setProperty", "(Ljava/lang/String;Ljava/lang/String;)V", 0},
+      {"Ljavax/net/ssl/SSLContext;", "setDefault", "(Ljavax/net/ssl/SSLContext;)V", 0},
+      {"Ljavax/net/ssl/HttpsURLConnection;", "setDefaultSSLSocketFactory", "(Ljavax/net/ssl/SSLSocketFactory;)V", 0},
+      {"Ljavax/net/ssl/HttpsURLConnection;", "setDefaultHostnameVerifier", "(Ljavax/net/ssl/HostnameVerifier;)V", 0},
+  };
+  for (const SecurityGuard& g : guards) {
+    std::string api = std::string(g.cls) + "->" + g.name;
+    uint64_t ignored = g.ignored;
+    bool insert = std::string_view(g.name) == "insertProviderAt";
+    r.intrinsic(g.cls, g.name, g.sig, [api, ignored, insert](Runtime& rt, NativeArgs& a) -> uint64_t {
+      int32_t uid = foreign_code(rt);
+      if (uid < 0) return original(rt);
+      static std::mutex lock;
+      static std::set<std::string> told;
+      std::string key = api + "#" + std::to_string(uid);
+      {
+        std::lock_guard<std::mutex> guard(lock);
+        if (told.insert(key).second) {
+          std::fprintf(stderr, "W/AnyAndroid: %s par le code de l'uid %d ignoré (réglage de sécurité de son propre processus)\n",
+                       api.c_str(), int(uid));
+        }
+      }
+      // The package's own code sees its provider where it asked for it (Photos refuses to
+      // start without its SslGuard first), as in its own process.
+      if (insert) return rt::ret_int(std::max(a.i32(1), 1));
+      return ignored;
+    }, "réglage de sécurité du processus : ignoré pour le code d'un autre paquet");
+  }
   // The host's PackageService: the class loader of a system package whose code runs here.
   r.bind("Laa/host/services/PackageService;", "nativeRegisterCodeUid", "(Ljava/lang/ClassLoader;I)V",
          [](Runtime& rt, NativeArgs& a) -> uint64_t {

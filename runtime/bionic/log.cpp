@@ -122,9 +122,23 @@ int AA_SYSV bi_log_is_loggable_len(int priority, const char*, size_t, int defaul
   return priority >= default_priority;
 }
 
+// libandroid's ATrace (NDK trace.h): no atrace session ever records this process, as when
+// tracing is off on a phone (ATrace_isEnabled false, the sections cost nothing).
+bool AA_SYSV bi_atrace_is_enabled() { return false; }
+void AA_SYSV bi_atrace_begin_section(const char*) {}
+void AA_SYSV bi_atrace_end_section() {}
+void AA_SYSV bi_atrace_async_section(const char*, int32_t) {}
+void AA_SYSV bi_atrace_set_counter(const char*, int64_t) {}
+
 }  // namespace
 
 void add_log(Table& t) {
+  t["ATrace_isEnabled"] = addr(&bi_atrace_is_enabled);
+  t["ATrace_beginSection"] = addr(&bi_atrace_begin_section);
+  t["ATrace_endSection"] = addr(&bi_atrace_end_section);
+  t["ATrace_beginAsyncSection"] = addr(&bi_atrace_async_section);
+  t["ATrace_endAsyncSection"] = addr(&bi_atrace_async_section);
+  t["ATrace_setCounter"] = addr(&bi_atrace_set_counter);
   t["__android_log_write"] = addr(&bi_log_write);
   t["openlog"] = addr(&bi_openlog);
   t["closelog"] = addr(&bi_closelog);

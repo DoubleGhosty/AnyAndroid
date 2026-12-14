@@ -763,13 +763,27 @@ void register_linux(rt::NativeRegistry& r) {
   r.bind(lx, "fcntlInt", "(Ljava/io/FileDescriptor;II)I", [fcntl_get](Runtime& rt, NativeArgs& a) -> uint64_t {
     int32_t fd = fd_of(rt, a.h(1)), cmd = a.i32(2);
     if (cmd == 2) return 0;  // F_SETFD: no FD_CLOEXEC bookkeeping
+    if (cmd == 0 || cmd == 1030) {  // F_DUPFD, F_DUPFD_CLOEXEC (ParcelFileDescriptor.dup): lowest free >= arg
+      if (fd >= 0 && fd <= 2) throw_errno(rt, "fcntl", vfs::kEBADF);
+      int32_t min = a.i32(3);
+      return rt::ret_int(guarded(rt, "fcntl", [&] {
+        vfs::Vfs& v = the_vfs();
+        int32_t d = v.dup(fd);
+        if (d >= min) return d;
+        int32_t target = min;
+        while (v.is_open(target)) ++target;
+        v.dup2(fd, target);
+        v.close(d);
+        return target;
+      }));
+    }
     if (cmd == 4) {          // F_SETFL: O_APPEND and O_NONBLOCK
       if (fd > 2) guarded(rt, "fcntl", [&] { the_vfs().set_status_flags(fd, a.i32(3)); });
       socket_status_flags(fd, a.i32(3));
       return 0;
     }
     return fcntl_get(rt, fd, cmd);
-  }, S::kPartial, "F_GETFD, F_GETFL et F_SETFL ; F_SETFD sans effet");
+  }, S::kPartial, "F_GETFD, F_GETFL, F_SETFL et F_DUPFD(_CLOEXEC) ; F_SETFD sans effet");
 
   // ioctl(fd, cmd, &arg), the int argument returned (Linux_ioctlInt):
   // FIONREAD, the bytes left to read, is what IoBridge.available asks.

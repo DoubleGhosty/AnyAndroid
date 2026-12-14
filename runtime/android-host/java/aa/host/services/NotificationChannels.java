@@ -239,6 +239,27 @@ final class NotificationChannels {
     return channel == null ? null : channel.copy();
   }
 
+  /**
+   * The channels of a group, by id (NotificationManagerService.deleteNotificationChannelGroup
+   * deletes each of them before the group).
+   */
+  synchronized List<String> channelsOfGroup(String pkg, int uid, String groupId) {
+    List<String> out = new ArrayList<>();
+    PackagePreferences r = preferences.get(pkg + "|" + uid);
+    if (r == null || groupId == null) return out;
+    for (NotificationChannel nc : r.channels.values()) {
+      if (groupId.equals(nc.getGroup()) && !nc.isDeleted()) out.add(nc.getId());
+    }
+    return out;
+  }
+
+  /** PreferencesHelper.deleteNotificationChannelGroup: the group is removed. */
+  synchronized void deleteNotificationChannelGroup(String pkg, int uid, String groupId) {
+    PackagePreferences r = preferences.get(pkg + "|" + uid);
+    if (r == null || groupId == null || r.groups.remove(groupId) == null) return;
+    SystemCaches.invalidate(CHANNEL_GROUPS_CACHE_API);
+  }
+
   /** PreferencesHelper.deleteNotificationChannel: the channel is marked deleted, not removed. */
   synchronized boolean deleteNotificationChannel(String pkg, int uid, String channelId) {
     PackagePreferences r = preferences.get(pkg + "|" + uid);

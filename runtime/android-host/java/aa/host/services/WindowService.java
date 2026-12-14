@@ -35,6 +35,17 @@ public final class WindowService extends IWindowManager.Stub {
     return false;
   }
 
+  /** isKeyguardSecure: no lock screen credential (as the "trust" and lock settings services say). */
+  public boolean isKeyguardSecure(int userId) {
+    return false;
+  }
+
+  /**
+   * setInTouchMode (WindowManagerService): the mode ViewRootImpl reports for the display. Its one
+   * window keeps the mode itself (View.isInTouchMode), so nothing else reads it here.
+   */
+  public void setInTouchMode(boolean inTouch, int displayId) {}
+
   @Override
   public IWindowSession openSession(IWindowSessionCallback callback) {
     WindowSession session = new WindowSession();

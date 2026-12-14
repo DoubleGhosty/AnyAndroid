@@ -590,6 +590,9 @@ class Runtime {
 
   // --- Invocation ----------------------------------------------------------
   uint64_t invoke(Method* method, const uint32_t* args, uint32_t nargs);
+  // Runs the method's own bytecode even when an intrinsic replaces it: the intrinsic's way to
+  // keep the original behaviour in the cases it does not change.
+  uint64_t invoke_bytecode(Method* method, const uint32_t* args, uint32_t nargs);
   Method* resolve_virtual(Class* cls, std::string_view name, std::string_view sig);
   // invoke-virtual's selection (JVMS 5.4.6, ART's FindVirtualMethod then the vtable): the
   // method resolved in the referenced class, then the receiver's override of it, the first

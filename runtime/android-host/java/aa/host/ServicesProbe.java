@@ -376,6 +376,18 @@ public final class ServicesProbe {
     System.out.println("confiance : sécurisé " + outcome(() -> unwrap(tc.getMethod("isDeviceSecure", int.class, int.class), trust, 0, 0))
         + ", verrouillé " + outcome(() -> unwrap(tc.getMethod("isDeviceLocked", int.class, int.class), trust, 0, 0))
         + ", agents " + outcome(() -> unwrap(tc.getMethod("isTrustUsuallyManaged", int.class), trust, 0)));
+
+    // What GmsCore asks the package manager about installs, and the thermal status of PowerManager.
+    Object packageService = ServiceManager.getService("package");
+    Class<?> pmc = Class.forName("android.content.pm.IPackageManager");
+    Object thermal = ServiceManager.getService("thermalservice");
+    Class<?> thc = Class.forName("android.os.IThermalService");
+    System.out.println("installations : installateur " + outcome(() -> unwrap(pmc.getMethod("getInstallerPackageName", String.class), packageService, pkg))
+        + ", inconnu " + outcome(() -> unwrap(pmc.getMethod("getInstallerPackageName", String.class), packageService, "aa.inconnu"))
+        + ", applications installées " + outcome(() -> ((android.content.pm.ParceledListSlice<?>) unwrap(
+            pmc.getMethod("getInstalledApplications", long.class, int.class), packageService, 0L, 0)).getList().size())
+        + ", source " + outcome(() -> unwrap(pmc.getMethod("getInstallSourceInfo", String.class, int.class), packageService, pkg, 0) != null)
+        + ", état thermique " + outcome(() -> unwrap(thc.getMethod("getCurrentThermalStatus"), thermal)));
   }
 
   /** The notification channels as NotificationManager.createNotificationChannels and getNotificationChannel call them. */

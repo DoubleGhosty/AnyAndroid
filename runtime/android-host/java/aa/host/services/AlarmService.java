@@ -109,7 +109,9 @@ public final class AlarmService extends IAlarmManager.Stub {
     if (interval != 0 && directReceiver != null) {
       throw new IllegalArgumentException("Repeating alarms cannot use AlarmReceivers");
     }
-    if (workSource != null) {
+    // AlarmManagerService.set: a work source (whom the alarm's wakeups are charged to) needs
+    // UPDATE_DEVICE_STATS; it only changes the battery attribution, which is not kept here.
+    if (workSource != null && packages.checkUidPermission("android.permission.UPDATE_DEVICE_STATS", callingUid) != PERMISSION_GRANTED) {
       throw new SecurityException("AlarmManager.set: Neither user " + callingUid
           + " nor current process has android.permission.UPDATE_DEVICE_STATS.");
     }
