@@ -25,6 +25,11 @@ public final class SqliteProbe {
     System.out.println(label + " : " + out);
   }
 
+  /** A public method of the framework not in the host's declarations (stubs/), by reflection. */
+  static Object raw(Object target, String name, Class<?>[] types, Object... args) throws Exception {
+    return target.getClass().getMethod(name, types).invoke(target, args);
+  }
+
   static String types(Cursor c) {
     StringBuilder b = new StringBuilder();
     for (int i = 0; i < 4; i++) b.append(c.getType(i));
@@ -125,6 +130,49 @@ public final class SqliteProbe {
           if (c.getString(1).length() == 1024) rows++;
         }
         return "compte " + count + ", lues " + rows + ", somme des id " + sum;
+      }
+    });
+    // SQLiteRawStatement (API 35): binds by index and by name, step, columns of each type, a
+    // column outside the row.
+    check("instruction brute", () -> {
+      db.execSQL("CREATE TABLE raw (n INTEGER, s TEXT, b BLOB, d REAL)");
+      db.beginTransaction();
+      try {
+        Object ins = raw(db, "createRawStatement", new Class<?>[] {String.class}, "INSERT INTO raw VALUES (?1, ?2, ?3, :d)");
+        int count = (Integer) raw(ins, "getParameterCount", new Class<?>[0]);
+        int index = (Integer) raw(ins, "getParameterIndex", new Class<?>[] {String.class}, ":d");
+        String name = (String) raw(ins, "getParameterName", new Class<?>[] {int.class}, 4);
+        raw(ins, "bindInt", new Class<?>[] {int.class, int.class}, 1, 7);
+        raw(ins, "bindText", new Class<?>[] {int.class, String.class}, 2, "été");
+        raw(ins, "bindBlob", new Class<?>[] {int.class, byte[].class, int.class, int.class}, 3, new byte[] {9, 1, 2, 3}, 1, 3);
+        raw(ins, "bindDouble", new Class<?>[] {int.class, double.class}, 4, 2.5);
+        boolean inserted = (Boolean) raw(ins, "step", new Class<?>[0]);
+        raw(ins, "close", new Class<?>[0]);
+        Object q = raw(db, "createRawStatement", new Class<?>[] {String.class}, "SELECT n, s, b, d FROM raw");
+        boolean row = (Boolean) raw(q, "step", new Class<?>[0]);
+        StringBuilder types = new StringBuilder();
+        for (int i = 0; i < 4; i++) types.append(raw(q, "getColumnType", new Class<?>[] {int.class}, i));
+        byte[] blob = (byte[]) raw(q, "getColumnBlob", new Class<?>[] {int.class}, 2);
+        byte[] buffer = new byte[4];
+        int read = (Integer) raw(q, "readColumnBlob", new Class<?>[] {int.class, byte[].class, int.class, int.class, int.class}, 2, buffer, 1, 2, 1);
+        String outside;
+        try {
+          raw(q, "getColumnInt", new Class<?>[] {int.class}, 9);
+          outside = "aucune erreur";
+        } catch (java.lang.reflect.InvocationTargetException e) {
+          outside = e.getCause().getClass().getSimpleName() + ": " + e.getCause().getMessage();
+        }
+        String out = "paramètres " + count + ", :d en " + index + " (" + name + "), insérée " + inserted + ", ligne " + row
+            + ", colonnes " + raw(q, "getResultColumnCount", new Class<?>[0]) + " " + raw(q, "getColumnName", new Class<?>[] {int.class}, 1)
+            + ", types " + types + ", valeurs " + raw(q, "getColumnLong", new Class<?>[] {int.class}, 0) + " "
+            + raw(q, "getColumnText", new Class<?>[] {int.class}, 1) + " " + java.util.Arrays.toString(blob) + " "
+            + raw(q, "getColumnDouble", new Class<?>[] {int.class}, 3) + ", tampon " + read + " " + java.util.Arrays.toString(buffer)
+            + ", suivante " + raw(q, "step", new Class<?>[0]) + ", colonne 9 : " + outside;
+        raw(q, "close", new Class<?>[0]);
+        db.setTransactionSuccessful();
+        return out;
+      } finally {
+        db.endTransaction();
       }
     });
     db.close();

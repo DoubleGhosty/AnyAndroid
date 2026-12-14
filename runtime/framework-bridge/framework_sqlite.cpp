@@ -16,7 +16,7 @@
 // Not done (unbound, so an UnsatisfiedLinkError names them): parcelled windows
 // (nativeWriteToParcel, nativeCreateFromParcel: providers of other processes),
 // nativeExecuteForBlobFileDescriptor (ashmem), aggregate functions,
-// nativeGetDbConfig, SQLiteRawStatement. Android's SQL functions: _DELETE_FILE
+// nativeGetDbConfig. Android's SQL functions: _DELETE_FILE
 // only (PHONE_NUMBERS_EQUAL and _PHONE_NUMBER_STRIPPED_REVERSED, used by the
 // contacts provider, are not ported); the LOCALIZED and UNICODE collations
 // compare with ICU4J's Collator (Android: ICU4C's ucol_strcoll, same rules).
@@ -563,6 +563,176 @@ void sqlite_sleep(int micros) {
   }
 }
 
+// --- SQLiteRawStatement (android_database_SQLiteRawStatement.cpp, API 35) --------
+// The statement is a PreparedStatement of the session (nativePrepareStatement's handle); its
+// errors are those of its database (sqlite3_db_handle). step returns SQLITE_ROW, SQLITE_DONE,
+// and SQLITE_BUSY or SQLITE_LOCKED, which the Java side turns into SQLiteDatabaseLockedException;
+// any other result throws when asked to. A column outside the current row is SQLITE_RANGE
+// ("column index N out of bounds [0,M]").
+static void register_raw_statement(rt::NativeRegistry& r) {
+  const char* rs = "Landroid/database/sqlite/SQLiteRawStatement;";
+  auto check = [](Runtime& rt, sqlite3_stmt* s, int err) {
+    if (err != SQLITE_OK) throw_sqlite3(rt, sqlite3_db_handle(s));
+  };
+  // throwIfInvalidColumn.
+  auto column = [](Runtime& rt, NativeArgs& a) -> sqlite3_stmt* {
+    sqlite3_stmt* s = statement(rt, a.i64(0));
+    int col = a.i32(2), count = sqlite3_data_count(s);
+    if (col < 0 || col >= count) {
+      std::string message = "column index " + std::to_string(col) + " out of bounds [0," + std::to_string(count - 1) + "]";
+      throw_sqlite3(rt, SQLITE_RANGE, sqlite3_errstr(SQLITE_RANGE), message.c_str());
+    }
+    return s;
+  };
+  // throwIfError: after a null value, the database's error if there is one.
+  auto if_error = [](Runtime& rt, sqlite3_stmt* s) {
+    switch (sqlite3_errcode(sqlite3_db_handle(s))) {
+      case SQLITE_OK:
+      case SQLITE_ROW:
+      case SQLITE_DONE: return;
+      default: throw_sqlite3(rt, sqlite3_db_handle(s));
+    }
+  };
+  r.bind(rs, "nativeStep", "(JZ)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    SqliteScope scope(rt);
+    sqlite3_stmt* s = statement(rt, a.i64(0));
+    int err = sqlite3_step(s);
+    switch (err) {
+      case SQLITE_ROW:
+      case SQLITE_DONE:
+      case SQLITE_BUSY:
+      case SQLITE_LOCKED: return rt::ret_int(err);
+      default:
+        if (a.i32(2) != 0) throw_sqlite3(rt, sqlite3_db_handle(s));
+        return rt::ret_int(err);
+    }
+  });
+  r.bind(rs, "nativeReset", "(JZ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    SqliteScope scope(rt);
+    sqlite3_stmt* s = statement(rt, a.i64(0));
+    sqlite3_reset(s);
+    if (a.i32(2) != 0) sqlite3_clear_bindings(s);
+    return 0;
+  });
+  r.bind(rs, "nativeClearBindings", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    sqlite3_clear_bindings(statement(rt, a.i64(0)));
+    return 0;
+  });
+  r.bind(rs, "nativeBindParameterCount", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_int(sqlite3_bind_parameter_count(statement(rt, a.i64(0))));
+  });
+  r.bind(rs, "nativeBindParameterIndex", "(JLjava/lang/String;)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::string name = text::utf16_to_utf8(java_string(rt, a.h(2)));
+    return rt::ret_int(sqlite3_bind_parameter_index(statement(rt, a.i64(0)), name.c_str()));
+  });
+  r.bind(rs, "nativeBindParameterName", "(JI)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    const char* name = sqlite3_bind_parameter_name(statement(rt, a.i64(0)), a.i32(2));
+    return rt::ret_obj(name ? rt.new_string_utf8(name) : kNull);
+  });
+  r.bind(rs, "nativeBindNull", "(JI)V", [check](Runtime& rt, NativeArgs& a) -> uint64_t {
+    sqlite3_stmt* s = statement(rt, a.i64(0));
+    check(rt, s, sqlite3_bind_null(s, a.i32(2)));
+    return 0;
+  });
+  r.bind(rs, "nativeBindInt", "(JII)V", [check](Runtime& rt, NativeArgs& a) -> uint64_t {
+    sqlite3_stmt* s = statement(rt, a.i64(0));
+    check(rt, s, sqlite3_bind_int(s, a.i32(2), a.i32(3)));
+    return 0;
+  });
+  r.bind(rs, "nativeBindLong", "(JIJ)V", [check](Runtime& rt, NativeArgs& a) -> uint64_t {
+    sqlite3_stmt* s = statement(rt, a.i64(0));
+    check(rt, s, sqlite3_bind_int64(s, a.i32(2), a.i64(3)));
+    return 0;
+  });
+  r.bind(rs, "nativeBindDouble", "(JID)V", [check](Runtime& rt, NativeArgs& a) -> uint64_t {
+    sqlite3_stmt* s = statement(rt, a.i64(0));
+    check(rt, s, sqlite3_bind_double(s, a.i32(2), a.f64(3)));
+    return 0;
+  });
+  r.bind(rs, "nativeBindText", "(JILjava/lang/String;)V", [check](Runtime& rt, NativeArgs& a) -> uint64_t {
+    sqlite3_stmt* s = statement(rt, a.i64(0));
+    std::u16string v = java_string(rt, a.h(3));
+    check(rt, s, sqlite3_bind_text16(s, a.i32(2), v.data(), int(v.size() * 2), SQLITE_TRANSIENT));
+    return 0;
+  });
+  r.bind(rs, "nativeBindBlob", "(JI[BII)V", [check](Runtime& rt, NativeArgs& a) -> uint64_t {
+    sqlite3_stmt* s = statement(rt, a.i64(0));
+    if (a.h(3) == kNull) rt.throw_npe({});
+    const auto& bytes = rt.array(a.h(3), "byte[]").data;
+    int32_t offset = a.i32(4), length = a.i32(5);
+    if (offset < 0 || length < 0 || size_t(offset) + size_t(length) > bytes.size()) {
+      rt.throw_new("Ljava/lang/ArrayIndexOutOfBoundsException;", "");
+    }
+    std::vector<uint8_t> v(bytes.begin() + offset, bytes.begin() + offset + length);
+    check(rt, s, sqlite3_bind_blob(s, a.i32(2), v.data(), length, SQLITE_TRANSIENT));
+    return 0;
+  });
+  r.bind(rs, "nativeColumnCount", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_int(sqlite3_column_count(statement(rt, a.i64(0))));
+  });
+  r.bind(rs, "nativeColumnName", "(JI)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto* name = static_cast<const char16_t*>(sqlite3_column_name16(statement(rt, a.i64(0)), a.i32(2)));
+    return rt::ret_obj(name ? rt.new_string(std::u16string(name)) : kNull);
+  });
+  r.bind(rs, "nativeColumnType", "(JI)I", [column](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_int(sqlite3_column_type(column(rt, a), a.i32(2)));
+  });
+  r.bind(rs, "nativeColumnBytes", "(JI)I", [column](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_int(sqlite3_column_bytes(column(rt, a), a.i32(2)));
+  });
+  r.bind(rs, "nativeColumnInt", "(JI)I", [column](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_int(sqlite3_column_int(column(rt, a), a.i32(2)));
+  });
+  r.bind(rs, "nativeColumnLong", "(JI)J", [column](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_long(sqlite3_column_int64(column(rt, a), a.i32(2)));
+  });
+  r.bind(rs, "nativeColumnDouble", "(JI)D", [column](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_double(sqlite3_column_double(column(rt, a), a.i32(2)));
+  });
+  r.bind(rs, "nativeColumnText", "(JI)Ljava/lang/String;", [column, if_error](Runtime& rt, NativeArgs& a) -> uint64_t {
+    sqlite3_stmt* s = column(rt, a);
+    auto* t = static_cast<const char16_t*>(sqlite3_column_text16(s, a.i32(2)));
+    if (!t) {
+      if_error(rt, s);
+      return rt::ret_obj(kNull);
+    }
+    size_t length = size_t(sqlite3_column_bytes16(s, a.i32(2))) / 2;
+    return rt::ret_obj(rt.new_string(std::u16string(t, length)));
+  });
+  r.bind(rs, "nativeColumnBlob", "(JI)[B", [column, if_error](Runtime& rt, NativeArgs& a) -> uint64_t {
+    sqlite3_stmt* s = column(rt, a);
+    const void* data = sqlite3_column_blob(s, a.i32(2));
+    if (!data) {
+      if_error(rt, s);
+      return rt::ret_obj(kNull);
+    }
+    int size = sqlite3_column_bytes(s, a.i32(2));
+    Handle arr = rt.new_array("[B", size);
+    if (size > 0) std::memcpy(rt.array(arr, "byte[]").data.data(), data, size_t(size));
+    return rt::ret_obj(arr);
+  });
+  // columnBuffer: up to length bytes of the value, from srcOffset, into buffer at offset.
+  r.bind(rs, "nativeColumnBuffer", "(JI[BIII)I", [column, if_error](Runtime& rt, NativeArgs& a) -> uint64_t {
+    sqlite3_stmt* s = column(rt, a);
+    if (a.h(3) == kNull) rt.throw_npe({});
+    int32_t offset = a.i32(4), length = a.i32(5), src = a.i32(6);
+    const void* data = sqlite3_column_blob(s, a.i32(2));
+    if (!data) {
+      if_error(rt, s);
+      return rt::ret_int(0);
+    }
+    int size = sqlite3_column_bytes(s, a.i32(2));
+    if (size == 0 || src < 0 || size <= src) return rt::ret_int(0);
+    int32_t want = std::min(size - src, length);
+    auto& buffer = rt.array(a.h(3), "byte[]").data;
+    if (offset < 0 || want < 0 || size_t(offset) + size_t(want) > buffer.size()) {
+      rt.throw_new("Ljava/lang/ArrayIndexOutOfBoundsException;", "");
+    }
+    std::memcpy(buffer.data() + offset, static_cast<const uint8_t*>(data) + src, size_t(want));
+    return rt::ret_int(want);
+  });
+}
+
 void register_framework_sqlite(rt::NativeRegistry& r) {
   sqlite_vfs_link();
   // sqliteInitialize, when the JNI methods of SQLiteGlobal are registered.
@@ -1096,6 +1266,7 @@ void register_framework_sqlite(rt::NativeRegistry& r) {
   r.bind(sc, "nativeTotalChanges", "(J)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     return rt::ret_long(sqlite3_total_changes64(connection(rt, a.i64(0))->db));
   });
+  register_raw_statement(r);
 }
 
 }  // namespace aa::bridge
