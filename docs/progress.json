@@ -2,7 +2,7 @@
   "metadata": {
     "project": "AnyAndroid for Windows",
     "version": "0.1.0",
-    "generated_at": "2026-12-14T00:39:43.889368+00:00",
+    "generated_at": "2026-12-14T00:52:11.510695+00:00",
     "target": "Android natif sur Windows (sans VM ni hyperviseur)"
   },
   "summary": {
@@ -11736,7 +11736,7 @@
     "total_suites": 61,
     "passed_suites": 61,
     "unit_tests": 216,
-    "e2e_suites": 92,
+    "e2e_suites": 93,
     "fuzz_suites": 3,
     "percent_core": 100.0,
     "note": "Toutes les suites passent avec les entrées Android et R8 (STATUS.md)"
