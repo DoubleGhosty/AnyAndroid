@@ -516,6 +516,22 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    rapports, `end_process` appelle `ExitProcess` (comme `exit_group`) : les fils natifs encore
    vivants ne voient ni la destruction du runtime ni celle des objets statiques. Suite : signaux délivrés,
    AF_UNIX natif, puis Mapbox/CameraX (`libandroid`, `libjnigraphics`, EGL/GLES).
+   **Cloud Messaging** (18 décembre) : `GcmProbe` (sonde asynchrone : `run` rend `false`, le Looper
+   principal reste libre, `ProcessLauncher.endFromProbe`) demande le checkin
+   (`android.server.checkin.CHECKIN_NOW`), attend l'`android_id` dans les Gservices de GSF, puis lit
+   l'écran « FCM Diagnostics » : « Server: Connected », `mtalk.google.com:5228`. Les causes trouvées,
+   dans l'ordre : aucune diffusion de démarrage (ajoutées après l'attache du processus, comme
+   `UserController`) ; `<allow-implicit-broadcast>` de `SystemConfig` ignorés (GMS :
+   `CHECKIN_COMPLETE`, `GSERVICES_CHANGED`, `c2dm.intent.RECEIVE`) ; une **course** dans
+   `ensureCertificates` (un appelant recevait un `PackageInfo` sans signatures pendant la vérification
+   de l'APK : `GoogleCertificatesRslt: not allowed`) ; GmsCore doit être une mise à jour de son paquet
+   système (`FLAG_SYSTEM | FLAG_UPDATED_SYSTEM_APP`, privilégié) ; des services d'Android 17 absents
+   faisaient planter GmsCore, dont le gestionnaire d'exceptions tue le processus (sortie 137) : les
+   trouver avec `Thread.dumpStack` dans `Process.sendSignal` ; enfin `bindSocketToNetworkHandle`, sans
+   lequel GCM résolvait `mtalk.google.com` sans jamais se connecter. Outils : `AA_SETPROP="k=v;…"`
+   (comme `adb shell setprop`, par exemple `log.tag.GCM=VERBOSE`) et `Log.isLoggable` qui lit
+   `log.tag.<TAG>` comme liblog. Reste : le crash du module People (schéma AppSearch
+   `G3AttributionInfo`, `gjri.d`, même depuis un état vide) et un message reçu (expéditeur Firebase).
 
 ## 10. Savoir-faire technique
 
