@@ -35,6 +35,18 @@ public final class WindowService extends IWindowManager.Stub {
     return false;
   }
 
+  /**
+   * getPossibleDisplayInfo (WindowManagerService, PossibleDisplayInfoMapper): the display in each
+   * state the device can take; one fixed screen here, so its current information alone.
+   */
+  public java.util.List<android.view.DisplayInfo> getPossibleDisplayInfo(int displayId) {
+    java.util.List<android.view.DisplayInfo> out = new java.util.ArrayList<>();
+    Object display = android.os.ServiceManager.getService("display");
+    Object info = display == null ? null : Reflect.call(display, "getDisplayInfo", displayId);
+    if (info != null) out.add((android.view.DisplayInfo) info);
+    return out;
+  }
+
   /** isKeyguardSecure: no lock screen credential (as the "trust" and lock settings services say). */
   public boolean isKeyguardSecure(int userId) {
     return false;

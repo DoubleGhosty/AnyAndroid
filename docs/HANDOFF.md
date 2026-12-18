@@ -472,7 +472,15 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `/data/system_ce/0/appsearch`, recherche réduite aux mots (tous requis, préfixe ou exact),
    filtres et classements de `SearchSpec`, pages ; pas d'opérateurs du langage de requête, de
    projections, de jointures, de visibilité entre paquets, d'observateurs appelés ni de blobs.
-   GmsCore y pose son schéma et ses documents sans erreur. Suite : Cronet natif (libcronet demande epoll,
+   GmsCore y pose son schéma et ses documents sans erreur. Le service `netpolicy`
+   (`NetworkPolicyService`, NetworkPolicyManagerService réduit) garde l'économiseur de données
+   (désactivé au départ) et les règles des uid d'application ; permissions d'Android 17 lues
+   dans le `Stub` (`MANAGE_NETWORK_POLICY`, `OBSERVE_NETWORK_POLICY`, `ACCESS_NETWORK_STATE`,
+   messages « Access denied, requires: » et « NetworkPolicy: Neither user … ») ;
+   `ConnectivityManager.getRestrictBackgroundStatus` passe par lui. `IWindowManager.getPossibleDisplayInfo`
+   rend l'écran actuel (un seul état d'appareil). e2e `host-platform` (lignes « économiseur de
+   données » et « métriques de fenêtre possibles »). Pas faits : politiques à seuils, forfaits,
+   rappels des écouteurs, état de premier plan d'un uid, persistance. Suite : Cronet natif (libcronet demande epoll,
    eventfd, timerfd et `ALooper_addFd` ; GmsCore se rabat sur Cronet en Java).
 
 ## 10. Savoir-faire technique

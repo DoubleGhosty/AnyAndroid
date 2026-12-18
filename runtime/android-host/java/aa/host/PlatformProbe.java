@@ -100,6 +100,8 @@ public final class PlatformProbe {
     check("EGL", PlatformProbe::egl);
     check("réseau", PlatformProbe::network);
     check("rappel du réseau par défaut", PlatformProbe::defaultNetworkCallback);
+    check("économiseur de données", PlatformProbe::dataSaver);
+    check("métriques de fenêtre possibles", PlatformProbe::possibleWindowMetrics);
     check("stockage et USB", PlatformProbe::storageAndUsb);
     check("type d'un contenu", PlatformProbe::contentTypes);
     check("FileObserver", PlatformProbe::fileObserver);
@@ -383,6 +385,43 @@ public final class PlatformProbe {
         + ", validé " + call(caps, "hasCapability", new Class<?>[] {int.class}, 16)
         + ", facturé " + call(cm, "isActiveNetworkMetered")
         + ", interface " + call(lp, "getInterfaceName");
+  }
+
+  /**
+   * The "netpolicy" service as an application reaches it: its own status through ConnectivityManager
+   * (data saver off), then NetworkPolicyManager's calls, refused without the system's permissions
+   * (platform-demo holds ACCESS_NETWORK_STATE only), with NetworkPolicyManagerService's messages.
+   */
+  static String dataSaver() throws Exception {
+    Object cm = service("connectivity");
+    Object npm = service("netpolicy");
+    int uid = (Integer) stat("android.os.Process", "myUid", NONE);
+    Class<?>[] intType = {int.class};
+    return "statut " + call(cm, "getRestrictBackgroundStatus")
+        + " ; " + outcome(() -> call(npm, "getRestrictBackground"))
+        + " ; " + outcome(() -> call(npm, "setRestrictBackground", new Class<?>[] {boolean.class}, true))
+        + " ; " + outcome(() -> call(npm, "getUidPolicy", intType, uid))
+        + " ; " + outcome(() -> call(npm, "isUidNetworkingBlocked", new Class<?>[] {int.class, boolean.class}, uid, true));
+  }
+
+  /** WindowManager.getPossibleMaximumWindowMetrics (IWindowManager.getPossibleDisplayInfo): one screen. */
+  static String possibleWindowMetrics() throws Exception {
+    Object wm = service("window");
+    java.util.Set<?> all = (java.util.Set<?>) call(wm, "getPossibleMaximumWindowMetrics", new Class<?>[] {int.class}, 0);
+    StringBuilder out = new StringBuilder(all.size() + " :");
+    for (Object m : all) out.append(" ").append(call(m, "getBounds"));
+    java.util.Set<?> other = (java.util.Set<?>) call(wm, "getPossibleMaximumWindowMetrics", new Class<?>[] {int.class}, 7);
+    return out + ", écran 7 : " + other.size();
+  }
+
+  /** The value, or the exception the call ended with (class and message). */
+  static String outcome(java.util.concurrent.Callable<Object> c) {
+    try {
+      return String.valueOf(c.call());
+    } catch (Throwable t) {
+      while (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) t = t.getCause();
+      return t.getClass().getSimpleName() + " (" + t.getMessage() + ")";
+    }
   }
 
   /** registerDefaultNetworkCallback: the callback hears the network, its capabilities and links. */

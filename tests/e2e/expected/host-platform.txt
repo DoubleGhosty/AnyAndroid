@@ -23,6 +23,8 @@ configuration de l'appareil : toucher 3, clavier 1, navigation 1, entrées 0, Op
 EGL : affichage EGL_NO_DISPLAY, initialisé false, erreur 0x3008
 réseau : actif 100, ETHERNET connecté true, Ethernet true, internet true, validé true, facturé false, interface eth0
 rappel du réseau par défaut : disponible 100, capacités, liens, bloqué false
+économiseur de données : statut 1 ; SecurityException (Access denied, requires: android.permission.MANAGE_NETWORK_POLICY) ; SecurityException (NetworkPolicy: Neither user 10000 nor current process has android.permission.MANAGE_NETWORK_POLICY.) ; SecurityException (Access denied, requires: android.permission.MANAGE_NETWORK_POLICY) ; SecurityException (NetworkPolicy: Neither user 10000 nor current process has android.permission.OBSERVE_NETWORK_POLICY.)
+métriques de fenêtre possibles : 1 : Rect(0, 0 - 1080, 1920), écran 7 : 0
 stockage et USB : total 32000000000, libre 8589934592, données de l'application 0, autre uid SecurityException, périphériques USB 0, accessoires null
 type d'un contenu : autorité absente null sans attendre, réglage « vnd.android.cursor.item/system »
 FileObserver : [création note.txt, écriture note.txt, suppression note.txt]

@@ -46,7 +46,7 @@ public final class ConnectivityService extends android.net.IConnectivityManager.
   // NOT_SUSPENDED, NOT_VCN_MANAGED.
   private static final int[] CAPABILITIES = {11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 28};
   private static final int NET_CAPABILITY_INTERNET = 12;
-  /** ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED: data saver off. */
+  /** ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED: data saver off (no "netpolicy" service). */
   private static final int RESTRICT_BACKGROUND_STATUS_DISABLED = 1;
 
   private final PackageService packages;
@@ -204,9 +204,16 @@ public final class ConnectivityService extends android.net.IConnectivityManager.
     return null;
   }
 
+  /**
+   * getRestrictBackgroundStatusByCaller: the caller's status from the "netpolicy" service, asked
+   * with ConnectivityService's own identity (NetworkPolicyManager.getRestrictBackgroundStatus).
+   */
   public int getRestrictBackgroundStatusByCaller() {
     enforceAccessPermission();
-    return RESTRICT_BACKGROUND_STATUS_DISABLED;
+    Object policy = android.os.ServiceManager.getService("netpolicy");
+    return policy instanceof NetworkPolicyService
+        ? ((NetworkPolicyService) policy).restrictBackgroundStatus(Binder.getCallingUid())
+        : RESTRICT_BACKGROUND_STATUS_DISABLED;
   }
 
   /** PermissionUtils.enforceAnyPermissionOf, for permissions only the system holds. */
