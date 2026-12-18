@@ -560,6 +560,22 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    du code d'hôte (ses services système) est le premier sur la pile. Suite : P3, dont
    `bindApplication` porte un `ParcelFileDescriptor` (mémoire partagée de
    `ApplicationSharedMemory`) : les descripteurs dans les `Parcel` (prévus en P4) viennent avec.
+   P3 (19 décembre, option `exec --processes`, désactivée par défaut) : `ProcessList`
+   (démarrage à la demande, attache, mort), `attachApplication` reconnaît un enfant par
+   `Binder.getCallingPid` et le lie (`ProcessLauncher.bindApplication`), `ActiveServices` passe
+   par le fil du processus du service (`pendingStarts` jusqu'à sa création), `remoteProvider`
+   attend la publication d'un fournisseur d'un autre processus. Descripteurs dans les `Parcel`
+   (`BINDER_TYPE_FD`, dupliqués, fermés avec le parcel) ; entre processus, une région
+   d'`ApplicationSharedMemory` (mapping `Local\anyandroid-asm-*`, indexée par description de
+   fichier ouvert : un `dup` désigne la même région). Pièges levés : l'application du premier
+   processus fermait le descripteur de `system_server` (on lui donne un double, comme Binder) et
+   remplaçait son instance (`systemSharedMemoryFd` gardé) ; `isDirectlyHandlingTransaction` doit
+   être vrai sur un fil binder (`AttributionSource`) ; les clés de signature faites avec le
+   Conscrypt de GmsCore, en tête des fournisseurs du premier processus, ne se lisent pas dans un
+   enfant : `PackageService` les refait avec `AndroidOpenSSL` ; `JobSchedulerService` passe par
+   `IJobService.Stub.asInterface`. Vu avec `--processes` sur GmsCore (`process-gmscore-add-account`
+   reste bloqué au sélecteur de comptes) : `performReceive` vers un `IIntentReceiver` d'un enfant,
+   `CursorWindow.nativeWriteToParcel`, « WebView not supported by device » dans les enfants.
 
 ## 10. Savoir-faire technique
 

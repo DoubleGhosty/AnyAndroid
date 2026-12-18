@@ -64,9 +64,14 @@
 - **P3** : `ActivityService` démarre le processus d'un service (`startService`, `bindService`,
   tâches de `JobScheduler`), `bindApplication` avec son nom, mort et relance (e2e sur un APK
   d'exemple avec un service `:remote`).
-- **P4** : récepteurs et fournisseurs d'autres processus, descripteurs dans les `Parcel`,
-  verrous SQLite entre processus (les verrous du VFS de SQLite sont aujourd'hui internes au
-  processus).
+  *Fait le 19 décembre derrière l'option `exec --processes` (désactivée par défaut tant que P4
+  n'a pas rendu les parcours de GmsCore à leur état d'un seul processus), avec les fournisseurs
+  d'un autre processus (publication attendue) et, avancés de P4, les descripteurs dans les
+  `Parcel` et la mémoire partagée d'`ApplicationSharedMemory` en mapping Windows nommé.*
+- **P4** : diffusions vers un récepteur d'un autre processus, `CursorWindow` entre processus,
+  WebView dans un enfant, fichiers et sockets dans les `Parcel`, verrous SQLite entre processus
+  (les verrous du VFS de SQLite sont aujourd'hui internes au processus) ; puis `--processes` par
+  défaut.
 - **P5** : le Play Store, ses services de `:background` et `:instant_app_installer` dans leurs
   processus, jusqu'à l'écran « Sign in » (e2e avec sondes de pixels).
 - Ensuite : activités dans un autre processus (fenêtres de l'enfant), `system_server` séparé,
