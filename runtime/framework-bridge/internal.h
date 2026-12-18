@@ -232,9 +232,11 @@ void parcel_write_byte_vector(rt::Runtime& rt, rt::Handle parcel, const std::vec
 int64_t parcel_native_create();
 void parcel_native_destroy(int64_t ptr);
 int64_t parcel_native_ptr(rt::Runtime& rt, rt::Handle parcel);
-std::vector<uint8_t> parcel_wire_data(rt::Runtime& rt, int64_t ptr, std::vector<std::pair<uint32_t, rt::Handle>>& binders);
+std::vector<uint8_t> parcel_wire_data(rt::Runtime& rt, int64_t ptr, std::vector<std::pair<uint32_t, rt::Handle>>& binders,
+                                      std::vector<std::pair<uint32_t, int32_t>>& fds);
 void parcel_wire_load(rt::Runtime& rt, int64_t ptr, std::vector<uint8_t> data,
-                      const std::vector<std::pair<uint32_t, rt::Handle>>& binders);
+                      const std::vector<std::pair<uint32_t, rt::Handle>>& binders,
+                      const std::vector<std::pair<uint32_t, int32_t>>& fds);
 // Binder identity across processes (process_ipc.cpp): the sender of the transaction the current
 // thread executes (-1 outside one), and the uid a transaction sent by this thread carries.
 int32_t remote_calling_uid();
@@ -244,6 +246,10 @@ int32_t outgoing_uid(rt::Runtime& rt);
 rt::Handle child_context_object(rt::Runtime& rt);
 // The first process's own service manager (framework_natives.cpp).
 rt::Handle host_service_manager(rt::Runtime& rt);
+// ApplicationSharedMemory regions across processes (framework_appmem.cpp, ADR-011): the mapping a
+// descriptor names ("" if none), and a new descriptor for a region of another process.
+std::string appmem_region_name(int32_t fd);
+int32_t appmem_attach_region(rt::Runtime& rt, const std::string& name, bool read_only);
 // KeyCharacterMap, KeyEvent (framework_input.cpp), registered by register_framework_natives.
 void register_framework_input(rt::NativeRegistry& r);
 // The packages of the system image (framework_packages.cpp), for the host's PackageService.

@@ -136,15 +136,7 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
       Launcher.log("tâche passée en arrière-plan");
       throw new Stop();
     });
-    // Software drawing (ADR-006 §3): ViewRootImpl draws through drawSoftware, without HWUI.
-    Reflect.setStatic(Reflect.type("android.view.ThreadedRenderer"), "sRendererEnabled", false);
-    // What zygote preloads for every process (ZygoteInit.preloadCompatConfig): the compat rules
-    // of /system/etc/compatconfig. AppCompatCallbacks checks a change against them with the
-    // application's target SDK. Without them, every change reads as enabled, those gated on a
-    // newer target SDK too: ENFORCE_EDGE_TO_EDGE then drew the content under the action bar.
-    Reflect.callStatic(Reflect.type("com.android.internal.compat.CompatibilityRules"), "loadSystemRules");
-    // The application's WebView over WebView2, when it is there (ADR-010).
-    aa.host.webkit.WebViewHost.install();
+    prelude();
     Launcher.log("démarrage : ActivityThread.main");
     try {
       ActivityThread.main(new String[0]);
@@ -156,6 +148,19 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     System.exit(0);
   }
 
+  /** What every process of an application does before ActivityThread.main (also a child, ADR-011). */
+  static void prelude() {
+    // Software drawing (ADR-006 §3): ViewRootImpl draws through drawSoftware, without HWUI.
+    Reflect.setStatic(Reflect.type("android.view.ThreadedRenderer"), "sRendererEnabled", false);
+    // What zygote preloads for every process (ZygoteInit.preloadCompatConfig): the compat rules
+    // of /system/etc/compatconfig. AppCompatCallbacks checks a change against them with the
+    // application's target SDK. Without them, every change reads as enabled, those gated on a
+    // newer target SDK too: ENFORCE_EDGE_TO_EDGE then drew the content under the action bar.
+    Reflect.callStatic(Reflect.type("com.android.internal.compat.CompatibilityRules"), "loadSystemRules");
+    // The application's WebView over WebView2, when it is there (ADR-010).
+    aa.host.webkit.WebViewHost.install();
+  }
+
   @Override
   public void attached(android.app.IApplicationThread thread) {
     try {
@@ -165,7 +170,7 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
       ActivityTaskService.sApplicationThread = thread;
       ActivityTaskService.sPackageName = pkg;
       ActivityTaskService.sPackageService = (aa.host.services.PackageService) android.os.ServiceManager.getService("package");
-      bind(thread, ai, pm);
+      bindApplication(thread, ai, ai.processName, pm, true);
       // After BIND_APPLICATION, before the launch: the Application exists.
       new Handler(Looper.getMainLooper()).post(() -> {
         ActivityThread.currentApplication().registerActivityLifecycleCallbacks(new Launcher.LifecycleLog());
@@ -177,22 +182,42 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     }
   }
 
-  /** IApplicationThread.bindApplication, with what system_server passes for a plain app. */
-  private void bind(Object thread, ApplicationInfo ai, IPackageManager pm) throws android.os.RemoteException {
+  private static Object systemSharedMemoryFd;
+
+  /**
+   * IApplicationThread.bindApplication, with what system_server passes for a plain app, for the
+   * process `processName` of the application. `sameProcess`: the application's first process,
+   * which is also system_server here; a child process (ADR-011) is a fresh process of its own.
+   */
+  public static void bindApplication(Object thread, ApplicationInfo ai, String processName, IPackageManager pm,
+      boolean sameProcess) throws android.os.RemoteException {
     Class<?> asm = Reflect.type("com.android.internal.os.ApplicationSharedMemory");
-    Object sharedMemoryFd = Reflect.call(Reflect.callStatic(asm, "getInstance"), "getReadOnlyFileDescriptor");
+    // system_server's read-only descriptor of its shared memory (AMS keeps it from boot): taken
+    // before the first process's application replaces the instance with its own mapping.
+    synchronized (ProcessLauncher.class) {
+      if (systemSharedMemoryFd == null) {
+        systemSharedMemoryFd = Reflect.call(Reflect.callStatic(asm, "getInstance"), "getReadOnlyFileDescriptor");
+      }
+    }
+    Object sharedMemoryFd = systemSharedMemoryFd;
     // ContentProviderHelper.generateApplicationProvidersLocked: the providers of the process,
     // which ActivityThread installs before Application.onCreate (STOCK_PM_FLAGS
     // GET_SHARED_LIBRARY_FILES, GET_URI_PERMISSION_PATTERNS, MATCH_DIRECT_BOOT_AUTO).
-    java.util.List<?> own = pm.queryContentProviders(ai.processName, ai.uid, 0x400 | 0x800 | 0x10000000L, null).getList();
+    java.util.List<?> own = pm.queryContentProviders(processName, ai.uid, 0x400 | 0x800 | 0x10000000L, null).getList();
     Object providers = Reflect.callStatic(Reflect.type("android.content.pm.ProviderInfoList"), "fromList", new ArrayList<>(own));
     Object compat = Reflect.getStatic(Reflect.type("android.content.res.CompatibilityInfo"), "DEFAULT_COMPATIBILITY_INFO");
     // system_server and the application share this process: the application installs its own
     // copy of the system features, read back from the shared memory, as in a fresh process.
-    Reflect.callStatic(Reflect.type("android.content.pm.SystemFeaturesCache"), "clearInstance");
-    Reflect.setStatic(asm, "sInstance", null);  // likewise its read-only mapping of the shared memory
+    if (sameProcess) {
+      // A transaction would give the application a duplicate of the descriptor, which it closes
+      // once mapped: the direct call does the same, system_server's own one stays open for the
+      // application's other processes (ADR-011).
+      sharedMemoryFd = Reflect.callStatic(Reflect.type("android.system.Os"), "dup", sharedMemoryFd);
+      Reflect.callStatic(Reflect.type("android.content.pm.SystemFeaturesCache"), "clearInstance");
+      Reflect.setStatic(asm, "sInstance", null);  // likewise its read-only mapping of the shared memory
+    }
     Reflect.call(thread, "bindApplication",
-        ai.processName, ai, null, null, false, providers,
+        processName, ai, null, null, false, providers,
         null, null, null, null, null,  // instrumentation, profiler, arguments, watcher, UI automation
         0, false, false, false, false,  // debug mode, binder tracking, allocations, backup, persistent
         configuration(), compat, null, new Bundle(), "unknown",  // services, core settings, serial

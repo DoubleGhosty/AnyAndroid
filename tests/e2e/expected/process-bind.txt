@@ -15,6 +15,7 @@ unbindService A
 unbindService B
 service : onUnbind
 service : onDestroy
+processus attaché : com.anyandroid.samples.bind:remote (un autre processus Windows : true)
 distant : onTransact sur un fil de liaison true
 distant : message servi par le fil principal
 distant : réponse 42

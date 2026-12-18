@@ -82,6 +82,21 @@ public final class ActivityService extends IActivityManager.Stub {
   /** ActivityThread.attach: the process announces itself; the launcher takes it from there. */
   @Override
   public void attachApplication(IApplicationThread app, long startSeq) {
+    // A child process of the application (ADR-011): bound with its own process name.
+    int pid = Binder.getCallingPid();
+    String child = pid != android.os.Process.myPid() ? aa.host.Processes.nameOf(pid) : null;
+    if (child != null) {
+      try {
+        android.content.pm.ApplicationInfo ai = packages.getApplicationInfo(packages.packageName(), 0, 0);
+        aa.host.ProcessLauncher.bindApplication(app, ai, child, android.app.ActivityThread.getPackageManager(), false);
+      } catch (android.os.RemoteException e) {
+        throw new IllegalStateException(e);
+      }
+      aa.host.Launcher.log("processus attaché : " + child + " (un autre processus Windows : "
+          + (pid != android.os.Process.myPid()) + ")");
+      processes.attached(pid, child, app);
+      return;
+    }
     if (attachHandler == null) throw new IllegalStateException("[AnyAndroid] processus attaché sans lanceur");
     attachHandler.attached(app);
     // Each AnyAndroid process is a device that has just booted: its user's boot completes now
@@ -93,12 +108,14 @@ public final class ActivityService extends IActivityManager.Stub {
   }
 
   private boolean bootCompleted;
+  private final ProcessList processes = new ProcessList();
 
   public ActivityService(PackageService packages, AlarmService alarms, NotificationService notifications) {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
     this.services = new ActiveServices(packages, notifications);
     this.services.setPackagePreparer(this::preparePackage);
+    this.services.setProcessList(processes);
     this.broadcasts = new BroadcastQueue(packages);
     this.intentSenders = new PendingIntentController(packages, alarms, services, broadcasts);
     ActivityTaskService.sIntentSenders = intentSenders;
@@ -583,13 +600,26 @@ public final class ActivityService extends IActivityManager.Stub {
    * {@link #applicationProvider}), as AMS does for a caller whose process can run it.
    */
   @Override
-  public synchronized void publishContentProviders(IApplicationThread caller, java.util.List providers) {
+  public void publishContentProviders(IApplicationThread caller, java.util.List providers) {
     if (providers == null) return;
-    for (Object o : providers) {
-      ContentProviderHolder src = (ContentProviderHolder) o;
-      if (src == null || src.info == null || src.provider == null || src.info.authority == null) continue;
-      for (String a : src.info.authority.split(";")) publishedProviders.put(a, src);
+    synchronized (publishedProviders) {
+      for (Object o : providers) {
+        ContentProviderHolder src = (ContentProviderHolder) o;
+        if (src == null || src.info == null || src.provider == null || src.info.authority == null) continue;
+        for (String a : src.info.authority.split(";")) publishedProviders.put(a, src);
+      }
+      publishedProviders.notifyAll();
     }
+  }
+
+  /** ContentProviderHelper.CONTENT_PROVIDER_WAIT_TIMEOUT: how long a caller waits for a publication. */
+  private static final long CONTENT_PROVIDER_WAIT_TIMEOUT = 20_000;
+
+  /** The process of the caller of a transaction: one of the application's children, or its first. */
+  private String callerProcess() {
+    int pid = Binder.getCallingPid();
+    String child = pid != android.os.Process.myPid() ? aa.host.Processes.nameOf(pid) : null;
+    return child != null ? child : packages.processName();
   }
 
   /**
@@ -597,21 +627,50 @@ public final class ActivityService extends IActivityManager.Stub {
    * in the caller's process (ContentProviderRecord.canRunHere: multiprocess or the same process,
    * the same uid), so the holder carries its information without a provider object and
    * ActivityThread installs its own instance. A provider of another of the application's
-   * processes (android:process) is installed here as well: AnyAndroid runs those processes in
-   * this one, as it runs their services (ProcessBinder); on a phone the caller would reach the
-   * single instance of that process across Binder. Not before the application is created: its
-   * component factory builds the provider.
+   * processes (android:process) runs there (ADR-011): see {@link #remoteProvider}.
    */
+  /**
+   * A provider of another of the application's processes (ADR-011): that process is started if
+   * needed (startProcessLocked), installs its providers when bound and publishes them; the
+   * caller gets the published provider's binder, as from ContentProviderHelper once published.
+   */
+  private ContentProviderHolder remoteProvider(String name, ProviderInfo info, String process, String first) {
+    if (!process.equals(first)) processes.whenAttached(process, () -> {});
+    long until = System.currentTimeMillis() + CONTENT_PROVIDER_WAIT_TIMEOUT;
+    synchronized (publishedProviders) {
+      while (!publishedProviders.containsKey(name)) {
+        long left = until - System.currentTimeMillis();
+        if (left <= 0) {
+          System.err.println("W/ActivityManager: Timeout waiting for provider " + name + " in process " + process);
+          return null;
+        }
+        try {
+          publishedProviders.wait(left);
+        } catch (InterruptedException e) {
+          return null;
+        }
+      }
+      ContentProviderHolder published = publishedProviders.get(name);
+      ContentProviderHolder holder = new ContentProviderHolder(info);
+      holder.provider = published.provider;
+      return holder;
+    }
+  }
+
   private ContentProviderHolder applicationProvider(String name) {
     ProviderInfo info = packages.providerForAuthority(name, 0x400 | 0x800);  // STOCK_PM_FLAGS | GET_URI_PERMISSION_PATTERNS
     if (info == null) return null;
     if (!info.packageName.equals(packages.packageName())) return systemProvider(info);
-    String processName = info.applicationInfo == null ? null : info.applicationInfo.processName;
-    if (!info.multiprocess && info.processName != null && !info.processName.equals(processName)
+    String first = info.applicationInfo == null ? packages.processName() : info.applicationInfo.processName;
+    String process = info.processName != null ? info.processName : first;
+    if (aa.host.Processes.enabled()) {
+      if (!info.multiprocess && !process.equals(callerProcess())) return remoteProvider(name, info, process, first);
+    } else if (!info.multiprocess && !process.equals(first)
         && aa.host.Reflect.callStatic(aa.host.Reflect.type("android.app.ActivityThread"), "currentApplication") == null) {
-      // Before the application exists (its attachBaseContext), the instance of that other
-      // process cannot be built here: its component factory needs the Application.
-      System.err.println("W/ActivityManager: [AnyAndroid] fournisseur " + name + " du processus " + info.processName
+      // One process for all (without --processes): before the application exists (its
+      // attachBaseContext), the instance of that other process cannot be built here: its
+      // component factory needs the Application.
+      System.err.println("W/ActivityManager: [AnyAndroid] fournisseur " + name + " du processus " + process
           + " : demandé avant l'application, non installé");
       return null;
     }

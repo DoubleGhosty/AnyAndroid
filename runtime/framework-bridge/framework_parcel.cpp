@@ -32,6 +32,7 @@ using S = rt::ApiStatus;
 // stops at INT32_MAX: a negative value is the refused case.
 constexpr uint32_t kMaxParcel = 0x7fffffffu;
 constexpr int32_t kBinderTag = 0x73622a85;  // BINDER_TYPE_BINDER
+constexpr int32_t kFdTag = 0x66642a85;      // BINDER_TYPE_FD
 constexpr int32_t kInterfaceHeader = 0x53595354;  // 'SYST'
 
 struct NativeParcel {
@@ -41,8 +42,29 @@ struct NativeParcel {
   std::vector<rt::GlobalRef> binders;
   // Where each binder's entry starts (libbinder's mObjects): appendFrom copies those in its range.
   std::vector<uint32_t> binder_offsets;
+  // File descriptors the parcel owns (writeDupFileDescriptor: a duplicate, closed with the
+  // parcel), and where each entry starts.
+  std::vector<int32_t> fds;
+  std::vector<uint32_t> fd_offsets;
   bool allow_fds = true;
 };
+
+void close_fds(NativeParcel& p) {
+  for (int32_t fd : p.fds) {
+    try {
+      libcore_vfs().close(fd);
+    } catch (const vfs::VfsError&) {
+    }
+  }
+  p.fds.clear();
+  p.fd_offsets.clear();
+}
+
+// Empties a parcel, closing the descriptors it owns.
+void reset(NativeParcel& p) {
+  close_fds(p);
+  p = NativeParcel{};
+}
 
 struct ParcelTable {
   std::vector<std::unique_ptr<NativeParcel>> slots;
@@ -248,6 +270,7 @@ int64_t parcel_native_create() {
 void parcel_native_destroy(int64_t ptr) {
   auto& t = table();
   if (ptr > 0 && uint64_t(ptr) <= t.slots.size() && t.slots[size_t(ptr - 1)]) {
+    close_fds(*t.slots[size_t(ptr - 1)]);
     t.slots[size_t(ptr - 1)].reset();
     t.free.push_back(size_t(ptr - 1));
     --t.allocated;
@@ -263,9 +286,13 @@ int64_t parcel_native_ptr(Runtime& rt, Handle parcel_object) {
 
 // The parcel's bytes (up to its size) and its binders, each with the offset of its entry
 // (libbinder's flat_binder_object, as nativeWriteStrongBinder writes it).
-std::vector<uint8_t> parcel_wire_data(Runtime& rt, int64_t ptr, std::vector<std::pair<uint32_t, Handle>>& binders) {
+std::vector<uint8_t> parcel_wire_data(Runtime& rt, int64_t ptr, std::vector<std::pair<uint32_t, Handle>>& binders,
+                                      std::vector<std::pair<uint32_t, int32_t>>& fds) {
   NativeParcel& p = parcel(rt, ptr);
   std::vector<uint8_t> data(p.data.begin(), p.data.begin() + p.size);
+  for (size_t i = 0; i < p.fd_offsets.size(); ++i) {
+    if (uint64_t(p.fd_offsets[i]) + 8 <= p.size) fds.emplace_back(p.fd_offsets[i], p.fds[i]);
+  }
   for (uint32_t off : p.binder_offsets) {
     if (uint64_t(off) + 8 > p.size) continue;
     int32_t index;
@@ -279,9 +306,10 @@ std::vector<uint8_t> parcel_wire_data(Runtime& rt, int64_t ptr, std::vector<std:
 // Replaces the parcel's content by bytes received and their binders (their entries are made to
 // point at the parcel's own side table), positioned at the start.
 void parcel_wire_load(Runtime& rt, int64_t ptr, std::vector<uint8_t> data,
-                      const std::vector<std::pair<uint32_t, Handle>>& binders) {
+                      const std::vector<std::pair<uint32_t, Handle>>& binders,
+                      const std::vector<std::pair<uint32_t, int32_t>>& fds) {
   NativeParcel& p = parcel(rt, ptr);
-  p = NativeParcel{};
+  reset(p);
   p.size = uint32_t(data.size());
   p.data = std::move(data);
   for (const auto& [off, h] : binders) {
@@ -289,6 +317,13 @@ void parcel_wire_load(Runtime& rt, int64_t ptr, std::vector<uint8_t> data,
     int32_t index = int32_t(p.binders.size());
     p.binders.emplace_back(rt, h);
     p.binder_offsets.push_back(off);
+    std::memcpy(p.data.data() + off + 4, &index, 4);
+  }
+  for (const auto& [off, fd] : fds) {  // descriptors made for this parcel: it owns them
+    if (uint64_t(off) + 8 > p.size) continue;
+    int32_t index = int32_t(p.fds.size());
+    p.fds.push_back(fd);
+    p.fd_offsets.push_back(off);
     std::memcpy(p.data.data() + off + 4, &index, 4);
   }
 }
@@ -301,8 +336,7 @@ void register_parcel_natives(rt::NativeRegistry& r) {
     return 0;
   });
   r.bind(pc, "nativeFreeBuffer", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    NativeParcel& p = parcel(rt, a.i64(0));
-    p = NativeParcel{};
+    reset(parcel(rt, a.i64(0)));
     return 0;
   });
   r.bind(pc, "getGlobalAllocCount", "()J", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_long(table().allocated); });
@@ -527,9 +561,53 @@ void register_parcel_natives(rt::NativeRegistry& r) {
   r.bind(pc, "nativeMarkSensitive", "(J)V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(pc, "nativeIsForRpc", "(J)Z", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
 
-  // File descriptors are not transported.
-  r.bind(pc, "nativeHasFileDescriptors", "(J)Z", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
-  r.bind(pc, "nativeHasFileDescriptorsInRange", "(JII)Z", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
+  // File descriptors (android_os_Parcel.cpp): written as a duplicate the parcel owns, read as a
+  // new duplicate; between processes, process_ipc.cpp carries them.
+  r.bind(pc, "nativeWriteFileDescriptor", "(JLjava/io/FileDescriptor;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    NativeParcel& p = parcel(rt, a.i64(0));
+    if (!p.allow_fds) rt.throw_new("Ljava/lang/RuntimeException;", "Not allowed to write file descriptors here");
+    int32_t fd = fd_of(rt, a.h(2));
+    int32_t dup;
+    try {
+      dup = libcore_vfs().dup(fd);
+    } catch (const vfs::VfsError& e) {
+      throw_errno(rt, "dup", e.err);
+    }
+    p.fds.push_back(dup);
+    p.fd_offsets.push_back(p.pos);
+    write_i32(rt, p, kFdTag);
+    write_i32(rt, p, int32_t(p.fds.size() - 1));
+    write_i64(rt, p, 0);
+    return 0;
+  });
+  r.bind(pc, "nativeReadFileDescriptor", "(J)Ljava/io/FileDescriptor;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    NativeParcel& p = parcel(rt, a.i64(0));
+    int32_t tag = read_i32(p);
+    int32_t index = read_i32(p);
+    read_i64(p);
+    if (tag != kFdTag || index < 0 || size_t(index) >= p.fds.size()) return kNull;
+    int32_t dup;
+    try {
+      dup = libcore_vfs().dup(p.fds[size_t(index)]);
+    } catch (const vfs::VfsError& e) {
+      throw_errno(rt, "dup", e.err);
+    }
+    return new_file_descriptor(rt, dup);
+  });
+  r.bind(pc, "nativeHasFileDescriptors", "(J)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_bool(!parcel(rt, a.i64(0)).fds.empty());
+  });
+  r.bind(pc, "nativeHasFileDescriptorsInRange", "(JII)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    NativeParcel& p = parcel(rt, a.i64(0));
+    int32_t off = a.i32(2), len = a.i32(3);
+    if (off < 0 || len < 0 || uint64_t(off) + uint64_t(len) > p.size) {
+      rt.throw_new("Ljava/lang/IllegalArgumentException;", "hasFileDescriptors : plage invalide");
+    }
+    for (uint32_t o : p.fd_offsets) {
+      if (o >= uint32_t(off) && o < uint32_t(off) + uint32_t(len)) return rt::ret_bool(true);
+    }
+    return rt::ret_bool(false);
+  });
   r.bind(pc, "nativePushAllowFds", "(JZ)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     NativeParcel& p = parcel(rt, a.i64(0));
     bool previous = p.allow_fds;
@@ -545,7 +623,7 @@ void register_parcel_natives(rt::NativeRegistry& r) {
   // Marshalling.
   r.bind(pc, "nativeMarshall", "(J)[B", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     NativeParcel& p = parcel(rt, a.i64(0));
-    if (!p.binders.empty()) {
+    if (!p.binders.empty() || !p.fds.empty()) {
       rt.throw_new("Ljava/lang/RuntimeException;", "Tried to marshall a Parcel that contains objects (binders or FDs).");
     }
     return new_bytes(rt, p.data.data(), p.size);
@@ -558,6 +636,7 @@ void register_parcel_natives(rt::NativeRegistry& r) {
     p.pos = 0;
     p.binders.clear();
     p.binder_offsets.clear();
+    close_fds(p);
     return 0;
   });
   r.bind(pc, "nativeAppendFrom", "(JJII)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -583,6 +662,21 @@ void register_parcel_natives(rt::NativeRegistry& r) {
       dst.binders.emplace_back(rt, binder);
       dst.binder_offsets.push_back(base + rel);
       std::memcpy(dst.data.data() + base + rel + 4, &index, 4);
+    }
+    // Its descriptors too, duplicated (the destination owns its own).
+    for (size_t i = 0; i < src.fd_offsets.size(); ++i) {
+      uint32_t o = src.fd_offsets[i];
+      if (o < uint32_t(off) || uint64_t(o) + 16 > uint64_t(off) + uint64_t(len)) continue;
+      int32_t dup;
+      try {
+        dup = libcore_vfs().dup(src.fds[i]);
+      } catch (const vfs::VfsError& e) {
+        throw_errno(rt, "dup", e.err);
+      }
+      int32_t index = int32_t(dst.fds.size());
+      dst.fds.push_back(dup);
+      dst.fd_offsets.push_back(base + o - uint32_t(off));
+      std::memcpy(dst.data.data() + base + o - uint32_t(off) + 4, &index, 4);
     }
     return 0;
   });

@@ -22,6 +22,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -112,8 +113,10 @@ bool read_frame(HANDLE h, uint8_t& type, std::string& payload) {
 
 struct WireObject {
   uint32_t offset = 0;
-  uint32_t owner = 0;  // pid of the process whose node it is
+  uint8_t kind = 0;    // 0: binder, 1: file descriptor
+  uint32_t owner = 0;  // binder: pid of the process whose node it is
   uint32_t id = 0;
+  std::string fd;     // descriptor: what it opens in the receiver ("asm:<mapping>")
 };
 
 struct Message {
@@ -159,8 +162,11 @@ std::string encode(const Message& m) {
   put(out, uint32_t(m.objects.size()));
   for (const WireObject& o : m.objects) {
     put(out, o.offset);
+    put(out, o.kind);
     put(out, o.owner);
     put(out, o.id);
+    put(out, uint32_t(o.fd.size()));
+    out.append(o.fd);
   }
   return out;
 }
@@ -176,10 +182,16 @@ bool decode(const std::string& in, Message& m) {
   }
   m.data.assign(in.begin() + long(pos), in.begin() + long(pos + n));
   pos += n;
-  if (!get(in, pos, n) || n > (in.size() - pos) / 12) return false;
+  if (!get(in, pos, n) || n > (in.size() - pos) / 17) return false;
   m.objects.resize(n);
   for (WireObject& o : m.objects) {
-    if (!get(in, pos, o.offset) || !get(in, pos, o.owner) || !get(in, pos, o.id)) return false;
+    uint32_t len = 0;
+    if (!get(in, pos, o.offset) || !get(in, pos, o.kind) || !get(in, pos, o.owner) || !get(in, pos, o.id) ||
+        !get(in, pos, len) || pos + len > in.size()) {
+      return false;
+    }
+    o.fd.assign(in, pos, len);
+    pos += len;
   }
   return true;
 }
@@ -212,10 +224,12 @@ struct ProxyData {
   std::vector<std::unique_ptr<rt::GlobalRef>> recipients;
 };
 
-// Work for the pool: a transaction, or the death notices of a proxy.
+// Work for the pool: a transaction, the death notices of a proxy, or a child process's death
+// (reported to aa.host.Processes.died).
 struct Work {
   Message message;
   int64_t dead_proxy = 0;
+  uint32_t dead_process = 0;
 };
 
 struct State {
@@ -317,19 +331,22 @@ void on_link_death(const std::shared_ptr<Link>& l) {
     }
   }
   if (parent_gone) s.exit_requested = true;
+  else if (l->process) s.pool.push_back(Work{Message{}, 0, uint32_t(l->peer)});
   s.cv.notify_all();
+}
+
+// A child process ends as a killed one does: at once, its output flushed.
+[[noreturn]] void end_child(UINT code) {
+  std::fflush(stdout);
+  std::fflush(stderr);
+  ExitProcess(code);
 }
 
 void reader(std::shared_ptr<Link> l) {
   uint8_t type = 0;
   std::string payload;
   while (read_frame(l->pipe, type, payload)) {
-    if (type == kExit) {
-      std::lock_guard<std::mutex> guard(state().lock);
-      state().exit_requested = true;
-      state().cv.notify_all();
-      continue;
-    }
+    if (type == kExit) end_child(0);
     Message m;
     if ((type != kTransaction && type != kReply) || !decode(payload, m)) continue;
     if (m.target_pid != self_pid()) {  // the parent relays between children
@@ -350,6 +367,7 @@ void reader(std::shared_ptr<Link> l) {
     }
   }
   log::info("process", "lien avec " + l->name + " (pid " + std::to_string(l->peer) + ") fermé");
+  if (is_child()) end_child(0);  // system_server is gone: so is every application process
   on_link_death(l);
 }
 
@@ -401,7 +419,7 @@ WireObject wire_object(Runtime& rt, uint32_t offset, Handle binder) {
     std::lock_guard<std::mutex> guard(s.lock);
     auto it = s.proxies.find(nd);
     if (it == s.proxies.end()) rt.throw_new("Ljava/lang/IllegalStateException;", "BinderProxy inconnu");
-    return {offset, it->second.owner, it->second.id};
+    return {offset, 0, it->second.owner, it->second.id, {}};
   }
   if (!is_child()) node(rt, 0);  // the service manager keeps its id
   std::lock_guard<std::mutex> guard(s.lock);
@@ -414,7 +432,19 @@ WireObject wire_object(Runtime& rt, uint32_t offset, Handle binder) {
     s.nodes[id] = std::make_unique<rt::GlobalRef>(rt, binder);
     s.node_ids[binder] = id;
   }
-  return {offset, self_pid(), id};
+  return {offset, 0, self_pid(), id, {}};
+}
+
+// A descriptor for another process: what it names, so that the receiver opens the same thing.
+// Here, a region of ApplicationSharedMemory (a named file mapping); ordinary files and sockets
+// come later (ADR-011 P4).
+WireObject wire_fd(Runtime& rt, uint32_t offset, int32_t fd) {
+  std::string region = appmem_region_name(fd);
+  if (region.empty()) {
+    rt.throw_new("Ljava/lang/IllegalArgumentException;",
+                 "[AnyAndroid] descripteur " + std::to_string(fd) + " non transportable vers un autre processus (ADR-011 P4)");
+  }
+  return {offset, 1, 0, 0, "asm:" + region};
 }
 
 Handle proxy_for(Runtime& rt, uint32_t owner, uint32_t id) {
@@ -438,21 +468,30 @@ Handle proxy_for(Runtime& rt, uint32_t owner, uint32_t id) {
 // The Parcel `ptr` as a message's data and objects.
 void put_parcel(Runtime& rt, int64_t ptr, Message& m) {
   std::vector<std::pair<uint32_t, Handle>> binders;
-  m.data = parcel_wire_data(rt, ptr, binders);
+  std::vector<std::pair<uint32_t, int32_t>> fds;
+  m.data = parcel_wire_data(rt, ptr, binders, fds);
   for (const auto& [off, h] : binders) m.objects.push_back(wire_object(rt, off, h));
+  for (const auto& [off, fd] : fds) m.objects.push_back(wire_fd(rt, off, fd));
 }
 
 // A message's data and objects into the Parcel `ptr`.
 void take_parcel(Runtime& rt, int64_t ptr, const Message& m) {
   std::vector<std::unique_ptr<rt::GlobalRef>> keep;  // what proxy_for allocates must survive
   std::vector<std::pair<uint32_t, Handle>> binders;
+  std::vector<std::pair<uint32_t, int32_t>> fds;
   for (const WireObject& o : m.objects) {
+    if (o.kind == 1) {
+      int32_t fd = o.fd.rfind("asm:", 0) == 0 ? appmem_attach_region(rt, o.fd.substr(4), false) : -1;
+      if (fd < 0) log::warn("process", "descripteur reçu non ouvert : " + o.fd);
+      else fds.emplace_back(o.offset, fd);
+      continue;
+    }
     Handle h = o.owner == self_pid() ? node(rt, o.id) : proxy_for(rt, o.owner, o.id);
     if (h == kNull) continue;
     keep.push_back(std::make_unique<rt::GlobalRef>(rt, h));
     binders.emplace_back(o.offset, h);
   }
-  parcel_wire_load(rt, ptr, m.data, binders);
+  parcel_wire_load(rt, ptr, m.data, binders, fds);
 }
 
 // --- Executing a transaction --------------------------------------------------------------------
@@ -725,6 +764,19 @@ void register_process_natives(rt::NativeRegistry& r) {
     add_link(l);
     return rt::ret_int(int32_t(l->peer));
   });
+  r.bind(processes, "nativeEnabled", "()Z", [](Runtime&, NativeArgs&) -> uint64_t {
+    return rt::ret_bool(libcore_config().processes);
+  });
+  r.bind(processes, "nativeNameOf", "(I)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::string name;
+    {
+      std::lock_guard<std::mutex> guard(state().lock);
+      auto it = state().links.find(DWORD(a.i32(0)));
+      if (it == state().links.end() || !it->second->process) return kNull;
+      name = it->second->name;
+    }
+    return rt::ret_obj(rt.new_string_utf8(name));
+  });
   r.bind(processes, "nativeStop", "(I)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::shared_ptr<Link> l;
     {
@@ -802,7 +854,10 @@ void register_process_natives(rt::NativeRegistry& r) {
       ++s.pool_idle;
       auto ready = [&]() -> std::deque<Work>::iterator {
         for (auto it = s.pool.begin(); it != s.pool.end(); ++it) {
-          if (it->dead_proxy || !(it->message.flags & kFlagOneway) || !s.async_busy.count(it->message.target_id)) return it;
+          if (it->dead_proxy || it->dead_process || !(it->message.flags & kFlagOneway) ||
+              !s.async_busy.count(it->message.target_id)) {
+            return it;
+          }
         }
         return s.pool.end();
       };
@@ -811,11 +866,15 @@ void register_process_natives(rt::NativeRegistry& r) {
       work = std::move(*it);
       s.pool.erase(it);
       --s.pool_idle;
-      if (!work.dead_proxy && (work.message.flags & kFlagOneway)) s.async_busy.insert(work.message.target_id);
+      if (!work.dead_proxy && !work.dead_process && (work.message.flags & kFlagOneway)) s.async_busy.insert(work.message.target_id);
       spawn = s.pool_idle == 0 && s.pool_total < kMaxPoolThreads;
     });
     // Another thread before this one may block (a nested call waits for its reply).
     if (spawn) rt.call_static("Laa/host/BinderPool;", "spawn", "()V");
+    if (work.dead_process) {
+      rt.call_static("Laa/host/Processes;", "died", "(I)V", {work.dead_process});
+      return 0;
+    }
     try {
       if (work.dead_proxy) {
         deliver_death(rt, work.dead_proxy);

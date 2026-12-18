@@ -103,6 +103,7 @@ void usage() {
       "        anyandroid-host.dex à côté de l'exécutable s'il existe ;\n"
       "      --libcore-only : n'en garde que les modules ART et i18n (sans framework.jar).\n"
       "      --system-image <system.img> : sert /system et /apex depuis l'image (ADR-005) ;\n"
+      "      --processes : chaque android:process de l'application est un processus Windows (ADR-011) ;\n"
       "      --data-dir <dossier> : bac à sable des zones inscriptibles (/data, /sdcard) ;\n"
       "      --profile : à la fin, les méthodes les plus coûteuses (instructions, appels) sur stderr.\n"
       "      --trace-services : écrit sur stdout chaque appel du framework aux services de l'hôte.\n"
@@ -816,6 +817,7 @@ int cmd_exec(const Args& a) {
       }
       cfg.child_apk = path_utf8(fs::absolute(path_from_utf8(file)));
       cfg.process_name = a.get("--process");
+      cfg.processes = a.has("--processes");
       cfg.binder_pipe = a.get("--binder-pipe");
     } catch (const std::exception& e) {
       err("système de fichiers de l'application : " + std::string(e.what()));

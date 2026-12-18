@@ -459,9 +459,11 @@ if(AA_LIBCORE_DIR)
       # another process (android:process=":remote"), called from the main thread: the call runs
       # on a binder thread, and its wait for a message of the main thread (Volley's case) is
       # served while the caller waits (ProcessBinder; without it, a deadlock).
+      # With --processes, its :remote service runs in a process of its own (ADR-011): the wait
+      # covers that process's start-up.
       aa_e2e(process-bind CODE 0 GOLDEN process-bind.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-             --input "after-frames 1\nsettle 1500\nquit"
+             --processes --input "after-frames 1\nsettle 1500\nsleep 12000\nquit"
              ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind)
       # G5: accounts with an authenticator of the APK (res/xml/authenticator.xml): its type is
       # found, an account added and read back, getAuthToken binds the authenticator's service

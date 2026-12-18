@@ -17,6 +17,25 @@ public final class Processes {
     return nativeStart(name, entry);
   }
 
+  /** Whether each android:process of the application is a process of its own (exec --processes). */
+  public static boolean enabled() {
+    return nativeEnabled();
+  }
+
+  /** The name of a child process of this one (null for any other pid). */
+  public static String nameOf(int pid) {
+    return nativeNameOf(pid);
+  }
+
+  /** Told when a child process dies (its link ended). */
+  public static volatile java.util.function.IntConsumer onDeath;
+
+  /** Called by the native binder pool when a child process's link ends. */
+  static void died(int pid) {
+    java.util.function.IntConsumer listener = onDeath;
+    if (listener != null) listener.accept(pid);
+  }
+
   /** Asks the process to end and waits for it; its exit code. */
   public static int stop(int pid) {
     return nativeStop(pid);
@@ -25,4 +44,8 @@ public final class Processes {
   private static native int nativeStart(String name, String entry);
 
   private static native int nativeStop(int pid);
+
+  private static native String nativeNameOf(int pid);
+
+  private static native boolean nativeEnabled();
 }

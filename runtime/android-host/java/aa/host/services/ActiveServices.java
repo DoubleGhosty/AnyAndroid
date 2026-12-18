@@ -99,6 +99,8 @@ final class ActiveServices {
     int foregroundId;
     android.app.Notification foregroundNoti;
     int foregroundServiceType;
+    /** ServiceRecord.pendingStarts: the starts not yet delivered. */
+    final List<Object> pendingStarts = new ArrayList<>();
 
     /** ServiceRecord.createRealTime: when it was created (SystemClock.elapsedRealtime). */
     final long createRealTime = android.os.SystemClock.elapsedRealtime();
@@ -162,6 +164,57 @@ final class ActiveServices {
    */
   private java.util.function.Consumer<android.content.pm.ApplicationInfo> packagePreparer;
 
+  private ProcessList processes;
+
+  /** The application's other processes (ADR-011): where a service of another android:process runs. */
+  void setProcessList(ProcessList processes) {
+    this.processes = processes;
+    processes.addDeathListener(this::processDied);
+  }
+
+  /** Whether the service runs in a process of the application other than its first (ADR-011). */
+  private boolean inOwnProcess(ServiceRecord r) {
+    ServiceInfo si = r.serviceInfo;
+    return processes != null && aa.host.Processes.enabled() && packages.ours(si.packageName) && si.processName != null
+        && si.applicationInfo != null
+        && !si.processName.equals(si.applicationInfo.processName);
+  }
+
+  /** The IApplicationThread of the service's process (null: that process is not attached yet). */
+  private Object threadOf(ServiceRecord r) {
+    return inOwnProcess(r) ? processes.thread(r.serviceInfo.processName) : thread();
+  }
+
+  /** appDiedLocked for services: those of the dead process are no longer created; clients are told. */
+  private void processDied(String process) {
+    List<ServiceRecord> dead = new ArrayList<>();
+    synchronized (byName) {
+      for (ServiceRecord r : byName.values()) {
+        if (r.created && process.equals(r.serviceInfo.processName) && inOwnProcess(r)) dead.add(r);
+      }
+    }
+    for (ServiceRecord r : dead) {
+      List<ConnectionRecord> conns = new ArrayList<>();
+      synchronized (byName) {
+        r.created = false;
+        for (IntentBindRecord b : r.bindings) {
+          conns.addAll(b.connections);
+          b.requested = false;
+          b.received = false;
+          b.hasBound = false;
+          b.binder = null;
+        }
+      }
+      for (ConnectionRecord c : conns) {
+        try {
+          Reflect.call(c.conn, "connected", r.name, null, null, true);  // dead: the binder is gone
+        } catch (RuntimeException e) {
+          System.err.println("W/ActivityManager: " + e);
+        }
+      }
+    }
+  }
+
   void setPackagePreparer(java.util.function.Consumer<android.content.pm.ApplicationInfo> preparer) {
     this.packagePreparer = preparer;
   }
@@ -192,14 +245,28 @@ final class ActiveServices {
       r.startRequested = true;
       startId = ++r.lastStartId;
     }
-    Object thread = thread();
-    bringUp(r);
-    // ServiceRecord.StartItem: taskRemoved false, the start id, no flags (first delivery).
+    // ServiceRecord.StartItem: taskRemoved false, the start id, no flags (first delivery); sent
+    // once the service is created (sendServiceArgsLocked after realStartServiceLocked).
     Object args = Reflect.newInstance(Reflect.type("android.app.ServiceStartArgs"), false, startId, 0, service);
-    List<Object> list = new ArrayList<>();
-    list.add(args);
-    Reflect.call(thread, "scheduleServiceArgs", r.token, new ParceledListSlice<>(list));
+    synchronized (byName) {
+      r.pendingStarts.add(args);
+    }
+    bringUp(r);
+    sendServiceArgs(r);
     return name;
+  }
+
+  /** sendServiceArgsLocked: the starts waiting for the created service. */
+  private void sendServiceArgs(ServiceRecord r) {
+    List<Object> list;
+    Object thread;
+    synchronized (byName) {
+      thread = r.created ? threadOf(r) : null;
+      if (thread == null || r.pendingStarts.isEmpty()) return;
+      list = new ArrayList<>(r.pendingStarts);
+      r.pendingStarts.clear();
+    }
+    Reflect.call(thread, "scheduleServiceArgs", r.token, new ParceledListSlice<>(list));
   }
 
   /** retrieveServiceLocked: the record of the service the intent names, created when needed. */
@@ -222,6 +289,15 @@ final class ActiveServices {
    * the bindings already asked for (requestServiceBindingsLocked).
    */
   private void bringUp(ServiceRecord r) {
+    // A service of another process of the application: that process first (startProcessLocked),
+    // then this again once it is attached.
+    if (inOwnProcess(r) && processes.thread(r.serviceInfo.processName) == null) {
+      processes.whenAttached(r.serviceInfo.processName, () -> {
+        bringUp(r);
+        sendServiceArgs(r);
+      });
+      return;
+    }
     List<IntentBindRecord> toRequest = new ArrayList<>();
     synchronized (byName) {
       if (r.created) return;
@@ -236,7 +312,7 @@ final class ActiveServices {
       packagePreparer.accept(r.serviceInfo.applicationInfo);
     }
     Object compat = Reflect.getStatic(Reflect.type("android.content.res.CompatibilityInfo"), "DEFAULT_COMPATIBILITY_INFO");
-    Reflect.call(thread(), "scheduleCreateService", r.token, r.serviceInfo, compat, PROCESS_STATE_TOP);
+    Reflect.call(threadOf(r), "scheduleCreateService", r.token, r.serviceInfo, compat, PROCESS_STATE_TOP);
     for (IntentBindRecord b : toRequest) requestServiceBinding(b, false);
   }
 
@@ -250,7 +326,7 @@ final class ActiveServices {
       b.doRebind = false;
       seq = ++bindSeq;
     }
-    Reflect.call(thread(), "scheduleBindService", b.service.token, b, b.intent, rebind, PROCESS_STATE_TOP, seq);
+    Reflect.call(threadOf(b.service), "scheduleBindService", b.service.token, b, b.intent, rebind, PROCESS_STATE_TOP, seq);
   }
 
   /** Whether a connection with BIND_AUTO_CREATE keeps the service alive (hasAutoCreateConnections). */
@@ -310,10 +386,10 @@ final class ActiveServices {
     }
     if (!created) return;
     for (IntentBindRecord b : bound) {
-      Reflect.call(thread(), "scheduleUnbindService", r.token, b, b.intent);
+      Reflect.call(threadOf(r), "scheduleUnbindService", r.token, b, b.intent);
     }
     cancelForegroundNotification(r);
-    Reflect.call(thread(), "scheduleStopService", r.token);
+    Reflect.call(threadOf(r), "scheduleStopService", r.token);
   }
 
   // --- Bound services ------------------------------------------------------------------------
@@ -375,7 +451,10 @@ final class ActiveServices {
       // that process (ProcessBinder).
       String own = b.service.serviceInfo.applicationInfo.processName;
       String process = b.service.serviceInfo.processName;
-      if (service != null && process != null && !process.equals(own)) service = new ProcessBinder(service, process);
+      // Not for a service that runs in a process of its own (ADR-011, --processes).
+      if (service != null && process != null && !process.equals(own) && !inOwnProcess(b.service)) {
+        service = new ProcessBinder(service, process);
+      }
       b.binder = service;
       b.requested = true;
       b.received = true;
@@ -407,7 +486,7 @@ final class ActiveServices {
           b.doRebind = false;
         }
       }
-      if (unbind) Reflect.call(thread(), "scheduleUnbindService", b.service.token, b, b.intent);
+      if (unbind) Reflect.call(threadOf(b.service), "scheduleUnbindService", b.service.token, b, b.intent);
       if ((c.flags & BIND_AUTO_CREATE) != 0) bringDownIfNeeded(b.service);
     }
     return true;
