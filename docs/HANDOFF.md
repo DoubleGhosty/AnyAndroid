@@ -285,7 +285,7 @@ Fait et vérifié (voir STATUS.md pour le détail) :
 UnixNativeDispatcher), 0x112D interpolateurs natifs de HWUI (`NativeInterpolatorFactory`), 0x112E
 ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`, 0x1130 connexions SQLite, 0x1131 instructions SQLite, 0x1132
 `CursorWindow`, 0x1133 `VelocityTracker`, 0x1134 `MediaPlayer`, 0x1135 analyseurs Expat (`ExpatParser`), 0x1136 jeux d'attributs Expat. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
-(condensés), 0x0e01 DexSet (DexFile). **Suivante : 0x1137.**
+(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`. **Suivante : 0x1139.**
 
 ## 9. Prochaines étapes, dans l'ordre
 
@@ -537,6 +537,17 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    déjà réécrite. La visibilité est gardée et rendue comme le `VisibilityStore` (e2e
    `process-gmscore-people-schema`, `CpgSchemaProbe` appelle le vrai code de GmsCore). Reste : un
    message reçu (expéditeur Firebase).
+   **Play Store** (18 décembre) : `Phonesky.apk` (extrait à côté de GmsCore) se lance par
+   `aa.host.ProcessLauncher com.android.vending` sur l'image GMS. Faits : service `restrictions`
+   (`RestrictionsService`, sans administrateur d'appareil ; `getSystemService` rendait `null` et
+   le graphe Dagger de `ClassicApplication` échouait) et `HardwareRendererObserver` (observateur
+   de métriques d'images, jamais servi en rendu logiciel : `nGetNextBuffer` rend -1). e2e
+   `process-playstore-launch` jusqu'à `AssetBrowserActivity.onResume`. **Blocage** : les
+   composants d'un autre `android:process` tournent ici dans le processus principal, avec son
+   `Application` ; Finsky choisit son graphe d'injection selon le processus, et
+   `PhenotypeUpdateService` (`:instant_app_installer`) échoue (`Cannot cast ptd to adil`). Essai
+   manuel (non commité) : sans démarrer les services des autres processus, l'écran « Sign in »
+   s'affiche. Il faut de vrais processus séparés par `android:process`.
 
 ## 10. Savoir-faire technique
 
