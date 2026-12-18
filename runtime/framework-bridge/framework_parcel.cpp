@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -26,7 +27,10 @@ using rt::NativeArgs;
 using rt::Runtime;
 using S = rt::ApiStatus;
 
-constexpr uint32_t kMaxParcel = 64u << 20;
+// Parcel::setDataSize, setDataPosition and setDataCapacity refuse a size above INT32_MAX
+// (BAD_VALUE); below, only memory limits a parcel (NO_MEMORY: OutOfMemoryError). Java's int already
+// stops at INT32_MAX: a negative value is the refused case.
+constexpr uint32_t kMaxParcel = 0x7fffffffu;
 constexpr int32_t kBinderTag = 0x73622a85;  // BINDER_TYPE_BINDER
 constexpr int32_t kInterfaceHeader = 0x53595354;  // 'SYST'
 
@@ -65,7 +69,13 @@ uint32_t pad4(uint32_t n) { return (n + 3) & ~3u; }
 uint8_t* grow(Runtime& rt, NativeParcel& p, uint32_t n) {
   uint64_t end = uint64_t(p.pos) + n;
   if (end > kMaxParcel) rt.throw_new("Ljava/lang/OutOfMemoryError;", "Parcel trop grand");
-  if (end > p.data.size()) p.data.resize(size_t(std::max<uint64_t>(end, p.data.size() * 2)), 0);
+  if (end > p.data.size()) {
+    try {
+      p.data.resize(size_t(std::min<uint64_t>(std::max<uint64_t>(end, p.data.size() * 2), kMaxParcel)), 0);
+    } catch (const std::bad_alloc&) {
+      rt.throw_new("Ljava/lang/OutOfMemoryError;", "Parcel trop grand");
+    }
+  }
   uint8_t* at = p.data.data() + p.pos;
   p.pos = uint32_t(end);
   p.size = std::max(p.size, p.pos);
@@ -268,8 +278,16 @@ void register_parcel_natives(rt::NativeRegistry& r) {
   r.bind(pc, "nativeSetDataSize", "(JI)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     NativeParcel& p = parcel(rt, a.i64(0));
     int32_t n = a.i32(2);
-    if (n < 0 || uint32_t(n) > kMaxParcel) rt.throw_new("Ljava/lang/IllegalArgumentException;", "taille de Parcel invalide");
-    if (uint32_t(n) > p.data.size()) p.data.resize(size_t(n), 0);
+    if (n < 0 || uint32_t(n) > kMaxParcel) {
+      rt.throw_new("Ljava/lang/IllegalArgumentException;", "taille de Parcel invalide : " + std::to_string(n));
+    }
+    if (uint32_t(n) > p.data.size()) {
+      try {
+        p.data.resize(size_t(n), 0);
+      } catch (const std::bad_alloc&) {
+        rt.throw_new("Ljava/lang/OutOfMemoryError;", "Parcel trop grand");
+      }
+    }
     p.size = uint32_t(n);
     p.pos = std::min(p.pos, p.size);
     return 0;
@@ -285,7 +303,13 @@ void register_parcel_natives(rt::NativeRegistry& r) {
     NativeParcel& p = parcel(rt, a.i64(0));
     int32_t n = a.i32(2);
     if (n < 0 || uint32_t(n) > kMaxParcel) rt.throw_new("Ljava/lang/IllegalArgumentException;", "capacité de Parcel invalide");
-    if (uint32_t(n) > p.data.size()) p.data.resize(size_t(n), 0);
+    if (uint32_t(n) > p.data.size()) {
+      try {
+        p.data.resize(size_t(n), 0);
+      } catch (const std::bad_alloc&) {
+        rt.throw_new("Ljava/lang/OutOfMemoryError;", "Parcel trop grand");
+      }
+    }
     return 0;
   });
 

@@ -24,6 +24,9 @@ constexpr int32_t kSoReuseaddr = 2, kSoType = 3, kSoError = 4, kSoDontroute = 5,
                   kSoPasscred = 16, kSoRcvlowat = 18, kSoSndlowat = 19, kSoRcvtimeo = 20, kSoSndtimeo = 21, kSoAcceptconn = 30,
                   kSoProtocol = 38, kSoDomain = 39;
 constexpr int32_t kTcpNodelay = 1, kTcpMaxseg = 2, kTcpKeepidle = 4, kTcpKeepintvl = 5, kTcpKeepcnt = 6;
+// TCP_USER_TIMEOUT: how long (ms) sent data may stay unacknowledged before the connection is
+// dropped (GmsCore's GCM connection sets it); Windows 10 has the same as TCP_MAXRTMS.
+constexpr int32_t kTcpUserTimeout = 18;
 constexpr int32_t kIpTos = 1, kIpTtl = 2, kIpMulticastTtl = 33, kIpMulticastLoop = 34, kIpMulticastAll = 49;
 // Path MTU discovery and the received TOS/traffic class (QUIC sockets): IP_MTU_DISCOVER, IP_RECVTOS,
 // IP_MTU; IPV6_MTU_DISCOVER, IPV6_MTU, IPV6_RECVTCLASS. IP_PMTUDISC_DONT 0, WANT 1, DO 2, PROBE 3,
@@ -194,6 +197,7 @@ inline std::optional<WinOption> win_option(int32_t level, int32_t option) {
         case lx::kTcpKeepidle: return WinOption{IPPROTO_TCP, TCP_KEEPIDLE};
         case lx::kTcpKeepintvl: return WinOption{IPPROTO_TCP, TCP_KEEPINTVL};
         case lx::kTcpKeepcnt: return WinOption{IPPROTO_TCP, TCP_KEEPCNT};
+        case lx::kTcpUserTimeout: return WinOption{IPPROTO_TCP, TCP_MAXRTMS};
         default: return std::nullopt;
       }
     case lx::kIpprotoIp:

@@ -860,19 +860,39 @@ void register_process_binder(rt::NativeRegistry& r) {
 // while unbound, which NetworkUtils.getBoundNetworkForProcess reports as no network.
 std::atomic<int64_t> g_process_network{0};
 
+// The one network netd knows here: the connectivity service's Ethernet (ConnectivityService.NET_ID).
+constexpr int64_t kNetId = 100;
+
+// The netId of a net_handle_t (Network.getNetworkHandle: netId << 32 | 0xcafed00d; 0 for none), or
+// -1 when it is no handle.
+int64_t net_id_of(int64_t handle) {
+  if (handle == 0) return 0;
+  if ((uint64_t(handle) & 0xffffffffu) != 0xcafed00du) return -1;
+  return int64_t(uint64_t(handle) >> 32);
+}
+
 void register_network_utils(rt::NativeRegistry& r) {
   const char* nu = "Landroid/net/NetworkUtils;";
   // android_net_utils_getBoundNetworkHandleForProcess: getNetworkForProcess().
   r.bind(nu, "getBoundNetworkHandleForProcess", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
     return rt::ret_long(g_process_network.load());
   });
-  // android_setprocnetwork: netd refuses a network it does not know (EINVAL). AnyAndroid has no
-  // netd and the connectivity service reports no network, so only unbinding (0) succeeds.
+  // android_setprocnetwork: the connectivity service's network (or 0, to unbind); netd refuses a
+  // network it does not know.
   r.bind(nu, "bindProcessToNetworkHandle", "(J)Z", [](Runtime&, NativeArgs& a) -> uint64_t {
-    if (a.i64(0) != 0) return rt::ret_bool(false);
-    g_process_network.store(0);
+    int64_t id = net_id_of(a.i64(0));
+    if (id != 0 && id != kNetId) return rt::ret_bool(false);
+    g_process_network.store(a.i64(0));
     return rt::ret_bool(true);
-  }, S::kPartial, "aucun réseau de netd : seul le retrait de la liaison (0) réussit");
+  }, S::kPartial, "un seul réseau (l'Ethernet du service connectivity), sans netd");
+  // android_net_utils_bindSocketToNetworkHandle (libnetd_client's setNetworkForSocket): 0, or
+  // -ENONET for a network netd does not know (FwmarkServer); the socket's traffic takes the one
+  // network either way.
+  r.bind(nu, "bindSocketToNetworkHandle", "(Ljava/io/FileDescriptor;J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(0) == kNull) rt.throw_npe({});
+    int64_t id = net_id_of(a.i64(1));
+    return rt::ret_int(id == 0 || id == kNetId ? 0 : -64 /* ENONET */);
+  }, S::kPartial, "un seul réseau (l'Ethernet du service connectivity), sans netd");
   r.bind(nu, "bindProcessToNetworkForHostResolution", "(I)Z", [](Runtime&, NativeArgs& a) -> uint64_t {
     return rt::ret_bool(a.i32(0) == 0);
   }, S::kPartial, "aucun réseau de netd : seul le retrait de la liaison (0) réussit");
