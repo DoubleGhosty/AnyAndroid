@@ -339,6 +339,21 @@ HandleTable<CanvasPropertyValue>& canvas_properties() {
   return *t;
 }
 
+// HardwareRendererObserver (android_graphics_HardwareRendererObserver.cpp): HWUI's frame metrics
+// observer, a VirtualLightRefBase held by VirtualRefBasePtr. HWUI's render thread fills its
+// queue once per frame it draws; with software drawing (ADR-006) no frame goes through HWUI, so
+// the queue stays empty and getNextBuffer always answers -1 (no data), as for an observer of a
+// renderer that draws nothing.
+struct FrameObserver {
+  bool wait_for_present_time = false;
+  int32_t strong = 0;
+};
+constexpr int64_t kFrameObserverKind = 0x1138;
+HandleTable<FrameObserver>& frame_observers() {
+  static auto* t = new HandleTable<FrameObserver>(0x1138);  // never destroyed
+  return *t;
+}
+
 std::shared_ptr<AnimatorSet> animator_set(Runtime& rt, int64_t h) {
   auto set = animator_sets().get(h);
   if (!set) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] PropertyValuesAnimatorSet invalide");
@@ -405,10 +420,29 @@ void register_framework_vector_drawable(rt::NativeRegistry& r) {
     p->paint = a.i64(0);
     return rt::ret_long(canvas_properties().add(p));
   });
-  // The VirtualLightRefBase objects handed out: VectorDrawable trees and
-  // AnimatedVectorDrawable's animator sets.
+  const char* observer = "Landroid/graphics/HardwareRendererObserver;";
+  r.bind(observer, "nCreateObserver", "(Ljava/lang/ref/WeakReference;Z)J", [](Runtime&, NativeArgs& a) -> uint64_t {
+    auto o = std::make_shared<FrameObserver>();
+    o->wait_for_present_time = a.i32(1) != 0;
+    std::lock_guard<std::mutex> guard(vd_lock());
+    return rt::ret_long(frame_observers().add(o));
+  });
+  r.bind(observer, "nGetNextBuffer", "(J[J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::lock_guard<std::mutex> guard(vd_lock());
+    if (!frame_observers().get(a.i64(0))) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] HardwareRendererObserver invalide");
+    if (a.h(2) == kNull) rt.throw_npe("HardwareRendererObserver : tableau null");
+    return rt::ret_int(-1);
+  });
+  // The VirtualLightRefBase objects handed out: VectorDrawable trees,
+  // AnimatedVectorDrawable's animator sets, canvas properties, frame observers.
   r.bind(ref, "nIncStrong", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::lock_guard<std::mutex> guard(vd_lock());
+    if ((a.i64(0) >> 48) == kFrameObserverKind) {
+      auto o = frame_observers().get(a.i64(0));
+      if (!o) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] HardwareRendererObserver invalide");
+      ++o->strong;
+      return 0;
+    }
     if ((a.i64(0) >> 48) == kCanvasPropertyKind) {
       auto p = canvas_properties().get(a.i64(0));
       if (!p) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] CanvasProperty invalide");
@@ -425,6 +459,12 @@ void register_framework_vector_drawable(rt::NativeRegistry& r) {
   });
   r.bind(ref, "nDecStrong", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::lock_guard<std::mutex> guard(vd_lock());
+    if ((a.i64(0) >> 48) == kFrameObserverKind) {
+      auto o = frame_observers().get(a.i64(0));
+      if (!o) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] HardwareRendererObserver invalide");
+      if (--o->strong <= 0) frame_observers().remove(a.i64(0));
+      return 0;
+    }
     if ((a.i64(0) >> 48) == kCanvasPropertyKind) {
       auto p = canvas_properties().get(a.i64(0));
       if (!p) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] CanvasProperty invalide");

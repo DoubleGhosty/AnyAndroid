@@ -199,6 +199,18 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
   # GmsCore's own signatures as it sees them (GoogleSignatureVerifier checks itself so): v3 with
   # rotation, current signer and history of three certificates (SHA-256 prefixes). Certificates are
   # collected under a lock: a caller asking while a 100 MB APK is verified waits for them.
+  # Google's Play Store (Phonesky, extracted beside GmsCore by fetch-android-inputs.sh --gms): its
+  # Application is created (the "restrictions" service, HardwareRendererObserver) and its first
+  # activity resumed. CODE ANY: it then starts services of its other processes
+  # (android:process=":instant_app_installer"), which AnyAndroid runs in this one process with the
+  # main process's Application, whose dependency graph does not fit them (ClassCastException).
+  get_filename_component(AA_GAPPS_DIR ${AA_GMS_CORE} DIRECTORY)
+  if(EXISTS ${AA_GAPPS_DIR}/Phonesky.apk)
+    aa_e2e(process-playstore-launch CODE ANY MATCH "cycle : AssetBrowserActivity.onResume"
+      ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+           --input "after-frames 1\nquit"
+           ${AA_GAPPS_DIR}/Phonesky.apk aa.host.ProcessLauncher com.android.vending)
+  endif()
   # The AppSearch schema of GmsCore's People module, set twice as its CPG session manager does
   # (fcxf): getSchema must give back the types hidden from the system, otherwise GmsCore rewrites
   # its request a second time and refuses it (G3AttributionInfo).
