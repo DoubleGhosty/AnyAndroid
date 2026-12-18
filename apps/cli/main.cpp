@@ -593,6 +593,17 @@ void print_audio_summary() {
   for (const std::string& line : bridge::audio::output_summary()) out(line + "\n");
 }
 
+// Ends the process as an Android one ends (exit_group): every other thread stops at once, those a
+// loaded .so made too (Cronet's network and pool threads, the ALooper watcher of the bionic shims),
+// before anything they use is destroyed. Returning would destroy the runtime (its VFS, the
+// bridge's state) and then the static objects while they still run.
+[[noreturn]] void end_process(int code) {
+  std::cout.flush();
+  std::cerr.flush();
+  std::fflush(nullptr);
+  ExitProcess(UINT(code));
+}
+
 int cmd_exec(const Args& a) {
   if (a.positional.size() < 2) {
     usage();
@@ -835,7 +846,7 @@ int cmd_exec(const Args& a) {
   if (exit_code >= 0) code = exit_code;
   report_runtime(runtime);
   if (a.has("--profile")) report_profile(runtime);
-  return code;
+  end_process(code);
 }
 
 const char* type_label(image::FileType t) {
@@ -1534,12 +1545,5 @@ int wmain(int argc, wchar_t** argv) {
     err(std::string("erreur interne : ") + e.what());
     code = 70;
   }
-  // The process ends as an Android one does (exit_group): the threads still running, those a
-  // loaded .so made (Cronet's network and pool threads, the ALooper watcher of the bionic shims),
-  // stop at once, before the static objects they use are destroyed. Returning from wmain would
-  // run the static destructors while they run.
-  std::cout.flush();
-  std::cerr.flush();
-  std::fflush(nullptr);
-  ExitProcess(UINT(code));
+  end_process(code);
 }
