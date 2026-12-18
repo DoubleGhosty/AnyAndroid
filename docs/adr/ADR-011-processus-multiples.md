@@ -1,0 +1,83 @@
+# ADR-011 — Processus multiples : un processus Windows par `android:process` (G5)
+
+- **Statut** : accepté le 2026-12-18 (étape G5, demandé pour le Play Store).
+- **Contexte** : un composant peut déclarer son processus (`android:process=":background"`).
+  Sur un téléphone, chaque processus est un processus Linux distinct, créé à la demande par
+  `ActivityManagerService` (`startProcessLocked`, fork de zygote) : son propre ART, ses propres
+  champs statiques, sa propre `Application` (créée par `bindApplication` avec le nom du
+  processus), et les processus ne se parlent que par Binder. AnyAndroid fait tourner tous les
+  processus d'une application dans un seul (`ProcessBinder`, fils `<paquet>:main`) : une seule
+  `Application`, des statiques partagées. Le vrai Play Store choisit son graphe d'injection selon
+  le processus ; ses services de `:instant_app_installer` reçoivent celui du processus principal
+  (`ClassCastException: Cannot cast ptd to adil`) et tout le processus meurt avant la première
+  image. GmsCore (`:persistent`, `:ui`…) et les autres GApps reposent sur la même règle.
+- **Options écartées** : (1) ne pas démarrer les composants des autres processus : rapide et
+  léger, mais leurs fonctions disparaissent (mises à jour en arrière-plan, applis instantanées) ;
+  (2) plusieurs instances du runtime dans un même processus Windows : l'interpréteur le
+  permettrait (`Runtime` est une instance, avec son propre verrou), mais la couche native a de
+  nombreux états globaux au processus (tables de poignées `static`, propriétés, VFS, table des
+  descripteurs de bionic, `.so` chargées avec leurs globales) : l'isolation serait à refaire à
+  la main, sans la garantie du système.
+
+## Décision
+
+1. **Un processus d'Android = un processus Windows** qui exécute `anyandroid.exe` en mode enfant
+   (`exec --process <nom> --binder-pipe <canal> …`, mêmes options que le parent : chemin de
+   démarrage, image, bac à sable `--data-dir` partagé comme `/data` l'est entre les processus
+   d'un téléphone). L'isolation (statiques, descripteurs, `.so`, plantages) vient du système ;
+   les processus tournent en parallèle sur des cœurs distincts.
+2. **Le premier processus reste aussi `system_server`** dans un premier temps : les services
+   système d'AnyAndroid y vivent comme aujourd'hui, avec le processus principal de
+   l'application. Un `system_server` séparé est une étape ultérieure, sans changer le transport.
+3. **Transport Binder** : un canal nommé Windows en duplex entre chaque enfant et le parent. Un
+   message porte une transaction comme le pilote binder : identifiant, poignée cible, code,
+   drapeaux (`FLAG_ONEWAY`), uid et pid de l'appelant, octets du `Parcel` (déjà au format de
+   libbinder) et sa table d'objets ; puis la réponse. Les binders d'un `Parcel` deviennent des
+   poignées (table de nœuds par processus, comme `binder_node`/`binder_ref`) ; à l'arrivée, une
+   poignée distante devient un `BinderProxy` (`BinderProxy.getInstance`), un nœud local
+   redevient son `Binder`. `transactNative` envoie et attend ; les transactions reçues passent à
+   un groupe de fils `binder:<pid>_N` (`Binder.execTransact`), au plus 15 comme libbinder ; un
+   fil qui attend une réponse traite les transactions imbriquées qui lui reviennent (rappel du
+   service vers son appelant), comme `IPCThreadState::waitForResponse`. Entre deux enfants, le
+   parent relaie. `BinderInternal.getContextObject` d'un enfant est le `servicemanager` du parent
+   (poignée 0). `Binder.getCallingUid/Pid` sur un fil binder donnent l'expéditeur de la
+   transaction.
+4. **Mort d'un processus** : la fin du canal signale la mort ; les `linkToDeath` reçoivent
+   `binderDied` (`BinderProxy.sendDeathNotice`), `ActivityService` oublie les composants de ce
+   processus (`appDiedLocked`) et les relance comme AMS quand on les redemande.
+5. **Démarrage** : `ActivityService` démarre le processus d'un composant à la première demande
+   (`startProcessLocked`) ; l'enfant exécute `ActivityThread.main`, s'attache
+   (`attachApplication` avec son `IApplicationThread`, un `BinderProxy` côté parent) et reçoit
+   `bindApplication` avec son nom de processus, puis `scheduleCreateService`,
+   `scheduleReceiver`, `scheduleInstallProvider`… comme sur un téléphone.
+6. **Descripteurs dans un `Parcel`** (`ParcelFileDescriptor`) : un fichier du VFS passe par son
+   chemin, son mode et sa position et se rouvre à l'arrivée ; une socket par
+   `WSADuplicateSocket` ; les tubes ensuite.
+
+## Jalons
+
+- **P1** : un enfant démarre, se relie au parent par le canal et répond (e2e).
+- **P2** : transactions Binder entre processus : `servicemanager` du parent vu de l'enfant,
+  `BinderProxy`, binders dans les `Parcel`, identité de l'appelant, transactions imbriquées et
+  `oneway` (e2e : un service système appelé depuis l'enfant, un rappel de l'enfant vers le
+  parent).
+- **P3** : `ActivityService` démarre le processus d'un service (`startService`, `bindService`,
+  tâches de `JobScheduler`), `bindApplication` avec son nom, mort et relance (e2e sur un APK
+  d'exemple avec un service `:remote`).
+- **P4** : récepteurs et fournisseurs d'autres processus, descripteurs dans les `Parcel`,
+  verrous SQLite entre processus (les verrous du VFS de SQLite sont aujourd'hui internes au
+  processus).
+- **P5** : le Play Store, ses services de `:background` et `:instant_app_installer` dans leurs
+  processus, jusqu'à l'écran « Sign in » (e2e avec sondes de pixels).
+- Ensuite : activités dans un autre processus (fenêtres de l'enfant), `system_server` séparé,
+  démarrage plus rapide des enfants (le coût mesuré d'un démarrage du framework, ≈ quelques
+  secondes, est payé par processus : pas de zygote, Windows n'a pas de `fork`).
+
+## Conséquences
+
+- Fidèle à Android : statiques, `Application` et plantages par processus.
+- Coût : chaque processus démarre son runtime et le framework (temps et mémoire) ; un appel
+  entre processus coûte une copie et un aller-retour sur le canal.
+- `ProcessBinder` et les fils `<paquet>:main` disparaissent pour les composants de
+  l'application quand P3 est fait ; ils restent pour les paquets système hébergés jusqu'à ce
+  que ceux-ci aient aussi leurs processus.
