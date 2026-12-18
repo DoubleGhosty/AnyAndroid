@@ -176,6 +176,16 @@ if(AA_GMS_CORE)
     ARGS native load ${AA_GMS_CORE} --lib libleveldbjni.so)
 endif()
 if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
+  # Native Cronet in Google's GmsCore: its Chimera module CronetDynamite (libcronet of Chromium 149,
+  # loaded in place from the module's APK, "CronetDynamite.apk!/lib/x86_64/...") builds the engine
+  # of BaseApplicationContext.getRealCronetEngine (CronetUrlRequestContext, not the Java fallback);
+  # CronetProbe's request through CronetEngine.openConnection reaches a server on the loopback
+  # (Cronet's network thread on epoll, its init thread on the main Looper through ALooper, an
+  # eventfd and a timerfd) and reads the response.
+  aa_e2e(process-gmscore-cronet CODE 0 MATCH "cronet : bilan CronetUrlRequestContext 200 bonjour de Cronet"
+    ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+         ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --probe aa.host.CronetProbe
+         --action com.android.settings.action.EXTRA_SETTINGS)
   aa_e2e(process-gmscore-settings CODE 0 MATCH "cycle : googlesettings.ui.GoogleSettingsActivity.onResume"
     FRAME 1080x1920 "116,74,#5D5F68" "1006,74,#4C5E8B" "100,185,#4C5E8B" "900,185,#FAF8FE" "540,560,#FAF8FE"
           "97,390,#30323A" "540,1400,#EDEDF6"
