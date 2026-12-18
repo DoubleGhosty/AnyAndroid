@@ -745,6 +745,100 @@ public final class PackageService extends IPackageManager.Stub {
     return new PackageInfoList(list);
   }
 
+  // --- Mainline modules (ModuleInfoProvider of PackageManagerService) ---
+
+  /** MODULE_METADATA_KEY, PackageManager.MATCH_ALL, PackageManager.MODULE_APEX_NAME. */
+  private static final String MODULE_METADATA_KEY = "android.content.pm.MODULE_METADATA";
+  private static final int MATCH_ALL = 0x00020000, MODULE_APEX_NAME = 0x1;
+  /** XmlPullParser.END_DOCUMENT, START_TAG. */
+  private static final int XML_END_DOCUMENT = 1, XML_START_TAG = 2;
+  /** The modules by package name, in the metadata's order; null until loaded. */
+  private java.util.LinkedHashMap<String, android.content.pm.ModuleInfo> modules;
+
+  /**
+   * ModuleInfoProvider.systemReady and loadModuleMetadata: the package named by
+   * config_defaultModuleMetadataProvider (com.android.modulemetadata) points by its meta-data
+   * MODULE_METADATA to an XML of its resources, &lt;module-metadata&gt; with a &lt;module&gt; per
+   * mainline module: its name (a string of that package), packageName, isHidden. An unexpected
+   * element or a parse error leaves no module, as AOSP does. AOSP's image declares none (an empty
+   * &lt;module-metadata/&gt;); the apex name of a module (ApexManager) is not known here (null).
+   */
+  private synchronized java.util.LinkedHashMap<String, android.content.pm.ModuleInfo> modules() {
+    if (modules != null) return modules;
+    modules = new java.util.LinkedHashMap<>();
+    Object system = Reflect.callStatic(Reflect.type("android.content.res.Resources"), "getSystem");
+    int id = (Integer) Reflect.call(system, "getIdentifier", "config_defaultModuleMetadataProvider", "string", "android");
+    String provider = id == 0 ? null : (String) Reflect.call(system, "getString", id);
+    if (provider == null || provider.isEmpty()) {
+      System.err.println("W/ModuleInfoProvider: No configured module metadata provider.");
+      return modules;
+    }
+    Object res;
+    int xml;
+    try {
+      ApplicationInfo ai = getApplicationInfo(provider, 0x80 /* GET_META_DATA */, 0);
+      if (ai == null) throw new IllegalArgumentException(provider + " absent");
+      xml = ai.metaData == null ? 0 : ai.metaData.getInt(MODULE_METADATA_KEY);
+      Object app = Reflect.callStatic(Reflect.type("android.app.ActivityThread"), "currentApplication");
+      Object pm = Reflect.call(app, "getPackageManager");
+      res = pm.getClass().getMethod("getResourcesForApplication", String.class).invoke(pm, provider);
+    } catch (ReflectiveOperationException | RuntimeException e) {
+      System.err.println("W/ModuleInfoProvider: Unable to discover metadata package: " + provider + " " + e);
+      return modules;
+    }
+    org.xmlpull.v1.XmlPullParser parser = (org.xmlpull.v1.XmlPullParser) Reflect.call(res, "getXml", xml);
+    try {
+      int event = parser.next();
+      while (event != XML_START_TAG && event != XML_END_DOCUMENT) {
+        event = parser.next();
+      }
+      if (!"module-metadata".equals(parser.getName())) {  // XmlUtils.beginDocument's error
+        throw new IllegalStateException("Unexpected start tag: found " + parser.getName() + ", expected module-metadata");
+      }
+      for (;;) {
+        event = parser.next();
+        while (event != XML_START_TAG && event != XML_END_DOCUMENT) {
+          event = parser.next();
+        }
+        if (event == XML_END_DOCUMENT) break;
+        if (!"module".equals(parser.getName())) {
+          System.err.println("W/ModuleInfoProvider: Unexpected metadata element: " + parser.getName());
+          modules.clear();
+          break;
+        }
+        CharSequence name = (CharSequence) Reflect.call(res, "getText",
+            Integer.parseInt(parser.getAttributeValue(null, "name").substring(1)));
+        String packageName = parser.getAttributeValue(null, "packageName");
+        boolean hidden = Boolean.parseBoolean(parser.getAttributeValue(null, "isHidden"));
+        android.content.pm.ModuleInfo mi =
+            (android.content.pm.ModuleInfo) Reflect.newInstance(Reflect.type("android.content.pm.ModuleInfo"));
+        Reflect.call(mi, "setHidden", hidden);
+        Reflect.call(mi, "setPackageName", packageName);
+        Reflect.call(mi, "setName", name);
+        modules.put(packageName, mi);
+      }
+    } catch (org.xmlpull.v1.XmlPullParserException | java.io.IOException | RuntimeException e) {
+      System.err.println("W/ModuleInfoProvider: Error parsing module metadata " + e);
+      modules.clear();
+    }
+    return modules;
+  }
+
+  /** getInstalledModules: every module with MATCH_ALL, otherwise those whose package is installed. */
+  public List<android.content.pm.ModuleInfo> getInstalledModules(int flags) {
+    List<android.content.pm.ModuleInfo> out = new ArrayList<>();
+    for (java.util.Map.Entry<String, android.content.pm.ModuleInfo> m : modules().entrySet()) {
+      if ((flags & MATCH_ALL) != 0 || anyPackage(m.getKey()) != null) out.add(m.getValue());
+    }
+    return out;
+  }
+
+  /** getModuleInfo: by package name (by apex name with MODULE_APEX_NAME, none known here). */
+  public android.content.pm.ModuleInfo getModuleInfo(String name, int flags) {
+    if ((flags & MODULE_APEX_NAME) != 0) return null;
+    return modules().get(name);
+  }
+
   /** getSystemSharedLibraryNames: the libraries of the image's permission files. */
   public String[] getSystemSharedLibraryNames() {
     return SharedLibraries.names();

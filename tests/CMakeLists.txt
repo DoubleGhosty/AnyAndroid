@@ -733,6 +733,18 @@ quit"
              --input "after-frames 1\nsettle 6000\ntap 400 1595\nsettle 8000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings)
       set_tests_properties(e2e-process-settings-display PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # The "netpolicy" service from Settings (android.uid.system): "Data Saver" opened by its action
+      # reads getRestrictBackground (off) and the uids allowed (getUidsWithPolicy; its app list asks
+      # PackageManager.getInstalledModules: the image's module metadata declares none); a tap on
+      # "Use Data Saver" calls setRestrictBackground(true), accepted for the system uid, and the
+      # switch, read again, is on. Probes: the switch's track (accent colour) and its thumb.
+      aa_e2e(process-settings-data-saver CODE 0 MATCH "service : NetworkPolicyService.setRestrictBackground"
+        FRAME 1080x1920 "880,283,#4C5E8B" "940,283,#F9F8FF"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --trace-services --input "after-frames 1\nsettle 6000\ntap 915 283\nsettle 6000\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings
+             --action android.settings.DATA_SAVER_SETTINGS)
+      set_tests_properties(e2e-process-settings-data-saver PROPERTIES FIXTURES_REQUIRED gsi-apps)
       aa_e2e(process-calendar CODE 0
         FRAME 1080x1920 "700,60,#DDDDDD" "52,66,#666666" "130,1000,#DDDDDD" "570,450,#DDDDDD" "570,497,#333333"
               "570,1000,#FFFFFF" "900,1000,#FFFFFF"
