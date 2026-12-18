@@ -480,8 +480,12 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    messages « Access denied, requires: » et « NetworkPolicy: Neither user … ») ;
    `ConnectivityManager.getRestrictBackgroundStatus` passe par lui. `IWindowManager.getPossibleDisplayInfo`
    rend l'écran actuel (un seul état d'appareil). e2e `host-platform` (lignes « économiseur de
-   données » et « métriques de fenêtre possibles »). Pas faits : politiques à seuils, forfaits,
-   rappels des écouteurs, état de premier plan d'un uid, persistance. **Cronet natif** (18 décembre) :
+   données » et « métriques de fenêtre possibles ») ; depuis Settings, e2e
+   `process-settings-data-saver` (l'interrupteur appelle `setRestrictBackground`). `PackageService`
+   rend aussi `getInstalledModules`/`getModuleInfo` (port de `ModuleInfoProvider` sur les
+   métadonnées de `com.android.modulemetadata` ; le nom d'APEX d'un module reste inconnu, null).
+   Pas faits : politiques à seuils, forfaits, rappels des écouteurs, état de premier plan d'un
+   uid, persistance. **Cronet natif** (18 décembre) :
    le GmsCore de Google charge le Cronet de son module Chimera `CronetDynamite` (libcronet de
    Chromium 149, `…/app_chimera/m/00000001/CronetDynamite.apk!/lib/x86_64/…`) au lieu de se
    rabattre sur Cronet en Java ; e2e `process-gmscore-cronet` (`CronetProbe` : moteur de
@@ -502,10 +506,15 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `__builtin_available` (fdsan, `android_res_nquery` en -ENOSYS, `pthread_mutexattr_setprotocol`) :
    un import faible laissé à zéro y planterait. Test unitaire `bionic_events_timers_cronet_imports`,
    e2e `native-load-cronet` (Cronet 102 de microG, qui ne livre pas l'API Cronet : seuls ses
-   clients l'apportent). Pièges : un fil Java dans du code natif qui touche le VFS pendant l'arrêt
-   recevait `ThreadKill` à travers les cadres de Chromium (le verrou des shims l'avale, l'appel
-   échoue en EIO) ; à la sortie, `wmain` finit par `ExitProcess` (comme `exit_group`) pour que les
-   fils natifs encore vivants ne voient pas les destructeurs statiques. Suite : signaux délivrés,
+   clients l'apportent). Sur le vrai réseau (`AA_NETWORK_TESTS=ON`, e2e `net-gmscore-cronet-quic`,
+   `CronetRemoteProbe` avec le NetLog de Cronet) : HTTPS puis HTTP/3 sur QUIC vers
+   `www.google.com` ; QUIC demandait `IP_MTU_DISCOVER` (traduit : Linux DONT 0, WANT 1, DO 2,
+   PROBE 3 → Windows DONT 2, NOT_SET 0, DO 1, PROBE 3) et `IP_RECVTOS` ; `recvmsg` ne rend pas
+   encore la donnée annexe `IP_TOS` (Chromium s'en passe : pas d'ECN). Pièges : un fil Java dans du
+   code natif qui touche le VFS pendant l'arrêt recevait `ThreadKill` à travers les cadres de
+   Chromium (le verrou des shims l'avale, l'appel échoue en EIO) ; à la fin d'`exec`, après les
+   rapports, `end_process` appelle `ExitProcess` (comme `exit_group`) : les fils natifs encore
+   vivants ne voient ni la destruction du runtime ni celle des objets statiques. Suite : signaux délivrés,
    AF_UNIX natif, puis Mapbox/CameraX (`libandroid`, `libjnigraphics`, EGL/GLES).
 
 ## 10. Savoir-faire technique
