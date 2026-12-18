@@ -397,8 +397,9 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `mmap` faits le même jour (`pthread.cpp`, `net.cpp`, `mman.cpp` ; e2e `native-load-conscrypt`).
    Piège corrigé : `AA_SYSV_VA_START` doit faire échapper l'adresse du `va_list` (asm vide), sinon
    GCC ne sauve aucun registre d'argument (aucun `va_arg` visible) et un shim variadique lit des
-   valeurs au hasard selon l'optimisation. Suite : signaux (`sigaction` sans délivrance ?),
-   `epoll`/`eventfd`/`ALooper` pour Cronet, `libandroid`/`libjnigraphics`, puis les `.so` ARM. L'[évaluation d'ANDROWIN](evaluations/ANDROWIN.md)
+   valeurs au hasard selon l'optimisation. `epoll`, `eventfd`, `timerfd` et `ALooper` faits le
+   18 décembre pour Cronet (voir G5). Suite : signaux délivrés (`sigaction` garde seulement la
+   disposition), `libjnigraphics` et le reste de `libandroid`, puis les `.so` ARM. L'[évaluation d'ANDROWIN](evaluations/ANDROWIN.md)
    décrit ntdroid (ART réel dans un processus Windows par interception d'appels système) : c'est
    la référence pour un **processus hôte isolé** dédié au code natif ; l'option « ART réel à la
    place de notre interpréteur » est archivée.
@@ -480,8 +481,32 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `ConnectivityManager.getRestrictBackgroundStatus` passe par lui. `IWindowManager.getPossibleDisplayInfo`
    rend l'écran actuel (un seul état d'appareil). e2e `host-platform` (lignes « économiseur de
    données » et « métriques de fenêtre possibles »). Pas faits : politiques à seuils, forfaits,
-   rappels des écouteurs, état de premier plan d'un uid, persistance. Suite : Cronet natif (libcronet demande epoll,
-   eventfd, timerfd et `ALooper_addFd` ; GmsCore se rabat sur Cronet en Java).
+   rappels des écouteurs, état de premier plan d'un uid, persistance. **Cronet natif** (18 décembre) :
+   le GmsCore de Google charge le Cronet de son module Chimera `CronetDynamite` (libcronet de
+   Chromium 149, `…/app_chimera/m/00000001/CronetDynamite.apk!/lib/x86_64/…`) au lieu de se
+   rabattre sur Cronet en Java ; e2e `process-gmscore-cronet` (`CronetProbe` : moteur de
+   `BaseApplicationContext.getRealCronetEngine`, `CronetUrlRequestContext`, requête vers un serveur
+   de la boucle locale, 200 et corps lus). Il a fallu : `eventfd`, `epoll` et `timerfd` dans
+   `runtime/bionic/net.cpp` (un compteur derrière une paire de boucle locale qui garde un octet
+   tant qu'il est non nul, pour que `WSAPoll` les voie lisibles ; `epoll_wait` en tranches de
+   100 ms, EPOLLET pris en niveau), `ALooper` de libandroid dans `runtime/bionic/looper.cpp` (un
+   fil de surveillance en `WSAPoll` ; le rappel s'exécute sur le fil du Looper Java depuis
+   `nativePollOnce`, sans GIL, par `Process::post_to_looper` → `post_queue_callback` +
+   `run_blocking` + `elf::attach_thread`), les bibliothèques **dans un APK** (`apk!/lib/…`, entrée
+   stockée alignée sur 4096, comme `open_library_in_zipfile` de bionic), et `nativeLoad` d'un nom nu
+   pour un chargeur d'application qui échoue hors de `public.libraries.txt` (avant : succès sans
+   effet, d'où l'`UnsatisfiedLinkError` trompeuse sur `internal.J.N`). Aussi : `sigaction`
+   (gardé, jamais délivré), conditions sur `CLOCK_MONOTONIC`, `fnmatch`, `_ctype_` (pointeur, pas
+   tableau), `mkstemp`, `statfs`, `uname`, `getifaddrs` (liste de la libcore), `__cmsg_nxthdr`,
+   caractères larges sur `FILE`, et les fonctions d'API 28-29 que Chromium appelle derrière
+   `__builtin_available` (fdsan, `android_res_nquery` en -ENOSYS, `pthread_mutexattr_setprotocol`) :
+   un import faible laissé à zéro y planterait. Test unitaire `bionic_events_timers_cronet_imports`,
+   e2e `native-load-cronet` (Cronet 102 de microG, qui ne livre pas l'API Cronet : seuls ses
+   clients l'apportent). Pièges : un fil Java dans du code natif qui touche le VFS pendant l'arrêt
+   recevait `ThreadKill` à travers les cadres de Chromium (le verrou des shims l'avale, l'appel
+   échoue en EIO) ; à la sortie, `wmain` finit par `ExitProcess` (comme `exit_group`) pour que les
+   fils natifs encore vivants ne voient pas les destructeurs statiques. Suite : signaux délivrés,
+   AF_UNIX natif, puis Mapbox/CameraX (`libandroid`, `libjnigraphics`, EGL/GLES).
 
 ## 10. Savoir-faire technique
 
