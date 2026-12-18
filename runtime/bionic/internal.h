@@ -92,7 +92,8 @@ struct Sysv<F> {
 #define WRAP(fn) ::aa::bionic::addr(&::aa::bionic::Sysv<fn>::call)
 
 // Runs `f` on the VFS, under the process's lock (Process::locked); a VfsError becomes errno and
-// `failure`. errno is set after the lock is released: it is the calling thread's.
+// `failure`, and so does a call the lock could not finish (EIO: the runtime is shutting down).
+// errno is set after the lock is released: it is the calling thread's.
 template <typename R, typename F>
 R on_vfs(R failure, F f) {
   vfs::Vfs* v = process().vfs;
@@ -101,14 +102,18 @@ R on_vfs(R failure, F f) {
     return failure;
   }
   R result = failure;
-  int err = 0;
+  int err = kEIO;  // until `work` finishes
   auto work = [&] {
+    err = 0;
     try {
       result = f(*v);
     } catch (const vfs::VfsError& e) {
       err = e.err;
     } catch (const std::exception&) {
       err = kEIO;
+    } catch (...) {  // ThreadKill: the lock catches it, the call fails
+      err = kEIO;
+      throw;
     }
   };
   if (process().locked) {

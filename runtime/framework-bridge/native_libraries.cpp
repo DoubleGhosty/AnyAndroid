@@ -116,10 +116,17 @@ elf::Linker& linker(rt::Runtime& rt) {
       }
     };
     p.linker = l.linker.get();
-    // The GIL guards the VFS and the Linker; native code runs without it (invoke_jni).
+    // The GIL guards the VFS and the Linker; native code runs without it (invoke_jni). No C++
+    // exception may cross the native frames that called the shim, as for a JNI function
+    // (jni.cpp, guarded): one that ends `work` (ThreadKill while the runtime shuts down, from a
+    // wait of the VFS) leaves the call unfinished, which the shim reports as a failure (on_vfs:
+    // EIO); the thread ends once its native code returns to Java.
     p.locked = [&rt](const std::function<void()>& work) {
-      rt::NativeAccess access(rt);
-      work();
+      try {
+        rt::NativeAccess access(rt);
+        work();
+      } catch (...) {
+      }
     };
     bionic::attach(std::move(p));
   }

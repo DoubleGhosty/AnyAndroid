@@ -1527,10 +1527,19 @@ int dispatch(const std::vector<std::string>& argv) {
 int wmain(int argc, wchar_t** argv) {
   SetConsoleOutputCP(CP_UTF8);
   SetConsoleCP(CP_UTF8);
+  int code;
   try {
-    return dispatch(utf8_args(argc, argv));
+    code = dispatch(utf8_args(argc, argv));
   } catch (const std::exception& e) {
     err(std::string("erreur interne : ") + e.what());
-    return 70;
+    code = 70;
   }
+  // The process ends as an Android one does (exit_group): the threads still running, those a
+  // loaded .so made (Cronet's network and pool threads, the ALooper watcher of the bionic shims),
+  // stop at once, before the static objects they use are destroyed. Returning from wmain would
+  // run the static destructors while they run.
+  std::cout.flush();
+  std::cerr.flush();
+  std::fflush(nullptr);
+  ExitProcess(UINT(code));
 }
