@@ -22,6 +22,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <thread>
 #include <string>
 #include <string_view>
@@ -418,20 +419,50 @@ void register_system(rt::NativeRegistry& r) {
   r.bind(ver, "getJvmVersionInfo", "()Z", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(ver, "getJdkVersionInfo", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
 
+  // The NDK's libraries an application's namespace reaches by name (/system/etc/public.libraries.txt
+  // of the image: names, comments, and "64"/"nopreload" options after a name).
+  static const auto public_library = [](const std::string& name) {
+    static const std::set<std::string> names = [] {
+      std::set<std::string> out;
+      std::string text;
+      try {
+        auto bytes = libcore_vfs().read_file("/system/etc/public.libraries.txt", 1 << 20);
+        text.assign(bytes.begin(), bytes.end());
+      } catch (const std::exception&) {  // no list: the libraries the shims stand for
+      }
+      std::istringstream lines(text);
+      for (std::string line; std::getline(lines, line);) {
+        std::istringstream words(line);
+        std::string first;
+        if (words >> first && first[0] != '#') out.insert(first);
+      }
+      for (const char* lib : {"libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "libandroid.so"}) out.insert(lib);
+      return out;
+    }();
+    return names.count(name) != 0;
+  };
   const char* run = "Ljava/lang/Runtime;";
   r.bind(run, "nativeExit", "(I)V", [](Runtime&, NativeArgs& a) -> uint64_t { throw rt::ExitRequest{a.i32(0)}; });
   // Runtime.nativeLoad: libjavacrypto (conscrypt's JNI, compiled into AnyAndroid on BoringSSL)
   // runs its JNI_OnLoad, which registers NativeCrypto's natives. An application's .so (a path
   // under /data: its nativeLibraryDir) is loaded by the ELF Linker on the bionic shims (G4,
   // native_libraries.cpp). The platform's own libraries (libstats_jni, libandroid_runtime...: a
-  // bare name or a path of the system partitions) have their natives in the bridge and succeed
-  // without effect. The result is null or the message of the UnsatisfiedLinkError
-  // Runtime.loadLibrary0 throws.
+  // path of the system partitions, or a bare name loaded for the boot class path) have their
+  // natives in the bridge and succeed without effect. A bare name for an application's class
+  // loader comes from Runtime.loadLibrary0 when findLibrary found nothing: dlopen then only
+  // reaches the public libraries of /system/etc/public.libraries.txt (the NDK's, which the bionic
+  // shims and the bridge serve), and fails for any other ("library not found"). The result is
+  // null or the message of the UnsatisfiedLinkError Runtime.loadLibrary0 throws.
   r.bind(run, "nativeLoad", "(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/lang/Class;)Ljava/lang/String;",
          [](Runtime& rt, NativeArgs& a) -> uint64_t {
            std::string name = a.h(0) == kNull ? std::string() : rt.string_utf8(a.h(0));
            if (name.ends_with("libjavacrypto.so")) {
              return load_javacrypto(rt) ? kNull : rt.new_string_utf8("JNI_OnLoad de libjavacrypto a échoué");
+           }
+           Handle loader = a.h(1);
+           bool boot = loader == kNull || rt.class_of(loader)->descriptor == "Ljava/lang/BootClassLoader;";
+           if (!boot && !name.empty() && name.find('/') == std::string::npos && !public_library(name)) {
+             return rt.new_string_utf8("dlopen failed: library \"" + name + "\" not found");
            }
            if (!name.starts_with("/data/")) return kNull;
            std::string error = load_native_library(rt, name);

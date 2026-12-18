@@ -15,6 +15,7 @@
 #include <set>
 #include <string>
 
+#include "apk-inspector/zip_reader.h"
 #include "bionic/bionic.h"
 #include "common/log.h"
 #include "common/text.h"
@@ -45,9 +46,29 @@ std::string dir_of(const std::string& path) {
   return slash == std::string::npos ? std::string() : path.substr(0, slash);
 }
 
+// A library inside a zip file ("<apk>!/lib/x86_64/libX.so"), as bionic's open_library_in_zipfile
+// opens it: the entry must be stored without compression at a page-aligned offset (zipalign -p),
+// otherwise it is not found. Android loads the libraries of an APK in place so (an application
+// with extractNativeLibs="false", GmsCore's Chimera modules).
+std::vector<uint8_t> open_library_in_zip(vfs::Vfs& v, const std::string& path) {
+  size_t bang = path.find("!/");
+  std::vector<uint8_t> zip;
+  try {
+    zip = v.read_file(path.substr(0, bang), 1u << 30);
+  } catch (const std::exception&) {
+    return {};
+  }
+  auto archive = apk::ZipArchive::open(std::move(zip));
+  if (!archive) return {};
+  const apk::ZipEntry* entry = archive->find(path.substr(bang + 2));
+  if (!entry || entry->method != 0 || entry->data_offset % 4096 != 0) return {};
+  return archive->read(*entry);
+}
+
 // The bytes of a library: a path of the VFS, or a DT_NEEDED name searched in the known directories.
 std::vector<uint8_t> open_library(const std::string& name) {
   vfs::Vfs& v = libcore_vfs();
+  if (name.find("!/") != std::string::npos) return open_library_in_zip(v, name);
   auto read = [&](const std::string& path) -> std::vector<uint8_t> {
     try {
       return v.read_file(path, 256u << 20);
