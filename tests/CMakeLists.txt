@@ -332,6 +332,11 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-appsearch CODE 0 GOLDEN host-appsearch.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/net-demo.apk aa.host.AppSearchProbe)
+      # Processes (ADR-011, P1): a child process of the application boots its own runtime and
+      # framework and links to this one by a named pipe.
+      aa_e2e(host-processes CODE 0 GOLDEN host-processes.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/net-demo.apk aa.host.ProcessesProbe)
       # G2: libcore's NIO channels (pipes, socket and datagram channels, the poll selector).
       aa_e2e(host-nio CODE 0 GOLDEN host-nio.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

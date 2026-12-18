@@ -601,11 +601,30 @@ bool frame_is_boundary(const rt::Frame& f) {
   return c->descriptor.rfind("Laa/host/services/", 0) == 0 || c->descriptor == "Landroid/content/ContentProvider$Transport;";
 }
 
-// The uid of the code running at the top of the stack (`from` frames down), or the application's.
-int32_t running_uid(const std::vector<rt::Frame>& frames, size_t from) {
+// The uid of the code running at the top of the stack (`from` frames down); below all of it, on
+// a binder thread of this process executing a transaction of another process (ADR-011), its
+// sender; otherwise the application's. `own` asks for this process's identity instead (as
+// clearCallingIdentity sets it).
+int32_t running_uid(const std::vector<rt::Frame>& frames, size_t from, bool own = false) {
   for (size_t i = from; i-- > 0;) {
     int32_t owner = frame_owner(frames[i]);
     if (owner >= 0) return owner;
+  }
+  if (!own && remote_calling_uid() >= 0) return remote_calling_uid();
+  return app_uid();
+}
+
+// The uid a transaction sent to another process carries (ADR-011): the sender process's, as the
+// binder driver gives it. The first process is also system_server: a transaction its system
+// services send (host code first on the stack, before any application code) is system's.
+int32_t outgoing_uid_of(Runtime& rt) {
+  rt::VmThread* t = rt.current_thread();
+  if (!t || !libcore_config().binder_pipe.empty()) return app_uid();
+  for (size_t i = t->frames.size(); i-- > 0;) {
+    int32_t owner = frame_owner(t->frames[i]);
+    if (owner >= 0) return owner;
+    const rt::Class* c = t->frames[i].method ? t->frames[i].method->owner : nullptr;
+    if (c && c->host) return 1000;  // Process.SYSTEM_UID
   }
   return app_uid();
 }
@@ -747,14 +766,17 @@ void register_process_binder(rt::NativeRegistry& r) {
 
   const char* binder = "Landroid/os/Binder;";
   r.bind(binder, "getCallingUid", "()I", [](Runtime& rt, NativeArgs&) -> uint64_t { return rt::ret_int(calling_uid(rt)); });
-  r.bind(binder, "getCallingPid", "()I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(int32_t(GetCurrentProcessId())); });
+  r.bind(binder, "getCallingPid", "()I", [](Runtime&, NativeArgs&) -> uint64_t {
+    int32_t remote = remote_calling_pid();
+    return rt::ret_int(remote >= 0 ? remote : int32_t(GetCurrentProcessId()));
+  });
   // The token is the identity in force, (uid << 32) | pid, as IPCThreadState's: clearing twice
   // without a change gives the same token (Looper compares them). restoreCallingIdentity puts
   // that identity back for the frames of its caller.
   r.bind(binder, "clearCallingIdentity", "()J", [](Runtime& rt, NativeArgs&) -> uint64_t {
     int64_t token = (int64_t(calling_uid(rt)) << 32) | int64_t(GetCurrentProcessId());
     rt::VmThread* t = rt.current_thread();
-    t_cleared_uid = t ? running_uid(t->frames, t->frames.size()) : app_uid();
+    t_cleared_uid = t ? running_uid(t->frames, t->frames.size(), true) : app_uid();
     t_cleared_depth = t ? uint32_t(t->frames.size()) : 0;
     return rt::ret_long(token);
   });
@@ -885,7 +907,11 @@ void register_process_binder(rt::NativeRegistry& r) {
   r.bind(binder, "forceDowngradeToSystemStability", "()V", noop);
   r.bind(binder, "setExtensionNative", "(Landroid/os/IBinder;)V", noop, S::kStub, "extensions de Binder ignorées");
 
-  auto service_manager = [](Runtime& rt, NativeArgs&) -> uint64_t { return local_service_manager(rt); };
+  // In a child process (ADR-011), the parent's service manager through Binder.
+  auto service_manager = [](Runtime& rt, NativeArgs&) -> uint64_t {
+    Handle parent = child_context_object(rt);
+    return parent != kNull ? parent : local_service_manager(rt);
+  };
   r.bind("Lcom/android/internal/os/BinderInternal;", "getContextObject", "()Landroid/os/IBinder;", service_manager,
          S::kPartial, "gestionnaire de services local d'AnyAndroid (ADR-006)");
   r.bind("Landroid/os/ServiceManagerProxy;", "getNativeServiceManager", "()Landroid/os/IBinder;", service_manager,
@@ -1017,5 +1043,9 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_android_webkit(r);
   register_framework_egl(r);
 }
+
+// The first process's service manager (process_ipc.cpp exports it as node 0, ADR-011).
+rt::Handle host_service_manager(Runtime& rt) { return local_service_manager(rt); }
+int32_t outgoing_uid(Runtime& rt) { return outgoing_uid_of(rt); }
 
 }  // namespace aa::bridge

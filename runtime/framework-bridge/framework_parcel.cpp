@@ -229,28 +229,75 @@ void parcel_write_byte_vector(Runtime& rt, Handle parcel_object, const std::vect
   write_raw(rt, p, v.data(), uint32_t(v.size()));
 }
 
+// --- Transport between processes (process_ipc.cpp, ADR-011) ----------------------------------------
+// The table is used under the runtime's lock, as every Parcel native.
+
+int64_t parcel_native_create() {
+  auto& t = table();
+  ++t.allocated;
+  if (!t.free.empty()) {
+    size_t i = t.free.back();
+    t.free.pop_back();
+    t.slots[i] = std::make_unique<NativeParcel>();
+    return int64_t(i + 1);
+  }
+  t.slots.push_back(std::make_unique<NativeParcel>());
+  return int64_t(t.slots.size());
+}
+
+void parcel_native_destroy(int64_t ptr) {
+  auto& t = table();
+  if (ptr > 0 && uint64_t(ptr) <= t.slots.size() && t.slots[size_t(ptr - 1)]) {
+    t.slots[size_t(ptr - 1)].reset();
+    t.free.push_back(size_t(ptr - 1));
+    --t.allocated;
+  }
+}
+
+int64_t parcel_native_ptr(Runtime& rt, Handle parcel_object) {
+  rt::Object& o = rt.nonnull(parcel_object, "Parcel");
+  rt::Field* f = find_field(o.klass, "mNativePtr", "J");
+  if (!f || f->is_static()) rt.throw_new("Ljava/lang/IllegalStateException;", "Parcel sans natif");
+  return int64_t(uint64_t(o.fields.at(f->slot)) | (uint64_t(o.fields.at(f->slot + 1)) << 32));
+}
+
+// The parcel's bytes (up to its size) and its binders, each with the offset of its entry
+// (libbinder's flat_binder_object, as nativeWriteStrongBinder writes it).
+std::vector<uint8_t> parcel_wire_data(Runtime& rt, int64_t ptr, std::vector<std::pair<uint32_t, Handle>>& binders) {
+  NativeParcel& p = parcel(rt, ptr);
+  std::vector<uint8_t> data(p.data.begin(), p.data.begin() + p.size);
+  for (uint32_t off : p.binder_offsets) {
+    if (uint64_t(off) + 8 > p.size) continue;
+    int32_t index;
+    std::memcpy(&index, data.data() + off + 4, 4);
+    if (index < 0 || size_t(index) >= p.binders.size()) continue;
+    binders.emplace_back(off, p.binders[size_t(index)].get());
+  }
+  return data;
+}
+
+// Replaces the parcel's content by bytes received and their binders (their entries are made to
+// point at the parcel's own side table), positioned at the start.
+void parcel_wire_load(Runtime& rt, int64_t ptr, std::vector<uint8_t> data,
+                      const std::vector<std::pair<uint32_t, Handle>>& binders) {
+  NativeParcel& p = parcel(rt, ptr);
+  p = NativeParcel{};
+  p.size = uint32_t(data.size());
+  p.data = std::move(data);
+  for (const auto& [off, h] : binders) {
+    if (uint64_t(off) + 8 > p.size) continue;
+    int32_t index = int32_t(p.binders.size());
+    p.binders.emplace_back(rt, h);
+    p.binder_offsets.push_back(off);
+    std::memcpy(p.data.data() + off + 4, &index, 4);
+  }
+}
+
 void register_parcel_natives(rt::NativeRegistry& r) {
   const char* pc = "Landroid/os/Parcel;";
-  r.bind(pc, "nativeCreate", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
-    auto& t = table();
-    ++t.allocated;
-    if (!t.free.empty()) {
-      size_t i = t.free.back();
-      t.free.pop_back();
-      t.slots[i] = std::make_unique<NativeParcel>();
-      return uint64_t(i + 1);
-    }
-    t.slots.push_back(std::make_unique<NativeParcel>());
-    return uint64_t(t.slots.size());
-  });
+  r.bind(pc, "nativeCreate", "()J", [](Runtime&, NativeArgs&) -> uint64_t { return uint64_t(parcel_native_create()); });
   r.bind(pc, "nativeDestroy", "(J)V", [](Runtime&, NativeArgs& a) -> uint64_t {
-    auto& t = table();
-    int64_t ptr = a.i64(0);
-    if (ptr > 0 && uint64_t(ptr) <= t.slots.size() && t.slots[size_t(ptr - 1)]) {
-      t.slots[size_t(ptr - 1)].reset();
-      t.free.push_back(size_t(ptr - 1));
-      --t.allocated;
-    }
+    parcel_native_destroy(a.i64(0));
     return 0;
   });
   r.bind(pc, "nativeFreeBuffer", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {

@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "bionic/bionic.h"
@@ -59,6 +60,8 @@ std::vector<std::pair<std::string, std::string>> process_environment();
 // EGLImpl without an OpenGL driver (framework_egl.cpp).
 void register_framework_egl(rt::NativeRegistry& r);
 void register_framework_graphics(rt::NativeRegistry& r);
+// Processes of the application (process_ipc.cpp, ADR-011).
+void register_process_natives(rt::NativeRegistry& r);
 // Paint (framework_paint.cpp), registered by register_framework_graphics.
 void register_framework_paint(rt::NativeRegistry& r);
 // Path (framework_path.cpp), registered by register_framework_graphics.
@@ -225,6 +228,22 @@ int64_t parcel_read_i64(rt::Runtime& rt, rt::Handle parcel, bool* ok);
 void parcel_write_i64(rt::Runtime& rt, rt::Handle parcel, int64_t v);
 std::vector<uint8_t> parcel_read_byte_vector(rt::Runtime& rt, rt::Handle parcel, bool* ok);
 void parcel_write_byte_vector(rt::Runtime& rt, rt::Handle parcel, const std::vector<uint8_t>& v);
+// Parcels between processes (process_ipc.cpp, ADR-011), under the runtime's lock.
+int64_t parcel_native_create();
+void parcel_native_destroy(int64_t ptr);
+int64_t parcel_native_ptr(rt::Runtime& rt, rt::Handle parcel);
+std::vector<uint8_t> parcel_wire_data(rt::Runtime& rt, int64_t ptr, std::vector<std::pair<uint32_t, rt::Handle>>& binders);
+void parcel_wire_load(rt::Runtime& rt, int64_t ptr, std::vector<uint8_t> data,
+                      const std::vector<std::pair<uint32_t, rt::Handle>>& binders);
+// Binder identity across processes (process_ipc.cpp): the sender of the transaction the current
+// thread executes (-1 outside one), and the uid a transaction sent by this thread carries.
+int32_t remote_calling_uid();
+int32_t remote_calling_pid();
+int32_t outgoing_uid(rt::Runtime& rt);
+// In a child process (ADR-011): the parent's service manager (handle 0); kNull in the first one.
+rt::Handle child_context_object(rt::Runtime& rt);
+// The first process's own service manager (framework_natives.cpp).
+rt::Handle host_service_manager(rt::Runtime& rt);
 // KeyCharacterMap, KeyEvent (framework_input.cpp), registered by register_framework_natives.
 void register_framework_input(rt::NativeRegistry& r);
 // The packages of the system image (framework_packages.cpp), for the host's PackageService.

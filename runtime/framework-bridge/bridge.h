@@ -122,6 +122,14 @@ struct LibcoreConfig {
   // (u0_a0), or that of the system's shared user its manifest declares (android:sharedUserId
   // android.uid.system: 1000), as PackageManagerService assigns it.
   int32_t uid = 10000;
+  // Processes (ADR-011). How to start another process of this application: the executable
+  // and the exec options to repeat (start-up path, image, sandbox, host DEX), then the APK.
+  std::wstring child_executable;
+  std::vector<std::string> child_options;
+  std::string child_apk;
+  // In a child process: its name (android:process) and the named pipe to its parent.
+  std::string process_name;
+  std::string binder_pipe;
 };
 // The uid of one of the system's shared users (Process.*_UID), -1 for any other name.
 int32_t shared_user_uid(const std::string& shared_user_id);

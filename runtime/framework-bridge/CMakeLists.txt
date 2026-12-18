@@ -57,6 +57,7 @@ add_library(aa_bridge STATIC
   libcore_zip.cpp
   native_libraries.cpp
   native_memory.cpp
+  process_ipc.cpp
   skia_bridge.cpp
   text_services.cpp)
 target_link_libraries(aa_bridge PRIVATE aa_expat aa_miniz aa_regex aa_skia aa_sqlite aa_tremolo aa_mp3dec aa_conscrypt)

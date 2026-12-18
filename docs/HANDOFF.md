@@ -548,6 +548,18 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `PhenotypeUpdateService` (`:instant_app_installer`) échoue (`Cannot cast ptd to adil`). Essai
    manuel (non commité) : sans démarrer les services des autres processus, l'écran « Sign in »
    s'affiche. Il faut de vrais processus séparés par `android:process`.
+   **Processus multiples** ([ADR-011](adr/ADR-011-processus-multiples.md), 18 décembre) : P1 et
+   P2 faits (`process_ipc.cpp`, `Processes`, `ChildProcess`, `BinderPool`, e2e `host-processes`
+   avec `ProcessesProbe`). Un enfant est `anyandroid exec … --process <nom> --binder-pipe <canal>
+   <apk> aa.host.ChildProcess [classe]` (mêmes options que le parent, même bac à sable) ; il ne
+   démarre pas `SystemServer` : `BinderInternal.getContextObject` y est le `servicemanager` du
+   parent (nœud 0). Pièges levés : sur un canal ouvert en synchrone, Windows sérialise lecture et
+   écriture (le fil lecteur bloquait chaque envoi) : E/S recouvrantes des deux côtés ; un appel
+   synchrone peut doubler des `oneway` encore en file (comme sur Android : seul l'ordre des
+   `oneway` vers un même nœud est garanti). L'uid envoyé par le premier processus est 1000 quand
+   du code d'hôte (ses services système) est le premier sur la pile. Suite : P3, dont
+   `bindApplication` porte un `ParcelFileDescriptor` (mémoire partagée de
+   `ApplicationSharedMemory`) : les descripteurs dans les `Parcel` (prévus en P4) viennent avec.
 
 ## 10. Savoir-faire technique
 

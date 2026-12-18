@@ -15,6 +15,7 @@
 #include <functional>
 #include <io.h>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -167,7 +168,7 @@ bool parse_args(const std::vector<std::string>& argv, Args& a) {
                                                    "--script",    "--do",       "--max-instructions", "--top", "--output",
                                                    "--partition", "--bootclasspath", "--system-image", "--data-dir", "--host-dex",
                                                    "--get",       "--locale",   "--density", "--frame-out", "--title",
-                                                   "--input", "--wall-clock", "--lib", "--call"};
+                                                   "--input", "--wall-clock", "--lib", "--call", "--process", "--binder-pipe"};
   for (size_t i = 1; i < argv.size(); ++i) {
     const std::string& s = argv[i];
     if (a.command.empty() && !text::starts_with(s, "--")) {
@@ -691,9 +692,11 @@ int cmd_exec(const Args& a) {
   for (const auto& d : boot.dex) runtime.add_boot_dex(d.get());
   // AnyAndroid's host code (system services, ADR-006), after the boot class path.
   std::unique_ptr<dex::DexFile> host_dex;
+  fs::path host_dex_path;
   if (!boot.dex.empty()) {
     fs::path host_path = a.has("--host-dex") ? path_from_utf8(a.get("--host-dex")) : default_host_dex();
     if (!host_path.empty() && fs::exists(host_path)) {
+      host_dex_path = fs::absolute(host_path);
       try {
         host_dex = dex::DexFile::open(read_file(host_path, 64u << 20), path_utf8(host_path));
       } catch (const std::exception& e) {
@@ -791,6 +794,29 @@ int cmd_exec(const Args& a) {
       }
       bridge::libcore_config().vfs = vfs::make_android_vfs(lo);
       log::info("vfs", "données de l'application : " + path_utf8(lo.data_root));
+      // The other processes of the application (ADR-011): the same executable and start-up, the
+      // same sandbox (/data is shared by the processes of a phone), the same APK.
+      auto& cfg = bridge::libcore_config();
+      wchar_t exe[MAX_PATH * 4];
+      DWORD n = GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe)));
+      if (n > 0 && n < std::size(exe)) cfg.child_executable.assign(exe, n);
+      cfg.child_options = {"--bootclasspath", path_utf8(fs::absolute(bcp_dir)), "--data-dir",
+                           path_utf8(fs::absolute(lo.data_root))};
+      if (a.has("--system-image")) {
+        cfg.child_options.push_back("--system-image");
+        cfg.child_options.push_back(path_utf8(fs::absolute(path_from_utf8(a.get("--system-image")))));
+      }
+      if (!host_dex_path.empty()) {
+        cfg.child_options.push_back("--host-dex");
+        cfg.child_options.push_back(path_utf8(host_dex_path));
+      }
+      if (a.has("--log-level")) {
+        cfg.child_options.push_back("--log-level");
+        cfg.child_options.push_back(a.get("--log-level"));
+      }
+      cfg.child_apk = path_utf8(fs::absolute(path_from_utf8(file)));
+      cfg.process_name = a.get("--process");
+      cfg.binder_pipe = a.get("--binder-pipe");
     } catch (const std::exception& e) {
       err("système de fichiers de l'application : " + std::string(e.what()));
       return kUsage;
@@ -813,7 +839,8 @@ int cmd_exec(const Args& a) {
     // the class path; they need the framework (not with --libcore-only).
     bool framework = std::find(boot.device_paths.begin(), boot.device_paths.end(),
                                "/system/framework/framework.jar") != boot.device_paths.end();
-    if (host_dex && framework && runtime.lookup_class("Laa/host/SystemServer;")) {
+    // A child process (ADR-011) uses the system services of its parent, the first process.
+    if (host_dex && framework && !a.has("--process") && runtime.lookup_class("Laa/host/SystemServer;")) {
       rt::Handle apk_path = runtime.new_string_utf8(bridge::libcore_config().class_path);
       runtime.call_static("Laa/host/SystemServer;", "start", "(Ljava/lang/String;)V", {apk_path});
     }

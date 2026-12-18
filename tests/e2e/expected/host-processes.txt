@@ -1,0 +1,7 @@
+enfant : service « aa.test.echo » vu comme android.os.BinderProxy
+enfant : écho « bonjour », appelant uid 10000, autre processus true
+enfant : gestionnaire de paquets android.content.pm.IPackageManager$Stub$Proxy, paquet com.anyandroid.samples.net
+enfant : le rappel a répondu « enfant, « rappel » reçu de uid 1000 sur le fil « main » »
+enfant : appels oneway reçus dans l'ordre « a,b,c,d »
+processus : enfant terminé true, code 0
+processus : mort de l'enfant notifiée (linkToDeath) true

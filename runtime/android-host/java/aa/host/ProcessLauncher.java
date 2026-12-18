@@ -61,7 +61,7 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
    * AA_STACKS_EVERY_MS too, again at that interval (a hang whose moment is not known, in an
    * interactive session).
    */
-  private static void dumpStacksLater() {
+  static void dumpStacksLater() {
     // The host's environment, which System.getenv does not show (the Android environment).
     long after = nativeStacksAfterMs();
     if (after < 0) return;
