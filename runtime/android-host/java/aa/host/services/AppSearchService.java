@@ -6,6 +6,8 @@ import android.app.appsearch.AppSearchSchema;
 import android.app.appsearch.GenericDocument;
 import android.app.appsearch.GetSchemaResponse;
 import android.app.appsearch.InternalSetSchemaResponse;
+import android.app.appsearch.InternalVisibilityConfig;
+import android.app.appsearch.SchemaVisibilityConfig;
 import android.app.appsearch.SearchResult;
 import android.app.appsearch.SearchResultPage;
 import android.app.appsearch.SearchSpec;
@@ -28,10 +30,12 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 
 /**
@@ -41,7 +45,10 @@ import java.util.TreeSet;
  *
  * <p>What is reproduced: one store per package and database, as AppSearchImpl prefixes them;
  * the caller's package checked against its uid; setSchema (the schemas and their version; a type
- * that disappears takes its documents with it and is reported deleted); putDocuments (a document
+ * that disappears takes its documents with it and is reported deleted; the visibility settings of
+ * each type, kept as the VisibilityStore does and given back to the owner by getSchema: hidden
+ * from the system, visible to packages, permissions, publicly visible, visible to configs);
+ * putDocuments (a document
  * of an unknown type is refused, RESULT_NOT_FOUND), getDocuments, removeByDocumentId,
  * removeByQuery, getNamespaces, getStorageInfo, reportUsage; search and its pages (the next page
  * token, getNextPage, invalidateNextPageToken) with the filters of SearchSpec on schema types,
@@ -55,7 +62,7 @@ import java.util.TreeSet;
  * nested documents included; TERM_MATCH_PREFIX accepts a word that starts with the term. Not
  * done: operators, property restricts and functions of the query language; projections and
  * snippets (whole documents are returned); joins; schema compatibility checks (a changed type is
- * accepted as is) and migrations; visibility to other packages (another package's databases are
+ * accepted as is) and migrations; applying visibility to other packages (another package's databases are
  * not seen: getDocuments of another target package finds nothing, globalSearch searches the
  * caller's own databases); observers (registered, never called); search suggestions (none);
  * blobs, putDocumentsFromFile and writeSearchResultsToFile (refused).
@@ -75,6 +82,8 @@ public final class AppSearchService extends IAppSearchManager.Stub {
     final String packageName;
     final String name;
     final Map<String, AppSearchSchema> schemas = new LinkedHashMap<>();
+    /** The visibility of each type (AppSearchImpl's VisibilityStore). */
+    final Map<String, InternalVisibilityConfig> visibility = new LinkedHashMap<>();
     int version;
     final Map<String, Map<String, GenericDocumentParcel>> documents = new LinkedHashMap<>();
     /** Usage of each document ("namespace\0id"): count, then last use. */
@@ -200,6 +209,10 @@ public final class AppSearchService extends IAppSearchManager.Stub {
       d.documents.values().removeIf(Map::isEmpty);
       d.schemas.clear();
       d.schemas.putAll(next);
+      d.visibility.clear();
+      for (InternalVisibilityConfig v : request.getVisibilityConfigs()) {
+        if (next.containsKey(v.getSchemaType())) d.visibility.put(v.getSchemaType(), v);
+      }
       d.version = request.getSchemaVersion();
       save();
       SetSchemaResponse response = new SetSchemaResponse.Builder().addDeletedTypes(deleted).build();
@@ -214,11 +227,29 @@ public final class AppSearchService extends IAppSearchManager.Stub {
       GetSchemaResponse.Builder b = new GetSchemaResponse.Builder();
       Database d = target.equals(pkg) ? database(pkg, request.getDatabaseName(), false) : null;
       if (d != null) {
-        for (AppSearchSchema s : d.schemas.values()) b.addSchema(s);
+        for (AppSearchSchema s : d.schemas.values()) {
+          b.addSchema(s);
+          InternalVisibilityConfig v = d.visibility.get(s.getSchemaType());
+          if (v != null) visibility(b, s.getSchemaType(), v);
+        }
         b.setVersion(d.version);
       }
       return AppSearchResultParcel.fromGetSchemaResponse(b.build());
     });
+  }
+
+  /** The visibility of a type in GetSchemaResponse, as AppSearchImpl.getSchema gives it to the database's owner. */
+  private static void visibility(GetSchemaResponse.Builder b, String type, InternalVisibilityConfig v) {
+    if (v.isNotDisplayedBySystem()) b.addSchemaTypeNotDisplayedBySystem(type);
+    SchemaVisibilityConfig c = v.getVisibilityConfig();
+    if (!c.getAllowedPackages().isEmpty()) b.setSchemaTypeVisibleToPackages(type, new HashSet<>(c.getAllowedPackages()));
+    if (!c.getRequiredPermissions().isEmpty()) {
+      Set<Set<Integer>> permissions = new HashSet<>();
+      for (Set<Integer> all : c.getRequiredPermissions()) permissions.add(new HashSet<>(all));
+      b.setRequiredPermissionsForSchemaTypeVisibility(type, permissions);
+    }
+    if (c.getPubliclyVisibleTargetPackage() != null) b.setPubliclyVisibleSchema(type, c.getPubliclyVisibleTargetPackage());
+    if (!v.getVisibleToConfigs().isEmpty()) b.setSchemaTypeVisibleToConfigs(type, v.getVisibleToConfigs());
   }
 
   public void getNamespaces(android.app.appsearch.aidl.GetNamespacesAidlRequest request, IAppSearchResultCallback callback) {
@@ -613,7 +644,7 @@ public final class AppSearchService extends IAppSearchManager.Stub {
   // --- Storage -------------------------------------------------------------------------------
 
   private static final int MAGIC = 0x41415353;  // "AASS"
-  private static final int VERSION = 1;
+  private static final int VERSION = 2;  // 2: the visibility of the types
 
   private static long parcelSize(GenericDocumentParcel doc) {
     Parcel p = Parcel.obtain();
@@ -640,15 +671,22 @@ public final class AppSearchService extends IAppSearchManager.Stub {
       byte[] bytes = Files.readAllBytes(store.toPath());
       p.unmarshall(bytes, 0, bytes.length);
       p.setDataPosition(0);
-      if (p.readInt() != MAGIC || p.readInt() != VERSION) throw new IOException("unknown format");
+      if (p.readInt() != MAGIC) throw new IOException("unknown format");
+      int format = p.readInt();
+      if (format != 1 && format != VERSION) throw new IOException("unknown format " + format);
       Object schemaCreator = creator("android.app.appsearch.AppSearchSchema");
       Object docCreator = creator("android.app.appsearch.safeparcel.GenericDocumentParcel");
+      Object visibilityCreator = creator("android.app.appsearch.InternalVisibilityConfig");
       for (int n = p.readInt(); n > 0; n--) {
         Database d = new Database(p.readString(), p.readString());
         d.version = p.readInt();
         for (int s = p.readInt(); s > 0; s--) {
           AppSearchSchema schema = (AppSearchSchema) create(schemaCreator, p);
           d.schemas.put(schema.getSchemaType(), schema);
+        }
+        for (int v = format >= 2 ? p.readInt() : 0; v > 0; v--) {
+          InternalVisibilityConfig config = (InternalVisibilityConfig) create(visibilityCreator, p);
+          d.visibility.put(config.getSchemaType(), config);
         }
         for (int k = p.readInt(); k > 0; k--) {
           GenericDocumentParcel doc = (GenericDocumentParcel) create(docCreator, p);
@@ -680,6 +718,8 @@ public final class AppSearchService extends IAppSearchManager.Stub {
         p.writeInt(d.version);
         p.writeInt(d.schemas.size());
         for (AppSearchSchema s : d.schemas.values()) s.writeToParcel(p, 0);
+        p.writeInt(d.visibility.size());
+        for (InternalVisibilityConfig v : d.visibility.values()) v.writeToParcel(p, 0);
         Collection<GenericDocumentParcel> docs = new ArrayList<>();
         for (Map<String, GenericDocumentParcel> ns : d.documents.values()) docs.addAll(ns.values());
         p.writeInt(docs.size());

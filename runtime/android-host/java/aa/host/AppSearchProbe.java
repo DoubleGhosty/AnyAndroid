@@ -109,8 +109,13 @@ public final class AppSearchProbe {
     return build(b);
   }
 
-  private static Object setSchema(List<Object> schemas, int version) {
-    Object request = Reflect.newInstance(type("aidl.SetSchemaAidlRequest"), source, DB, schemas, new ArrayList<>(), false,
+  private static Object setSchema(List<Object> schemas, int version, String... hidden) {
+    // The visibility of the types, as AppSearchSession.setSchema sends it (InternalVisibilityConfig).
+    Object public_ = Reflect.newInstance(type("SetSchemaRequest$Builder"));
+    Reflect.call(public_, "addSchemas", new ArrayList<>(schemas));
+    for (String t : hidden) Reflect.call(public_, "setSchemaTypeDisplayedBySystem", t, false);
+    Object visibility = Reflect.callStatic(type("InternalVisibilityConfig"), "toInternalVisibilityConfigs", build(public_));
+    Object request = Reflect.newInstance(type("aidl.SetSchemaAidlRequest"), source, DB, schemas, visibility, false,
         version, user, 0L, 0, null);
     Object response = call("setSchema", request);
     if (response instanceof String) return response;
@@ -165,10 +170,11 @@ public final class AppSearchProbe {
     System.out.println("documents : " + put(note("n1", "Courses du marché", 1), note("n2", "Marché de Noël", 3),
         note("n3", "Liste de lecture", 2), old, Reflect.call(build(Reflect.newInstance(type("GenericDocument$Builder"),
             "notes", "inconnu", "Inconnu")), "getDocumentParcel")));
-    System.out.println("schéma v2 : " + setSchema(new ArrayList<>(Arrays.asList(schema("Note"))), 2));
+    System.out.println("schéma v2 : " + setSchema(new ArrayList<>(Arrays.asList(schema("Note"))), 2, "Note"));
     Object schemaResponse = call("getSchema", Reflect.newInstance(type("aidl.GetSchemaAidlRequest"), source, pkg, DB, user, 0L, false));
     System.out.println("lu : version " + Reflect.call(schemaResponse, "getVersion") + ", types "
-        + ((java.util.Set<?>) Reflect.call(schemaResponse, "getSchemas")).size());
+        + ((java.util.Set<?>) Reflect.call(schemaResponse, "getSchemas")).size() + ", cachés au système "
+        + Reflect.call(schemaResponse, "getSchemaTypesNotDisplayedBySystem"));
 
     Object get = build(Reflect.call(Reflect.newInstance(type("GetByDocumentIdRequest$Builder"), "notes"), "addIds",
         (Object) new String[] {"n1", "vieux", "absent"}));

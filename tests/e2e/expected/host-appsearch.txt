@@ -2,7 +2,7 @@ session : null
 schéma : supprimés []
 documents : {inconnu=échec 6, n1=ok, n2=ok, n3=ok, vieux=ok}
 schéma v2 : supprimés [Ancien]
-lu : version 2, types 1
+lu : version 2, types 1, cachés au système {Note}
 lecture : {absent=échec 6, n1=Note, vieux=échec 6}
 recherche « marché » : [n2=Marché de Noël] +page, suite [n1=Courses du marché]
 préfixe « lec » : [n3=Liste de lecture], exact « lec » []
