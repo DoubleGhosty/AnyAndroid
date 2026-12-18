@@ -25,6 +25,11 @@ constexpr int32_t kSoReuseaddr = 2, kSoType = 3, kSoError = 4, kSoDontroute = 5,
                   kSoProtocol = 38, kSoDomain = 39;
 constexpr int32_t kTcpNodelay = 1, kTcpMaxseg = 2, kTcpKeepidle = 4, kTcpKeepintvl = 5, kTcpKeepcnt = 6;
 constexpr int32_t kIpTos = 1, kIpTtl = 2, kIpMulticastTtl = 33, kIpMulticastLoop = 34, kIpMulticastAll = 49;
+// Path MTU discovery and the received TOS/traffic class (QUIC sockets): IP_MTU_DISCOVER, IP_RECVTOS,
+// IP_MTU; IPV6_MTU_DISCOVER, IPV6_MTU, IPV6_RECVTCLASS. IP_PMTUDISC_DONT 0, WANT 1, DO 2, PROBE 3,
+// INTERFACE 4, OMIT 5.
+constexpr int32_t kIpMtuDiscover = 10, kIpRecvtos = 13, kIpMtu = 14, kIpv6MtuDiscover = 23, kIpv6Mtu = 24,
+                  kIpv6Recvtclass = 66;
 constexpr int32_t kIpv6UnicastHops = 16, kIpv6MulticastHops = 18, kIpv6MulticastLoop = 19, kIpv6V6only = 26,
                   kIpv6Tclass = 67;
 constexpr int16_t kPollIn = 0x1, kPollOut = 0x4, kPollErr = 0x8, kPollHup = 0x10, kPollNval = 0x20,
@@ -197,6 +202,8 @@ inline std::optional<WinOption> win_option(int32_t level, int32_t option) {
         case lx::kIpTtl: return WinOption{IPPROTO_IP, IP_TTL};
         case lx::kIpMulticastTtl: return WinOption{IPPROTO_IP, IP_MULTICAST_TTL};
         case lx::kIpMulticastLoop: return WinOption{IPPROTO_IP, IP_MULTICAST_LOOP};
+        case lx::kIpRecvtos: return WinOption{IPPROTO_IP, IP_RECVTOS};
+        case lx::kIpMtu: return WinOption{IPPROTO_IP, IP_MTU};
         default: return std::nullopt;
       }
     case lx::kIpprotoIpv6:
@@ -206,6 +213,8 @@ inline std::optional<WinOption> win_option(int32_t level, int32_t option) {
         case lx::kIpv6MulticastLoop: return WinOption{IPPROTO_IPV6, IPV6_MULTICAST_LOOP};
         case lx::kIpv6V6only: return WinOption{IPPROTO_IPV6, IPV6_V6ONLY};
         case lx::kIpv6Tclass: return WinOption{IPPROTO_IPV6, IPV6_TCLASS};
+        case lx::kIpv6Recvtclass: return WinOption{IPPROTO_IPV6, IPV6_RECVTCLASS};
+        case lx::kIpv6Mtu: return WinOption{IPPROTO_IPV6, IPV6_MTU};
         default: return std::nullopt;
       }
     default: return std::nullopt;

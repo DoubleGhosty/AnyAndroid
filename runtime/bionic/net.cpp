@@ -314,6 +314,30 @@ int AA_SYSV bi_getpeername(int fd, void* addr, uint32_t* len) { return name_of(f
 
 // setsockopt and getsockopt: int options through Winsock's equivalents, the timeouts
 // (struct timeval) and SO_LINGER converted, SO_TYPE/SO_DOMAIN/SO_PROTOCOL from the socket.
+// IP_MTU_DISCOVER and IPV6_MTU_DISCOVER (QUIC sets IP_PMTUDISC_DO: datagrams never fragmented):
+// Windows 10 has them with other values (PMTUD_STATE: NOT_SET 0, DO 1, DONT 2, PROBE 3). WANT is
+// Windows' default (NOT_SET); INTERFACE and OMIT set DF as DO does.
+bool is_mtu_discover(int level, int option) {
+  return (level == lx::kIpprotoIp && option == lx::kIpMtuDiscover) || (level == lx::kIpprotoIpv6 && option == lx::kIpv6MtuDiscover);
+}
+int win_pmtud(int32_t linux_mode) {
+  switch (linux_mode) {
+    case 0: return IP_PMTUDISC_DONT;
+    case 1: return IP_PMTUDISC_NOT_SET;
+    case 2: case 4: case 5: return IP_PMTUDISC_DO;
+    case 3: return IP_PMTUDISC_PROBE;
+    default: return -1;
+  }
+}
+int32_t linux_pmtud(DWORD win_mode) {
+  switch (win_mode) {
+    case IP_PMTUDISC_DONT: return 0;
+    case IP_PMTUDISC_DO: return 2;
+    case IP_PMTUDISC_PROBE: return 3;
+    default: return 1;  // NOT_SET: the system's choice, as WANT
+  }
+}
+
 int AA_SYSV bi_setsockopt(int fd, int level, int option, const void* value, uint32_t len) {
   Held h;
   if (!hold(fd, h)) return -1;
@@ -333,6 +357,17 @@ int AA_SYSV bi_setsockopt(int fd, int level, int option, const void* value, uint
     return setsockopt(h.s, SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&w), sizeof w) ? wsa_fail() : 0;
   }
   if (level == lx::kSolSocket && option == lx::kSoReuseport) return fail(lx::kENOPROTOOPT);
+  if (is_mtu_discover(level, option)) {
+    if (len < 4) return fail(kEINVAL);
+    int32_t mode;
+    std::memcpy(&mode, value, 4);
+    int win = win_pmtud(mode);
+    if (win < 0) return fail(kEINVAL);
+    DWORD d = DWORD(win);
+    return setsockopt(h.s, level == lx::kIpprotoIp ? IPPROTO_IP : IPPROTO_IPV6,
+                      level == lx::kIpprotoIp ? IP_MTU_DISCOVER : IPV6_MTU_DISCOVER, reinterpret_cast<const char*>(&d),
+                      sizeof d) ? wsa_fail() : 0;
+  }
   auto w = ::aa::linuxnet::win_option(level, option);
   if (!w) return fail(lx::kENOPROTOOPT);
   int32_t v = 0;
@@ -391,6 +426,15 @@ int AA_SYSV bi_getsockopt(int fd, int level, int option, void* value, uint32_t* 
       }
       default: break;
     }
+  }
+  if (is_mtu_discover(level, option)) {
+    DWORD m = 0;
+    int n = sizeof m;
+    if (getsockopt(h.s, level == lx::kIpprotoIp ? IPPROTO_IP : IPPROTO_IPV6,
+                   level == lx::kIpprotoIp ? IP_MTU_DISCOVER : IPV6_MTU_DISCOVER, reinterpret_cast<char*>(&m), &n)) {
+      return wsa_fail();
+    }
+    return put_int(linux_pmtud(m));
   }
   auto w = ::aa::linuxnet::win_option(level, option);
   if (!w) return fail(lx::kENOPROTOOPT);

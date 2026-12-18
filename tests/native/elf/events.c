@@ -249,6 +249,9 @@ extern int sched_setaffinity(int, size_t, const void*);
 extern int fork(void);
 extern int waitpid(int, int*, int);
 extern int setpriority(int, unsigned, int);
+extern int socket(int, int, int);
+extern int setsockopt(int, int, int, const void*, unsigned);
+extern int getsockopt(int, int, int, void*, unsigned*);
 extern int getpriority(int, unsigned);
 
 static void on_signal(int s) { (void)s; }
@@ -360,5 +363,21 @@ int cronet_imports(const char* base) {
   errno = 0;
   if (fork() != -1 || errno != 38 || waitpid(-1, 0, 0) != -1 || errno != 10) return 35;
   if (setpriority(0, 0, -4) || getpriority(0, 0) != -4) return 36;
+  // The options QUIC sets on its UDP socket (Chromium's QuicSessionPool): path MTU discovery
+  // (IP_PMTUDISC_DO, read back as Linux's value) and the received TOS; an unknown mode is refused.
+  int udp = socket(2 /* AF_INET */, 2 /* SOCK_DGRAM */, 0);
+  int value = 2;
+  unsigned vlen = 4;
+  if (udp < 0 || setsockopt(udp, 0 /* IPPROTO_IP */, 10 /* IP_MTU_DISCOVER */, &value, 4)) return 37;
+  value = -1;
+  if (getsockopt(udp, 0, 10, &value, &vlen) || value != 2) return 38;
+  value = 0;  // IP_PMTUDISC_DONT
+  if (setsockopt(udp, 0, 10, &value, 4) || getsockopt(udp, 0, 10, &value, &vlen) || value != 0) return 39;
+  value = 9;
+  errno = 0;
+  if (setsockopt(udp, 0, 10, &value, 4) != -1 || errno != 22) return 40;
+  value = 1;
+  if (setsockopt(udp, 0, 13 /* IP_RECVTOS */, &value, 4) || getsockopt(udp, 0, 13, &value, &vlen) || value != 1) return 41;
+  close(udp);
   return 0;
 }
