@@ -44,7 +44,9 @@ if(DEFINED ACTUAL)
   file(WRITE "${ACTUAL}" "${out}")
 endif()
 
-if(NOT "${code}" STREQUAL "${EXPECT_CODE}")
+# CODE ANY: the test checks the output only (an application whose own background work may end
+# the process, as GmsCore's crash handler does, independently of what is tested).
+if(NOT "${EXPECT_CODE}" STREQUAL "ANY" AND NOT "${code}" STREQUAL "${EXPECT_CODE}")
   message(FATAL_ERROR "code de sortie ${code} (attendu ${EXPECT_CODE})\n--- stdout ---\n${out}\n--- stderr ---\n${err}")
 endif()
 

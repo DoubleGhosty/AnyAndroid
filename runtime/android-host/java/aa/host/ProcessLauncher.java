@@ -92,6 +92,13 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
   /** AA_STACKS_EVERY_MS of the host's environment, -1 when unset. */
   private static native long nativeStacksEveryMs();
 
+  /** Ends the process from a probe's own thread, on the main Looper (see --probe). */
+  public static void endFromProbe() {
+    new Handler(Looper.getMainLooper()).post(() -> {
+      throw new Stop();
+    });
+  }
+
   public static void main(String[] args) {
     dumpStacksLater();
     for (int i = 1; i + 1 < args.length; i++) {
@@ -101,7 +108,8 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     ActivityService.onAttach(new ProcessLauncher(args[0]));
     boolean untilResumed = args.length > 1 && args[1].equals("--until-resumed");
     // --probe <class>: once the activity is in the foreground, <class>.run(Application) on the
-    // main thread (PlatformProbe), then the process ends.
+    // main thread (PlatformProbe), then the process ends; a run that returns Boolean.FALSE leaves
+    // the process running (the main Looper free) and ends it itself later (endFromProbe).
     String probe = args.length > 2 && args[1].equals("--probe") ? args[2] : null;
     boolean[] probed = {false};
     ActivityTaskService.onResumed = () -> new Handler(Looper.getMainLooper()).post(() -> {
@@ -110,7 +118,8 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
       if (probe != null && !probed[0]) {
         probed[0] = true;
         try {
-          Class.forName(probe).getMethod("run", Object.class).invoke(null, ActivityThread.currentApplication());
+          Object result = Class.forName(probe).getMethod("run", Object.class).invoke(null, ActivityThread.currentApplication());
+          if (Boolean.FALSE.equals(result)) return;
         } catch (ReflectiveOperationException e) {
           throw new IllegalStateException(e);
         }

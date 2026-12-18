@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -58,6 +59,8 @@ int64_t process_cpu_millis() {
 
 // --- android.util.Log, android.os.Trace, SystemClock -------------------------------------------
 
+std::optional<std::string> property(const std::string& key);
+
 void register_log_clock_trace(rt::NativeRegistry& r) {
   const char* log = "Landroid/util/Log;";
   r.bind(log, "println_native", "(IILjava/lang/String;Ljava/lang/String;)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -71,8 +74,33 @@ void register_log_clock_trace(rt::NativeRegistry& r) {
     std::fflush(stderr);
     return rt::ret_int(int32_t(line.size()));
   }, S::kPartial, "journal écrit sur la sortie d'erreur (format logcat)");
-  r.bind(log, "isLoggable", "(Ljava/lang/String;I)Z", [](Runtime&, NativeArgs& a) -> uint64_t {
-    return rt::ret_bool(a.i32(1) >= 4);  // Android's default threshold: INFO
+  // __android_log_is_loggable (liblog/properties.cpp): log.tag.<TAG>, then persist.log.tag.<TAG>, then
+  // the global log.tag and persist.log.tag; the first letter of the value is the lowest priority
+  // logged (V D I W E F A; S suppresses everything); INFO by default.
+  r.bind(log, "isLoggable", "(Ljava/lang/String;I)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::string tag = a.h(0) ? rt.string_utf8(a.h(0)) : "";
+    int32_t prio = a.i32(1);
+    auto level = [](const std::optional<std::string>& v) -> int {
+      if (!v || v->empty()) return -1;
+      switch (std::toupper(static_cast<unsigned char>((*v)[0]))) {
+        case 'V': return 2;
+        case 'D': return 3;
+        case 'I': return 4;
+        case 'W': return 5;
+        case 'E': return 6;
+        case 'F': case 'A': return 7;
+        case 'S': return 8;
+        default: return -1;
+      }
+    };
+    int min = -1;
+    for (const std::string& key : {"log.tag." + tag, "persist.log.tag." + tag, std::string("log.tag"),
+                                   std::string("persist.log.tag")}) {
+      min = level(property(key));
+      if (min >= 0) break;
+    }
+    if (min < 0) min = 4;
+    return rt::ret_bool(prio >= min);
   });
   r.bind(log, "logger_entry_max_payload_native", "()I", [](Runtime&, NativeArgs&) -> uint64_t { return 4068; });
 
@@ -429,6 +457,20 @@ PropertyStore& properties() {
                           "type", "tags", "fingerprint", "display.id", "version.security_patch"}) {
       std::string global = std::string("ro.build.") + k, sys = std::string("ro.system.build.") + k;
       if (!store.values.count(global) && store.values.count(sys)) store.values[global] = store.values[sys];
+    }
+    // AA_SETPROP="key=value;key=value": what `adb shell setprop` would set before the application
+    // starts (log.tag.<TAG> for a component's verbose logs, for one). Read-only (ro.) keys refused.
+    if (const char* set = std::getenv("AA_SETPROP")) {
+      std::string all(set);
+      size_t start = 0;
+      while (start <= all.size()) {
+        size_t end = all.find(';', start);
+        std::string item = all.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        size_t eq = item.find('=');
+        if (eq != std::string::npos && !text::starts_with(item, "ro.")) store.values[item.substr(0, eq)] = item.substr(eq + 1);
+        if (end == std::string::npos) break;
+        start = end + 1;
+      }
     }
   }
   return store;
