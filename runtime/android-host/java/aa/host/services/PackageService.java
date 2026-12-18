@@ -75,10 +75,37 @@ public final class PackageService extends IPackageManager.Stub {
   private static void collectCertificates(PackageParser.Package p, String apk, boolean skipVerify) {
     try {
       Reflect.callStatic(PackageParser.class, "collectCertificates", p, skipVerify);
+      platformPublicKeys(p);
     } catch (RuntimeException e) {
       Throwable cause = e.getCause() != null ? e.getCause() : e;
       System.err.println("W/PackageManager: [AnyAndroid] signatures illisibles, paquet sans signature : " + apk + " : " + cause);
     }
+  }
+
+  /**
+   * The public keys of the package's signers as system_server makes them: with the platform's
+   * provider (its Conscrypt, "AndroidOpenSSL"). Here system_server shares the first process with
+   * the application, whose own security provider may come first (GmsCore puts its Conscrypt
+   * there): keys of its classes would reach the application's other processes (SigningDetails
+   * in a Parcel, ADR-011), where those classes cannot be loaded.
+   */
+  private static void platformPublicKeys(PackageParser.Package p) {
+    Object details = Reflect.get(p, "mSigningDetails");
+    Object keys = details == null ? null : Reflect.get(details, "publicKeys");
+    if (!(keys instanceof java.util.Collection)) return;
+    @SuppressWarnings("unchecked")
+    java.util.Collection<Object> platform = (java.util.Collection<Object>) Reflect.newInstance(Reflect.type("android.util.ArraySet"));
+    try {
+      for (Object k : (java.util.Collection<?>) keys) {
+        java.security.PublicKey key = (java.security.PublicKey) k;
+        java.security.KeyFactory factory = java.security.KeyFactory.getInstance(key.getAlgorithm(), "AndroidOpenSSL");
+        platform.add(factory.generatePublic(new java.security.spec.X509EncodedKeySpec(key.getEncoded())));
+      }
+    } catch (java.security.GeneralSecurityException e) {
+      System.err.println("W/PackageManager: [AnyAndroid] clés de signature non converties : " + e);
+      return;
+    }
+    Reflect.set(details, "publicKeys", platform);
   }
 
   private synchronized PackageParser.Package pkg() {

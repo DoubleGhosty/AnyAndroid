@@ -890,7 +890,11 @@ void register_process_binder(rt::NativeRegistry& r) {
   r.bind(binder, "getThreadStrictModePolicy", "()I", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(binder, "setThreadStrictModePolicy", "(I)V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(binder, "flushPendingCommands", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
-  r.bind(binder, "isDirectlyHandlingTransactionNative", "()Z", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
+  // IPCThreadState::isServingCall: a binder thread executing a transaction of another process
+  // (ADR-011), whatever identity it cleared since.
+  r.bind(binder, "isDirectlyHandlingTransactionNative", "()Z", [](Runtime&, NativeArgs&) -> uint64_t {
+    return rt::ret_bool(remote_calling_uid() >= 0);
+  });
 
   // Local Binder objects. Binder.transact calls onTransact in Java and
   // Parcel keeps the objects themselves, so the native holder (BBinder in

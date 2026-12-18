@@ -616,6 +616,13 @@ void draw_render_node(int64_t handle, SkCanvas* canvas) {
 }
 
 void register_framework_graphics(rt::NativeRegistry& r) {
+  // android.hardware.OverlayProperties: what the hardware composer supports for overlays. The
+  // composition here is in software (DisplayService.getOverlaySupport is null), so no native
+  // OverlayProperties is ever made; reading a null one across processes still initializes the
+  // class, which registers its destructor (NativeAllocationRegistry).
+  static const int64_t overlay_free = register_free_function([](int64_t) {});
+  r.bind("Landroid/hardware/OverlayProperties;", "nGetDestructor", "()J",
+         [](rt::Runtime&, rt::NativeArgs&) -> uint64_t { return rt::ret_long(overlay_free); });
   register_hardware_renderer(r);
   register_property_values_holder(r);
   register_graphics_environment(r);

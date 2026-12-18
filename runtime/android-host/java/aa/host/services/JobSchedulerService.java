@@ -371,6 +371,14 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
 
   // --- Running (JobServiceContext) ---------------------------------------------------------------
 
+  /**
+   * The job's IJobService (IJobService.Stub.asInterface, as JobServiceContext does): the service's
+   * own object in this process, a proxy when it runs in another process (ADR-011).
+   */
+  static Object jobService(IBinder binder) {
+    return Reflect.callStatic(Reflect.type("android.app.job.IJobService$Stub"), "asInterface", binder);
+  }
+
   /** JobServiceContext for one execution of a job. */
   final class JobContext extends android.app.IServiceConnection.Stub {
     final JobRecord rec;
@@ -417,7 +425,7 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
         if (finished || service != null) return;
         service = binder;
       }
-      Reflect.call(binder, "startJob", params);
+      Reflect.call(jobService(binder), "startJob", params);
     }
 
     /** onStopJob: the job is asked to stop (cancel, replacement, timeout). */
@@ -433,7 +441,7 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
         finish(internal == INTERNAL_TIMEOUT, internal);
         return;
       }
-      Reflect.call(s, "stopJob", params);
+      Reflect.call(jobService(s), "stopJob", params);
     }
 
     /** closeAndCleanupJobLocked then onJobCompletedLocked. */
