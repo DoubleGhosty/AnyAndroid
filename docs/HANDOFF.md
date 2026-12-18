@@ -530,8 +530,13 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    trouver avec `Thread.dumpStack` dans `Process.sendSignal` ; enfin `bindSocketToNetworkHandle`, sans
    lequel GCM résolvait `mtalk.google.com` sans jamais se connecter. Outils : `AA_SETPROP="k=v;…"`
    (comme `adb shell setprop`, par exemple `log.tag.GCM=VERBOSE`) et `Log.isLoggable` qui lit
-   `log.tag.<TAG>` comme liblog. Reste : le crash du module People (schéma AppSearch
-   `G3AttributionInfo`, `gjri.d`, même depuis un état vide) et un message reçu (expéditeur Firebase).
+   `log.tag.<TAG>` comme liblog. Le plantage du module People (« G3AttributionInfo … does not
+   match the generated schema », `gjri.d`) venait de `AppSearchService.getSchema`, qui ne rendait
+   pas la visibilité des types : `fbrw.a` (« CpgSchemaBuilder ») pose son schéma avec ses types
+   imbriqués cachés au système, le relit, et sans type caché réécrit une seconde fois sa requête
+   déjà réécrite. La visibilité est gardée et rendue comme le `VisibilityStore` (e2e
+   `process-gmscore-people-schema`, `CpgSchemaProbe` appelle le vrai code de GmsCore). Reste : un
+   message reçu (expéditeur Firebase).
 
 ## 10. Savoir-faire technique
 
