@@ -21,6 +21,7 @@ endif()
 option(AA_WARNINGS_AS_ERRORS "Traiter les avertissements comme des erreurs" OFF)
 option(AA_BUILD_TESTS "Construire les tests" ON)
 option(AA_BUILD_SAMPLES "Construire les APK de démonstration" ON)
+option(AA_NETWORK_TESTS "Tests e2e sur le vrai réseau (Internet et serveurs de Google)" OFF)
 
 # Options communes à toutes les cibles du projet.
 add_library(aa_compile_options INTERFACE)

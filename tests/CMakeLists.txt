@@ -186,6 +186,16 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
     ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
          ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --probe aa.host.CronetProbe
          --action com.android.settings.action.EXTRA_SETTINGS)
+  # On the real network (AA_NETWORK_TESTS, off by default: it needs the Internet and Google's
+  # servers): the same native engine asks https://www.google.com/generate_204 four times; HTTPS over
+  # TCP and TLS, then, learnt from alt-svc, HTTP/3 over QUIC (UDP, IP_MTU_DISCOVER and IP_RECVTOS
+  # set on its socket), as the NetLog of Cronet shows.
+  if(AA_NETWORK_TESTS)
+    aa_e2e(net-gmscore-cronet-quic CODE 0 MATCH "cronet distant : bilan https quic"
+      ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+           ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --probe aa.host.CronetRemoteProbe
+           --action com.android.settings.action.EXTRA_SETTINGS)
+  endif()
   aa_e2e(process-gmscore-settings CODE 0 MATCH "cycle : googlesettings.ui.GoogleSettingsActivity.onResume"
     FRAME 1080x1920 "116,74,#5D5F68" "1006,74,#4C5E8B" "100,185,#4C5E8B" "900,185,#FAF8FE" "540,560,#FAF8FE"
           "97,390,#30323A" "540,1400,#EDEDF6"

@@ -26,17 +26,26 @@ import java.nio.charset.StandardCharsets;
 public final class CronetProbe {
   private CronetProbe() {}
 
+  interface Body {
+    void run(Object app) throws Exception;
+  }
+
   public static void run(Object app) throws Exception {
+    runOnThread(app, CronetProbe::probe, 60000);
+  }
+
+  /** Runs `body` on a thread of its own (the main Looper stays free), reports a failure or a hang. */
+  static void runOnThread(Object app, Body body, long millis) throws Exception {
     Throwable[] failure = {null};
     Thread t = new Thread(() -> {
       try {
-        probe(app);
+        body.run(app);
       } catch (Throwable e) {
         failure[0] = e;
       }
     }, "CronetProbe");
     t.start();
-    t.join(60000);
+    t.join(millis);
     if (t.isAlive()) {
       System.out.println("cronet : délai dépassé");
     } else if (failure[0] != null) {
@@ -46,9 +55,15 @@ public final class CronetProbe {
     }
   }
 
-  private static void probe(Object app) throws Exception {
+  /** The application's CronetEngine API class (org.chromium.net.CronetEngine). */
+  static Class<?> api(Object app) throws Exception {
     ClassLoader loader = (ClassLoader) app.getClass().getMethod("getClassLoader").invoke(app);
-    Class<?> api = Class.forName("org.chromium.net.CronetEngine", true, loader);
+    return Class.forName("org.chromium.net.CronetEngine", true, loader);
+  }
+
+  /** GmsCore's engine (getRealCronetEngine), or one from CronetEngine.Builder. */
+  static Object engine(Object app) throws Exception {
+    ClassLoader loader = (ClassLoader) app.getClass().getMethod("getClassLoader").invoke(app);
     Object engine = null;
     for (Class<?> c = app.getClass(); c != null && engine == null; c = c.getSuperclass()) {
       try {
@@ -64,6 +79,12 @@ public final class CronetProbe {
       Object builder = builderClass.getConstructor(Class.forName("android.content.Context")).newInstance(app);
       engine = builderClass.getMethod("build").invoke(builder);
     }
+    return engine;
+  }
+
+  private static void probe(Object app) throws Exception {
+    Class<?> api = api(app);
+    Object engine = engine(app);
     String summary = "aucun échange";
     System.out.println("cronet : moteur " + engine.getClass().getName() + ", version "
         + api.getMethod("getVersionString").invoke(engine));
@@ -124,7 +145,7 @@ public final class CronetProbe {
     }
   }
 
-  private static byte[] readAll(InputStream in) throws java.io.IOException {
+  static byte[] readAll(InputStream in) throws java.io.IOException {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     byte[] buf = new byte[4096];
     for (int n; (n = in.read(buf)) > 0;) out.write(buf, 0, n);
