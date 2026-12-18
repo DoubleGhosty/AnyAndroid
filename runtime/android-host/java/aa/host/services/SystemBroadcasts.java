@@ -13,16 +13,24 @@ import android.content.Intent;
  *       battery reports none present, plugged on mains, level 100. Voltage, temperature, current
  *       and cycle count are unknown (0). Sent at start, then whenever the state changes;
  *   <li>ACTION_TIME_TICK on every minute, as AlarmManagerService schedules it, with its flags
- *       (registered receivers only, foreground).
+ *       (registered receivers only, foreground);
+ *   <li>ACTION_LOCKED_BOOT_COMPLETED then ACTION_BOOT_COMPLETED, as UserController.finishUserBoot and
+ *       finishUserUnlockedCompleted send them: ordered, to the holders of RECEIVE_BOOT_COMPLETED,
+ *       with EXTRA_USER_HANDLE and FLAG_RECEIVER_NO_ABORT | FLAG_RECEIVER_OFFLOAD |
+ *       FLAG_RECEIVER_INCLUDE_BACKGROUND (manifest receivers of an application targeting Android 8
+ *       or later get them), once the application's process has attached.
  * </ul>
  *
- * Not sent yet: TIME_SET, TIMEZONE_CHANGED, LOCALE_CHANGED, SCREEN_ON/OFF, BOOT_COMPLETED.
+ * Not sent yet: TIME_SET, TIMEZONE_CHANGED, LOCALE_CHANGED, SCREEN_ON/OFF, USER_UNLOCKED.
  */
 public final class SystemBroadcasts {
   private static final int FLAG_RECEIVER_REGISTERED_ONLY = 0x40000000;
   private static final int FLAG_RECEIVER_REPLACE_PENDING = 0x20000000;
   private static final int FLAG_RECEIVER_FOREGROUND = 0x10000000;
   private static final int FLAG_RECEIVER_VISIBLE_TO_INSTANT_APPS = 0x00200000;
+  private static final int FLAG_RECEIVER_NO_ABORT = 0x08000000;
+  private static final int FLAG_RECEIVER_OFFLOAD = 0x80000000;
+  private static final int FLAG_RECEIVER_INCLUDE_BACKGROUND = 0x01000000;
   /** BatteryManager constants. */
   private static final int STATUS_UNKNOWN = 1, STATUS_CHARGING = 2, STATUS_DISCHARGING = 3,
       STATUS_NOT_CHARGING = 4, STATUS_FULL = 5;
@@ -50,6 +58,16 @@ public final class SystemBroadcasts {
 
   SystemBroadcasts(ActivityService activity) {
     this.activity = activity;
+  }
+
+  /** LOCKED_BOOT_COMPLETED, then BOOT_COMPLETED, for user 0 (see the class comment). */
+  static void sendBootCompleted(ActivityService activity) {
+    for (String action : new String[] {"android.intent.action.LOCKED_BOOT_COMPLETED", "android.intent.action.BOOT_COMPLETED"}) {
+      Intent boot = new Intent(action);
+      boot.putExtra("android.intent.extra.user_handle", 0);
+      boot.addFlags(FLAG_RECEIVER_NO_ABORT | FLAG_RECEIVER_OFFLOAD | FLAG_RECEIVER_INCLUDE_BACKGROUND);
+      activity.sendOrderedSystemBroadcast(boot, new String[] {"android.permission.RECEIVE_BOOT_COMPLETED"});
+    }
   }
 
   /** The first battery state, then the minute ticks (each also checks the battery). */

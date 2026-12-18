@@ -273,6 +273,9 @@ final class BroadcastQueue {
           + " but is calling from uid " + callingUid);
     }
     String action = intent.getAction();
+    // broadcastIntentLocked: the actions of SystemConfig's <allow-implicit-broadcast> (GMS images list
+    // CHECKIN_COMPLETE, GSERVICES_CHANGED, c2dm's RECEIVE) still start manifest receivers.
+    if (action != null && allowImplicitBroadcasts().contains(action)) intent.addFlags(FLAG_RECEIVER_INCLUDE_BACKGROUND);
     if (!isSystemCaller(callingUid) && packages.isProtectedBroadcast(action)) {
       throw new SecurityException("Permission Denial: not allowed to send broadcast " + action + " from pid="
           + android.os.Process.myPid() + ", uid=" + callingUid);
@@ -399,13 +402,68 @@ final class BroadcastQueue {
     }
     // getAppStartModeLOSP(..., alwaysRestrict) for a target of Android 8 or later: implicit
     // broadcasts do not start manifest receivers.
+    // BroadcastSkipPolicy.disallowBackgroundStart: a broadcast that only holders of signature
+    // permissions receive (GmsCore's CHECKIN_COMPLETE, GSERVICES_CHANGED) still starts them.
     boolean implicit = (r.intent.getFlags() & FLAG_RECEIVER_EXCLUDE_BACKGROUND) != 0
         || (r.intent.getComponent() == null && r.intent.getPackage() == null
-            && (r.intent.getFlags() & FLAG_RECEIVER_INCLUDE_BACKGROUND) == 0);
+            && (r.intent.getFlags() & FLAG_RECEIVER_INCLUDE_BACKGROUND) == 0
+            && !isSignaturePerm(r.requiredPermissions));
     if (info.applicationInfo.targetSdkVersion >= O && implicit) {
       return "Background execution not allowed: receiving " + r.intent + " to " + component.flattenToShortString();
     }
     return null;
+  }
+
+  /** The directories SystemConfig.readAllPermissions reads (etc/sysconfig and etc/permissions). */
+  private static final String[] SYSTEM_CONFIG_DIRS = {
+    "/system/etc/sysconfig", "/system/etc/permissions", "/system_ext/etc/sysconfig", "/system_ext/etc/permissions",
+    "/product/etc/sysconfig", "/product/etc/permissions", "/vendor/etc/sysconfig", "/vendor/etc/permissions",
+    "/odm/etc/sysconfig", "/odm/etc/permissions"
+  };
+  private static java.util.Set<String> allowImplicit;
+
+  /** SystemConfig.getAllowImplicitBroadcasts: the action of each <allow-implicit-broadcast>. */
+  private static synchronized java.util.Set<String> allowImplicitBroadcasts() {
+    if (allowImplicit != null) return allowImplicit;
+    java.util.Set<String> out = new java.util.HashSet<>();
+    for (String dir : SYSTEM_CONFIG_DIRS) {
+      java.io.File[] files = new java.io.File(dir).listFiles();
+      if (files == null) continue;
+      java.util.Arrays.sort(files);
+      for (java.io.File f : files) {
+        if (!f.getName().endsWith(".xml")) continue;
+        try (java.io.FileReader in = new java.io.FileReader(f)) {
+          org.xmlpull.v1.XmlPullParser parser =
+              (org.xmlpull.v1.XmlPullParser) Reflect.callStatic(Reflect.type("android.util.Xml"), "newPullParser");
+          parser.setInput(in);
+          for (int e = parser.next(); e != 1 /* END_DOCUMENT */; e = parser.next()) {
+            if (e != 2 /* START_TAG */ || !"allow-implicit-broadcast".equals(parser.getName())) continue;
+            String action = parser.getAttributeValue(null, "action");
+            if (action != null) out.add(action);
+          }
+        } catch (java.io.IOException | org.xmlpull.v1.XmlPullParserException e) {
+          System.err.println("W/SystemConfig: Got exception parsing permissions. " + e);
+        }
+      }
+    }
+    allowImplicit = out;
+    return out;
+  }
+
+  /**
+   * BroadcastSkipPolicy.isSignaturePerm: every permission is declared with the signature protection
+   * and without the privileged flag (PROTECTION_MASK_BASE | PROTECTION_FLAG_PRIVILEGED).
+   */
+  private static boolean isSignaturePerm(String[] perms) {
+    if (perms == null) return false;
+    Object pm = android.os.ServiceManager.getService("permissionmgr");
+    if (!(pm instanceof PermissionService)) return false;
+    for (int i = perms.length - 1; i >= 0; i--) {
+      android.content.pm.PermissionInfo pi = ((PermissionService) pm).getPermissionInfo(perms[i], "android", 0);
+      if (pi == null) return false;
+      if ((pi.protectionLevel & (0xf | 0x10)) != 2) return false;  // PROTECTION_SIGNATURE
+    }
+    return true;
   }
 
   /** The process's ApplicationThread, set when the application attaches. */

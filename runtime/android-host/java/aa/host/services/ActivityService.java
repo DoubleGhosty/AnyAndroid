@@ -84,7 +84,15 @@ public final class ActivityService extends IActivityManager.Stub {
   public void attachApplication(IApplicationThread app, long startSeq) {
     if (attachHandler == null) throw new IllegalStateException("[AnyAndroid] processus attaché sans lanceur");
     attachHandler.attached(app);
+    // Each AnyAndroid process is a device that has just booted: its user's boot completes now
+    // that a process can receive it (a broadcast without an attached process is dropped).
+    if (!bootCompleted) {
+      bootCompleted = true;
+      SystemBroadcasts.sendBootCompleted(this);
+    }
   }
+
+  private boolean bootCompleted;
 
   public ActivityService(PackageService packages, AlarmService alarms, NotificationService notifications) {
     super(LocalPermissionEnforcer.INSTANCE);
@@ -203,6 +211,11 @@ public final class ActivityService extends IActivityManager.Stub {
 
   void sendSystemBroadcast(Intent intent) {
     broadcasts.broadcastIntent("android", intent, null, null, 0, null, null, null, false, false, SYSTEM_UID, 0);
+  }
+
+  /** An ordered broadcast from system_server that only holders of `permissions` receive. */
+  void sendOrderedSystemBroadcast(Intent intent, String[] permissions) {
+    broadcasts.broadcastIntent("android", intent, null, null, 0, null, null, permissions, true, false, SYSTEM_UID, 0);
   }
 
   /** Context.sendStickyBroadcastAsUser from system_server: kept for later registrations. */
