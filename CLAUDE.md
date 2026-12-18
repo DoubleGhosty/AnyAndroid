@@ -95,6 +95,7 @@ cmake ... -DAA_LIBCORE_DIR=<dossier>/libcore17 -DAA_SYSTEM_IMAGE=<dossier>/aosp1
   (`tests/e2e/expected/`) : régénérées en lançant la commande exacte, jamais à la main.
 - Étiquettes de `HandleTable` : prends la suivante dans HANDOFF §8 et mets la liste à jour ;
   `check_handle_kinds` doit rester vert.
+- Aucune mention de claude coauthor, auteur owner seuleument.
 
 ## 7. Avant de dire « fait »
 
