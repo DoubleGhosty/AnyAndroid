@@ -3,9 +3,12 @@
 // conversely). 0, 1 and 2 are the host's standard streams, as for the libcore
 // (framework-bridge/libcore_files.cpp). Errors are the VFS's Linux errno values.
 
+#include <windows.h>
+#include <bcrypt.h>
 #include <io.h>
 
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <mutex>
 #include <string>
@@ -84,6 +87,20 @@ int AA_SYSV bi_open_2(const char* path, int flags) {
   if (needs_mode(flags)) fortify_fatal("open: called with O_CREAT/O_TMPFILE but no mode");
   return fd_open(path, flags, 0);
 }
+
+int AA_SYSV bi_openat_2(int dirfd, const char* path, int flags) {
+  if (needs_mode(flags)) fortify_fatal("open: called with O_CREAT/O_TMPFILE but no mode");
+  if (dirfd != kAtFdCwd && path && path[0] != '/') return fail(kEBADF);  // only AT_FDCWD, as openat
+  return fd_open(path, flags, 0);
+}
+
+// fdsan (android/fdsan.h, API 29): the owner tags of descriptors are not checked here (the
+// level of a process that has not enabled it: ANDROID_FDSAN_ERROR_LEVEL_DISABLED).
+void AA_SYSV bi_fdsan_exchange_owner_tag(int, uint64_t, uint64_t) {}
+int AA_SYSV bi_fdsan_close_with_tag(int fd, uint64_t) { return fd_close(fd); }
+uint64_t AA_SYSV bi_fdsan_get_owner_tag(int) { return 0; }
+int AA_SYSV bi_fdsan_get_error_level() { return 0; }
+int AA_SYSV bi_fdsan_set_error_level(int) { return 0; }
 
 int AA_SYSV bi_openat(int dirfd, const char* path, int flags, ...) {
   uint32_t mode = 0;
@@ -286,6 +303,13 @@ int64_t AA_SYSV bi_read_chk(int fd, void* buf, size_t n, size_t buf_size) {
     fortify_fatal("read: prevented " + std::to_string(n) + "-byte write into " + std::to_string(buf_size) + "-byte buffer");
   }
   return fd_read(fd, buf, n);
+}
+int64_t AA_SYSV bi_pread_chk(int fd, void* buf, size_t n, int64_t offset, size_t buf_size) {
+  if (n > size_t(INT64_MAX)) fortify_fatal("pread: count " + std::to_string(n) + " > SSIZE_MAX");
+  if (n > buf_size) {
+    fortify_fatal("pread: prevented " + std::to_string(n) + "-byte write into " + std::to_string(buf_size) + "-byte buffer");
+  }
+  return bi_pread(fd, buf, n, offset);
 }
 int64_t AA_SYSV bi_write_chk(int fd, const void* buf, size_t n, size_t buf_size) {
   if (n > size_t(INT64_MAX)) fortify_fatal("write: count " + std::to_string(n) + " > SSIZE_MAX");
@@ -535,6 +559,56 @@ int AA_SYSV bi_fstatvfs(int fd, LinuxStatvfs* out) {
     return 0;
   });
 }
+// statfs/fstatfs (bionic's x86_64 struct statfs, 120 bytes): the sizes statvfs reports, on an
+// ext4 file system (EXT4_SUPER_MAGIC, as /data and the image's partitions of a device),
+// ST_RDONLY for a read-only area.
+struct LinuxStatfs {
+  uint64_t f_type, f_bsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree;
+  int32_t f_fsid[2];
+  uint64_t f_namelen, f_frsize, f_flags, f_spare[4];
+};
+static_assert(sizeof(LinuxStatfs) == 120);
+void fill_statfs(LinuxStatfs* out, bool writable) {
+  LinuxStatvfs v;
+  fill_statvfs(&v, writable);
+  *out = LinuxStatfs{0xEF53, v.f_bsize, v.f_blocks, v.f_bfree, v.f_bavail, v.f_files, v.f_ffree, {0, 0},
+                     v.f_namemax, v.f_frsize, v.f_flag, {}};
+}
+int AA_SYSV bi_statfs(const char* path, LinuxStatfs* out) {
+  return on_vfs(-1, [&](vfs::Vfs& v) {
+    std::string p = absolute(path);
+    v.stat(p, true);
+    fill_statfs(out, v.writable(p));
+    return 0;
+  });
+}
+int AA_SYSV bi_fstatfs(int fd, LinuxStatfs* out) {
+  if (is_std(fd)) return fill_statfs(out, false), 0;
+  return on_vfs(-1, [&](vfs::Vfs& v) {
+    fill_statfs(out, v.writable(v.fd_path(fd)));
+    return 0;
+  });
+}
+
+// mkstemp/mkostemp: the template's last six characters ("XXXXXX", EINVAL otherwise) replaced by
+// letters and digits until O_CREAT | O_EXCL creates a new file (0600), as bionic's (OpenBSD's).
+int make_temp(char* tmpl, int flags) {
+  if (!tmpl) return fail(kEINVAL);
+  size_t len = std::strlen(tmpl);
+  if (len < 6 || std::strcmp(tmpl + len - 6, "XXXXXX") != 0) return fail(kEINVAL);
+  static const char kChars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  for (int attempt = 0; attempt < 1000; ++attempt) {
+    uint8_t random[6];
+    BCryptGenRandom(nullptr, random, sizeof random, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    for (int i = 0; i < 6; ++i) tmpl[len - 6 + i] = kChars[random[i] % 62];
+    int fd = fd_open(tmpl, vfs::kO_RDWR | vfs::kO_CREAT | vfs::kO_EXCL | (flags & ~3), 0600);
+    if (fd >= 0 || error_number() != kEEXIST) return fd;
+  }
+  return fail(kEEXIST);
+}
+int AA_SYSV bi_mkstemp(char* tmpl) { return make_temp(tmpl, 0); }
+int AA_SYSV bi_mkostemp(char* tmpl, int flags) { return make_temp(tmpl, flags); }
+
 // sendfile: from a file descriptor to another, at *offset (unchanged descriptor offset) or at
 // the input's offset.
 int64_t AA_SYSV bi_sendfile(int out_fd, int in_fd, int64_t* offset, size_t count) {
@@ -629,6 +703,12 @@ void add_files(Table& t) {
   t["open"] = addr(&bi_open);
   t["open64"] = addr(&bi_open);
   t["__open_2"] = addr(&bi_open_2);
+  t["__openat_2"] = addr(&bi_openat_2);
+  t["android_fdsan_exchange_owner_tag"] = addr(&bi_fdsan_exchange_owner_tag);
+  t["android_fdsan_close_with_tag"] = addr(&bi_fdsan_close_with_tag);
+  t["android_fdsan_get_owner_tag"] = addr(&bi_fdsan_get_owner_tag);
+  t["android_fdsan_get_error_level"] = addr(&bi_fdsan_get_error_level);
+  t["android_fdsan_set_error_level"] = addr(&bi_fdsan_set_error_level);
   t["openat"] = addr(&bi_openat);
   t["openat64"] = addr(&bi_openat);
   t["creat"] = addr(&bi_creat);
@@ -669,6 +749,8 @@ void add_files(Table& t) {
   t["getcwd"] = addr(&bi_getcwd);
   t["chdir"] = addr(&bi_chdir);
   t["__read_chk"] = addr(&bi_read_chk);
+  t["__pread_chk"] = addr(&bi_pread_chk);
+  t["__pread64_chk"] = addr(&bi_pread_chk);
   t["__write_chk"] = addr(&bi_write_chk);
   t["opendir"] = addr(&bi_opendir);
   t["fdopendir"] = addr(&bi_fdopendir);
@@ -689,6 +771,14 @@ void add_files(Table& t) {
   t["pathconf"] = addr(&bi_pathconf);
   t["fpathconf"] = addr(&bi_fpathconf);
   t["statvfs"] = addr(&bi_statvfs);
+  t["statfs"] = addr(&bi_statfs);
+  t["statfs64"] = addr(&bi_statfs);
+  t["fstatfs"] = addr(&bi_fstatfs);
+  t["fstatfs64"] = addr(&bi_fstatfs);
+  t["mkstemp"] = addr(&bi_mkstemp);
+  t["mkstemp64"] = addr(&bi_mkstemp);
+  t["mkostemp"] = addr(&bi_mkostemp);
+  t["mkostemp64"] = addr(&bi_mkostemp);
   t["statvfs64"] = addr(&bi_statvfs);
   t["fstatvfs"] = addr(&bi_fstatvfs);
   t["fstatvfs64"] = addr(&bi_fstatvfs);

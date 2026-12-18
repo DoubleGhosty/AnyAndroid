@@ -2,6 +2,7 @@
 // android-17.0.0_r1: same checks, same messages). The C locale only: ctype answers for ASCII and
 // 0 for everything else, as bionic's.
 
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -200,6 +201,18 @@ char* AA_SYSV bi_strncpy_chk(char* dst, const char* src, size_t n, size_t dst_le
   check_access("strncpy", "write into", n, dst_len);
   return std::strncpy(dst, src, n);
 }
+// __strncpy_chk2 (FORTIFY with the source's size known): bionic checks the destination, then
+// that the source's bytes read (its length + 1, at most n) fit in the source buffer.
+char* AA_SYSV bi_strncpy_chk2(char* dst, const char* src, size_t n, size_t dst_len, size_t src_len) {
+  check_access("strncpy", "write into", n, dst_len);
+  if (n > src_len) {
+    size_t slen = strnlen(src, src_len);
+    if (slen >= src_len) {
+      fortify_fatal("strncpy: detected read past end of " + std::to_string(src_len) + "-byte buffer");
+    }
+  }
+  return std::strncpy(dst, src, n);
+}
 char* AA_SYSV bi_strcat_chk(char* dst, const char* src, size_t dst_len) {
   size_t d = std::strlen(dst), s = std::strlen(src);
   if (d + s + 1 > dst_len) fortify_fatal("strcat: prevented write past end of " + std::to_string(dst_len) + "-byte buffer");
@@ -262,9 +275,154 @@ int AA_SYSV bi_isascii(int c) { return c >= 0 && c < 0x80; }
 int AA_SYSV bi_toupper(int c) { return bi_islower(c) ? c - 32 : c; }
 int AA_SYSV bi_tolower(int c) { return bi_isupper(c) ? c + 32 : c; }
 
+// fnmatch (fnmatch.h; bionic's is OpenBSD's): shell patterns with *, ? and bracket expressions
+// ([a-z], [!x] or [^x], the classes [:alpha:]... of the C locale), backslash escapes unless
+// FNM_NOESCAPE, FNM_PATHNAME (wildcards and brackets never match '/'), FNM_PERIOD (a leading
+// period, after a '/' with FNM_PATHNAME, only matches a period), FNM_LEADING_DIR (the rest
+// after a '/' may be ignored) and FNM_CASEFOLD. 0 when the string matches, FNM_NOMATCH (1)
+// otherwise.
+constexpr int kFnmNoescape = 0x01, kFnmPathname = 0x02, kFnmPeriod = 0x04, kFnmLeadingDir = 0x08,
+              kFnmCasefold = 0x10, kFnmNomatch = 1;
+
+int fold(int c, int flags) {
+  return (flags & kFnmCasefold) && c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c;
+}
+
+bool in_class(const char* name, size_t len, int c) {
+  auto is = [&](const char* n) { return std::strlen(n) == len && std::memcmp(n, name, len) == 0; };
+  if (is("alnum")) return std::isalnum(c);
+  if (is("alpha")) return std::isalpha(c);
+  if (is("blank")) return c == ' ' || c == '\t';
+  if (is("cntrl")) return std::iscntrl(c);
+  if (is("digit")) return c >= '0' && c <= '9';
+  if (is("graph")) return std::isgraph(c);
+  if (is("lower")) return c >= 'a' && c <= 'z';
+  if (is("print")) return std::isprint(c);
+  if (is("punct")) return std::ispunct(c);
+  if (is("space")) return std::isspace(c);
+  if (is("upper")) return c >= 'A' && c <= 'Z';
+  if (is("xdigit")) return std::isxdigit(c);
+  return false;
+}
+
+// A bracket expression at `p` (after '['): its end (after ']') and whether c is in it, or
+// nullptr when it is not well formed (then '[' is an ordinary character).
+const char* bracket(const char* p, int c, int flags, bool& matched) {
+  bool negate = *p == '!' || *p == '^';
+  if (negate) ++p;
+  bool ok = false;
+  bool first = true;
+  int test = fold(c, flags);
+  while (first || *p != ']') {
+    first = false;
+    if (*p == '\0') return nullptr;
+    if (*p == '/' && (flags & kFnmPathname)) return nullptr;
+    if (*p == '[' && p[1] == ':') {
+      const char* end = std::strstr(p + 2, ":]");
+      if (end) {
+        if (in_class(p + 2, size_t(end - p - 2), c)) ok = true;
+        p = end + 2;
+        continue;
+      }
+    }
+    int lo = (unsigned char)*p;
+    if (lo == '\\' && !(flags & kFnmNoescape) && p[1]) lo = (unsigned char)*++p;
+    ++p;
+    int hi = lo;
+    if (*p == '-' && p[1] != ']' && p[1] != '\0') {
+      hi = (unsigned char)p[1];
+      p += 2;
+      if (hi == '\\' && !(flags & kFnmNoescape) && *p) hi = (unsigned char)*p++;
+    }
+    if (fold(lo, flags) <= test && test <= fold(hi, flags)) ok = true;
+  }
+  matched = ok != negate;
+  return p + 1;
+}
+
+bool leading_period(const char* string, const char* s, int flags) {
+  return *s == '.' && (flags & kFnmPeriod) &&
+         (s == string || ((flags & kFnmPathname) && s[-1] == '/'));
+}
+
+int match(const char* pattern, const char* string, const char* s, int flags) {
+  const char* p = pattern;
+  for (;;) {
+    char c = *p++;
+    switch (c) {
+      case '\0':
+        if ((flags & kFnmLeadingDir) && *s == '/') return 0;
+        return *s == '\0' ? 0 : kFnmNomatch;
+      case '?':
+        if (*s == '\0') return kFnmNomatch;
+        if (*s == '/' && (flags & kFnmPathname)) return kFnmNomatch;
+        if (leading_period(string, s, flags)) return kFnmNomatch;
+        ++s;
+        break;
+      case '*': {
+        while (*p == '*') ++p;
+        if (leading_period(string, s, flags)) return kFnmNomatch;
+        if (*p == '\0') {
+          if (flags & kFnmPathname) {
+            return (flags & kFnmLeadingDir) || std::strchr(s, '/') == nullptr ? 0 : kFnmNomatch;
+          }
+          return 0;
+        }
+        if (*p == '/' && (flags & kFnmPathname)) {
+          s = std::strchr(s, '/');
+          if (!s) return kFnmNomatch;
+          break;
+        }
+        for (; *s; ++s) {
+          if (match(p, string, s, flags & ~kFnmPeriod) == 0) return 0;
+          if (*s == '/' && (flags & kFnmPathname)) break;
+        }
+        return match(p, string, s, flags & ~kFnmPeriod) == 0 ? 0 : kFnmNomatch;
+      }
+      case '[': {
+        if (*s == '\0') return kFnmNomatch;
+        if (*s == '/' && (flags & kFnmPathname)) return kFnmNomatch;
+        if (leading_period(string, s, flags)) return kFnmNomatch;
+        bool matched = false;
+        const char* end = bracket(p, (unsigned char)*s, flags, matched);
+        if (!end) {  // an ordinary '['
+          if (*s != '[') return kFnmNomatch;
+        } else {
+          if (!matched) return kFnmNomatch;
+          p = end;
+        }
+        ++s;
+        break;
+      }
+      case '\\':
+        if (!(flags & kFnmNoescape)) {
+          c = *p++;
+          if (c == '\0') {
+            c = '\\';
+            --p;
+          }
+        }
+        [[fallthrough]];
+      default:
+        if (fold((unsigned char)c, flags) != fold((unsigned char)*s, flags)) {
+          if ((flags & kFnmLeadingDir) && *s == '\0' && c == '/') return 0;
+          return kFnmNomatch;
+        }
+        ++s;
+        break;
+    }
+  }
+}
+
+int AA_SYSV bi_fnmatch(const char* pattern, const char* string, int flags) {
+  if (!pattern || !string) return kFnmNomatch;
+  return match(pattern, string, string, flags);
+}
+
 }  // namespace
 
 void add_string(Table& t) {
+  t["fnmatch"] = addr(&bi_fnmatch);
   t["memcpy"] = WRAP(&std::memcpy);
   t["memmove"] = WRAP(&std::memmove);
   t["memset"] = WRAP(&std::memset);
@@ -310,6 +468,7 @@ void add_string(Table& t) {
   t["__strcpy_chk"] = addr(&bi_strcpy_chk);
   t["__stpcpy_chk"] = addr(&bi_stpcpy_chk);
   t["__strncpy_chk"] = addr(&bi_strncpy_chk);
+  t["__strncpy_chk2"] = addr(&bi_strncpy_chk2);
   t["__strcat_chk"] = addr(&bi_strcat_chk);
   t["__strncat_chk"] = addr(&bi_strncat_chk);
   t["__strchr_chk"] = addr(&bi_strchr_chk);

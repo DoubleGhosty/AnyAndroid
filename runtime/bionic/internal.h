@@ -65,6 +65,7 @@ void add_mman(Table& t);
 void add_net(Table& t);
 void add_process(Table& t);
 void add_zlib(Table& t);
+void add_looper(Table& t);
 // __cxa_finalize(nullptr): every exit handler, before exit() ends the process (stdlib.cpp).
 void run_exit_handlers();
 // environ and getenv from Process::environment (attach).
@@ -127,6 +128,8 @@ R on_vfs(R failure, F f) {
 void socket_status_flags(int fd, int flags);
 int64_t socket_read(int fd, void* buf, size_t n);
 int64_t socket_write(int fd, const void* buf, size_t n);
+// net.cpp: a connected pair of loopback stream sockets (Windows SOCKETs), false on failure.
+bool loopback_socket_pair(uintptr_t out[2]);
 
 // The calling thread's thread-specific data destructors, as at the end of a thread (threads.cpp).
 void run_key_destructors();

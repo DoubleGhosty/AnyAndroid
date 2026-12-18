@@ -38,6 +38,7 @@ const Table& table() {
     add_net(t);
     add_process(t);
     add_zlib(t);
+    add_looper(t);
     add_locale(t);
     return t;
   }();

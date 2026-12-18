@@ -14,14 +14,20 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <span>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "bionic/internal.h"
+#include "common/clock.h"
 #include "common/linux_net.h"
 
 namespace aa::bionic {
@@ -740,7 +746,566 @@ int AA_SYSV bi_gethostname(char* name, size_t len) {
   return 0;
 }
 
+// --- Network interfaces (ifaddrs.h, net/if.h) ----------------------------------------------------
+// The list of Process::interfaces (the libcore's), or lo alone. getifaddrs gives one entry per
+// address, without AF_PACKET entries, as bionic does for an application targeting Android 11 or
+// later (no RTM_GETLINK).
+
+std::vector<NetInterface> net_interfaces() {
+  if (process().interfaces) return process().interfaces();
+  NetInterface lo;
+  lo.name = "lo";
+  lo.index = 1;
+  lo.flags = 0x1 | 0x8 | 0x40;  // IFF_UP | IFF_LOOPBACK | IFF_RUNNING
+  NetInterface::Address v4;
+  v4.addr = {2, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};
+  v4.netmask = {2, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  NetInterface::Address v6;
+  v6.addr.assign(28, 0);
+  v6.addr[0] = 10;
+  v6.addr[23] = 1;
+  v6.netmask.assign(28, 0);
+  v6.netmask[0] = 10;
+  for (int i = 8; i < 24; ++i) v6.netmask[size_t(i)] = 0xff;
+  lo.addresses = {v4, v6};
+  return {lo};
+}
+
+// bionic's struct ifaddrs on LP64 (56 bytes); each entry is one malloc block holding its name and
+// addresses, released by freeifaddrs.
+struct LinuxIfaddrs {
+  LinuxIfaddrs* ifa_next;
+  char* ifa_name;
+  uint32_t ifa_flags;
+  uint32_t padding;
+  void* ifa_addr;
+  void* ifa_netmask;
+  void* ifa_broadaddr;
+  void* ifa_data;
+};
+static_assert(sizeof(LinuxIfaddrs) == 56);
+
+int AA_SYSV bi_getifaddrs(LinuxIfaddrs** out) {
+  if (!out) return fail(kEFAULT);
+  *out = nullptr;
+  LinuxIfaddrs** tail = out;
+  for (const NetInterface& itf : net_interfaces()) {
+    for (const NetInterface::Address& a : itf.addresses) {
+      size_t size = sizeof(LinuxIfaddrs) + 3 * 32 + itf.name.size() + 1;
+      auto* node = static_cast<LinuxIfaddrs*>(std::calloc(1, size));
+      if (!node) return fail(kENOMEM);
+      uint8_t* extra = reinterpret_cast<uint8_t*>(node + 1);
+      auto put = [&](const std::vector<uint8_t>& bytes, int slot) -> void* {
+        if (bytes.empty()) return nullptr;
+        std::memcpy(extra + slot * 32, bytes.data(), std::min<size_t>(bytes.size(), 32));
+        return extra + slot * 32;
+      };
+      node->ifa_addr = put(a.addr, 0);
+      node->ifa_netmask = put(a.netmask, 1);
+      node->ifa_broadaddr = put(a.broadcast, 2);
+      node->ifa_flags = itf.flags;
+      node->ifa_name = reinterpret_cast<char*>(extra + 3 * 32);
+      std::memcpy(node->ifa_name, itf.name.c_str(), itf.name.size() + 1);
+      *tail = node;
+      tail = &node->ifa_next;
+    }
+  }
+  return 0;
+}
+void AA_SYSV bi_freeifaddrs(LinuxIfaddrs* list) {
+  while (list) {
+    LinuxIfaddrs* next = list->ifa_next;
+    std::free(list);
+    list = next;
+  }
+}
+// if_nametoindex: 0 and ENODEV for an unknown name; if_indextoname: nullptr and ENXIO.
+unsigned AA_SYSV bi_if_nametoindex(const char* name) {
+  if (name) {
+    for (const NetInterface& itf : net_interfaces()) {
+      if (itf.name == name) return unsigned(itf.index);
+    }
+  }
+  set_errno(19);  // ENODEV
+  return 0;
+}
+char* AA_SYSV bi_if_indextoname(unsigned index, char* buf) {
+  for (const NetInterface& itf : net_interfaces()) {
+    if (unsigned(itf.index) == index) {
+      size_t n = std::min<size_t>(itf.name.size(), 15);  // IF_NAMESIZE 16
+      std::memcpy(buf, itf.name.data(), n);
+      buf[n] = 0;
+      return buf;
+    }
+  }
+  set_errno(6);  // ENXIO
+  return nullptr;
+}
+
+// The open file behind a descriptor (EBADF: nullptr).
+std::shared_ptr<vfs::OpenFile> open_file(int fd) {
+  if (fd < 0) return set_errno(kEBADF), nullptr;
+  return on_vfs<std::shared_ptr<vfs::OpenFile>>(nullptr, [&](vfs::Vfs& v) { return v.open_file(fd); });
+}
+
+// --- eventfd (sys/eventfd.h) ----------------------------------------------------------------------
+// The 64-bit counter of an eventfd, behind a loopback pair that holds one byte while the counter
+// is not zero: poll, epoll and ALooper see the descriptor readable exactly then, through
+// WSAPoll on host_socket(). read returns the counter and resets it (EFD_SEMAPHORE: 1, then the
+// counter less 1); a read of 0 waits, or fails with EAGAIN when non-blocking; write adds. Not
+// done: a write that would overflow fails with EAGAIN even on a blocking eventfd (Linux waits).
+
+constexpr int kEfdSemaphore = 1, kEfdCloexec = 02000000;
+
+// A descriptor whose host socket only signals readiness (eventfd, timerfd): read and write go to
+// the file's own read() and write(), never to the socket (socket_read, socket_write), and
+// O_NONBLOCK is the file's (socket_status_flags).
+class CounterFile : public vfs::OpenFile {
+ public:
+  std::atomic<bool> nonblocking{false};
+};
+
+class EventFd final : public CounterFile {
+ public:
+  EventFd(SOCKET reader, SOCKET writer, bool semaphore) : reader_(reader), writer_(writer), semaphore_(semaphore) {}
+  ~EventFd() override {
+    closesocket(reader_);
+    closesocket(writer_);
+  }
+  vfs::VStat stat() override {
+    vfs::VStat st;
+    st.type = vfs::NodeType::kFile;
+    st.mode = 0100600;
+    return st;
+  }
+  size_t read(uint64_t, std::span<uint8_t> out) override {
+    if (out.size() < 8) throw vfs::VfsError{kEINVAL, "eventfd"};
+    for (;;) {
+      {
+        std::lock_guard<std::mutex> guard(lock_);
+        if (counter_ > 0) {
+          uint64_t value = semaphore_ ? 1 : counter_;
+          counter_ -= value;
+          if (counter_ == 0) take_byte();
+          std::memcpy(out.data(), &value, 8);
+          return 8;
+        }
+      }
+      if (nonblocking) throw vfs::VfsError{kEAGAIN, "eventfd"};
+      WSAPOLLFD p{reader_, POLLRDNORM, 0};
+      WSAPoll(&p, 1, -1);
+    }
+  }
+  size_t write(uint64_t, std::span<const uint8_t> data) override {
+    if (data.size() < 8) throw vfs::VfsError{kEINVAL, "eventfd"};
+    uint64_t value;
+    std::memcpy(&value, data.data(), 8);
+    if (value == UINT64_MAX) throw vfs::VfsError{kEINVAL, "eventfd"};
+    add(value);
+    return 8;
+  }
+  void add(uint64_t value) {
+    std::lock_guard<std::mutex> guard(lock_);
+    if (UINT64_MAX - 1 - counter_ < value) throw vfs::VfsError{kEAGAIN, "eventfd"};
+    bool was_zero = counter_ == 0;
+    counter_ += value;
+    if (was_zero && counter_ > 0) {
+      char one = 1;
+      ::send(writer_, &one, 1, 0);
+    }
+  }
+  void truncate(uint64_t) override { throw vfs::VfsError{kEINVAL, "ftruncate"}; }
+  bool seekable() const override { return false; }
+  intptr_t host_socket() const override { return intptr_t(reader_); }
+
+ private:
+  // The byte the counter's first increment sent, which may still be on its way.
+  void take_byte() {
+    char byte;
+    while (::recv(reader_, &byte, 1, 0) != 1) {
+      WSAPOLLFD p{reader_, POLLRDNORM, 0};
+      WSAPoll(&p, 1, -1);
+    }
+  }
+
+  std::mutex lock_;
+  uint64_t counter_ = 0;
+  SOCKET reader_, writer_;
+  const bool semaphore_;
+};
+
+int AA_SYSV bi_eventfd(unsigned initval, int flags) {
+  if (flags & ~(kEfdSemaphore | kEfdCloexec | kONonblock)) return fail(kEINVAL);
+  SOCKET s[2];
+  if (!loopback_pair(lx::kSockStream, s)) return wsa_fail();
+  auto e = std::make_shared<EventFd>(s[0], s[1], (flags & kEfdSemaphore) != 0);
+  e->nonblocking = (flags & kONonblock) != 0;
+  if (initval) e->add(initval);
+  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(e, vfs::kO_RDWR | (flags & kONonblock), "anon_inode:[eventfd]"); });
+}
+int AA_SYSV bi_eventfd_read(int fd, uint64_t* value) { return fd_read(fd, value, 8) == 8 ? 0 : -1; }
+int AA_SYSV bi_eventfd_write(int fd, uint64_t value) { return fd_write(fd, &value, 8) == 8 ? 0 : -1; }
+
+// --- timerfd (sys/timerfd.h) ----------------------------------------------------------------------
+// A timer of Windows' thread pool counts the expirations, behind a loopback pair that holds one byte
+// while the count is not zero (as an eventfd): poll, epoll and ALooper see the descriptor readable
+// once it expired. read returns the count and resets it (EAGAIN or a wait when it is zero);
+// timerfd_settime arms (relative, or TFD_TIMER_ABSTIME on the timer's clock), rearms with
+// it_interval, disarms with a zero it_value, and resets the count, as Linux does. Clocks:
+// CLOCK_REALTIME, CLOCK_MONOTONIC and CLOCK_BOOTTIME (the monotonic clock here); the *_ALARM
+// clocks need CAP_WAKE_ALARM, which an application lacks (EPERM). Not done:
+// TFD_TIMER_CANCEL_ON_SET (accepted; the wall clock is never set while the process runs).
+
+constexpr int kClockRealtime = 0, kClockMonotonic = 1, kClockBoottime = 7, kClockRealtimeAlarm = 8,
+              kClockBoottimeAlarm = 9;
+constexpr int kTfdTimerAbstime = 1, kTfdTimerCancelOnSet = 2;
+
+struct Itimerspec {
+  int64_t interval_sec, interval_nsec, value_sec, value_nsec;
+};
+
+class TimerFd final : public CounterFile {
+ public:
+  TimerFd(SOCKET reader, SOCKET writer, int clock) : reader_(reader), writer_(writer), clock_(clock) {
+    timer_ = CreateThreadpoolTimer(&TimerFd::expired, this, nullptr);
+  }
+  ~TimerFd() override {
+    if (timer_) {
+      SetThreadpoolTimer(timer_, nullptr, 0, 0);
+      WaitForThreadpoolTimerCallbacks(timer_, TRUE);
+      CloseThreadpoolTimer(timer_);
+    }
+    closesocket(reader_);
+    closesocket(writer_);
+  }
+  bool ok() const { return timer_ != nullptr; }
+  vfs::VStat stat() override {
+    vfs::VStat st;
+    st.type = vfs::NodeType::kFile;
+    st.mode = 0100600;
+    return st;
+  }
+  size_t read(uint64_t, std::span<uint8_t> out) override {
+    if (out.size() < 8) throw vfs::VfsError{kEINVAL, "timerfd"};
+    for (;;) {
+      {
+        std::lock_guard<std::mutex> guard(lock_);
+        if (ticks_ > 0) {
+          uint64_t value = ticks_;
+          ticks_ = 0;
+          take_byte();
+          std::memcpy(out.data(), &value, 8);
+          return 8;
+        }
+      }
+      if (nonblocking) throw vfs::VfsError{kEAGAIN, "timerfd"};
+      WSAPOLLFD p{reader_, POLLRDNORM, 0};
+      WSAPoll(&p, 1, -1);
+    }
+  }
+  size_t write(uint64_t, std::span<const uint8_t>) override { throw vfs::VfsError{kEINVAL, "timerfd"}; }
+  void truncate(uint64_t) override { throw vfs::VfsError{kEINVAL, "ftruncate"}; }
+  bool seekable() const override { return false; }
+  intptr_t host_socket() const override { return intptr_t(reader_); }
+
+  // Nanoseconds on the timer's clock.
+  int64_t now() const { return clock_ == kClockRealtime ? clock::unix_millis() * 1000000 : clock::monotonic_nanos(); }
+
+  void get(Itimerspec* out) {
+    std::lock_guard<std::mutex> guard(lock_);
+    int64_t left = next_ ? std::max<int64_t>(1, next_ - now()) : 0;
+    *out = Itimerspec{interval_ / 1000000000, interval_ % 1000000000, left / 1000000000, left % 1000000000};
+  }
+
+  void set(int flags, const Itimerspec& v, Itimerspec* old) {
+    std::lock_guard<std::mutex> settime(set_lock_);
+    SetThreadpoolTimer(timer_, nullptr, 0, 0);  // the callback, if running, finishes first
+    WaitForThreadpoolTimerCallbacks(timer_, TRUE);
+    std::lock_guard<std::mutex> guard(lock_);
+    if (old) {
+      int64_t left = next_ ? std::max<int64_t>(1, next_ - now()) : 0;
+      *old = Itimerspec{interval_ / 1000000000, interval_ % 1000000000, left / 1000000000, left % 1000000000};
+    }
+    if (ticks_ > 0) {
+      ticks_ = 0;
+      take_byte();
+    }
+    int64_t value = v.value_sec * 1000000000 + v.value_nsec;
+    interval_ = v.interval_sec * 1000000000 + v.interval_nsec;
+    if (value == 0) {
+      next_ = 0;
+      return;
+    }
+    next_ = (flags & kTfdTimerAbstime) ? value : now() + value;
+    arm();
+  }
+
+ private:
+  // Called with lock_ held: the pool timer for next_ (relative, in 100 ns units).
+  void arm() {
+    int64_t delay = std::max<int64_t>(0, next_ - now());
+    ULARGE_INTEGER due;
+    due.QuadPart = uint64_t(-(delay / 100));
+    FILETIME ft{due.LowPart, due.HighPart};
+    SetThreadpoolTimer(timer_, &ft, 0, 0);
+  }
+
+  static void CALLBACK expired(PTP_CALLBACK_INSTANCE, void* self, PTP_TIMER) {
+    auto* t = static_cast<TimerFd*>(self);
+    std::lock_guard<std::mutex> guard(t->lock_);
+    if (t->next_ == 0) return;
+    int64_t now = t->now();
+    if (now < t->next_) {  // early (the pool's resolution): wait for the rest
+      t->arm();
+      return;
+    }
+    uint64_t count = 1;
+    if (t->interval_ > 0) {
+      count += uint64_t((now - t->next_) / t->interval_);
+      t->next_ += int64_t(count) * t->interval_;
+    } else {
+      t->next_ = 0;
+    }
+    bool was_zero = t->ticks_ == 0;
+    t->ticks_ += count;
+    if (was_zero) {
+      char one = 1;
+      ::send(t->writer_, &one, 1, 0);
+    }
+    if (t->next_) t->arm();
+  }
+
+  void take_byte() {
+    char byte;
+    while (::recv(reader_, &byte, 1, 0) != 1) {
+      WSAPOLLFD p{reader_, POLLRDNORM, 0};
+      WSAPoll(&p, 1, -1);
+    }
+  }
+
+  std::mutex set_lock_, lock_;
+  uint64_t ticks_ = 0;
+  int64_t next_ = 0, interval_ = 0;  // nanoseconds on the clock; next_ 0: disarmed
+  SOCKET reader_, writer_;
+  const int clock_;
+  PTP_TIMER timer_ = nullptr;
+};
+
+int AA_SYSV bi_timerfd_create(int clock, int flags) {
+  if (flags & ~(kEfdCloexec | kONonblock)) return fail(kEINVAL);
+  if (clock == kClockRealtimeAlarm || clock == kClockBoottimeAlarm) return fail(kEPERM);
+  if (clock != kClockRealtime && clock != kClockMonotonic && clock != kClockBoottime) return fail(kEINVAL);
+  SOCKET s[2];
+  if (!loopback_pair(lx::kSockStream, s)) return wsa_fail();
+  auto t = std::make_shared<TimerFd>(s[0], s[1], clock == kClockRealtime ? kClockRealtime : kClockMonotonic);
+  if (!t->ok()) return fail(kENOMEM);
+  t->nonblocking = (flags & kONonblock) != 0;
+  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(t, vfs::kO_RDWR | (flags & kONonblock), "anon_inode:[timerfd]"); });
+}
+
+TimerFd* timer_of(int fd, std::shared_ptr<vfs::OpenFile>& file) {
+  file = open_file(fd);
+  if (!file) return nullptr;
+  auto* t = dynamic_cast<TimerFd*>(file.get());
+  if (!t) set_errno(kEINVAL);
+  return t;
+}
+
+int AA_SYSV bi_timerfd_settime(int fd, int flags, const Itimerspec* value, Itimerspec* old) {
+  if (!value) return fail(kEFAULT);
+  if (flags & ~(kTfdTimerAbstime | kTfdTimerCancelOnSet)) return fail(kEINVAL);
+  if (value->value_nsec < 0 || value->value_nsec >= 1000000000 || value->interval_nsec < 0 ||
+      value->interval_nsec >= 1000000000 || value->value_sec < 0 || value->interval_sec < 0) {
+    return fail(kEINVAL);
+  }
+  std::shared_ptr<vfs::OpenFile> file;
+  TimerFd* t = timer_of(fd, file);
+  if (!t) return -1;
+  t->set(flags, *value, old);
+  return 0;
+}
+int AA_SYSV bi_timerfd_gettime(int fd, Itimerspec* out) {
+  if (!out) return fail(kEFAULT);
+  std::shared_ptr<vfs::OpenFile> file;
+  TimerFd* t = timer_of(fd, file);
+  if (!t) return -1;
+  t->get(out);
+  return 0;
+}
+
+// android_res_nquery, android_res_nsend, android_res_nresult, android_res_cancel (android/multinetwork.h,
+// API 29): DNS queries on a given network, through netd, which this process does not have; they fail
+// with -ENOSYS (the libraries that use them fall back to getaddrinfo).
+int AA_SYSV bi_res_nquery(uint64_t, const char*, int, int, uint32_t) { return -kENOSYS; }
+int AA_SYSV bi_res_nsend(uint64_t, const uint8_t*, size_t, uint32_t) { return -kENOSYS; }
+int AA_SYSV bi_res_nresult(int, int*, uint8_t*, size_t) { return -kENOSYS; }
+void AA_SYSV bi_res_cancel(int) {}
+
+// __cmsg_nxthdr (CMSG_NXTHDR): the control message after `cmsg` in msg's buffer, or nullptr.
+// bionic's LP64 struct msghdr has msg_control at 32 and msg_controllen at 40; a cmsghdr starts
+// with its size_t cmsg_len, and messages are aligned on 8 bytes.
+void* AA_SYSV bi_cmsg_nxthdr(void* msg, void* cmsg) {
+  auto* m = static_cast<uint8_t*>(msg);
+  uint8_t* control;
+  uint64_t controllen, len;
+  std::memcpy(&control, m + 32, 8);
+  std::memcpy(&controllen, m + 40, 8);
+  std::memcpy(&len, cmsg, 8);
+  uint8_t* next = static_cast<uint8_t*>(cmsg) + ((len + 7) & ~uint64_t(7));
+  if (uint64_t(next + 16 - control) > controllen) return nullptr;
+  return next;
+}
+
+// --- epoll (sys/epoll.h) --------------------------------------------------------------------------
+// An interest list of descriptors that poll can wait on (sockets, pipes, eventfds); epoll_wait polls
+// them in slices of at most 100 ms, so that a change another thread makes to the list is seen in
+// that time. EPOLLONESHOT disables an entry once reported, until EPOLL_CTL_MOD. An entry whose
+// descriptor was closed (or reused for another file) leaves the list, as closing the last
+// reference does on Linux. Not done: EPOLLET is level-triggered here, EPOLLEXCLUSIVE and
+// EPOLLWAKEUP are ignored, and an epoll descriptor cannot be watched (EPERM) nor polled.
+
+constexpr uint32_t kEpollOneshot = 1u << 30;
+constexpr int kEpollCtlAdd = 1, kEpollCtlDel = 2, kEpollCtlMod = 3;
+
+#pragma pack(push, 4)
+struct EpollEvent {  // packed on x86_64, as the kernel's
+  uint32_t events;
+  uint64_t data;
+};
+#pragma pack(pop)
+static_assert(sizeof(EpollEvent) == 12);
+
+class Epoll final : public vfs::OpenFile {
+ public:
+  struct Entry {
+    uint32_t events = 0;
+    uint64_t data = 0;
+    std::weak_ptr<vfs::OpenFile> file;
+    bool disabled = false;
+  };
+  vfs::VStat stat() override {
+    vfs::VStat st;
+    st.type = vfs::NodeType::kFile;
+    st.mode = 0100600;
+    return st;
+  }
+  size_t read(uint64_t, std::span<uint8_t>) override { throw vfs::VfsError{kEINVAL, "epoll"}; }
+  size_t write(uint64_t, std::span<const uint8_t>) override { throw vfs::VfsError{kEINVAL, "epoll"}; }
+  void truncate(uint64_t) override { throw vfs::VfsError{kEINVAL, "ftruncate"}; }
+  bool seekable() const override { return false; }
+
+  std::mutex lock;
+  std::map<int, Entry> interest;
+};
+
+int create_epoll(int flags) {
+  auto e = std::make_shared<Epoll>();
+  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(e, vfs::kO_RDWR, "anon_inode:[eventpoll]"); });
+}
+int AA_SYSV bi_epoll_create(int size) { return size <= 0 ? fail(kEINVAL) : create_epoll(0); }
+int AA_SYSV bi_epoll_create1(int flags) { return (flags & ~kEfdCloexec) ? fail(kEINVAL) : create_epoll(flags); }
+
+int AA_SYSV bi_epoll_ctl(int epfd, int op, int fd, const EpollEvent* event) {
+  auto file = open_file(epfd);
+  if (!file) return -1;
+  auto* ep = dynamic_cast<Epoll*>(file.get());
+  if (!ep) return fail(kEINVAL);
+  auto target = open_file(fd);
+  if (!target) return -1;
+  if (fd == epfd) return fail(kEINVAL);
+  if (target->host_socket() < 0) return fail(kEPERM);  // regular files, directories, epoll
+  std::lock_guard<std::mutex> guard(ep->lock);
+  auto it = ep->interest.find(fd);
+  if (it != ep->interest.end() && it->second.file.lock() != target) {  // a closed descriptor reused
+    ep->interest.erase(it);
+    it = ep->interest.end();
+  }
+  switch (op) {
+    case kEpollCtlAdd:
+      if (it != ep->interest.end()) return fail(kEEXIST);
+      if (!event) return fail(kEFAULT);
+      ep->interest[fd] = Epoll::Entry{event->events, event->data, target, false};
+      return 0;
+    case kEpollCtlMod:
+      if (it == ep->interest.end()) return fail(kENOENT);
+      if (!event) return fail(kEFAULT);
+      it->second.events = event->events;
+      it->second.data = event->data;
+      it->second.disabled = false;
+      return 0;
+    case kEpollCtlDel:
+      if (it == ep->interest.end()) return fail(kENOENT);
+      ep->interest.erase(it);
+      return 0;
+    default: return fail(kEINVAL);
+  }
+}
+
+int AA_SYSV bi_epoll_wait(int epfd, EpollEvent* events, int maxevents, int timeout) {
+  if (maxevents <= 0) return fail(kEINVAL);
+  if (!events) return fail(kEFAULT);
+  auto file = open_file(epfd);
+  if (!file) return -1;
+  auto* ep = dynamic_cast<Epoll*>(file.get());
+  if (!ep) return fail(kEINVAL);
+  const int64_t deadline = timeout < 0 ? INT64_MAX : clock::monotonic_nanos() / 1000000 + timeout;
+  for (;;) {
+    std::vector<Pollfd> fds;
+    std::vector<std::pair<int, std::shared_ptr<vfs::OpenFile>>> watched;
+    {
+      std::lock_guard<std::mutex> guard(ep->lock);
+      for (auto it = ep->interest.begin(); it != ep->interest.end();) {
+        auto f = it->second.file.lock();
+        int saved = error_number();
+        auto current = on_vfs<std::shared_ptr<vfs::OpenFile>>(nullptr, [&](vfs::Vfs& v) { return v.open_file(it->first); });
+        error_number() = saved;
+        if (!f || current != f) {
+          it = ep->interest.erase(it);
+          continue;
+        }
+        if (!it->second.disabled) {
+          // EPOLLIN, EPOLLPRI, EPOLLOUT and the *NORM, *BAND bits are poll's (EPOLLRDHUP too).
+          fds.push_back(Pollfd{it->first, int16_t(it->second.events & 0x23ff), 0});
+          watched.emplace_back(it->first, f);
+        }
+        ++it;
+      }
+    }
+    int64_t now = clock::monotonic_nanos() / 1000000;
+    int slice = timeout == 0 ? 0 : int(std::min<int64_t>(100, std::max<int64_t>(0, deadline - now)));
+    int ready = fds.empty() ? (slice ? (Sleep(DWORD(slice)), 0) : 0) : bi_poll(fds.data(), fds.size(), slice);
+    if (ready < 0) return -1;
+    int count = 0;
+    if (ready > 0) {
+      std::lock_guard<std::mutex> guard(ep->lock);
+      for (size_t i = 0; i < fds.size() && count < maxevents; ++i) {
+        if (!fds[i].revents || (fds[i].revents & lx::kPollNval)) continue;
+        auto it = ep->interest.find(fds[i].fd);
+        if (it == ep->interest.end() || it->second.disabled || it->second.file.lock() != watched[i].second) continue;
+        events[count].events = uint32_t(uint16_t(fds[i].revents));
+        events[count].data = it->second.data;
+        if (it->second.events & kEpollOneshot) it->second.disabled = true;
+        ++count;
+      }
+    }
+    if (count > 0) return count;
+    if (timeout == 0 || clock::monotonic_nanos() / 1000000 >= deadline) return 0;
+  }
+}
+int AA_SYSV bi_epoll_pwait(int epfd, EpollEvent* events, int maxevents, int timeout, const void*) {
+  return bi_epoll_wait(epfd, events, maxevents, timeout);  // no signal is delivered: the mask changes nothing
+}
+
 }  // namespace
+
+// A connected pair of loopback stream sockets (Windows SOCKETs), for a wake-up channel.
+bool loopback_socket_pair(uintptr_t out[2]) {
+  SOCKET s[2];
+  if (!loopback_pair(lx::kSockStream, s)) return false;
+  out[0] = uintptr_t(s[0]);
+  out[1] = uintptr_t(s[1]);
+  return true;
+}
 
 // fcntl(F_SETFL) of a socket: O_NONBLOCK reaches Winsock (files.cpp).
 void socket_status_flags(int fd, int flags) {
@@ -748,6 +1313,10 @@ void socket_status_flags(int fd, int flags) {
   int saved = error_number();
   if (!hold(fd, h)) {
     error_number() = saved;
+    return;
+  }
+  if (auto* c = dynamic_cast<CounterFile*>(h.file.get())) {
+    c->nonblocking = (flags & kONonblock) != 0;
     return;
   }
   u_long on = (flags & kONonblock) ? 1 : 0;
@@ -763,6 +1332,13 @@ int64_t socket_read(int fd, void* buf, size_t n) {
     error_number() = saved;
     return -2;
   }
+  if (auto* c = dynamic_cast<CounterFile*>(h.file.get())) {
+    try {
+      return int64_t(c->read(0, {static_cast<uint8_t*>(buf), n}));
+    } catch (const vfs::VfsError& err) {
+      return fail(err.err);
+    }
+  }
   int r = ::recv(h.s, static_cast<char*>(buf), int(n), 0);
   return r == SOCKET_ERROR ? wsa_fail() : r;
 }
@@ -773,11 +1349,38 @@ int64_t socket_write(int fd, const void* buf, size_t n) {
     error_number() = saved;
     return -2;
   }
+  if (auto* c = dynamic_cast<CounterFile*>(h.file.get())) {
+    try {
+      return int64_t(c->write(0, {static_cast<const uint8_t*>(buf), n}));
+    } catch (const vfs::VfsError& err) {
+      return fail(err.err);
+    }
+  }
   int r = ::send(h.s, static_cast<const char*>(buf), int(n), 0);
   return r == SOCKET_ERROR ? wsa_fail(true) : r;
 }
 
 void add_net(Table& t) {
+  t["getifaddrs"] = addr(&bi_getifaddrs);
+  t["freeifaddrs"] = addr(&bi_freeifaddrs);
+  t["if_nametoindex"] = addr(&bi_if_nametoindex);
+  t["if_indextoname"] = addr(&bi_if_indextoname);
+  t["eventfd"] = addr(&bi_eventfd);
+  t["eventfd_read"] = addr(&bi_eventfd_read);
+  t["eventfd_write"] = addr(&bi_eventfd_write);
+  t["timerfd_create"] = addr(&bi_timerfd_create);
+  t["timerfd_settime"] = addr(&bi_timerfd_settime);
+  t["timerfd_gettime"] = addr(&bi_timerfd_gettime);
+  t["android_res_nquery"] = addr(&bi_res_nquery);
+  t["android_res_nsend"] = addr(&bi_res_nsend);
+  t["android_res_nresult"] = addr(&bi_res_nresult);
+  t["android_res_cancel"] = addr(&bi_res_cancel);
+  t["__cmsg_nxthdr"] = addr(&bi_cmsg_nxthdr);
+  t["epoll_create"] = addr(&bi_epoll_create);
+  t["epoll_create1"] = addr(&bi_epoll_create1);
+  t["epoll_ctl"] = addr(&bi_epoll_ctl);
+  t["epoll_wait"] = addr(&bi_epoll_wait);
+  t["epoll_pwait"] = addr(&bi_epoll_pwait);
   t["socket"] = addr(&bi_socket);
   t["bind"] = addr(&bi_bind);
   t["connect"] = addr(&bi_connect);

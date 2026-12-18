@@ -32,6 +32,19 @@ class Linker;
 
 namespace aa::bionic {
 
+// A network interface as getifaddrs reports it: name, index (from 1, as the kernel numbers them),
+// IFF_* flags, and its addresses as Linux sockaddr bytes (AF_INET 2 or AF_INET6 10 first,
+// sockaddr_in or sockaddr_in6 after), each with its netmask and, for IPv4, its broadcast.
+struct NetInterface {
+  struct Address {
+    std::vector<uint8_t> addr, netmask, broadcast;  // broadcast empty when none
+  };
+  std::string name;
+  int index = 0;
+  uint32_t flags = 0;
+  std::vector<Address> addresses;
+};
+
 // The process the shims serve. Every field is optional: without a VFS, file functions fail with
 // ENOENT/EBADF; without a Linker, dlopen fails.
 struct Process {
@@ -55,6 +68,15 @@ struct Process {
   // The system properties (__system_property_get, _find, _read_callback): the value of a key,
   // none when unset. Default: no property at all.
   std::function<std::optional<std::string>(const std::string& key)> property;
+  // The network interfaces (getifaddrs, if_nametoindex, if_indextoname), the same list as the
+  // libcore's NetworkInterface. Default: lo alone (127.0.0.1 and ::1).
+  std::function<std::vector<NetInterface>()> interfaces;
+  // libandroid's ALooper on the threads' Java Loopers: the MessageQueue of the calling thread (0
+  // when it has none), and `work` run on the thread of a queue from its MessageQueue.nativePollOnce,
+  // as Looper::pollOnce runs the callbacks of watched descriptors (without the runtime's lock,
+  // as native code runs); false when that queue no longer exists. Default: no Java Looper.
+  std::function<intptr_t()> current_looper;
+  std::function<bool(intptr_t queue, std::function<void()> work)> post_to_looper;
 };
 
 // The process's name as native code sees it (__progname, getprogname): "app_process64" until

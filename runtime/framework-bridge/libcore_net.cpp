@@ -38,6 +38,7 @@
 #include <utility>
 #include <vector>
 
+#include "bionic/bionic.h"
 #include "common/linux_net.h"
 #include "common/text.h"
 #include "framework-bridge/internal.h"
@@ -3328,7 +3329,36 @@ void register_watch_service(rt::NativeRegistry& r) {
   });
 }
 
+// A Windows sockaddr as Linux bytes (the family number converted; sockaddr_in or sockaddr_in6).
+std::vector<uint8_t> linux_sockaddr(const sockaddr_storage& ss) {
+  size_t len = ss.ss_family == AF_INET6 ? sizeof(sockaddr_in6) : sizeof(sockaddr_in);
+  std::vector<uint8_t> out(len);
+  std::memcpy(out.data(), &ss, len);
+  uint16_t family = uint16_t(::aa::linuxnet::linux_family(ss.ss_family));
+  std::memcpy(out.data(), &family, 2);
+  return out;
+}
+
 }  // namespace
+
+std::vector<bionic::NetInterface> native_interfaces() {
+  std::vector<bionic::NetInterface> out;
+  for (const Interface& itf : interfaces()) {
+    bionic::NetInterface n;
+    n.name = itf.name;
+    n.index = itf.index;
+    n.flags = itf.flags;
+    for (const IfAddress& a : itf.addresses) {
+      bionic::NetInterface::Address addr;
+      addr.addr = linux_sockaddr(a.addr);
+      addr.netmask = linux_sockaddr(a.netmask);
+      if (a.has_broadcast) addr.broadcast = linux_sockaddr(a.broadcast);
+      n.addresses.push_back(std::move(addr));
+    }
+    out.push_back(std::move(n));
+  }
+  return out;
+}
 
 // --- FIFOs (mkfifo) ----------------------------------------------------------------------------
 //

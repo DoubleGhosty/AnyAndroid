@@ -76,6 +76,24 @@ elf::Linker& linker(rt::Runtime& rt) {
     p.uid = libcore_config().uid;
     p.environment = process_environment();
     p.property = [](const std::string& key) { return system_property(key); };
+    p.interfaces = [] { return native_interfaces(); };
+    // ALooper (libandroid): a ready descriptor's callback runs on its Looper's thread, from
+    // nativePollOnce, without the GIL and with the thread's ELF area, as a native method runs.
+    p.current_looper = [] { return intptr_t(current_message_queue()); };
+    p.post_to_looper = [&rt](intptr_t queue, std::function<void()> work) {
+      rt::Runtime::Scope scope(rt, "ALooper");
+      try {
+        post_queue_callback(rt, int64_t(queue), 0, [work = std::move(work)](rt::Runtime& r) {
+          r.run_blocking([&] {
+            elf::attach_thread();
+            work();
+          });
+        });
+        return true;
+      } catch (...) {  // the queue was destroyed (IllegalStateException)
+        return false;
+      }
+    };
     p.linker = l.linker.get();
     // The GIL guards the VFS and the Linker; native code runs without it (invoke_jni).
     p.locked = [&rt](const std::function<void()>& work) {

@@ -583,9 +583,35 @@ size_t AA_SYSV bi_strftime(char* s, size_t max, const char* fmt, const Tm* t) {
   return out.size();
 }
 
+// _ctype_ (bionic's ctype_.c, from OpenBSD): `const char* _ctype_`, a pointer to 1 + 256 class
+// bytes (the first for EOF) of the C locale; the upper half is empty. Inline code of old NDK
+// headers indexes it as _ctype_[c + 1].
+constexpr char kU = 0x01, kL = 0x02, kN = 0x04, kS = 0x08, kP = 0x10, kC = 0x20, kX = 0x40, kB = char(0x80);
+constexpr char kCtypeTable[1 + 256] = {
+    0,
+    kC, kC, kC, kC, kC, kC, kC, kC,
+    kC, kC | kS, kC | kS, kC | kS, kC | kS, kC | kS, kC, kC,
+    kC, kC, kC, kC, kC, kC, kC, kC,
+    kC, kC, kC, kC, kC, kC, kC, kC,
+    char(kS | kB), kP, kP, kP, kP, kP, kP, kP,
+    kP, kP, kP, kP, kP, kP, kP, kP,
+    kN, kN, kN, kN, kN, kN, kN, kN,
+    kN, kN, kP, kP, kP, kP, kP, kP,
+    kP, kU | kX, kU | kX, kU | kX, kU | kX, kU | kX, kU | kX, kU,
+    kU, kU, kU, kU, kU, kU, kU, kU,
+    kU, kU, kU, kU, kU, kU, kU, kU,
+    kU, kU, kU, kP, kP, kP, kP, kP,
+    kP, kL | kX, kL | kX, kL | kX, kL | kX, kL | kX, kL | kX, kL,
+    kL, kL, kL, kL, kL, kL, kL, kL,
+    kL, kL, kL, kL, kL, kL, kL, kL,
+    kL, kL, kL, kP, kP, kP, kP, kC,
+};
+const char* g_ctype = kCtypeTable;
+
 }  // namespace
 
 void add_locale(Table& t) {
+  t["_ctype_"] = &g_ctype;
   t["setlocale"] = addr(&bi_setlocale);
   t["newlocale"] = addr(&bi_newlocale);
   t["duplocale"] = addr(&bi_duplocale);

@@ -242,6 +242,70 @@ char* AA_SYSV bi_fgets(char* s, int size, Stream* f) {
   return s;
 }
 
+// fgetwc, getwc, ungetwc, fputwc, putwc: wide characters through the stream's bytes, in UTF-8 (the
+// encoding of bionic's C.UTF-8 locale and of its multibyte functions here). WEOF is 0xffffffff;
+// an invalid sequence sets EILSEQ and the stream's error.
+constexpr uint32_t kWeof = 0xffffffffu;
+constexpr int kEILSEQ = 84;
+uint32_t AA_SYSV bi_fgetwc(Stream* f) {
+  std::lock_guard<std::recursive_mutex> l(f->lock);
+  int c = bi_fgetc(f);
+  if (c < 0) return kWeof;
+  int extra = c < 0x80 ? 0 : (c & 0xe0) == 0xc0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : (c & 0xf8) == 0xf0 ? 3 : -1;
+  if (extra < 0) return f->error = true, set_errno(kEILSEQ), kWeof;
+  uint32_t value = extra == 0 ? uint32_t(c) : uint32_t(c & (0x3f >> extra));
+  for (int i = 0; i < extra; ++i) {
+    int k = bi_fgetc(f);
+    if (k < 0 || (k & 0xc0) != 0x80) {
+      if (k >= 0) bi_ungetc(k, f);
+      f->error = true;
+      set_errno(kEILSEQ);
+      return kWeof;
+    }
+    value = (value << 6) | uint32_t(k & 0x3f);
+  }
+  static const uint32_t kMin[4] = {0, 0x80, 0x800, 0x10000};
+  if (value < kMin[extra] || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
+    f->error = true;
+    set_errno(kEILSEQ);
+    return kWeof;
+  }
+  return value;
+}
+size_t utf8_encode(uint32_t wc, char out[4]) {
+  if (wc < 0x80) return out[0] = char(wc), 1;
+  if (wc < 0x800) return out[0] = char(0xc0 | (wc >> 6)), out[1] = char(0x80 | (wc & 0x3f)), 2;
+  if (wc < 0x10000) {
+    if (wc >= 0xd800 && wc <= 0xdfff) return 0;
+    out[0] = char(0xe0 | (wc >> 12));
+    out[1] = char(0x80 | ((wc >> 6) & 0x3f));
+    out[2] = char(0x80 | (wc & 0x3f));
+    return 3;
+  }
+  if (wc > 0x10ffff) return 0;
+  out[0] = char(0xf0 | (wc >> 18));
+  out[1] = char(0x80 | ((wc >> 12) & 0x3f));
+  out[2] = char(0x80 | ((wc >> 6) & 0x3f));
+  out[3] = char(0x80 | (wc & 0x3f));
+  return 4;
+}
+uint32_t AA_SYSV bi_ungetwc(uint32_t wc, Stream* f) {
+  if (wc == kWeof) return kWeof;
+  char bytes[4];
+  size_t n = utf8_encode(wc, bytes);
+  if (n == 0) return set_errno(kEILSEQ), kWeof;
+  std::lock_guard<std::recursive_mutex> l(f->lock);
+  for (size_t i = n; i-- > 0;) bi_ungetc(static_cast<unsigned char>(bytes[i]), f);
+  return wc;
+}
+uint32_t AA_SYSV bi_fputwc(uint32_t wc, Stream* f) {
+  char bytes[4];
+  size_t n = utf8_encode(wc, bytes);
+  if (n == 0) return f->error = true, set_errno(kEILSEQ), kWeof;
+  std::lock_guard<std::recursive_mutex> l(f->lock);
+  return write_stream(f, bytes, n) == n ? wc : kWeof;
+}
+
 int AA_SYSV bi_fputc(int c, Stream* f) {
   char ch = char(c);
   std::lock_guard<std::recursive_mutex> l(f->lock);
@@ -443,6 +507,11 @@ void add_stdio(Table& t) {
   t["ungetc"] = addr(&bi_ungetc);
   t["fgets"] = addr(&bi_fgets);
   t["fputc"] = addr(&bi_fputc);
+  t["fgetwc"] = addr(&bi_fgetwc);
+  t["getwc"] = addr(&bi_fgetwc);
+  t["ungetwc"] = addr(&bi_ungetwc);
+  t["fputwc"] = addr(&bi_fputwc);
+  t["putwc"] = addr(&bi_fputwc);
   t["putc"] = addr(&bi_fputc);
   t["fputs"] = addr(&bi_fputs);
   t["puts"] = addr(&bi_puts);

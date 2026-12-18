@@ -135,6 +135,17 @@ int AA_SYSV bi_mutexattr_settype(int64_t* attr, int type) {
   *attr = (*attr & ~int64_t(0xf)) | type;
   return 0;
 }
+// pthread_mutexattr_setprotocol (bionic: bit 5 of the attribute): PTHREAD_PRIO_NONE (0) or
+// PTHREAD_PRIO_INHERIT (1) is recorded; priorities are not inherited here (one priority).
+int AA_SYSV bi_mutexattr_setprotocol(int64_t* attr, int protocol) {
+  if (protocol != 0 && protocol != 1) return kEINVAL;
+  *attr = (*attr & ~int64_t(0x20)) | (int64_t(protocol) << 5);
+  return 0;
+}
+int AA_SYSV bi_mutexattr_getprotocol(const int64_t* attr, int* protocol) {
+  *protocol = int((*attr >> 5) & 1);
+  return 0;
+}
 int AA_SYSV bi_mutexattr_gettype(const int64_t* attr, int* type) {
   *type = int(*attr & 0xf);
   return 0;
@@ -142,15 +153,50 @@ int AA_SYSV bi_mutexattr_gettype(const int64_t* attr, int* type) {
 
 // pthread_cond_t: 48 bytes on LP64; PTHREAD_COND_INITIALIZER is all zeros. A sequence number
 // that every signal changes: a waiter sleeps until it differs from the value it saw before
-// releasing the mutex, so a signal between the unlock and the wait is not lost.
+// releasing the mutex, so a signal between the unlock and the wait is not lost. `flags` holds
+// the attribute's bits as bionic's pthread_cond_internal_t: process-shared (bit 0) and the clock
+// of pthread_cond_timedwait (bit 1: CLOCK_MONOTONIC, otherwise CLOCK_REALTIME).
 struct Cond {
   std::atomic<uint32_t> sequence;
-  uint32_t reserved[11];
+  uint32_t flags;
+  uint32_t reserved[10];
 };
 static_assert(sizeof(Cond) == 48);
+constexpr uint32_t kCondSharedMask = 1, kCondClockMask = 2;
 
-int AA_SYSV bi_cond_init(Cond* c, const void*) {
+// pthread_condattr_t is a long (bionic): the same two bits, 0 by pthread_condattr_init.
+int AA_SYSV bi_condattr_init(int64_t* attr) {
+  if (!attr) return kEINVAL;
+  *attr = 0;
+  return 0;
+}
+int AA_SYSV bi_condattr_destroy(int64_t* attr) {
+  if (!attr) return kEINVAL;
+  *attr = 0xdeada11d;  // bionic's value for a destroyed attribute
+  return 0;
+}
+int AA_SYSV bi_condattr_setclock(int64_t* attr, int clock) {
+  if (clock != 0 && clock != 1) return kEINVAL;  // CLOCK_REALTIME, CLOCK_MONOTONIC only
+  *attr = (*attr & ~int64_t(kCondClockMask)) | (int64_t(clock) << 1);
+  return 0;
+}
+int AA_SYSV bi_condattr_getclock(const int64_t* attr, int* clock) {
+  *clock = int((*attr & kCondClockMask) >> 1);
+  return 0;
+}
+int AA_SYSV bi_condattr_setpshared(int64_t* attr, int shared) {
+  if (shared != 0 && shared != 1) return kEINVAL;  // PTHREAD_PROCESS_PRIVATE, _SHARED
+  *attr = (*attr & ~int64_t(kCondSharedMask)) | shared;
+  return 0;
+}
+int AA_SYSV bi_condattr_getpshared(const int64_t* attr, int* shared) {
+  *shared = int(*attr & kCondSharedMask);
+  return 0;
+}
+
+int AA_SYSV bi_cond_init(Cond* c, const int64_t* attr) {
   c->sequence.store(0);
+  c->flags = attr ? uint32_t(*attr & (kCondSharedMask | kCondClockMask)) : 0;
   return 0;
 }
 int AA_SYSV bi_cond_destroy(Cond*) { return 0; }
@@ -179,8 +225,8 @@ int AA_SYSV bi_cond_wait(Cond* c, Mutex* m) {
   return 0;
 }
 
-// pthread_cond_timedwait: `abstime` on CLOCK_REALTIME (the default clock of a condition
-// variable), ETIMEDOUT once it has passed.
+// pthread_cond_timedwait: `abstime` on the condition variable's clock (CLOCK_REALTIME by
+// default, CLOCK_MONOTONIC by pthread_condattr_setclock), ETIMEDOUT once it has passed.
 struct Timespec {
   int64_t tv_sec, tv_nsec;
 };
@@ -196,7 +242,8 @@ int AA_SYSV bi_cond_timedwait(Cond* c, Mutex* m, const Timespec* abstime) {
     return r;
   }
   int64_t deadline_ms = abstime->tv_sec * 1000 + abstime->tv_nsec / 1000000;
-  int64_t left = deadline_ms - clock::unix_millis();
+  int64_t now_ms = (c->flags & kCondClockMask) ? clock::monotonic_nanos() / 1000000 : clock::unix_millis();
+  int64_t left = deadline_ms - now_ms;
   bool timed_out = false;
   if (left <= 0) {
     timed_out = c->sequence.load(std::memory_order_acquire) == seen;
@@ -415,7 +462,15 @@ void add_threads(Table& t) {
   t["pthread_mutexattr_destroy"] = addr(&bi_mutexattr_destroy);
   t["pthread_mutexattr_settype"] = addr(&bi_mutexattr_settype);
   t["pthread_mutexattr_gettype"] = addr(&bi_mutexattr_gettype);
+  t["pthread_mutexattr_setprotocol"] = addr(&bi_mutexattr_setprotocol);
+  t["pthread_mutexattr_getprotocol"] = addr(&bi_mutexattr_getprotocol);
   t["pthread_cond_init"] = addr(&bi_cond_init);
+  t["pthread_condattr_init"] = addr(&bi_condattr_init);
+  t["pthread_condattr_destroy"] = addr(&bi_condattr_destroy);
+  t["pthread_condattr_setclock"] = addr(&bi_condattr_setclock);
+  t["pthread_condattr_getclock"] = addr(&bi_condattr_getclock);
+  t["pthread_condattr_setpshared"] = addr(&bi_condattr_setpshared);
+  t["pthread_condattr_getpshared"] = addr(&bi_condattr_getpshared);
   t["pthread_cond_destroy"] = addr(&bi_cond_destroy);
   t["pthread_cond_signal"] = addr(&bi_cond_signal);
   t["pthread_cond_broadcast"] = addr(&bi_cond_broadcast);

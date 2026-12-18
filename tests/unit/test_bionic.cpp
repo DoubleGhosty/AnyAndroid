@@ -290,6 +290,21 @@ TEST(bionic_posix_locales_wide_scanf_directories) {
   CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "misc")(), 0);
 }
 
+// What Chromium's Cronet needs of libc (libaa_eventstest.so, stack protector): eventfd (counter,
+// EFD_SEMAPHORE, EAGAIN), epoll (errors, level-triggered readiness of eventfds and pipes, the
+// timeout, EPOLLONESHOT, a closed descriptor, a wake from another thread), timerfd (one-shot,
+// periodic counts, settime's reset, TFD_TIMER_ABSTIME, gettime, in an epoll set), then condition
+// variables on CLOCK_MONOTONIC, fnmatch, _ctype_, mkstemp, statfs, uname, sigaction,
+// CMSG_NXTHDR, getifaddrs and if_nametoindex, wide characters on a FILE, fork and waitpid.
+TEST(bionic_events_timers_cronet_imports) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_eventstest.so");
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "eventfds")(), 0);
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "epolls")(), 0);
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "timerfds")(), 0);
+  CHECK_EQ(fn<int(AA_SYSV*)(const char*)>(lib, "cronet_imports")("/data"), 0);
+}
+
 // Native threads, memory mappings and sockets of the shims (libaa_posixtest.so).
 TEST(bionic_posix_threads_mappings_sockets) {
   Fixture f;

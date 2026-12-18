@@ -179,6 +179,8 @@ int AA_SYSV bi_rand() {
   g_rand_state = g_rand_state * 6364136223846793005ULL + 1442695040888963407ULL;
   return int(g_rand_state >> 33);
 }
+// random/srandom: bionic's rand is random(); a long here, 0..0x7fffffff.
+int64_t AA_SYSV bi_random() { return bi_rand(); }
 void AA_SYSV bi_srand(unsigned seed) {
   std::lock_guard<std::mutex> lock(g_rand_lock);
   g_rand_state = seed;
@@ -257,6 +259,8 @@ void add_stdlib(Table& t) {
   t["arc4random_uniform"] = addr(&bi_arc4random_uniform);
   t["rand"] = addr(&bi_rand);
   t["srand"] = addr(&bi_srand);
+  t["random"] = addr(&bi_random);
+  t["srandom"] = addr(&bi_srand);
   t["__cxa_atexit"] = addr(&bi_cxa_atexit);
   t["__cxa_finalize"] = addr(&bi_cxa_finalize);
   t["environ"] = &g_environ;

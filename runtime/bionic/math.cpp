@@ -35,6 +35,9 @@ float AA_SYSV bi_modff(float v, float* i) { return ::modff(v, i); }
 double AA_SYSV bi_fma(double a, double b, double c) { return ::fma(a, b, c); }
 float AA_SYSV bi_fmaf(float a, float b, float c) { return ::fmaf(a, b, c); }
 int AA_SYSV bi_ilogb(double v) { return ::ilogb(v); }
+// nan/nanf: a quiet NaN (bionic's ignores the tag's payload the same way: 0x7ff8000000000000).
+double AA_SYSV bi_nan(const char*) { return ::nan(""); }
+float AA_SYSV bi_nanf(const char*) { return ::nanf(""); }
 void AA_SYSV bi_sincos(double v, double* s, double* c) {
   *s = ::sin(v);
   *c = ::cos(v);
@@ -47,6 +50,8 @@ void AA_SYSV bi_sincosf(float v, float* s, float* c) {
 }  // namespace
 
 void add_math(Table& t) {
+  t["nan"] = addr(&bi_nan);
+  t["nanf"] = addr(&bi_nanf);
   D(sin), D(cos), D(tan), D(asin), D(acos), D(atan), D(sinh), D(cosh), D(tanh), D(asinh), D(acosh), D(atanh);
   D(exp), D(exp2), D(expm1), D(log), D(log2), D(log10), D(log1p), D(logb), D(sqrt), D(cbrt);
   D(fabs), D(floor), D(ceil), D(round), D(trunc), D(rint), D(nearbyint), D(erf), D(erfc), D(tgamma), D(lgamma);

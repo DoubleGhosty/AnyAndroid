@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -66,6 +67,31 @@ int mask(int how, const SigSet* set, SigSet* old) {
   return 0;
 }
 int AA_SYSV bi_pthread_sigmask(int how, const SigSet* set, SigSet* old) { return mask(how, set, old); }
+
+// sigaction (bionic's LP64 struct sigaction: int sa_flags, the handler, sa_mask, sa_restorer;
+// 32 bytes): the disposition of each signal is kept and read back, never used, as no signal is
+// delivered. SIGKILL and SIGSTOP refuse a new one (EINVAL), as the kernel does.
+struct LinuxSigaction {
+  int32_t sa_flags;
+  int32_t padding;
+  uint64_t handler;
+  SigSet sa_mask;
+  uint64_t sa_restorer;
+};
+static_assert(sizeof(LinuxSigaction) == 32);
+std::mutex g_sigaction_lock;
+LinuxSigaction g_actions[kNsig + 1] = {};
+int AA_SYSV bi_sigaction(int sig, const LinuxSigaction* act, LinuxSigaction* old) {
+  if (sig < 1 || sig > kNsig) return fail(kEINVAL);
+  if (act && (sig == 9 || sig == 19)) return fail(kEINVAL);
+  std::lock_guard<std::mutex> lock(g_sigaction_lock);
+  if (old) *old = g_actions[sig];
+  if (act) {
+    g_actions[sig] = *act;
+    g_actions[sig].padding = 0;
+  }
+  return 0;
+}
 int AA_SYSV bi_sigprocmask(int how, const SigSet* set, SigSet* old) {
   int e = mask(how, set, old);
   return e ? fail(e) : 0;
@@ -152,6 +178,55 @@ int AA_SYSV bi_sched_getaffinity(int, size_t size, uint8_t* mask) {
   for (DWORD i = 0; i < n && i / 8 < size; ++i) mask[i / 8] |= uint8_t(1u << (i % 8));
   return 0;
 }
+
+// setpriority/getpriority (PRIO_PROCESS 0, PRIO_PGRP 1, PRIO_USER 2): the nice value of each
+// thread or process id is kept (-20 to 19, clamped as the kernel does) and read back; Windows'
+// scheduling is not changed. Every value is accepted (no RLIMIT_NICE or CAP_SYS_NICE check).
+std::mutex g_nice_lock;
+std::map<std::pair<int, int>, int>& nice_values() {
+  static std::map<std::pair<int, int>, int> m;
+  return m;
+}
+int AA_SYSV bi_setpriority(int which, unsigned who, int prio) {
+  if (which < 0 || which > 2) return fail(kEINVAL);
+  std::lock_guard<std::mutex> lock(g_nice_lock);
+  nice_values()[{which, int(who)}] = std::clamp(prio, -20, 19);
+  return 0;
+}
+int AA_SYSV bi_getpriority(int which, unsigned who) {
+  if (which < 0 || which > 2) return fail(kEINVAL);
+  std::lock_guard<std::mutex> lock(g_nice_lock);
+  auto it = nice_values().find({which, int(who)});
+  return it == nice_values().end() ? 0 : it->second;
+}
+
+// uname: the values the libcore's Os.uname gives (framework-bridge/libcore_natives.cpp); bionic's
+// struct utsname is six fields of 65 bytes. The domain name is the kernel's "(none)".
+int AA_SYSV bi_uname(char (*out)[65]) {
+  if (!out) return fail(kEFAULT);
+  const char* fields[6] = {"Linux", "localhost", "6.6.0-anyandroid", "#1 SMP PREEMPT AnyAndroid", "x86_64", "(none)"};
+  for (int i = 0; i < 6; ++i) {
+    std::memset(out[i], 0, 65);
+    std::memcpy(out[i], fields[i], std::strlen(fields[i]));
+  }
+  return 0;
+}
+
+// sched_setaffinity: a mask naming no processor of the machine is refused (EINVAL); another is
+// accepted without changing Windows' scheduling.
+int AA_SYSV bi_sched_setaffinity(int, size_t size, const uint8_t* mask) {
+  if (!mask) return fail(kEFAULT);
+  DWORD n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+  for (DWORD i = 0; i < n && i / 8 < size; ++i) {
+    if (mask[i / 8] & (1u << (i % 8))) return 0;
+  }
+  return fail(kEINVAL);
+}
+
+// fork does not exist in an AnyAndroid process (one Windows process, ADR-003): ENOSYS. waitpid
+// then has no child to wait for: ECHILD.
+int AA_SYSV bi_fork() { return fail(kENOSYS); }
+int AA_SYSV bi_waitpid(int, int*, int) { return fail(10 /* ECHILD */); }
 
 // The application's uid and gid (its own group), as Process::uid.
 unsigned AA_SYSV bi_getuid() { return unsigned(process().uid); }
@@ -287,6 +362,15 @@ void add_process(Table& t) {
   t["sigismember"] = addr(&bi_sigismember);
   t["pthread_sigmask"] = addr(&bi_pthread_sigmask);
   t["sigprocmask"] = addr(&bi_sigprocmask);
+  t["sigaction"] = addr(&bi_sigaction);
+  t["sigaction64"] = addr(&bi_sigaction);
+  t["setpriority"] = addr(&bi_setpriority);
+  t["uname"] = addr(&bi_uname);
+  t["sched_setaffinity"] = addr(&bi_sched_setaffinity);
+  t["fork"] = addr(&bi_fork);
+  t["vfork"] = addr(&bi_fork);
+  t["waitpid"] = addr(&bi_waitpid);
+  t["getpriority"] = addr(&bi_getpriority);
   t["_exit"] = addr(&bi__exit);
   t["_Exit"] = addr(&bi__exit);
   t["exit"] = addr(&bi_exit);

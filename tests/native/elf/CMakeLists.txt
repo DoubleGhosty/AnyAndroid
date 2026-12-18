@@ -51,6 +51,10 @@ aa_elf_test_lib(libaa_bionictest.so SOURCES bionic.c DEPENDS ${system_libs}
 # builds (stack protector).
 aa_elf_test_lib(libaa_posixtest.so SOURCES posix.c DEPENDS ${system_libs}
   OPTIONS -fstack-protector-strong -Wno-format -Wl,--no-as-needed ${system_libs})
+# What Chromium's Cronet needs (eventfd, epoll, timerfd, condition variables on CLOCK_MONOTONIC,
+# fnmatch, _ctype_...), built as the NDK builds (stack protector).
+aa_elf_test_lib(libaa_eventstest.so SOURCES events.c DEPENDS ${system_libs}
+  OPTIONS -fstack-protector-strong -Wno-format -Wl,--no-as-needed ${system_libs})
 # ELF TLS and bionic's %fs slots (test_elf_tls.cpp): with a stack protector in every function.
 aa_elf_test_lib(libaa_elftls.so SOURCES tls.c OPTIONS -fno-emulated-tls -fstack-protector-all)
 aa_elf_test_lib(libaa_elftls_ie.so SOURCES tls_ie.c OPTIONS -fno-emulated-tls)

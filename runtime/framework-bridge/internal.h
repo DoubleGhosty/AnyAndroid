@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "bionic/bionic.h"
 #include "dex-engine/runtime.h"
 #include "framework-bridge/bridge.h"
 #include "text/font_collection.h"
@@ -179,6 +180,8 @@ std::optional<float> ui_interpolate(int64_t handle, float input);
 // once `deadline` (monotonic nanoseconds) passes, as Looper::pollOnce runs the
 // callbacks of watched descriptors (framework_natives.cpp). Wakes the poller.
 void post_queue_callback(rt::Runtime& rt, int64_t queue_ptr, int64_t deadline, std::function<void(rt::Runtime&)> fn);
+// The MessageQueue (mPtr) the calling OS thread made in Looper.prepare, 0 if none (ALooper).
+int64_t current_message_queue();
 // Returns pointer to open AssetStream bytes, or nullptr.
 const std::vector<uint8_t>* asset_data(int64_t handle);
 // Typeface and fonts (framework_fonts.cpp), registered by register_framework_graphics.
@@ -249,6 +252,9 @@ void register_resource_natives(rt::NativeRegistry& r);
 // Android system properties of the emulated device (build.prop and
 // AnyAndroid's identity), as android.os.SystemProperties sees them.
 std::optional<std::string> system_property(const std::string& key);
+// The network interfaces of the libcore's NetworkInterface (libcore_net.cpp), for the bionic shims'
+// getifaddrs and if_nametoindex.
+std::vector<aa::bionic::NetInterface> native_interfaces();
 // File system of the emulated process (/dev only when none is configured).
 vfs::Vfs& libcore_vfs();
 // Runtime.nativeLoad of an application's .so (native_libraries.cpp, G4-J6): loads `path` (a VFS

@@ -8,6 +8,7 @@ add_library(aa_bionic STATIC
   format.cpp
   locale.cpp
   log.cpp
+  looper.cpp
   math.cpp
   net.cpp
   process.cpp

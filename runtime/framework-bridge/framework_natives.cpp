@@ -234,6 +234,10 @@ struct NativeQueue {
   std::vector<NativeTimer> timers;
 };
 
+// The queue the calling OS thread made (nativeInit runs in Looper.prepare, on the Looper's
+// thread), as Looper::getForThread: what libandroid's ALooper_prepare and ALooper_forThread find.
+thread_local int64_t t_thread_queue = 0;
+
 std::vector<std::unique_ptr<NativeQueue>>& queues() {
   static std::vector<std::unique_ptr<NativeQueue>> table;
   return table;
@@ -276,6 +280,8 @@ int64_t next_timer(NativeQueue& q) {
 
 }  // namespace
 
+int64_t current_message_queue() { return t_thread_queue; }
+
 void post_queue_callback(rt::Runtime& rt, int64_t queue_ptr, int64_t deadline, std::function<void(rt::Runtime&)> fn) {
   NativeQueue& q = queue(rt, queue_ptr);
   Handle poller = kNull;
@@ -295,11 +301,13 @@ void register_message_queue(rt::NativeRegistry& r) {
   const char* mq = "Landroid/os/MessageQueue;";
   r.bind(mq, "nativeInit", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
     queues().push_back(std::make_unique<NativeQueue>());
+    t_thread_queue = int64_t(queues().size());
     return uint64_t(queues().size());
   });
   r.bind(mq, "nativeDestroy", "(J)V", [](Runtime&, NativeArgs& a) -> uint64_t {
     int64_t ptr = a.i64(0);
     if (ptr > 0 && uint64_t(ptr) <= queues().size()) queues()[size_t(ptr - 1)].reset();
+    if (t_thread_queue == ptr) t_thread_queue = 0;
     return 0;
   });
   // Instance method: argument 0 is the MessageQueue.

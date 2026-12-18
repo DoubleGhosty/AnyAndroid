@@ -116,6 +116,10 @@ aa_e2e(basic-inspect-json CODE 0 MATCH "\"verdict\": \"compatible\""
 if(AA_MICROG_GMS)
   aa_e2e(native-load-libcxx CODE 0 MATCH "libc\\+\\+_shared.so : chargée"
     ARGS native load ${AA_MICROG_GMS} --lib libc++_shared.so)
+  # microG's Cronet (Chromium 102): eventfd, epoll, sigaction, ALooper, _ctype_, fnmatch... among its
+  # imports; its initializers run.
+  aa_e2e(native-load-cronet CODE 0 MATCH "libcronet.102.0.5005.125.so : chargée"
+    ARGS native load ${AA_MICROG_GMS} --lib libcronet.102.0.5005.125.so)
   # GmsCore's conscrypt (BoringSSL inside): sockets, mmap, poll, getaddrinfo, threads.
   aa_e2e(native-load-conscrypt CODE 0 MATCH "libconscrypt_gmscore_jni.so : chargée"
     ARGS native load ${AA_MICROG_GMS} --lib libconscrypt_gmscore_jni.so)
