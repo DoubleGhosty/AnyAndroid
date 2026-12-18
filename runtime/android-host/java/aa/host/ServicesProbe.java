@@ -249,6 +249,12 @@ public final class ServicesProbe {
         + ", la sienne " + outcome(() -> { try { Class.forName("com.android.internal.statusbar.IStatusBarService").getMethod("requestTileServiceListeningState", ComponentName.class, int.class).invoke(sb, new ComponentName(pkg, pkg + ".Tile"), 0); return "acceptée"; } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
     Object dv = ServiceManager.getService("domain_verification");
     System.out.println("vérification de domaines : " + outcome(() -> { try { return Class.forName("android.content.pm.verify.domain.IDomainVerificationManager").getMethod("queryValidVerificationPackageNames").invoke(dv); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
+    Object rs = ServiceManager.getService("restrictions");
+    Class<?> irm = Class.forName("android.content.IRestrictionsManager");
+    System.out.println("restrictions : les siennes " + outcome(() -> { try { Object b = irm.getMethod("getApplicationRestrictions", String.class).invoke(rs, pkg); return b.getClass().getMethod("size").invoke(b); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } })
+        + ", d'autrui " + outcome(() -> { try { return irm.getMethod("getApplicationRestrictions", String.class).invoke(rs, "com.absent"); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } })
+        + ", fournisseur " + outcome(() -> { try { return irm.getMethod("hasRestrictionsProvider").invoke(rs); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } })
+        + ", approbation " + outcome(() -> { try { return irm.getMethod("createLocalApprovalIntent").invoke(rs); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
     Object installer = IPackageManager.class.getMethod("getPackageInstaller").invoke(ActivityThread.getPackageManager());
     System.out.println("installateur : sessions " + outcome(() -> ((ParceledListSlice<?>) installer.getClass().getMethod("getAllSessions", int.class).invoke(installer, 0)).getList().size()));
     Object am = ServiceManager.getService("activity");

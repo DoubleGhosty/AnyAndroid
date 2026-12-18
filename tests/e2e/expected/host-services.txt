@@ -55,6 +55,7 @@ service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
+service : LocalServiceManager.addService
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions
@@ -130,6 +131,12 @@ barre d'état : tuile d'autrui SecurityException (Component package com.absent d
 service : LocalServiceManager.checkService2
 service : DomainVerificationService.queryValidVerificationPackageNames
 vérification de domaines : SecurityException (Caller 10000 is not allowed to query domain verification state)
+service : LocalServiceManager.checkService2
+service : RestrictionsService.getApplicationRestrictions
+service : RestrictionsService.getApplicationRestrictions
+service : RestrictionsService.hasRestrictionsProvider
+service : RestrictionsService.createLocalApprovalIntent
+restrictions : les siennes 0, d'autrui SecurityException (Only system may: get application restrictions for other user/app com.absent), fournisseur false, approbation null
 service : PackageService.getPackageInstaller
 service : PackageInstallerService.getAllSessions
 installateur : sessions 0
@@ -258,4 +265,5 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 724 méthodes dans 67 classes, toutes reconnues
+service : LocalServiceManager.checkService2
+surcharges : 730 méthodes dans 68 classes, toutes reconnues
