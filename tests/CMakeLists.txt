@@ -196,6 +196,14 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
            ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --probe aa.host.CronetRemoteProbe
            --action com.android.settings.action.EXTRA_SETTINGS)
   endif()
+  # GmsCore's own signatures as it sees them (GoogleSignatureVerifier checks itself so): v3 with
+  # rotation, current signer and history of three certificates (SHA-256 prefixes). Certificates are
+  # collected under a lock: a caller asking while a 100 MB APK is verified waits for them.
+  aa_e2e(process-gmscore-signatures CODE 0
+    MATCH "GET_SIGNING_CERTIFICATES signataires 1 \\[ 5f2391277b1d[^]]*\\], historique 3 \\[ f0fd6c5b410f"
+    ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+         ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --probe aa.host.SignaturesProbe
+         --action com.android.settings.action.EXTRA_SETTINGS)
   aa_e2e(process-gmscore-settings CODE 0 MATCH "cycle : googlesettings.ui.GoogleSettingsActivity.onResume"
     FRAME 1080x1920 "116,74,#5D5F68" "1006,74,#4C5E8B" "100,185,#4C5E8B" "900,185,#FAF8FE" "540,560,#FAF8FE"
           "97,390,#30323A" "540,1400,#EDEDF6"

@@ -51,14 +51,25 @@ public final class PackageService extends IPackageManager.Stub {
    * .collectCertificates), collected when first asked for: verified for the application, as
    * installPackageLI verifies them; read without verification for the system partition's
    * packages, which the boot scan trusts. An APK without a valid signature, which
-   * PackageManagerService would not install, keeps none, with a warning.
+   * PackageManagerService would not install, keeps none, with a warning. Collecting holds the
+   * lock: a caller on another thread waits for the certificates instead of getting a PackageInfo
+   * without them (GmsCore's GoogleSignatureVerifier, asking from several threads at once while a
+   * 100 MB APK is verified, refused GmsCore itself so).
    */
   private void ensureCertificates(PackageParser.Package p) {
     synchronized (signed) {
-      if (!signed.add(p)) return;
+      if (signed.contains(p)) return;
+      collect(p);
+      signed.add(p);
     }
+  }
+
+  private void collect(PackageParser.Package p) {
     String apk = p.applicationInfo.sourceDir;
-    collectCertificates(p, apk, (p.applicationInfo.flags & FLAG_SYSTEM) != 0);
+    // The system partition's packages are trusted by the boot scan; an installed APK (an update of
+    // a system package too) is verified.
+    int flags = p.applicationInfo.flags;
+    collectCertificates(p, apk, (flags & FLAG_SYSTEM) != 0 && (flags & FLAG_UPDATED_SYSTEM_APP) == 0);
   }
 
   private static void collectCertificates(PackageParser.Package p, String apk, boolean skipVerify) {
@@ -88,6 +99,17 @@ public final class PackageService extends IPackageManager.Stub {
         for (PackageParser.Activity r : p.receivers) if (r.info.processName == null) r.info.processName = ai.processName;
         for (PackageParser.Service sv : p.services) if (sv.info.processName == null) sv.info.processName = ai.processName;
         for (PackageParser.Provider pr : p.providers) if (pr.info.processName == null) pr.info.processName = ai.processName;
+        // An application that the image also has (GmsCore, Play Store on a GMS image) is an update of
+        // that system package, as installPackageLI makes it: FLAG_SYSTEM | FLAG_UPDATED_SYSTEM_APP,
+        // privileged when the image's copy is a priv-app.
+        for (String[] e : systemIndex()) {
+          if (!e[0].equals(p.packageName)) continue;
+          ai.flags |= FLAG_SYSTEM | FLAG_UPDATED_SYSTEM_APP;
+          if (e[1].contains("/priv-app/")) {
+            Reflect.set(ai, "privateFlags", (Integer) Reflect.get(ai, "privateFlags") | PRIVATE_FLAG_PRIVILEGED);
+          }
+          break;
+        }
         ai.initForUser(0);
         SharedLibraries.attach(p);
         pkg = p;
@@ -125,8 +147,8 @@ public final class PackageService extends IPackageManager.Stub {
   /** Binder calls made by code of that class loader carry that uid (a system package's). */
   static native void nativeRegisterCodeUid(ClassLoader loader, int uid);
 
-  /** ApplicationInfo.FLAG_SYSTEM, PRIVATE_FLAG_PRIVILEGED. */
-  private static final int FLAG_SYSTEM = 0x1, PRIVATE_FLAG_PRIVILEGED = 1 << 3;
+  /** ApplicationInfo.FLAG_SYSTEM, FLAG_UPDATED_SYSTEM_APP, PRIVATE_FLAG_PRIVILEGED. */
+  private static final int FLAG_SYSTEM = 0x1, FLAG_UPDATED_SYSTEM_APP = 0x80, PRIVATE_FLAG_PRIVILEGED = 1 << 3;
   /** The first uid given to a system package (FIRST_APPLICATION_UID is the application's). */
   private static final int FIRST_SYSTEM_PACKAGE_UID = 10001;
 
