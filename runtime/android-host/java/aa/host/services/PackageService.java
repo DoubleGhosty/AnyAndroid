@@ -861,6 +861,28 @@ public final class PackageService extends IPackageManager.Stub {
     return modules().get(name);
   }
 
+  private final PackageInstallerService installer = new PackageInstallerService();
+
+  /** getPackageInstaller: the installer service (no session on this device). */
+  public android.content.pm.IPackageInstaller getPackageInstaller() {
+    return installer;
+  }
+
+  /** The installed application if one of its activities' filters declares autoVerify. */
+  java.util.List<String> autoVerifyPackages() {
+    List<String> out = new ArrayList<>();
+    PackageParser.Package p = pkg();
+    for (PackageParser.Activity a : p.activities) {
+      for (Object filter : a.intents) {
+        if ((Boolean) Reflect.call(filter, "getAutoVerify")) {
+          out.add(p.packageName);
+          return out;
+        }
+      }
+    }
+    return out;
+  }
+
   /** getSystemSharedLibraryNames: the libraries of the image's permission files. */
   public String[] getSystemSharedLibraryNames() {
     return SharedLibraries.names();
@@ -963,10 +985,14 @@ public final class PackageService extends IPackageManager.Stub {
     return ours(packageName) || systemPackageUid(packageName) != -1;
   }
 
-  /** getComponentEnabledSetting: the state set, DEFAULT otherwise; unknown component: IllegalArgumentException. */
+  /**
+   * getComponentEnabledSetting (Settings.getComponentEnabledSetting): the state set, DEFAULT
+   * otherwise, even for a class the package does not declare (getCurrentEnabledStateLPr); only an
+   * unknown package is refused ("Unknown component", IllegalArgumentException).
+   */
   @Override
   public synchronized int getComponentEnabledSetting(ComponentName componentName, int userId) {
-    if (componentName == null || !hasComponent(componentName.getPackageName(), componentName.getClassName())) {
+    if (componentName == null || anyPackage(componentName.getPackageName()) == null) {
       throw new IllegalArgumentException("Unknown component: " + componentName);
     }
     return componentStates.getOrDefault(componentName.getPackageName() + "/" + componentName.getClassName(), STATE_DEFAULT);

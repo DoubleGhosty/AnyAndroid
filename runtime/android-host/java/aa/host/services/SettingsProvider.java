@@ -345,10 +345,12 @@ public final class SettingsProvider extends ContentProvider {
   @Override
   public Bundle call(String method, String arg, Bundle extras) {
     loadDefaults();
-    int sep = method.indexOf('_');
+    // The verb is what precedes the table's name (GET_secure, LIST_config, SET_ALL_config).
+    int sep = method.lastIndexOf('_');
     Map<String, String> table = sep < 0 ? null : tables.get(method.substring(sep + 1));
     if (table == null) return null;
     String verb = method.substring(0, sep);
+    if (verb.equals("SET_ALL")) verb = "SET";
     Bundle out = new Bundle();
     synchronized (tables) {
       switch (verb) {
@@ -364,6 +366,25 @@ public final class SettingsProvider extends ContentProvider {
           table.remove(arg);
           save(method.substring(sep + 1));
           return out;
+        case "SET":
+          // SET_ALL_config (setAllConfigSettings): the flags under the prefix become exactly those
+          // given (the others removed), for a holder of WRITE_DEVICE_CONFIG or
+          // WRITE_ALLOWLISTED_DEVICE_CONFIG; the result in KEY_CONFIG_SET_ALL_RETURN.
+          if (!method.equals("SET_ALL_config")) return null;
+          enforceDeviceConfigWrite();
+          String setPrefix = extras == null ? null : extras.getString("_prefix");
+          @SuppressWarnings("unchecked")
+          Map<String, String> flags = extras == null ? null : (Map<String, String>) extras.getSerializable("_flags");
+          if (setPrefix != null) table.keySet().removeIf(k -> k.startsWith(setPrefix) && (flags == null || !flags.containsKey(k)));
+          if (flags != null) {
+            for (Map.Entry<String, String> e : flags.entrySet()) {
+              if (e.getValue() == null) table.remove(e.getKey());
+              else table.put(e.getKey(), e.getValue());
+            }
+          }
+          save("config");
+          out.putInt("config_set_all_return", 1);  // SET_ALL_RESULT_SUCCESS
+          return out;
         case "LIST":
           if (!method.equals("LIST_config")) return null;
           String prefix = extras == null ? null : extras.getString("_prefix");
@@ -377,6 +398,21 @@ public final class SettingsProvider extends ContentProvider {
           return null;
       }
     }
+  }
+
+  /** SettingsProvider.enforceDeviceConfigWritePermission. */
+  private void enforceDeviceConfigWrite() {
+    int uid = android.os.Binder.getCallingUid();
+    if (uid == 0 || uid == 1000) return;
+    Object pm = android.os.ServiceManager.getService("package");
+    if (pm instanceof PackageService) {
+      PackageService packages = (PackageService) pm;
+      if (packages.checkUidPermission("android.permission.WRITE_DEVICE_CONFIG", uid) == 0
+          || packages.checkUidPermission("android.permission.WRITE_ALLOWLISTED_DEVICE_CONFIG", uid) == 0) {
+        return;
+      }
+    }
+    throw new SecurityException("Permission denial to mutate flag, must have root, WRITE_DEVICE_CONFIG, or WRITE_ALLOWLISTED_DEVICE_CONFIG");
   }
 
   @Override

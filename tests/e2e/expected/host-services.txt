@@ -49,6 +49,12 @@ service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
+service : LocalServiceManager.addService
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions
@@ -108,6 +114,29 @@ service : DeviceIdleService.isPowerSaveWhitelistApp
 service : DeviceIdleService.getFullPowerWhitelist
 service : DeviceIdleService.addPowerSaveWhitelistApp
 veille : exemptée false, liste complète [com.android.cellbroadcastreceiver, com.android.cellbroadcastreceiver.module, com.android.devicelockcontroller, com.android.emergency, com.android.providers.calendar, com.android.providers.downloads, com.android.rkpdapp, com.android.shell], exemption demandée SecurityException (Neither user 10000 nor current process has android.permission.DEVICE_POWER.)
+service : LocalServiceManager.checkService2
+service : AuthService.canAuthenticate
+auth : SecurityException (Must have USE_BIOMETRIC permission: Neither user 10000 nor current process has android.permission.USE_BIOMETRIC.)
+service : LocalServiceManager.checkService2
+service : AdvancedProtectionService.isAdvancedProtectionEnabled
+protection avancée : SecurityException (Access denied, requires: android.permission.QUERY_ADVANCED_PROTECTION_MODE)
+service : LocalServiceManager.checkService2
+service : MediaSessionService.getSessions
+sessions multimédia : SecurityException (Missing permission to control media.)
+service : LocalServiceManager.checkService2
+service : StatusBarService.requestTileServiceListeningState
+service : StatusBarService.requestTileServiceListeningState
+barre d'état : tuile d'autrui SecurityException (Component package com.absent does not match calling uid 10000), la sienne acceptée
+service : LocalServiceManager.checkService2
+service : DomainVerificationService.queryValidVerificationPackageNames
+vérification de domaines : SecurityException (Caller 10000 is not allowed to query domain verification state)
+service : PackageService.getPackageInstaller
+service : PackageInstallerService.getAllSessions
+installateur : sessions 0
+service : LocalServiceManager.checkService2
+service : ActivityService.getContentProvider
+service : LocalServiceManager.checkService2
+réglages DeviceConfig : SET_ALL_config SecurityException (Permission denial to mutate flag, must have root, WRITE_DEVICE_CONFIG, or WRITE_ALLOWLISTED_DEVICE_CONFIG)
 service : LocalServiceManager.checkService2
 service : ActivityService.registerReceiverWithFeature
 batterie : android.intent.action.BATTERY_CHANGED, drapeaux 0x60000000, échelle 100, niveau entre 0 et 100 true, clés 19
@@ -223,4 +252,10 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 713 méthodes dans 61 classes, toutes reconnues
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+service : LocalServiceManager.checkService2
+surcharges : 724 méthodes dans 67 classes, toutes reconnues

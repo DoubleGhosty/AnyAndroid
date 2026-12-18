@@ -1,5 +1,5 @@
 // android.hardware.SystemSensorManager natives (android_hardware_SensorManager.cpp) for a device
-// without sensors (a PC: no sensor HAL): SensorService lists none, an event queue is made but
+// without sensors, and Camera.getNumberOfCameras for one without cameras (a PC: no sensor HAL): SensorService lists none, an event queue is made but
 // enabling a sensor fails (BAD_VALUE: no such handle), direct channels and operation parameters
 // are not supported, data injection is off.
 #include <atomic>
@@ -35,6 +35,10 @@ void register_framework_sensors(rt::NativeRegistry& r) {
   r.bind(m, "nativeDestroyDirectChannel", "(JI)V", none);
   r.bind(m, "nativeConfigDirectChannel", "(JIII)I", status(kBadValue));
   r.bind(m, "nativeSetOperationParameter", "(JII[F[I)I", status(kInvalidOperation));
+  // android.hardware.Camera (android_hardware_Camera.cpp): a PC exposes no camera to cameraserver,
+  // so Camera.getNumberOfCameras is 0 (and no camera can be opened or described).
+  r.bind("Landroid/hardware/Camera;", "_getNumberOfCameras", "(Landroid/os/Parcel;I)I", none, S::kPartial,
+         "aucune caméra");
   const char* q = "Landroid/hardware/SystemSensorManager$BaseEventQueue;";
   r.bind(q, "nativeInitBaseEventQueue",
          "(JLjava/lang/ref/WeakReference;Landroid/os/MessageQueue;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;)J",

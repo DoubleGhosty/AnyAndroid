@@ -73,6 +73,7 @@ public final class ServicesProbe {
     notifications(pkg);
     accounts(pkg);
     systemServices(pkg);
+    platformServices17(pkg);
     stickyBattery(pkg);
     permissions(pkg);
     refusals(pkg);
@@ -227,6 +228,45 @@ public final class ServicesProbe {
         + ", liste complète " + outcome(() -> diClass.getMethod("getFullPowerWhitelist").invoke(di))
         + ", exemption demandée "
         + outcome(() -> { try { diClass.getMethod("addPowerSaveWhitelistApp", String.class).invoke(di, pkg); return "acceptée"; } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
+  }
+
+  /**
+   * The services GmsCore needs on Android 17, as an application without their permissions reaches
+   * them: auth (BiometricManager), app_function, advanced_protection, media_session, statusbar,
+   * domain_verification, the package installer, and SET_ALL_config of the settings provider.
+   */
+  static void platformServices17(String pkg) throws Exception {
+    Object auth = ServiceManager.getService("auth");
+    Method can = Class.forName("android.hardware.biometrics.IAuthService").getMethod("canAuthenticate", String.class,
+        int.class, int.class, int.class);
+    System.out.println("auth : " + outcome(() -> { try { return can.invoke(auth, pkg, 0, 0xff, 0); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
+    Object ap = ServiceManager.getService("advanced_protection");
+    System.out.println("protection avancée : " + outcome(() -> { try { return Class.forName("android.security.advancedprotection.IAdvancedProtectionService").getMethod("isAdvancedProtectionEnabled").invoke(ap); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
+    Object ms = ServiceManager.getService("media_session");
+    System.out.println("sessions multimédia : " + outcome(() -> { try { return Class.forName("android.media.session.ISessionManager").getMethod("getSessions", ComponentName.class, int.class, String.class).invoke(ms, null, 0, pkg); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
+    Object sb = ServiceManager.getService("statusbar");
+    System.out.println("barre d'état : tuile d'autrui " + outcome(() -> { try { Class.forName("com.android.internal.statusbar.IStatusBarService").getMethod("requestTileServiceListeningState", ComponentName.class, int.class).invoke(sb, new ComponentName("com.absent", "com.absent.Tile"), 0); return "acceptée"; } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } })
+        + ", la sienne " + outcome(() -> { try { Class.forName("com.android.internal.statusbar.IStatusBarService").getMethod("requestTileServiceListeningState", ComponentName.class, int.class).invoke(sb, new ComponentName(pkg, pkg + ".Tile"), 0); return "acceptée"; } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
+    Object dv = ServiceManager.getService("domain_verification");
+    System.out.println("vérification de domaines : " + outcome(() -> { try { return Class.forName("android.content.pm.verify.domain.IDomainVerificationManager").getMethod("queryValidVerificationPackageNames").invoke(dv); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
+    Object installer = IPackageManager.class.getMethod("getPackageInstaller").invoke(ActivityThread.getPackageManager());
+    System.out.println("installateur : sessions " + outcome(() -> ((ParceledListSlice<?>) installer.getClass().getMethod("getAllSessions", int.class).invoke(installer, 0)).getList().size()));
+    Object am = ServiceManager.getService("activity");
+    Object holder = am.getClass()
+        .getMethod("getContentProvider", Class.forName("android.app.IApplicationThread"), String.class, String.class,
+            int.class, boolean.class)
+        .invoke(am, null, pkg, "settings", 0, true);
+    Object provider = holder.getClass().getField("provider").get(holder);
+    Class<?> attribution = Class.forName("android.content.AttributionSource");
+    Object source = attribution.getConstructor(int.class, String.class, String.class).newInstance(10000, pkg, null);
+    Method call = Class.forName("android.content.IContentProvider")
+        .getMethod("call", attribution, String.class, String.class, String.class, Bundle.class);
+    android.os.Bundle args = new android.os.Bundle();
+    args.putString("_prefix", "sonde/");
+    java.util.HashMap<String, String> flags = new java.util.HashMap<>();
+    flags.put("sonde/a", "1");
+    args.putSerializable("_flags", flags);
+    System.out.println("réglages DeviceConfig : SET_ALL_config " + outcome(() -> { try { return call.invoke(provider, source, "settings", "SET_ALL_config", null, args); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
   }
 
   /**

@@ -99,6 +99,12 @@ public final class SystemServer {
     ServiceManager.addService("connectivity", new aa.host.services.ConnectivityService(packages));
     ServiceManager.addService("netstats", new aa.host.services.NetworkStatsService());
     ServiceManager.addService("netpolicy", new aa.host.services.NetworkPolicyService(packages));
+    ServiceManager.addService("app_function", new aa.host.services.AppFunctionService(packages));
+    ServiceManager.addService("auth", new aa.host.services.AuthService(packages));
+    ServiceManager.addService("statusbar", new aa.host.services.StatusBarService(packages));
+    ServiceManager.addService("media_session", new aa.host.services.MediaSessionService(packages));
+    ServiceManager.addService("advanced_protection", new aa.host.services.AdvancedProtectionService(packages));
+    ServiceManager.addService("domain_verification", new aa.host.services.DomainVerificationService(packages));
     ServiceManager.addService("jobscheduler", new aa.host.services.JobSchedulerService(packages, activity));
     ServiceManager.addService("location", new aa.host.services.LocationService(packages));
     ServiceManager.addService("deviceidle", new aa.host.services.DeviceIdleService(packages));

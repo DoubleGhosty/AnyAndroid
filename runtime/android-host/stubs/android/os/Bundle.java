@@ -11,6 +11,10 @@ public final class Bundle {
 
   public void putSerializable(String key, java.io.Serializable value) {}
 
+  public java.io.Serializable getSerializable(String key) {
+    throw new RuntimeException("stub");
+  }
+
   public boolean hasFileDescriptors() {
     throw new RuntimeException("stub");
   }
