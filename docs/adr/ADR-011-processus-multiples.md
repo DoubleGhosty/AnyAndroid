@@ -79,7 +79,9 @@
   même jour : tubes et sockets (socket Winsock dupliquée pour le destinataire), verrous SQLite
   et mémoire WAL en mappings nommés, délai de livraison des diffusions. Écarts : pas d'ashmem
   général (grande `CursorWindow` copiée), état AF_UNIX non transporté, ANR seulement
-  journalisé. Reste : `--processes` par défaut.*
+  journalisé. Processus séparés par défaut le même jour (`exec --single-process` pour l'ancien
+  mode), après le service `permission_checker`, la priorité inférieure des enfants (groupe
+  d'arrière-plan) et `PROCESSORS` pour les tests à plusieurs processus.*
 - **P5** : le Play Store, ses services de `:background` et `:instant_app_installer` dans leurs
   processus, jusqu'à l'écran « Sign in » (e2e avec sondes de pixels).
 - Ensuite : activités dans un autre processus (fenêtres de l'enfant), `system_server` séparé,

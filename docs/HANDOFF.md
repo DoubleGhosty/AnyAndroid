@@ -600,7 +600,17 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `finishReceiver` d'un autre processus ignoré). Preuves : `host-processes` (SQLite),
    `process-bind` (tube, prise, diffusion lente). Écarts : pas d'ashmem général
    (`android.os.SharedMemory` absent : une grande `CursorWindow` voyage copiée), état AF_UNIX
-   et `SCM_RIGHTS` non transportés. Suite : `--processes` par défaut.
+   et `SCM_RIGHTS` non transportés. Puis (19 décembre) **processus séparés par défaut** :
+   `exec --single-process` pour l'ancien mode (`--processes` reste accepté), e2e
+   `process-gmscore-add-account-single-process` pour le couvrir. Ce que cela a révélé : le
+   service `permission_checker` manquait (`PermissionCheckerService`, fournisseur d'un autre uid
+   comme `gservices` de GSF servi par un enfant) ; les enfants démarrent en
+   `BELOW_NORMAL_PRIORITY_CLASS` (groupe d'arrière-plan d'`OomAdjuster`), sans quoi le premier
+   processus ratait le délai de 4 s de la poignée de main QUIC ; `PROCESSORS` dans
+   `tests/CMakeLists.txt` (4 pour un test de GmsCore) : sans lui `ctest -j6` lançait plusieurs
+   GmsCore à quatre processus ensemble et sept tests dépassaient leurs délais. Le Play Store
+   (`process-playstore-launch`, CODE 0) lance `:instant_app_installer` et `:background` dans
+   leurs processus et va jusqu'à `UnauthenticatedMainActivity`. Suite : P5.
 
 ## 10. Savoir-faire technique
 
