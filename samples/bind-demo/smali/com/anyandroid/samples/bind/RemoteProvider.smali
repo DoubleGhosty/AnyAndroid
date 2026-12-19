@@ -8,6 +8,11 @@
 #       MatrixCursor c = new MatrixCursor(new String[] {"nom", "valeur"});
 #       c.addRow(new Object[] {"processus", Application.getProcessName()});
 #       c.addRow(new Object[] {"réponse", 42});
+#       // WebViewUpdateManager : le service « webviewupdate » du premier processus, sur un
+#       // appareil qui a la WebView.
+#       if (getContext().getPackageManager().hasSystemFeature(PackageManager.FEATURE_WEBVIEW)) {
+#         c.addRow(new Object[] {"webview", WebView.getCurrentWebViewPackage().packageName});
+#       }
 #       return c;
 #     }
 #     @Override public String getType(Uri uri) { return null; }
@@ -62,6 +67,25 @@
     move-result-object v3
     aput-object v3, v1, v2
     invoke-virtual {v4, v1}, Landroid/database/MatrixCursor;->addRow([Ljava/lang/Object;)V
+    invoke-virtual {p0}, Lcom/anyandroid/samples/bind/RemoteProvider;->getContext()Landroid/content/Context;
+    move-result-object v1
+    invoke-virtual {v1}, Landroid/content/Context;->getPackageManager()Landroid/content/pm/PackageManager;
+    move-result-object v1
+    const-string v2, "android.software.webview"
+    invoke-virtual {v1, v2}, Landroid/content/pm/PackageManager;->hasSystemFeature(Ljava/lang/String;)Z
+    move-result v1
+    if-eqz v1, :sans_webview
+    new-array v1, v0, [Ljava/lang/Object;
+    const/4 v2, 0x0
+    const-string v3, "webview"
+    aput-object v3, v1, v2
+    const/4 v2, 0x1
+    invoke-static {}, Landroid/webkit/WebView;->getCurrentWebViewPackage()Landroid/content/pm/PackageInfo;
+    move-result-object v3
+    iget-object v3, v3, Landroid/content/pm/PackageInfo;->packageName:Ljava/lang/String;
+    aput-object v3, v1, v2
+    invoke-virtual {v4, v1}, Landroid/database/MatrixCursor;->addRow([Ljava/lang/Object;)V
+    :sans_webview
     return-object v4
 .end method
 

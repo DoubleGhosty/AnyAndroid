@@ -103,6 +103,10 @@ public final class SystemServer {
     ServiceManager.addService("auth", new aa.host.services.AuthService(packages));
     ServiceManager.addService("statusbar", new aa.host.services.StatusBarService(packages));
     ServiceManager.addService("restrictions", new aa.host.services.RestrictionsService(packages));
+    // SystemServer.startOtherServices: WebViewUpdateService only on a device with the WebView feature.
+    if (aa.host.webkit.WebViewHost.available()) {
+      ServiceManager.addService("webviewupdate", new aa.host.services.WebViewUpdateService(packages));
+    }
     ServiceManager.addService("media_session", new aa.host.services.MediaSessionService(packages));
     ServiceManager.addService("advanced_protection", new aa.host.services.AdvancedProtectionService(packages));
     ServiceManager.addService("domain_verification", new aa.host.services.DomainVerificationService(packages));

@@ -724,6 +724,15 @@ quit"
                --data "data:text/html,<body style='margin:0%3Bfont-size:30px'><input id=i style='font-size:30px%3Bwidth:300px%3Bdisplay:block'><button style='font-size:30px%3Bdisplay:block' onclick='t.textContent=\"[\"+i.value+\"]\"%3Bdocument.body.style.background=\"%23336633\"%3Bconsole.log(\"clic\",1+1)'>OK</button><h1 id=t>vide</h1></body>")
         set_tests_properties(e2e-process-webview-page e2e-process-webview-input PROPERTIES
           FIXTURES_REQUIRED gsi-apps ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
+        # ADR-011 P4: on a device with the WebView, the provider of the ":remote" process asks
+        # WebView.getCurrentWebViewPackage, answered by the "webviewupdate" service of the first
+        # process (WebViewUpdateServiceImpl2: the image's provider from config_webview_packages).
+        aa_e2e(process-bind-webview CODE 0 MATCH "curseur distant : webview = com\\.android\\.webview"
+          ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               --processes --input "after-frames 1\nsettle 1500\nsleep 12000\nquit"
+               ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind)
+        set_tests_properties(e2e-process-bind-webview PROPERTIES
+          ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
       endif()
       # Messaging, usage: "+" opens ConversationActivity on the contact picker (its empty-state
       # image decoded by BitmapFactory.nativeDecodeAsset). The caret of the "To" field blinks,
