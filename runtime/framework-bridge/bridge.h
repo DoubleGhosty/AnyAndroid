@@ -130,8 +130,8 @@ struct LibcoreConfig {
   // In a child process: its name (android:process) and the named pipe to its parent.
   std::string process_name;
   std::string binder_pipe;
-  // exec --processes: each android:process of the application is a process of its own (ADR-011);
-  // otherwise they all run in the first one.
+  // Each android:process of the application is a process of its own (ADR-011); with
+  // exec --single-process, they all run in the first one.
   bool processes = false;
 };
 // The uid of one of the system's shared users (Process.*_UID), -1 for any other name.

@@ -201,12 +201,12 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
   # collected under a lock: a caller asking while a 100 MB APK is verified waits for them.
   # Google's Play Store (Phonesky, extracted beside GmsCore by fetch-android-inputs.sh --gms): its
   # Application is created (the "restrictions" service, HardwareRendererObserver) and its first
-  # activity resumed. CODE ANY: it then starts services of its other processes
-  # (android:process=":instant_app_installer"), which AnyAndroid runs in this one process with the
-  # main process's Application, whose dependency graph does not fit them (ClassCastException).
+  # activity resumed. Its services of android:process=":instant_app_installer" and ":background"
+  # run in their own Windows processes (ADR-011), each with its own Application: in the one
+  # process of before, the main process's Application did not fit them (ClassCastException).
   get_filename_component(AA_GAPPS_DIR ${AA_GMS_CORE} DIRECTORY)
   if(EXISTS ${AA_GAPPS_DIR}/Phonesky.apk)
-    aa_e2e(process-playstore-launch CODE ANY MATCH "cycle : AssetBrowserActivity.onResume"
+    aa_e2e(process-playstore-launch CODE 0 MATCH "cycle : AssetBrowserActivity.onResume"
       ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
            --input "after-frames 1\nquit"
            ${AA_GAPPS_DIR}/Phonesky.apk aa.host.ProcessLauncher com.android.vending)
@@ -254,14 +254,14 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
            --input "after-frames 1\nsleep 70000\nsettle 3000\ntap 910 600\nsleep 60000\nquit"
            ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --action com.android.settings.action.EXTRA_SETTINGS)
     set_tests_properties(e2e-process-gmscore-add-account PROPERTIES ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
-    # ADR-011 P4: the same flow with each android:process of GmsCore in its own Windows process
-    # (main, .persistent, .ui, .unstable): broadcasts, cursors, files, WebView package, keystore
-    # and caller identity across them.
-    aa_e2e(process-gmscore-add-account-processes CODE 0 MATCH "cycle : auth.uiflows.addaccount.PreAddAccountActivity.onResume"
+    # ADR-011: the flow above runs GmsCore's android:process in their own Windows processes (main,
+    # .persistent, .ui, .unstable), the default; this one keeps the single process of before
+    # (exec --single-process), with its own paths (ProcessBinder, providers of other processes).
+    aa_e2e(process-gmscore-add-account-single-process CODE 0 MATCH "cycle : auth.uiflows.addaccount.PreAddAccountActivity.onResume"
       ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-           --processes --input "after-frames 1\nsleep 70000\nsettle 3000\ntap 910 600\nsleep 60000\nquit"
+           --single-process --input "after-frames 1\nsleep 70000\nsettle 3000\ntap 910 600\nsleep 60000\nquit"
            ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --action com.android.settings.action.EXTRA_SETTINGS)
-    set_tests_properties(e2e-process-gmscore-add-account-processes PROPERTIES
+    set_tests_properties(e2e-process-gmscore-add-account-single-process PROPERTIES
       ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
   endif()
 endif()
@@ -468,11 +468,11 @@ if(AA_LIBCORE_DIR)
       # another process (android:process=":remote"), called from the main thread: the call runs
       # on a binder thread, and its wait for a message of the main thread (Volley's case) is
       # served while the caller waits (ProcessBinder; without it, a deadlock).
-      # With --processes, its :remote service runs in a process of its own (ADR-011): the wait
-      # covers that process's start-up.
+      # Its :remote service runs in a process of its own (ADR-011, the default): the wait covers
+      # that process's start-up.
       aa_e2e(process-bind CODE 0 GOLDEN process-bind.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-             --processes --input "after-frames 1\nsettle 1500\nsleep 30000\nquit"
+             --input "after-frames 1\nsettle 1500\nsleep 30000\nquit"
              ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind)
       # G5: accounts with an authenticator of the APK (res/xml/authenticator.xml): its type is
       # found, an account added and read back, getAuthToken binds the authenticator's service
@@ -738,7 +738,7 @@ quit"
         # process (WebViewUpdateServiceImpl2: the image's provider from config_webview_packages).
         aa_e2e(process-bind-webview CODE 0 MATCH "curseur distant : webview = com\\.android\\.webview"
           ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-               --processes --input "after-frames 1\nsettle 1500\nsleep 30000\nquit"
+               --input "after-frames 1\nsettle 1500\nsleep 30000\nquit"
                ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind)
         set_tests_properties(e2e-process-bind-webview PROPERTIES
           ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
@@ -969,6 +969,24 @@ aa_e2e(malformed-bad-dex-run-refused CODE 4 ARGS run ${S}/malformed-bad-dex.apk 
 add_test(NAME fuzz-basic COMMAND aa_fuzz ${S}/basic-activity.apk 3000 1)
 add_test(NAME fuzz-nav COMMAND aa_fuzz ${S}/two-screens.apk 3000 2)
 add_test(NAME fuzz-hello-exec COMMAND aa_fuzz ${S}/hello-dex.apk 3000 3 Lcom/anyandroid/samples/hello/Hello;)
+
+# ADR-011: an application with android:process runs one Windows process per process (the default),
+# each its own runtime: a test of GmsCore keeps up to four processes busy. PROCESSORS tells ctest -j
+# what a test takes, so that parallel runs do not starve them (Cronet's 4 s QUIC handshake, the
+# probes' waits): the first process plus its children, as their runs show (GmsCore in a single
+# process, many threads busy, counts for two).
+foreach(spec
+    "e2e-process-gmscore-add-account 4" "e2e-process-gmscore-add-account-single-process 2" "e2e-net-gmscore-fcm 4" "e2e-process-gmscore-settings 3"
+    "e2e-process-gmscore-people-schema 3" "e2e-process-playstore-launch 3" "e2e-process-gmscore-signatures 2"
+    "e2e-process-gmscore-cronet 2" "e2e-net-gmscore-cronet-quic 2" "e2e-process-microg-switch 2"
+    "e2e-process-microg-login 2" "e2e-process-microg-accounts 2" "e2e-process-bind 2" "e2e-process-bind-webview 2")
+  string(REPLACE " " ";" spec "${spec}")
+  list(GET spec 0 aa_test)
+  list(GET spec 1 aa_procs)
+  if(TEST ${aa_test})
+    set_tests_properties(${aa_test} PROPERTIES PROCESSORS ${aa_procs})
+  endif()
+endforeach()
 
 # Under wine, the first wine program of a session starts wineserver and wine's
 # helper processes (services.exe, winedevice.exe, plugplay...), which inherit
