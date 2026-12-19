@@ -573,9 +573,24 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    être vrai sur un fil binder (`AttributionSource`) ; les clés de signature faites avec le
    Conscrypt de GmsCore, en tête des fournisseurs du premier processus, ne se lisent pas dans un
    enfant : `PackageService` les refait avec `AndroidOpenSSL` ; `JobSchedulerService` passe par
-   `IJobService.Stub.asInterface`. Vu avec `--processes` sur GmsCore (`process-gmscore-add-account`
-   reste bloqué au sélecteur de comptes) : `performReceive` vers un `IIntentReceiver` d'un enfant,
-   `CursorWindow.nativeWriteToParcel`, « WebView not supported by device » dans les enfants.
+   `IJobService.Stub.asInterface`. P4 (19 décembre) : `BroadcastQueue` garde le processus de
+   chaque récepteur enregistré (`ReceiverList.app`, son `IApplicationThread`) et du récepteur du
+   résultat (`resultToApp`), livre un récepteur déclaré dans son `android:process` (démarré
+   d'abord), oublie ceux d'un processus mort ; `CursorWindow.nativeWriteToParcel` et
+   `nativeCreateFromParcel` (format d'AOSP, fenêtre reçue en lecture seule ; faute d'ashmem
+   général, une fenêtre gonflée voyage compactée aussi) ; un fichier ordinaire voyage par chemin,
+   drapeaux et position (`process_ipc.cpp`, `file:` à côté de `asm:`) ; service `webviewupdate`
+   (enregistré seulement avec la fonctionnalité WebView, donc avec `AA_WEBVIEW2_LOADER`) ;
+   `ChildProcess` installe `AndroidKeyStoreProvider` (zygote) ; `calling_uid` rend l'expéditeur
+   d'une transaction d'un autre processus hors frontière d'un service de l'hôte (GmsCore relaie
+   son authentificateur par ses propres binders : sans cela, `ACCOUNT_MANAGER` refusé) et chaque
+   transaction reçue repart de l'identité de son expéditeur (`begin_transaction_identity` :
+   `restoreCallingIdentity` laisse une identité dans l'état du fil, héritée sinon par la
+   transaction suivante du même fil du pool, d'où un refus une fois sur deux) ; `futex`
+   `FUTEX_WAIT_BITSET`/`FUTEX_WAKE_BITSET` (abseil de GmsCore). Preuves :
+   `process-bind`, `process-bind-webview`, `process-gmscore-add-account-processes`. Restent :
+   tubes, sockets, périphériques dans les `Parcel` (« descripteur non transportable »), verrous
+   SQLite entre processus, puis `--processes` par défaut.
 
 ## 10. Savoir-faire technique
 

@@ -254,6 +254,15 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
            --input "after-frames 1\nsleep 70000\nsettle 3000\ntap 910 600\nsleep 60000\nquit"
            ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --action com.android.settings.action.EXTRA_SETTINGS)
     set_tests_properties(e2e-process-gmscore-add-account PROPERTIES ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
+    # ADR-011 P4: the same flow with each android:process of GmsCore in its own Windows process
+    # (main, .persistent, .ui, .unstable): broadcasts, cursors, files, WebView package, keystore
+    # and caller identity across them.
+    aa_e2e(process-gmscore-add-account-processes CODE 0 MATCH "cycle : auth.uiflows.addaccount.PreAddAccountActivity.onResume"
+      ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+           --processes --input "after-frames 1\nsleep 70000\nsettle 3000\ntap 910 600\nsleep 60000\nquit"
+           ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --action com.android.settings.action.EXTRA_SETTINGS)
+    set_tests_properties(e2e-process-gmscore-add-account-processes PROPERTIES
+      ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
   endif()
 endif()
 aa_e2e(native-load CODE 0 MATCH "libaa_elftls.so : chargée \\([0-9]+ Kio, 0 dépendances\\)"
