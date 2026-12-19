@@ -20,4 +20,7 @@ distant : onTransact sur un fil de liaison true
 distant : message servi par le fil principal
 distant : réponse 42
 diffusion ordonnée : départ → enregistré (com.anyandroid.samples.bind:remote) → déclaré (com.anyandroid.samples.bind:remote)
+curseur distant : 2 lignes
+curseur distant : processus = com.anyandroid.samples.bind:remote
+curseur distant : réponse = 42
 unbindService distant

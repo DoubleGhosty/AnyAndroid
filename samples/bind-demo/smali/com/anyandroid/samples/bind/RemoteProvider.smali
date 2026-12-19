@@ -1,0 +1,90 @@
+# Équivalent Java :
+#
+#   // Déclaré avec android:process=":remote" : son curseur arrive au premier processus
+#   // par un CursorWindow mis dans un Parcel.
+#   public class RemoteProvider extends ContentProvider {
+#     @Override public boolean onCreate() { return true; }
+#     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) {
+#       MatrixCursor c = new MatrixCursor(new String[] {"nom", "valeur"});
+#       c.addRow(new Object[] {"processus", Application.getProcessName()});
+#       c.addRow(new Object[] {"réponse", 42});
+#       return c;
+#     }
+#     @Override public String getType(Uri uri) { return null; }
+#     @Override public Uri insert(Uri uri, ContentValues values) { return null; }
+#     @Override public int delete(Uri uri, String selection, String[] args) { return 0; }
+#     @Override public int update(Uri uri, ContentValues values, String selection, String[] args) { return 0; }
+#   }
+.class public Lcom/anyandroid/samples/bind/RemoteProvider;
+.super Landroid/content/ContentProvider;
+.source "RemoteProvider.java"
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Landroid/content/ContentProvider;-><init>()V
+    return-void
+.end method
+
+.method public onCreate()Z
+    .registers 2
+    const/4 v0, 0x1
+    return v0
+.end method
+
+.method public query(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;
+    .registers 11
+    const/4 v0, 0x2
+    new-array v1, v0, [Ljava/lang/String;
+    const/4 v2, 0x0
+    const-string v3, "nom"
+    aput-object v3, v1, v2
+    const/4 v2, 0x1
+    const-string v3, "valeur"
+    aput-object v3, v1, v2
+    new-instance v4, Landroid/database/MatrixCursor;
+    invoke-direct {v4, v1}, Landroid/database/MatrixCursor;-><init>([Ljava/lang/String;)V
+    new-array v1, v0, [Ljava/lang/Object;
+    const/4 v2, 0x0
+    const-string v3, "processus"
+    aput-object v3, v1, v2
+    const/4 v2, 0x1
+    invoke-static {}, Landroid/app/Application;->getProcessName()Ljava/lang/String;
+    move-result-object v3
+    aput-object v3, v1, v2
+    invoke-virtual {v4, v1}, Landroid/database/MatrixCursor;->addRow([Ljava/lang/Object;)V
+    new-array v1, v0, [Ljava/lang/Object;
+    const/4 v2, 0x0
+    const-string v3, "réponse"
+    aput-object v3, v1, v2
+    const/4 v2, 0x1
+    const/16 v3, 0x2a
+    invoke-static {v3}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v3
+    aput-object v3, v1, v2
+    invoke-virtual {v4, v1}, Landroid/database/MatrixCursor;->addRow([Ljava/lang/Object;)V
+    return-object v4
+.end method
+
+.method public getType(Landroid/net/Uri;)Ljava/lang/String;
+    .registers 3
+    const/4 v0, 0x0
+    return-object v0
+.end method
+
+.method public insert(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;
+    .registers 4
+    const/4 v0, 0x0
+    return-object v0
+.end method
+
+.method public delete(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I
+    .registers 5
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method public update(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I
+    .registers 6
+    const/4 v0, 0x0
+    return v0
+.end method

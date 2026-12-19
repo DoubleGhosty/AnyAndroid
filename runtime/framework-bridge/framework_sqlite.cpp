@@ -13,8 +13,14 @@
 // - throw_sqlite3_exception of android_database_SQLiteCommon.cpp (exception
 //   class per primary result code, message "<sqlite message> (code N NAME): <message>").
 //
-// Not done (unbound, so an UnsatisfiedLinkError names them): parcelled windows
-// (nativeWriteToParcel, nativeCreateFromParcel: providers of other processes),
+// Parcelled windows (nativeWriteToParcel, nativeCreateFromParcel: cursors of a
+// provider of another process, ADR-011) use writeToParcel's layout: name, rows,
+// columns, size, isAshmem, then the window compacted (strings and blobs, then
+// the slots). Without a general ashmem yet, a window inflated past 16 KiB
+// travels compacted too (Android: its ashmem descriptor); a window read from a
+// parcel is read-only, as Android's.
+//
+// Not done (unbound, so an UnsatisfiedLinkError names them):
 // nativeExecuteForBlobFileDescriptor (ashmem), aggregate functions,
 // nativeGetDbConfig. Android's SQL functions: _DELETE_FILE
 // only (PHONE_NUMBERS_EQUAL and _PHONE_NUMBER_STRIPPED_REVERSED, used by the
@@ -173,6 +179,8 @@ struct Window {
   uint32_t slots_offset = 0;
   uint32_t num_rows = 0;
   uint32_t num_columns = 0;
+  // mReadOnly: a window that came from another process.
+  bool read_only = false;
 
   void clear() {
     alloc_offset = 0;
@@ -184,7 +192,7 @@ struct Window {
 
   // maybeInflate: from the inline size to the requested one (ashmem on Android).
   bool maybe_inflate() {
-    if (size == inflated_size) return false;
+    if (read_only || size == inflated_size) return false;
     std::vector<uint8_t> grown(inflated_size, 0);
     uint32_t slots = size_of_slots();
     uint32_t new_slots_offset = inflated_size - slots;
@@ -197,12 +205,14 @@ struct Window {
   }
 
   Status set_num_columns(uint32_t n) {
+    if (read_only) return kInvalidOperation;
     if ((num_columns > 0 || num_rows > 0) && num_columns != n) return kInvalidOperation;
     num_columns = n;
     return kOk;
   }
 
   Status alloc_row() {
+    if (read_only) return kInvalidOperation;
     size_t bytes = size_t(num_columns) * kSlotSizeBytes;
     int64_t new_offset = int64_t(slots_offset) - int64_t(bytes);
     if (new_offset < int64_t(alloc_offset)) {
@@ -217,6 +227,7 @@ struct Window {
   }
 
   Status free_last_row() {
+    if (read_only) return kInvalidOperation;
     size_t new_offset = slots_offset + size_t(num_columns) * kSlotSizeBytes;
     if (new_offset > size) return kNoMemory;
     slots_offset = uint32_t(new_offset);
@@ -225,6 +236,7 @@ struct Window {
   }
 
   Status alloc(size_t bytes, uint32_t* out) {
+    if (read_only) return kInvalidOperation;
     size_t aligned = (bytes + 3) & ~size_t(3);
     size_t new_offset = alloc_offset + aligned;
     if (new_offset > slots_offset) {
@@ -251,6 +263,7 @@ struct Window {
   }
 
   Status put_blob_or_string(uint32_t row, uint32_t column, const void* value, size_t bytes, int32_t type) {
+    if (read_only) return kInvalidOperation;
     if (!field_slot(row, column)) return kBadValue;
     uint32_t offset;
     if (alloc(bytes, &offset)) return kNoMemory;
@@ -262,6 +275,7 @@ struct Window {
     return kOk;
   }
   Status put_long(uint32_t row, uint32_t column, int64_t v) {
+    if (read_only) return kInvalidOperation;
     FieldSlot* s = field_slot(row, column);
     if (!s) return kBadValue;
     s->type = kFieldInteger;
@@ -269,6 +283,7 @@ struct Window {
     return kOk;
   }
   Status put_double(uint32_t row, uint32_t column, double v) {
+    if (read_only) return kInvalidOperation;
     FieldSlot* s = field_slot(row, column);
     if (!s) return kBadValue;
     s->type = kFieldFloat;
@@ -276,6 +291,7 @@ struct Window {
     return kOk;
   }
   Status put_null(uint32_t row, uint32_t column) {
+    if (read_only) return kInvalidOperation;
     FieldSlot* s = field_slot(row, column);
     if (!s) return kBadValue;
     s->type = kFieldNull;
@@ -763,6 +779,60 @@ void register_framework_sqlite(rt::NativeRegistry& r) {
     w->clear();
     return rt::ret_long(windows().add(w));
   });
+  // CursorWindow::writeToParcel.
+  r.bind(cw, "nativeWriteToParcel", "(JLandroid/os/Parcel;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto w = window(rt, a.i64(0));
+    Handle parcel = a.h(2);
+    std::vector<uint8_t> compact;
+    std::string name;
+    uint32_t rows, columns;
+    {
+      std::lock_guard<std::mutex> guard(w->lock);
+      name = w->name;
+      rows = w->num_rows;
+      columns = w->num_columns;
+      if (rows != 0) {
+        uint32_t slots = w->size_of_slots();
+        compact.assign(size_t(w->alloc_offset) + slots, 0);
+        std::memcpy(compact.data(), w->data.data(), w->alloc_offset);
+        std::memcpy(compact.data() + compact.size() - slots, w->data.data() + w->slots_offset, slots);
+      }
+    }
+    parcel_write_string8(rt, parcel, name);
+    parcel_write_i32(rt, parcel, int32_t(rows));
+    parcel_write_i32(rt, parcel, int32_t(columns));
+    parcel_write_i32(rt, parcel, int32_t(compact.size()));
+    parcel_write_i32(rt, parcel, 0);  // isAshmem: false
+    if (!compact.empty()) parcel_write_raw(rt, parcel, compact.data(), uint32_t(compact.size()));
+    return 0;
+  });
+  // CursorWindow::createFromParcel: read-only, its size as sent.
+  r.bind(cw, "nativeCreateFromParcel", "(Landroid/os/Parcel;)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    Handle parcel = a.h(0);
+    bool ok = true;
+    auto w = std::make_shared<Window>();
+    w->name = parcel_read_string8(rt, parcel, &ok);
+    w->num_rows = uint32_t(parcel_read_i32(rt, parcel, &ok));
+    w->num_columns = uint32_t(parcel_read_i32(rt, parcel, &ok));
+    w->size = uint32_t(parcel_read_i32(rt, parcel, &ok));
+    bool is_ashmem = parcel_read_i32(rt, parcel, &ok) != 0;
+    if (ok && !is_ashmem && uint64_t(w->num_rows) * w->num_columns * kSlotSizeBytes <= w->size) {
+      w->data.assign(w->size, 0);
+      if (w->size > 0) ok = parcel_read_raw(rt, parcel, w->data.data(), w->size);
+    } else {
+      ok = false;
+    }
+    if (!ok) {
+      rt.throw_new("Landroid/database/CursorWindowAllocationException;",
+                   "Could not create CursorWindow from Parcel due to error " + std::to_string(-2147483647 - 1) +
+                       ", process fd count=0");  // UNKNOWN_ERROR
+    }
+    w->inflated_size = w->size;
+    w->slots_offset = w->size - w->num_rows * w->num_columns * kSlotSizeBytes;
+    w->alloc_offset = w->slots_offset;
+    w->read_only = true;
+    return rt::ret_long(windows().add(w));
+  });
   r.bind(cw, "nativeDispose", "(J)V", [](Runtime&, NativeArgs& a) -> uint64_t {
     windows().remove(a.i64(0));
     return 0;
@@ -774,7 +844,7 @@ void register_framework_sqlite(rt::NativeRegistry& r) {
   r.bind(cw, "nativeClear", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto w = window(rt, a.i64(0));
     std::lock_guard<std::mutex> guard(w->lock);
-    w->clear();
+    if (!w->read_only) w->clear();  // CursorWindow::clear: INVALID_OPERATION, ignored
     return 0;
   });
   r.bind(cw, "nativeGetNumRows", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {

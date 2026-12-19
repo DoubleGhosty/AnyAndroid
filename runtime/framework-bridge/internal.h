@@ -222,6 +222,9 @@ int32_t parcel_read_i32(rt::Runtime& rt, rt::Handle parcel, bool* ok);
 void parcel_write_i32(rt::Runtime& rt, rt::Handle parcel, int32_t v);
 std::string parcel_read_string8(rt::Runtime& rt, rt::Handle parcel, bool* ok);
 void parcel_write_string8(rt::Runtime& rt, rt::Handle parcel, const std::string& v);
+// Parcel::read and writeInplace: `n` bytes, padded to 4; a read past the end returns false.
+bool parcel_read_raw(rt::Runtime& rt, rt::Handle parcel, void* out, uint32_t n);
+void parcel_write_raw(rt::Runtime& rt, rt::Handle parcel, const void* data, uint32_t n);
 // libbinder's int64 and byte vector (int32 length, then the bytes); a null
 // or truncated vector clears *ok.
 int64_t parcel_read_i64(rt::Runtime& rt, rt::Handle parcel, bool* ok);

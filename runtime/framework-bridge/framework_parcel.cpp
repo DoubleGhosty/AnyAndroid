@@ -210,6 +210,17 @@ std::string parcel_read_string8(Runtime& rt, Handle parcel_object, bool* ok) {
   return std::string(reinterpret_cast<const char*>(at), size_t(len));
 }
 
+bool parcel_read_raw(Runtime& rt, Handle parcel_object, void* out, uint32_t n) {
+  const uint8_t* at = read_raw(parcel_of_object(rt, parcel_object), n);
+  if (!at) return false;
+  if (n) std::memcpy(out, at, n);
+  return true;
+}
+
+void parcel_write_raw(Runtime& rt, Handle parcel_object, const void* data, uint32_t n) {
+  write_raw(rt, parcel_of_object(rt, parcel_object), data, n);
+}
+
 void parcel_write_string8(Runtime& rt, Handle parcel_object, const std::string& v) {
   NativeParcel& p = parcel_of_object(rt, parcel_object);
   write_i32(rt, p, int32_t(v.size()));
