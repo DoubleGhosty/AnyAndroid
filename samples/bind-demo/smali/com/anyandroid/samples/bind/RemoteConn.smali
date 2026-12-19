@@ -11,8 +11,10 @@
 #       System.out.println("distant : réponse " + reply.readInt());
 #       data.recycle();
 #       reply.recycle();
-#       activity.unbindService(this);
-#       System.out.println("unbindService distant");
+#       // Une diffusion ordonnée vers le processus « :remote » : son récepteur enregistré, puis
+#       // son récepteur déclaré ; le résultat revient ici (OrderedResult délie le service).
+#       Intent ping = new Intent("com.anyandroid.samples.bind.PING").setPackage(activity.getPackageName());
+#       activity.sendOrderedBroadcast(ping, null, new OrderedResult(activity, this), null, 0, "départ", null);
 #     }
 #     @Override public void onServiceDisconnected(ComponentName name) {}
 #   }
@@ -31,7 +33,7 @@
 .end method
 
 .method public onServiceConnected(Landroid/content/ComponentName;Landroid/os/IBinder;)V
-    .registers 9
+    .registers 12
     invoke-static {}, Landroid/os/Parcel;->obtain()Landroid/os/Parcel;
     move-result-object v0
     invoke-static {}, Landroid/os/Parcel;->obtain()Landroid/os/Parcel;
@@ -53,9 +55,20 @@
     invoke-virtual {v0}, Landroid/os/Parcel;->recycle()V
     invoke-virtual {v1}, Landroid/os/Parcel;->recycle()V
     iget-object v0, p0, Lcom/anyandroid/samples/bind/RemoteConn;->activity:Lcom/anyandroid/samples/bind/MainActivity;
-    invoke-virtual {v0, p0}, Lcom/anyandroid/samples/bind/MainActivity;->unbindService(Landroid/content/ServiceConnection;)V
-    const-string v2, "unbindService distant"
-    invoke-virtual {v3, v2}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    new-instance v1, Landroid/content/Intent;
+    const-string v2, "com.anyandroid.samples.bind.PING"
+    invoke-direct {v1, v2}, Landroid/content/Intent;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v0}, Lcom/anyandroid/samples/bind/MainActivity;->getPackageName()Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v1, v2}, Landroid/content/Intent;->setPackage(Ljava/lang/String;)Landroid/content/Intent;
+    new-instance v3, Lcom/anyandroid/samples/bind/OrderedResult;
+    invoke-direct {v3, v0, p0}, Lcom/anyandroid/samples/bind/OrderedResult;-><init>(Lcom/anyandroid/samples/bind/MainActivity;Landroid/content/ServiceConnection;)V
+    const/4 v2, 0x0
+    const/4 v4, 0x0
+    const/4 v5, 0x0
+    const-string v6, "départ"
+    const/4 v7, 0x0
+    invoke-virtual/range {v0 .. v7}, Lcom/anyandroid/samples/bind/MainActivity;->sendOrderedBroadcast(Landroid/content/Intent;Ljava/lang/String;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V
     return-void
 .end method
 

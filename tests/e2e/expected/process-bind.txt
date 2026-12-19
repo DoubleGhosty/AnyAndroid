@@ -19,4 +19,5 @@ processus attaché : com.anyandroid.samples.bind:remote (un autre processus Wind
 distant : onTransact sur un fil de liaison true
 distant : message servi par le fil principal
 distant : réponse 42
+diffusion ordonnée : départ → enregistré (com.anyandroid.samples.bind:remote) → déclaré (com.anyandroid.samples.bind:remote)
 unbindService distant

@@ -71,12 +71,29 @@ final class BroadcastQueue {
     final IIntentReceiver receiver;
     final String packageName;
     final int uid;
+    /** ReceiverList.app: the process that registered it (null: the application's first). */
+    final Caller app;
     final List<BroadcastFilter> filters = new ArrayList<>();
 
-    ReceiverList(IIntentReceiver receiver, String packageName, int uid) {
+    ReceiverList(IIntentReceiver receiver, String packageName, int uid, Caller app) {
       this.receiver = receiver;
       this.packageName = packageName;
       this.uid = uid;
+      this.app = app;
+    }
+  }
+
+  /**
+   * A process of the application other than its first (ADR-011), as ProcessRecord: its name and
+   * its IApplicationThread, through which its receivers are called.
+   */
+  static final class Caller {
+    final String process;
+    final Object thread;
+
+    Caller(String process, Object thread) {
+      this.process = process;
+      this.thread = thread;
     }
   }
 
@@ -106,6 +123,8 @@ final class BroadcastQueue {
     final boolean ordered;
     final boolean initialSticky;
     final IIntentReceiver resultTo;
+    /** BroadcastRecord.resultToApp: the process of the result receiver (null: the first). */
+    Caller resultToApp;
     int resultCode;
     String resultData;
     Bundle resultExtras;
@@ -146,6 +165,48 @@ final class BroadcastQueue {
     this.packages = packages;
   }
 
+  private ProcessList processes;
+
+  /** The application's other processes (ADR-011): receivers there are called there. */
+  void setProcessList(ProcessList processes) {
+    this.processes = processes;
+    processes.addDeathListener(this::processDied);
+  }
+
+  /**
+   * appDiedLocked for broadcasts (removeReceiverLocked of each ReceiverList of the process, then
+   * BroadcastQueue.onApplicationCleanupLocked): its registered receivers go; a delivery waiting
+   * on it is finished.
+   */
+  private void processDied(String process) {
+    boolean advance = false;
+    synchronized (this) {
+      registered.values().removeIf(rl -> rl.app != null && process.equals(rl.app.process));
+      if (active != null && awaitingFinish && active.nextReceiver > 0
+          && process.equals(processOf(active.receivers.get(active.nextReceiver - 1)))) {
+        awaitingFinish = false;
+        advance = true;
+      }
+    }
+    if (advance) scheduleNext();
+  }
+
+  /** The process a receiver runs in: a registered one's, or a manifest one's android:process. */
+  private String processOf(Object receiver) {
+    if (receiver instanceof BroadcastFilter) {
+      Caller app = ((BroadcastFilter) receiver).receiverList.app;
+      return app != null ? app.process : packages.processName();
+    }
+    return ((ResolveInfo) receiver).activityInfo.processName;
+  }
+
+  /** Whether a manifest receiver runs in another of the application's processes (ADR-011). */
+  private boolean inOwnProcess(ActivityInfo info) {
+    return processes != null && aa.host.Processes.enabled() && packages.ours(info.packageName)
+        && info.processName != null && info.applicationInfo != null
+        && !info.processName.equals(info.applicationInfo.processName);
+  }
+
   private boolean isSystem(int uid) {
     return uid == 0 || uid == SYSTEM_UID;
   }
@@ -178,7 +239,7 @@ final class BroadcastQueue {
 
   /** BroadcastController.registerReceiverWithFeature: the first matching sticky intent, or null. */
   Intent registerReceiver(String callerPackage, IIntentReceiver receiver, IntentFilter filter, String permission,
-      int callingUid, int flags) {
+      int callingUid, int flags, Caller callerApp) {
     // BroadcastController: the caller's package must be one of its process's (getPkgList); here
     // the application's and those of the system providers running in its process.
     if (callerPackage != null && !isSystem(callingUid) && !packages.isRunningHere(callerPackage)) {
@@ -226,7 +287,7 @@ final class BroadcastQueue {
     synchronized (this) {
       ReceiverList rl = registered.get(receiver.asBinder());
       if (rl == null) {
-        rl = new ReceiverList(receiver, callerPackage, callingUid);
+        rl = new ReceiverList(receiver, callerPackage, callingUid, callerApp);
         registered.put(receiver.asBinder(), rl);
       }
       bf = new BroadcastFilter(filter, rl, permission, (flags & RECEIVER_EXPORTED) != 0);
@@ -265,6 +326,13 @@ final class BroadcastQueue {
   int broadcastIntent(String callerPackage, Intent intent, String resolvedType, IIntentReceiver resultTo,
       int resultCode, String resultData, Bundle resultExtras, String[] requiredPermissions, boolean ordered,
       boolean sticky, int callingUid, int userId) {
+    return broadcastIntent(callerPackage, intent, resolvedType, resultTo, resultCode, resultData, resultExtras,
+        requiredPermissions, ordered, sticky, callingUid, userId, null);
+  }
+
+  int broadcastIntent(String callerPackage, Intent intent, String resolvedType, IIntentReceiver resultTo,
+      int resultCode, String resultData, Bundle resultExtras, String[] requiredPermissions, boolean ordered,
+      boolean sticky, int callingUid, int userId, Caller callerApp) {
     if (intent == null) throw new IllegalArgumentException("Intent must not be null");
     if (intent.hasFileDescriptors()) throw new IllegalArgumentException("File descriptors passed in Intent");
     intent = new Intent(intent);
@@ -330,9 +398,11 @@ final class BroadcastQueue {
     while (ir < registeredReceivers.size()) merged.add(registeredReceivers.get(ir++));
     while (it < receivers.size()) merged.add(receivers.get(it++));
     if (merged.isEmpty() && resultTo == null) return BROADCAST_SUCCESS;
+    BroadcastRecord record = new BroadcastRecord(intent, callerPackage, callingUid, resolvedType, requiredPermissions,
+        merged, ordered, false, resultTo, resultCode, resultData, resultExtras);
+    record.resultToApp = callerApp;
     synchronized (this) {
-      pending.add(new BroadcastRecord(intent, callerPackage, callingUid, resolvedType, requiredPermissions, merged,
-          ordered, false, resultTo, resultCode, resultData, resultExtras));
+      pending.add(record);
     }
     scheduleNext();
     return BROADCAST_SUCCESS;
@@ -506,7 +576,7 @@ final class BroadcastQueue {
       }
       if (receiver == null) {
         if (r.resultTo != null) {
-          Reflect.call(thread, "scheduleRegisteredReceiver", r.resultTo, r.intent, r.resultCode, r.resultData,
+          Reflect.call(r.resultToApp != null ? r.resultToApp.thread : thread, "scheduleRegisteredReceiver", r.resultTo, r.intent, r.resultCode, r.resultData,
               r.resultExtras, false, r.initialSticky, true, 0, PROCESS_STATE_TOP, INVALID_UID, null);
         }
         continue;
@@ -524,14 +594,24 @@ final class BroadcastQueue {
       }
       Intent receiverIntent = new Intent(r.intent);
       if (receiver instanceof BroadcastFilter) {
-        Reflect.call(thread, "scheduleRegisteredReceiver", ((BroadcastFilter) receiver).receiverList.receiver,
+        ReceiverList rl = ((BroadcastFilter) receiver).receiverList;
+        Reflect.call(rl.app != null ? rl.app.thread : thread, "scheduleRegisteredReceiver", rl.receiver,
             receiverIntent, r.resultCode, r.resultData, r.resultExtras, r.ordered, r.initialSticky, assumeDelivered, 0,
             PROCESS_STATE_TOP, INVALID_UID, null);
       } else {
         ActivityInfo info = ((ResolveInfo) receiver).activityInfo;
         receiverIntent.setComponent(new ComponentName(info.packageName, info.name));
-        Reflect.call(thread, "scheduleReceiver", receiverIntent, info, null, r.resultCode, r.resultData, r.resultExtras,
-            r.ordered, false, 0, PROCESS_STATE_TOP, INVALID_UID, null);
+        if (inOwnProcess(info)) {
+          // processCurBroadcastLocked in the receiver's own process, started first if needed
+          // (BroadcastQueueImpl's startProcessLocked, then the delivery once attached).
+          final BroadcastRecord record = r;
+          processes.whenAttached(info.processName, () -> Reflect.call(processes.thread(info.processName),
+              "scheduleReceiver", receiverIntent, info, null, record.resultCode, record.resultData,
+              record.resultExtras, record.ordered, false, 0, PROCESS_STATE_TOP, INVALID_UID, null));
+        } else {
+          Reflect.call(thread, "scheduleReceiver", receiverIntent, info, null, r.resultCode, r.resultData,
+              r.resultExtras, r.ordered, false, 0, PROCESS_STATE_TOP, INVALID_UID, null);
+        }
       }
       if (!assumeDelivered) return;
     }

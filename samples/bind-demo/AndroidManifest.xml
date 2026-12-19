@@ -17,6 +17,12 @@
         <action android:name="com.anyandroid.samples.bind.REMOTE"/>
       </intent-filter>
     </service>
+    <!-- Un récepteur déclaré du même processus : la diffusion le démarre là-bas. -->
+    <receiver android:name=".RemoteReceiver" android:process=":remote" android:exported="false">
+      <intent-filter>
+        <action android:name="com.anyandroid.samples.bind.PING"/>
+      </intent-filter>
+    </receiver>
     <service android:name=".EchoService" android:exported="false">
       <intent-filter>
         <action android:name="com.anyandroid.samples.bind.ECHO"/>

@@ -117,6 +117,7 @@ public final class ActivityService extends IActivityManager.Stub {
     this.services.setPackagePreparer(this::preparePackage);
     this.services.setProcessList(processes);
     this.broadcasts = new BroadcastQueue(packages);
+    this.broadcasts.setProcessList(processes);
     this.intentSenders = new PendingIntentController(packages, alarms, services, broadcasts);
     ActivityTaskService.sIntentSenders = intentSenders;
   }
@@ -197,7 +198,7 @@ public final class ActivityService extends IActivityManager.Stub {
       String receiverId, android.content.IIntentReceiver receiver, android.content.IntentFilter filter,
       String requiredPermission, int userId, int flags) {
     return broadcasts.registerReceiver(callerPackage, receiver, filter, requiredPermission, Binder.getCallingUid(),
-        flags);
+        flags, childCaller(caller));
   }
 
   @Override
@@ -214,7 +215,18 @@ public final class ActivityService extends IActivityManager.Stub {
     String[] own = packages.getPackagesForUid(uid);
     String callerPackage = own != null && own.length > 0 ? own[0] : null;
     return broadcasts.broadcastIntent(callerPackage, intent, resolvedType, resultTo, resultCode, resultData, map,
-        requiredPermissions, serialized, sticky, uid, userId);
+        requiredPermissions, serialized, sticky, uid, userId, childCaller(caller));
+  }
+
+  /**
+   * getRecordForAppLOSP(caller) for a caller in one of the application's other processes
+   * (ADR-011): its name and IApplicationThread; null for the first process.
+   */
+  private BroadcastQueue.Caller childCaller(IApplicationThread caller) {
+    int pid = Binder.getCallingPid();
+    if (caller == null || pid == android.os.Process.myPid()) return null;
+    String child = aa.host.Processes.nameOf(pid);
+    return child != null ? new BroadcastQueue.Caller(child, caller) : null;
   }
 
   /**
