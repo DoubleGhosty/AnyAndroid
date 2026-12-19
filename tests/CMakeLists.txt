@@ -210,6 +210,16 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
       ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
            --input "after-frames 1\nquit"
            ${AA_GAPPS_DIR}/Phonesky.apk aa.host.ProcessLauncher com.android.vending)
+    # ADR-011 P5: the Play Store without an account, its four processes (main,
+    # :instant_app_installer, :background, :quick_launch) each a Windows process, shows its
+    # "Google Play — Sign in" screen (UnauthenticatedMainActivity). Probes: the background, the
+    # four colours of the logo, the "Sign in" button on both sides of its text, the menu's dots.
+    aa_e2e(process-playstore-sign-in CODE 0 MATCH "cycle : com.google.android.finsky.unauthenticated.activity.UnauthenticatedMainActivity.onResume"
+      FRAME 1080x1920 "540,300,#FFFFFF" "500,570,#34A853" "600,640,#FBBC04" "500,705,#EA4335" "470,640,#4285F4"
+            "420,1342,#0B57D0" "660,1342,#0B57D0" "1043,95,#444746" "540,1700,#FFFFFF"
+      ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+           --input "after-frames 1\nsleep 40000\nsettle 3000\nquit"
+           ${AA_GAPPS_DIR}/Phonesky.apk aa.host.ProcessLauncher com.android.vending)
   endif()
   # The AppSearch schema of GmsCore's People module, set twice as its CPG session manager does
   # (fcxf): getSchema must give back the types hidden from the system, otherwise GmsCore rewrites
@@ -977,7 +987,7 @@ add_test(NAME fuzz-hello-exec COMMAND aa_fuzz ${S}/hello-dex.apk 3000 3 Lcom/any
 # process, many threads busy, counts for two).
 foreach(spec
     "e2e-process-gmscore-add-account 4" "e2e-process-gmscore-add-account-single-process 2" "e2e-net-gmscore-fcm 4" "e2e-process-gmscore-settings 3"
-    "e2e-process-gmscore-people-schema 3" "e2e-process-playstore-launch 3" "e2e-process-gmscore-signatures 2"
+    "e2e-process-gmscore-people-schema 3" "e2e-process-playstore-launch 4" "e2e-process-playstore-sign-in 4" "e2e-process-gmscore-signatures 2"
     "e2e-process-gmscore-cronet 2" "e2e-net-gmscore-cronet-quic 2" "e2e-process-microg-switch 2"
     "e2e-process-microg-login 2" "e2e-process-microg-accounts 2" "e2e-process-bind 2" "e2e-process-bind-webview 2")
   string(REPLACE " " ";" spec "${spec}")
