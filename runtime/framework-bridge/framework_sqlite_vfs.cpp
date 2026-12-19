@@ -7,19 +7,27 @@
 // (read-only fallback, O_EXCL, delete on close), short reads filled with
 // zeros (SQLITE_IOERR_SHORT_READ), xAccess(EXISTS) false for an empty file,
 // SQLITE_IOERR_DELETE_NOENT, the 4096-byte sector and POWERSAFE_OVERWRITE.
-// Locks are those of os_unix.c's inode locks, between the connections of
-// this process (the only process that opens the application's databases).
-// The shared memory of WAL mode lives in memory (os_unix.c maps a -shm
-// file); readers and writers of the process share it. A busy wait sleeps
-// with the runtime lock released, so the connection holding the lock can
-// finish its transaction.
+// Locks are those of os_unix.c's inode locks, between every connection of
+// every process of the application (ADR-011): a table per database in a named
+// Windows mapping, one entry per connection holding a lock (its lock level and
+// its WAL slots); the levels each connection may take follow unixLock's rules.
+// A process that has ended loses its locks, as the kernel drops a process's
+// fcntl locks: its entries are freed when they would make another connection
+// busy. The shared memory of WAL mode (os_unix.c maps a -shm file) is a named
+// mapping per region, shared by the processes; the last unmap frees it, as a
+// -shm file is reset by the first connection that opens it. A busy wait
+// sleeps with the runtime lock released, so the connection holding the lock
+// can finish its transaction.
 #define _CRT_RAND_S  // rand_s, the system's generator
 #include <sqlite3.h>
 #include <stdlib.h>
+#include <windows.h>
 
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -35,28 +43,116 @@ namespace aa::bridge {
 
 namespace {
 
-// --- Locks (os_unix.c unixLock/unixUnlock over an inode's counts) -----------
+// --- Locks (os_unix.c unixLock/unixUnlock), shared by the processes --------
 
-struct LockState {
-  int shared = 0;          // connections holding at least SHARED
-  void* reserved = nullptr;
-  void* pending = nullptr;
-  void* exclusive = nullptr;
+// A connection with a lock on the database: its owner ((pid << 32) | number,
+// 0 for a free entry), its lock level (SQLITE_LOCK_*: SHARED and above count
+// as SHARED, RESERVED and above as RESERVED, PENDING and EXCLUSIVE as
+// PENDING) and its WAL slots (unixShmLock), shared and exclusive.
+constexpr int kMaxHolders = 128;
+struct Holder {
+  uint64_t owner;
+  int32_t level;
+  uint16_t shm_shared, shm_exclusive;
 };
+// The table of a database, as every process maps it (POD: zeroed when created).
+struct LockTable {
+  volatile LONG spin;
+  uint32_t pad;
+  Holder holders[kMaxHolders];
+};
+
+// The interlocked word of the table, held for a few instructions at a time.
+class SpinGuard {
+ public:
+  explicit SpinGuard(LockTable* t) : t_(t) {
+    for (int i = 0; InterlockedCompareExchange(&t_->spin, 1, 0) != 0; ++i) {
+      if (i > 64) SwitchToThread();
+    }
+  }
+  ~SpinGuard() { InterlockedExchange(&t_->spin, 0); }
+  SpinGuard(const SpinGuard&) = delete;
+  SpinGuard& operator=(const SpinGuard&) = delete;
+
+ private:
+  LockTable* t_;
+};
+
+// A named mapping of this process (the table, or a WAL region).
+struct Mapping {
+  HANDLE handle = nullptr;
+  void* view = nullptr;
+  ~Mapping() {
+    if (view) UnmapViewOfFile(view);
+    if (handle) CloseHandle(handle);
+  }
+};
+
+std::unique_ptr<Mapping> map_named(const std::string& name, size_t size) {
+  auto m = std::make_unique<Mapping>();
+  std::wstring wide(name.begin(), name.end());
+  m->handle = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, DWORD(uint64_t(size) >> 32),
+                                 DWORD(size), wide.c_str());
+  if (!m->handle) return nullptr;
+  m->view = MapViewOfFile(m->handle, FILE_MAP_ALL_ACCESS, 0, 0, size);
+  if (!m->view) return nullptr;
+  return m;
+}
+
+// The name of a database's mappings: the sandbox (its host directory) and the path, hashed
+// (FNV-1a), so that two AnyAndroid runs on other data directories never share them.
+std::string mapping_base(const std::string& path) {
+  std::string area;
+  if (auto& v = libcore_config().vfs) {
+    std::u8string u = v->host_area().u8string();
+    area.assign(u.begin(), u.end());
+  }
+  if (area.empty()) area = "pid-" + std::to_string(GetCurrentProcessId());
+  uint64_t h = 1469598103934665603ULL;
+  for (char c : area + "|" + path) h = (h ^ uint8_t(c)) * 1099511628211ULL;
+  char buf[32];
+  std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(h));
+  return std::string("Local\\anyandroid-sqlite-") + buf;
+}
+
+bool process_alive(uint32_t pid) {
+  if (pid == GetCurrentProcessId()) return true;
+  HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
+  if (!h) return GetLastError() == ERROR_ACCESS_DENIED;
+  bool alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+  CloseHandle(h);
+  return alive;
+}
+
+// The entries of processes that have ended are freed (their fcntl locks are gone); true if any.
+bool sweep_dead(LockTable* t) {
+  bool freed = false;
+  for (Holder& h : t->holders) {
+    if (h.owner && !process_alive(uint32_t(h.owner >> 32))) {
+      h = Holder{};
+      freed = true;
+    }
+  }
+  return freed;
+}
 
 // --- Shared memory of WAL mode (os_unix.c unixShmNode) ----------------------
 
 struct ShmNode {
-  std::vector<std::unique_ptr<char[]>> regions;
+  std::string base;  // mapping_base of the database
+  std::vector<std::unique_ptr<Mapping>> regions;
   int region_size = 0;
   int refs = 0;
-  int shared[SQLITE_SHM_NLOCK] = {};
-  void* exclusive[SQLITE_SHM_NLOCK] = {};
 };
 
+// The mappings of this process, by database path.
+struct TableRef {
+  std::unique_ptr<Mapping> mapping;
+  int refs = 0;
+};
 struct Shared {
   std::mutex lock;
-  std::map<std::string, LockState> locks;
+  std::map<std::string, TableRef> tables;
   std::map<std::string, std::shared_ptr<ShmNode>> shm;
 };
 
@@ -73,9 +169,46 @@ struct AaFile {
   bool delete_on_close;
   bool read_only;
   std::shared_ptr<ShmNode> shm;
-  uint16_t shm_shared_mask;
-  uint16_t shm_exclusive_mask;
+  LockTable* table;  // mapped at the first lock (nullptr before)
+  Holder* holder;    // this connection's entry in it, nullptr while it holds nothing
+  uint64_t owner;
 };
+
+std::atomic<uint32_t> next_connection{1};
+
+// The lock table of the connection's database, mapped once per process and path.
+LockTable* table_of(AaFile* p) {
+  if (p->table) return p->table;
+  std::lock_guard<std::mutex> guard(shared().lock);
+  TableRef& ref = shared().tables[p->path];
+  if (!ref.mapping) ref.mapping = map_named(mapping_base(p->path) + "-locks", sizeof(LockTable));
+  if (!ref.mapping) return nullptr;
+  ref.refs++;
+  p->table = static_cast<LockTable*>(ref.mapping->view);
+  return p->table;
+}
+
+// The connection's entry (under the table's spin), taken when it first needs one.
+Holder* holder_of(AaFile* p, LockTable* t) {
+  if (p->holder) return p->holder;
+  for (Holder& h : t->holders) {
+    if (h.owner == 0) {
+      h = Holder{p->owner, SQLITE_LOCK_NONE, 0, 0};
+      p->holder = &h;
+      return p->holder;
+    }
+  }
+  return nullptr;
+}
+
+// The entry goes once the connection holds nothing.
+void release_if_idle(AaFile* p) {
+  Holder* h = p->holder;
+  if (h && h->level == SQLITE_LOCK_NONE && h->shm_shared == 0 && h->shm_exclusive == 0) {
+    *h = Holder{};
+    p->holder = nullptr;
+  }
+}
 
 vfs::Vfs& fs() { return libcore_vfs(); }
 
@@ -93,13 +226,16 @@ int aa_close(sqlite3_file* f) {
     } catch (...) {
     }
   }
-  {
-    std::lock_guard<std::mutex> guard(shared().lock);
-    auto it = shared().locks.find(p->path);
-    if (it != shared().locks.end() && it->second.shared == 0 && !it->second.reserved && !it->second.pending &&
-        !it->second.exclusive) {
-      shared().locks.erase(it);
+  if (p->table) {
+    {
+      SpinGuard spin(p->table);
+      if (p->holder) *p->holder = Holder{};
+      p->holder = nullptr;
     }
+    std::lock_guard<std::mutex> guard(shared().lock);
+    auto it = shared().tables.find(p->path);
+    if (it != shared().tables.end() && --it->second.refs == 0) shared().tables.erase(it);
+    p->table = nullptr;
   }
   p->path.~basic_string();
   p->shm.~shared_ptr();
@@ -172,57 +308,80 @@ int aa_file_size(sqlite3_file* f, sqlite3_int64* size) {
   return SQLITE_OK;
 }
 
-// unixLock: SHARED, RESERVED, then EXCLUSIVE through PENDING.
-int aa_lock(sqlite3_file* f, int level) {
-  auto* p = reinterpret_cast<AaFile*>(f);
-  if (p->level >= level) return SQLITE_OK;
-  std::lock_guard<std::mutex> guard(shared().lock);
-  LockState& s = shared().locks[p->path];
-  if ((s.exclusive && s.exclusive != p) || (s.pending && s.pending != p && level >= SQLITE_LOCK_SHARED &&
-                                            p->level < SQLITE_LOCK_SHARED)) {
+// unixLock: SHARED, RESERVED, then EXCLUSIVE through PENDING, against every other connection.
+int lock_locked(AaFile* p, LockTable* t, int level, bool* busy_on_other) {
+  Holder* me = holder_of(p, t);
+  if (!me) return SQLITE_BUSY;  // more connections than entries
+  int shared = 0;
+  bool other_reserved = false, other_pending = false, other_exclusive = false;
+  for (const Holder& h : t->holders) {
+    if (h.owner == 0) continue;
+    if (h.level >= SQLITE_LOCK_SHARED) ++shared;
+    if (&h == me) continue;
+    other_reserved |= h.level >= SQLITE_LOCK_RESERVED;
+    other_pending |= h.level >= SQLITE_LOCK_PENDING;
+    other_exclusive |= h.level == SQLITE_LOCK_EXCLUSIVE;
+  }
+  *busy_on_other = true;
+  if (other_exclusive || (other_pending && level >= SQLITE_LOCK_SHARED && me->level < SQLITE_LOCK_SHARED)) {
     return SQLITE_BUSY;
   }
   if (level == SQLITE_LOCK_SHARED) {
-    s.shared++;
-    p->level = SQLITE_LOCK_SHARED;
+    me->level = SQLITE_LOCK_SHARED;
+    p->level = me->level;
     return SQLITE_OK;
   }
   if (level == SQLITE_LOCK_RESERVED) {
-    if (s.reserved && s.reserved != p) return SQLITE_BUSY;
-    s.reserved = p;
-    p->level = SQLITE_LOCK_RESERVED;
+    if (other_reserved) return SQLITE_BUSY;
+    me->level = SQLITE_LOCK_RESERVED;
+    p->level = me->level;
     return SQLITE_OK;
   }
   // EXCLUSIVE (PENDING first, so that no new SHARED lock is granted).
-  if (s.pending && s.pending != p) return SQLITE_BUSY;
-  s.pending = p;
-  if (s.shared > 1) {
-    p->level = SQLITE_LOCK_PENDING;
-    return SQLITE_BUSY;
-  }
-  s.exclusive = p;
-  p->level = SQLITE_LOCK_EXCLUSIVE;
+  if (other_pending) return SQLITE_BUSY;
+  me->level = SQLITE_LOCK_PENDING;
+  p->level = me->level;
+  if (shared > 1) return SQLITE_BUSY;
+  me->level = SQLITE_LOCK_EXCLUSIVE;
+  p->level = me->level;
   return SQLITE_OK;
+}
+
+int aa_lock(sqlite3_file* f, int level) {
+  auto* p = reinterpret_cast<AaFile*>(f);
+  if (p->level >= level) return SQLITE_OK;
+  LockTable* t = table_of(p);
+  if (!t) return SQLITE_IOERR_LOCK;
+  SpinGuard spin(t);
+  bool other = false;
+  int rc = lock_locked(p, t, level, &other);
+  // A holder whose process has ended keeps nothing: freed, then the request again.
+  if (rc == SQLITE_BUSY && other && sweep_dead(t)) rc = lock_locked(p, t, level, &other);
+  release_if_idle(p);
+  return rc;
 }
 
 int aa_unlock(sqlite3_file* f, int level) {
   auto* p = reinterpret_cast<AaFile*>(f);
   if (p->level <= level) return SQLITE_OK;
-  std::lock_guard<std::mutex> guard(shared().lock);
-  LockState& s = shared().locks[p->path];
-  if (s.exclusive == p) s.exclusive = nullptr;
-  if (s.pending == p) s.pending = nullptr;
-  if (s.reserved == p) s.reserved = nullptr;
-  if (level == SQLITE_LOCK_NONE && p->level >= SQLITE_LOCK_SHARED) s.shared--;
+  LockTable* t = table_of(p);
+  if (!t) return SQLITE_IOERR_UNLOCK;
+  SpinGuard spin(t);
+  if (p->holder) p->holder->level = level;
   p->level = level;
+  release_if_idle(p);
   return SQLITE_OK;
 }
 
 int aa_check_reserved(sqlite3_file* f, int* out) {
   auto* p = reinterpret_cast<AaFile*>(f);
-  std::lock_guard<std::mutex> guard(shared().lock);
-  LockState& s = shared().locks[p->path];
-  *out = (s.reserved || s.pending || s.exclusive) ? 1 : 0;
+  LockTable* t = table_of(p);
+  if (!t) return SQLITE_IOERR_CHECKRESERVEDLOCK;
+  SpinGuard spin(t);
+  *out = 0;
+  for (const Holder& h : t->holders) {
+    if (h.owner && h.level >= SQLITE_LOCK_RESERVED && process_alive(uint32_t(h.owner >> 32))) *out = 1;
+  }
   return SQLITE_OK;
 }
 
@@ -232,65 +391,80 @@ int aa_sector_size(sqlite3_file*) { return 4096; }  // SQLITE_DEFAULT_SECTOR_SIZ
 
 int aa_device_characteristics(sqlite3_file*) { return SQLITE_IOCAP_POWERSAFE_OVERWRITE; }
 
-// unixShmMap: region iRegion of szRegion bytes, created when extending.
+// unixShmMap: region iRegion of szRegion bytes, created when extending; each region a named
+// mapping every process of the application maps (zeroed when created).
 int aa_shm_map(sqlite3_file* f, int region, int size, int extend, void volatile** out) {
   auto* p = reinterpret_cast<AaFile*>(f);
   std::lock_guard<std::mutex> guard(shared().lock);
   if (!p->shm) {
     auto& node = shared().shm[p->path];
-    if (!node) node = std::make_shared<ShmNode>();
+    if (!node) {
+      node = std::make_shared<ShmNode>();
+      node->base = mapping_base(p->path);
+    }
     node->refs++;
     p->shm = node;
   }
   ShmNode& n = *p->shm;
   if (n.region_size == 0) n.region_size = size;
   if (size != n.region_size) return SQLITE_IOERR_SHMSIZE;
-  if (size_t(region) >= n.regions.size()) {
+  while (n.regions.size() <= size_t(region)) {
+    std::string name = n.base + "-shm-" + std::to_string(size) + "-" + std::to_string(n.regions.size());
     if (!extend) {
-      *out = nullptr;
-      return SQLITE_OK;
+      // Without extending: only a region another connection created.
+      std::wstring wide(name.begin(), name.end());
+      HANDLE h = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, wide.c_str());
+      if (!h) {
+        *out = nullptr;
+        return SQLITE_OK;
+      }
+      CloseHandle(h);
     }
-    while (n.regions.size() <= size_t(region)) {
-      auto block = std::make_unique<char[]>(size_t(size));
-      std::memset(block.get(), 0, size_t(size));
-      n.regions.push_back(std::move(block));
-    }
+    auto m = map_named(name, size_t(size));
+    if (!m) return SQLITE_IOERR_SHMMAP;
+    n.regions.push_back(std::move(m));
   }
-  *out = n.regions[size_t(region)].get();
+  *out = n.regions[size_t(region)]->view;
   return SQLITE_OK;
 }
 
-// unixShmLock: shared and exclusive locks on the WAL slots, between connections.
-int aa_shm_lock(sqlite3_file* f, int offset, int count, int flags) {
-  auto* p = reinterpret_cast<AaFile*>(f);
-  std::lock_guard<std::mutex> guard(shared().lock);
-  if (!p->shm) return SQLITE_IOERR_SHMLOCK;
-  ShmNode& n = *p->shm;
+// unixShmLock: shared and exclusive locks on the WAL slots, against every other connection.
+int shm_lock_locked(AaFile* p, LockTable* t, int offset, int count, int flags) {
+  Holder* me = holder_of(p, t);
+  if (!me) return SQLITE_BUSY;
   uint16_t mask = uint16_t(((1u << count) - 1) << offset);
   if (flags & SQLITE_SHM_UNLOCK) {
-    for (int i = offset; i < offset + count; ++i) {
-      if (p->shm_exclusive_mask & (1u << i)) n.exclusive[i] = nullptr;
-      if (p->shm_shared_mask & (1u << i)) n.shared[i]--;
-    }
-    p->shm_exclusive_mask = uint16_t(p->shm_exclusive_mask & ~mask);
-    p->shm_shared_mask = uint16_t(p->shm_shared_mask & ~mask);
+    me->shm_shared = uint16_t(me->shm_shared & ~mask);
+    me->shm_exclusive = uint16_t(me->shm_exclusive & ~mask);
     return SQLITE_OK;
+  }
+  uint16_t others_shared = 0, others_exclusive = 0;
+  for (const Holder& h : t->holders) {
+    if (h.owner == 0 || &h == me) continue;
+    others_shared = uint16_t(others_shared | h.shm_shared);
+    others_exclusive = uint16_t(others_exclusive | h.shm_exclusive);
   }
   if (flags & SQLITE_SHM_SHARED) {
-    if (p->shm_shared_mask & mask) return SQLITE_OK;
-    if (n.exclusive[offset] && n.exclusive[offset] != p) return SQLITE_BUSY;
-    n.shared[offset]++;
-    p->shm_shared_mask = uint16_t(p->shm_shared_mask | mask);
+    if (me->shm_shared & mask) return SQLITE_OK;
+    if (others_exclusive & mask) return SQLITE_BUSY;
+    me->shm_shared = uint16_t(me->shm_shared | mask);
     return SQLITE_OK;
   }
-  for (int i = offset; i < offset + count; ++i) {
-    if ((n.exclusive[i] && n.exclusive[i] != p) || n.shared[i] > ((p->shm_shared_mask & (1u << i)) ? 1 : 0)) {
-      return SQLITE_BUSY;
-    }
-  }
-  for (int i = offset; i < offset + count; ++i) n.exclusive[i] = p;
-  p->shm_exclusive_mask = uint16_t(p->shm_exclusive_mask | mask);
+  if ((others_exclusive | others_shared) & mask) return SQLITE_BUSY;
+  me->shm_exclusive = uint16_t(me->shm_exclusive | mask);
   return SQLITE_OK;
+}
+
+int aa_shm_lock(sqlite3_file* f, int offset, int count, int flags) {
+  auto* p = reinterpret_cast<AaFile*>(f);
+  if (!p->shm) return SQLITE_IOERR_SHMLOCK;
+  LockTable* t = table_of(p);
+  if (!t) return SQLITE_IOERR_SHMLOCK;
+  SpinGuard spin(t);
+  int rc = shm_lock_locked(p, t, offset, count, flags);
+  if (rc == SQLITE_BUSY && sweep_dead(t)) rc = shm_lock_locked(p, t, offset, count, flags);
+  release_if_idle(p);
+  return rc;
 }
 
 void aa_shm_barrier(sqlite3_file*) { std::atomic_thread_fence(std::memory_order_seq_cst); }
@@ -299,10 +473,19 @@ int aa_shm_unmap(sqlite3_file* f, int delete_flag) {
   auto* p = reinterpret_cast<AaFile*>(f);
   std::lock_guard<std::mutex> guard(shared().lock);
   if (!p->shm) return SQLITE_OK;
-  if (--p->shm->refs == 0 && delete_flag) shared().shm.erase(p->path);
+  // The regions stay mapped by this process while another of its connections uses them; once
+  // no process maps one, Windows frees it (delete_flag: os_unix.c deletes the -shm file).
+  if (--p->shm->refs == 0) shared().shm.erase(p->path);
   p->shm.reset();
-  p->shm_shared_mask = 0;
-  p->shm_exclusive_mask = 0;
+  if (p->table) {
+    SpinGuard spin(p->table);
+    if (p->holder) {
+      p->holder->shm_shared = 0;
+      p->holder->shm_exclusive = 0;
+    }
+    release_if_idle(p);
+  }
+  (void)delete_flag;
   return SQLITE_OK;
 }
 
@@ -373,8 +556,9 @@ int aa_open(sqlite3_vfs*, sqlite3_filename name, sqlite3_file* file, int flags, 
   p->level = SQLITE_LOCK_NONE;
   p->delete_on_close = (flags & SQLITE_OPEN_DELETEONCLOSE) != 0;
   p->read_only = read_only;
-  p->shm_shared_mask = 0;
-  p->shm_exclusive_mask = 0;
+  p->table = nullptr;
+  p->holder = nullptr;
+  p->owner = (uint64_t(GetCurrentProcessId()) << 32) | next_connection.fetch_add(1);
   p->base.pMethods = &kMethods;
   if (out_flags) *out_flags = flags;
   return SQLITE_OK;

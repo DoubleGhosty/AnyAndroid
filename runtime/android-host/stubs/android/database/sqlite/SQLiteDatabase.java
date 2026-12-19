@@ -42,5 +42,13 @@ public final class SQLiteDatabase {
 
   public void setVersion(int version) {}
 
+  public boolean enableWriteAheadLogging() {
+    throw new RuntimeException("stub");
+  }
+
+  public static boolean deleteDatabase(java.io.File file) {
+    throw new RuntimeException("stub");
+  }
+
   public void close() {}
 }

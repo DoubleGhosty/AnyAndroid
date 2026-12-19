@@ -10,7 +10,8 @@ import android.os.ServiceManager;
  * Processes (ADR-011): starts a child process, which boots its own runtime and links to this one,
  * then calls from there (child()) a test service of this process, the real package manager
  * through its AIDL interface, and a service that calls it back while it waits (a nested
- * transaction on the waiting thread); then ends it.
+ * transaction on the waiting thread); both processes write one SQLite database at once (WAL
+ * mode), and a write of the child waits for the parent's exclusive transaction; then ends it.
  */
 public final class ProcessesProbe {
   private ProcessesProbe() {}
@@ -68,6 +69,68 @@ public final class ProcessesProbe {
         }
         return true;
       }
+      if (code == 6) {  // the parent's writes, while the child writes its own
+        writer = new Thread(() -> insertRows("parent"), "writer");
+        writer.start();
+        return true;
+      }
+      if (code == 7) {  // the parent's writes done: what it reads
+        try {
+          writer.join(60_000);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        reply.writeString(counts());
+        return true;
+      }
+      if (code == 8) {  // an exclusive transaction of the parent, held until code 9
+        Thread holder = new Thread(() -> {
+          android.database.sqlite.SQLiteDatabase db = open();
+          db.beginTransaction();  // BEGIN EXCLUSIVE
+          db.execSQL("INSERT INTO t VALUES ('parent', -1)");
+          synchronized (exclusive) {
+            held = true;
+            exclusive.notifyAll();
+            long until = System.currentTimeMillis() + 60_000;
+            while (held && System.currentTimeMillis() < until) {
+              try {
+                exclusive.wait(100);
+              } catch (InterruptedException e) {
+                break;
+              }
+            }
+          }
+          db.setTransactionSuccessful();
+          db.endTransaction();
+          synchronized (exclusive) {
+            exclusive.notifyAll();
+          }
+        }, "exclusive");
+        synchronized (exclusive) {
+          holder.start();
+          while (!held) {
+            try {
+              exclusive.wait(100);
+            } catch (InterruptedException e) {
+              break;
+            }
+          }
+        }
+        exclusiveThread = holder;
+        return true;
+      }
+      if (code == 9) {  // the exclusive transaction ends
+        synchronized (exclusive) {
+          held = false;
+          exclusive.notifyAll();
+        }
+        try {
+          exclusiveThread.join(30_000);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        return true;
+      }
       if (code == 3) {
         synchronized (done) {
           finished = true;
@@ -79,8 +142,47 @@ public final class ProcessesProbe {
     }
   }
 
+  private static Thread writer;
+  private static Thread exclusiveThread;
+  private static final Object exclusive = new Object();
+  private static boolean held;
+  private static final int ROWS = 200;
+
+  /** The database both processes open (a file of the shared sandbox). */
+  static android.database.sqlite.SQLiteDatabase open() {
+    java.io.File dir = new java.io.File(System.getProperty("java.io.tmpdir"), "aa-processes");
+    dir.mkdirs();
+    android.database.sqlite.SQLiteDatabase db =
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(new java.io.File(dir, "partage.db"), null);
+    db.enableWriteAheadLogging();
+    return db;
+  }
+
+  /** ROWS rows of `who`, each in its own transaction (each commit takes the write lock). */
+  static void insertRows(String who) {
+    android.database.sqlite.SQLiteDatabase db = open();
+    for (int i = 0; i < ROWS; i++) db.execSQL("INSERT INTO t VALUES (?, ?)", new Object[] {who, i});
+    db.close();
+  }
+
+  /** The rows of each process, as this process reads them. */
+  static String counts() {
+    android.database.sqlite.SQLiteDatabase db = open();
+    android.database.Cursor c = db.rawQuery("SELECT who, COUNT(*) FROM t WHERE n >= 0 GROUP BY who ORDER BY who", null);
+    StringBuilder out = new StringBuilder();
+    while (c.moveToNext()) out.append(out.length() == 0 ? "" : ", ").append(c.getString(0)).append(" ").append(c.getString(1));
+    c.close();
+    db.close();
+    return out.toString();
+  }
+
   public static void main(String[] args) throws Exception {
     ServiceManager.addService("aa.test.echo", new Echo());
+    java.io.File dir = new java.io.File(System.getProperty("java.io.tmpdir"), "aa-processes");
+    android.database.sqlite.SQLiteDatabase.deleteDatabase(new java.io.File(dir, "partage.db"));
+    android.database.sqlite.SQLiteDatabase db = open();
+    db.execSQL("CREATE TABLE t (who TEXT, n INTEGER)");
+    db.close();
     long t0 = System.nanoTime();
     int pid = Processes.start(ownPackage() + ":remote", ProcessesProbe.class.getName());
     System.err.println("I/AnyAndroid: processus enfant relié en " + (System.nanoTime() - t0) / 1_000_000 + " ms");
@@ -138,6 +240,28 @@ public final class ProcessesProbe {
     Parcel r3 = Parcel.obtain();
     echo.transact(5, Parcel.obtain(), r3, 0);
     System.out.println("enfant : appels oneway reçus dans l'ordre « " + r3.readString() + " »");
+    // SQLite between the processes: both write at once, each sees all the rows.
+    echo.transact(6, Parcel.obtain(), null, 1);  // FLAG_ONEWAY: the parent writes meanwhile
+    insertRows("enfant");
+    Parcel r4 = Parcel.obtain();
+    echo.transact(7, Parcel.obtain(), r4, 0);
+    System.out.println("enfant : SQLite, lignes lues par le parent « " + r4.readString() + " », par l'enfant « "
+        + counts() + " »");
+    // The parent's exclusive transaction: the child's write waits (busy timeout), then fails.
+    echo.transact(8, Parcel.obtain(), Parcel.obtain(), 0);
+    android.database.sqlite.SQLiteDatabase db = open();
+    String outcome;
+    try {
+      db.execSQL("INSERT INTO t VALUES ('enfant', -2)");
+      outcome = "écrite";
+    } catch (RuntimeException e) {
+      outcome = e.getClass().getSimpleName();
+    }
+    echo.transact(9, Parcel.obtain(), Parcel.obtain(), 0);
+    db.execSQL("INSERT INTO t VALUES ('enfant', -3)");
+    System.out.println("enfant : SQLite, écriture pendant la transaction exclusive du parent : " + outcome
+        + " ; après : écrite");
+    db.close();
     echo.transact(3, Parcel.obtain(), Parcel.obtain(), 0);
   }
 }
