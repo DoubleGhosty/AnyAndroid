@@ -645,6 +645,10 @@ int32_t calling_uid(Runtime& rt) {
   if (t_cleared_uid >= 0 && frames.size() >= t_cleared_depth && (!in_transaction || boundary < t_cleared_depth)) {
     return t_cleared_uid;
   }
+  // On a binder thread executing another process's transaction (ADR-011), the caller is its
+  // sender, whatever code of this process runs since: Binder.transact on a local binder keeps the
+  // calling identity (GmsCore relays its authenticator's transactions through its own binders).
+  if (!in_transaction && remote_calling_uid() >= 0) return remote_calling_uid();
   return in_transaction ? running_uid(frames, boundary) : running_uid(frames, frames.size());
 }
 
