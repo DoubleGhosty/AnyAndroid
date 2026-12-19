@@ -255,7 +255,7 @@ public final class ActivityService extends IActivityManager.Stub {
   @Override
   public void finishReceiver(IBinder caller, int resultCode, String resultData, Bundle resultExtras,
       boolean resultAbort, int flags) {
-    broadcasts.finishReceiver(caller, resultCode, resultData, resultExtras, resultAbort);
+    broadcasts.finishReceiver(caller, callerProcess(), resultCode, resultData, resultExtras, resultAbort);
   }
 
   /** Service.startForeground and stopForeground: see {@link ActiveServices}. */

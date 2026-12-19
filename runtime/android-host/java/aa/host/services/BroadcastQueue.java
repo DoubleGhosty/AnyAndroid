@@ -41,8 +41,16 @@ import java.util.Map;
  * implicit broadcast (no component, no package, no FLAG_RECEIVER_INCLUDE_BACKGROUND) in an
  * application targeting Android 8 or later ("Background execution not allowed").
  *
- * <p>Not done: other processes and users, the system's implicit-broadcast exemptions
- * (sysconfig), delivery timeouts and ANRs, app ops, deferral of background broadcasts, broadcast
+ * <p>Delivery timeouts (BroadcastQueueImpl.dispatchReceivers, deliveryTimeoutLocked): a receiver
+ * that must finish has BROADCAST_FG_TIMEOUT (FLAG_RECEIVER_FOREGROUND) or BROADCAST_BG_TIMEOUT,
+ * times ro.hw_timeout_multiplier, from its dispatch (once its process is attached); past it, the
+ * receiver is finished as timed out (its result dropped) and the queue goes on. A receiver
+ * whose process cannot be started is skipped (startProcessLocked failed). finishReceiver is
+ * taken from the process of the active receiver only (finishReceiverLocked's process queue): a
+ * late one is ignored. Not done: appNotResponding kills the process (its ANR is only logged).
+ *
+ * <p>Not done: other users, the system's implicit-broadcast exemptions
+ * (sysconfig), app ops, deferral of background broadcasts, broadcast
  * options, the broadcasts the system itself sends (TIME_TICK, BATTERY_CHANGED…).
  */
 final class BroadcastQueue {
@@ -160,6 +168,49 @@ final class BroadcastQueue {
   private final ArrayDeque<BroadcastRecord> pending = new ArrayDeque<>();
   private BroadcastRecord active;
   private boolean awaitingFinish;
+  /** The process of the receiver being waited for, and the number of its delivery. */
+  private String awaitingProcess;
+  private long delivery;
+  /** Intent.FLAG_RECEIVER_FOREGROUND. */
+  private static final int FLAG_RECEIVER_FOREGROUND = 0x10000000;
+  private static final java.util.concurrent.ScheduledExecutorService timeouts =
+      java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "BroadcastTimeout");
+        t.setDaemon(true);
+        return t;
+      });
+
+  /** ActivityManagerService.BROADCAST_FG_TIMEOUT and BROADCAST_BG_TIMEOUT, as the record needs. */
+  private static long timeoutMillis(BroadcastRecord r) {
+    Object m = Reflect.getStatic(Reflect.type("android.os.Build"), "HW_TIMEOUT_MULTIPLIER");
+    int multiplier = m instanceof Integer && (Integer) m > 0 ? (Integer) m : 1;
+    return ((r.intent.getFlags() & FLAG_RECEIVER_FOREGROUND) != 0 ? 10_000L : 60_000L) * multiplier;
+  }
+
+  /** startDeliveryTimeoutLocked: the delivery `number` of `r`, finished as timed out if still waited for. */
+  private void startDeliveryTimeout(BroadcastRecord r, long number, String process) {
+    timeouts.schedule(() -> {
+      synchronized (this) {
+        if (!awaitingFinish || active != r || delivery != number) return;
+        awaitingFinish = false;
+        awaitingProcess = null;
+      }
+      System.err.println("E/ActivityManager: ANR in " + process + ", Reason: Broadcast of " + r.intent
+          + " (timeout " + timeoutMillis(r) + " ms)");
+      scheduleNext();
+    }, timeoutMillis(r), java.util.concurrent.TimeUnit.MILLISECONDS);
+  }
+
+  /** finishReceiverActiveLocked(DELIVERY_FAILURE): the delivery `number` of `r` is skipped. */
+  private void deliveryFailed(BroadcastRecord r, long number, String reason) {
+    synchronized (this) {
+      if (!awaitingFinish || active != r || delivery != number) return;
+      awaitingFinish = false;
+      awaitingProcess = null;
+    }
+    System.err.println("W/BroadcastQueue: " + reason + " for " + r.intent);
+    scheduleNext();
+  }
 
   BroadcastQueue(PackageService packages) {
     this.packages = packages;
@@ -185,6 +236,7 @@ final class BroadcastQueue {
       if (active != null && awaitingFinish && active.nextReceiver > 0
           && process.equals(processOf(active.receivers.get(active.nextReceiver - 1)))) {
         awaitingFinish = false;
+        awaitingProcess = null;
         advance = true;
       }
     }
@@ -198,6 +250,11 @@ final class BroadcastQueue {
       return app != null ? app.process : packages.processName();
     }
     return ((ResolveInfo) receiver).activityInfo.processName;
+  }
+
+  /** Whether `process` is one of the application's other processes, attached (ADR-011). */
+  private boolean isChild(String process) {
+    return processes != null && processes.thread(process) != null;
   }
 
   /** Whether a manifest receiver runs in another of the application's processes (ADR-011). */
@@ -313,6 +370,7 @@ final class BroadcastQueue {
         Object current = active.receivers.get(active.nextReceiver - 1);
         if (current instanceof BroadcastFilter && ((BroadcastFilter) current).receiverList == rl) {
           awaitingFinish = false;
+          awaitingProcess = null;
           advance = true;
         }
       }
@@ -410,8 +468,22 @@ final class BroadcastQueue {
 
   /** finishReceiver: the receiver is done; an ordered broadcast takes its result. */
   void finishReceiver(IBinder who, int resultCode, String resultData, Bundle resultExtras, boolean resultAbort) {
+    finishReceiver(who, null, resultCode, resultData, resultExtras, resultAbort);
+  }
+
+  /** The same from the process `from` (null: any): only the active receiver's process finishes it. */
+  void finishReceiver(IBinder who, String from, int resultCode, String resultData, Bundle resultExtras,
+      boolean resultAbort) {
     synchronized (this) {
       if (active == null || !awaitingFinish) return;
+      // The processes are told apart once one of them is a child (ADR-011): in the first one, the
+      // system packages it hosts keep their own process names.
+      if (from != null && awaitingProcess != null && !awaitingProcess.equals(from)
+          && (isChild(from) || isChild(awaitingProcess))) {
+        System.err.println("W/BroadcastQueue: Ignoring finishReceiverLocked; no active broadcast for " + from);
+        return;
+      }
+      awaitingProcess = null;
       if (active.ordered) {
         active.resultCode = resultCode;
         active.resultData = resultData;
@@ -587,14 +659,20 @@ final class BroadcastQueue {
         continue;
       }
       boolean assumeDelivered = r.isAssumedDelivered(index);
-      if (!assumeDelivered) {
-        synchronized (this) {
+      final long number;
+      final String process = processOf(receiver);
+      synchronized (this) {
+        number = ++delivery;
+        if (!assumeDelivered) {
           awaitingFinish = true;
+          awaitingProcess = process;
         }
       }
+      final BroadcastRecord record = r;
       Intent receiverIntent = new Intent(r.intent);
       if (receiver instanceof BroadcastFilter) {
         ReceiverList rl = ((BroadcastFilter) receiver).receiverList;
+        if (!assumeDelivered) startDeliveryTimeout(record, number, process);
         Reflect.call(rl.app != null ? rl.app.thread : thread, "scheduleRegisteredReceiver", rl.receiver,
             receiverIntent, r.resultCode, r.resultData, r.resultExtras, r.ordered, r.initialSticky, assumeDelivered, 0,
             PROCESS_STATE_TOP, INVALID_UID, null);
@@ -604,11 +682,14 @@ final class BroadcastQueue {
         if (inOwnProcess(info)) {
           // processCurBroadcastLocked in the receiver's own process, started first if needed
           // (BroadcastQueueImpl's startProcessLocked, then the delivery once attached).
-          final BroadcastRecord record = r;
-          processes.whenAttached(info.processName, () -> Reflect.call(processes.thread(info.processName),
-              "scheduleReceiver", receiverIntent, info, null, record.resultCode, record.resultData,
-              record.resultExtras, record.ordered, false, 0, PROCESS_STATE_TOP, INVALID_UID, null));
+          processes.whenAttached(info.processName, () -> {
+            startDeliveryTimeout(record, number, process);
+            Reflect.call(processes.thread(info.processName), "scheduleReceiver", receiverIntent, info, null,
+                record.resultCode, record.resultData, record.resultExtras, record.ordered, false, 0, PROCESS_STATE_TOP,
+                INVALID_UID, null);
+          }, () -> deliveryFailed(record, number, "startProcessLocked failed"));
         } else {
+          startDeliveryTimeout(record, number, process);
           Reflect.call(thread, "scheduleReceiver", receiverIntent, info, null, r.resultCode, r.resultData,
               r.resultExtras, r.ordered, false, 0, PROCESS_STATE_TOP, INVALID_UID, null);
         }

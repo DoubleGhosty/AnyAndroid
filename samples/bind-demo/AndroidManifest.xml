@@ -26,6 +26,12 @@
     <!-- Un fournisseur du même processus : ses curseurs traversent les processus. -->
     <provider android:name=".RemoteProvider" android:process=":remote" android:exported="false"
         android:authorities="com.anyandroid.samples.bind.remote"/>
+    <!-- Un récepteur trop lent : la file de diffusion passe outre au bout du délai. -->
+    <receiver android:name=".SlowReceiver" android:process=":remote" android:exported="false">
+      <intent-filter>
+        <action android:name="com.anyandroid.samples.bind.SLOW"/>
+      </intent-filter>
+    </receiver>
     <service android:name=".EchoService" android:exported="false">
       <intent-filter>
         <action android:name="com.anyandroid.samples.bind.ECHO"/>

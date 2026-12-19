@@ -19,6 +19,10 @@
 #       readRemote(System.out, "prise", "prise distante : ");
 #       activity.unbindService(conn);
 #       System.out.println("unbindService distant");
+#       // Une diffusion de premier plan vers un récepteur trop lent de « :remote ».
+#       activity.sendOrderedBroadcast(new Intent("com.anyandroid.samples.bind.SLOW")
+#           .setPackage(activity.getPackageName()).addFlags(Intent.FLAG_RECEIVER_FOREGROUND),
+#           null, new SlowResult(), null, 0, "départ", null);
 #     }
 #   }
 .class public Lcom/anyandroid/samples/bind/OrderedResult;
@@ -64,6 +68,7 @@
     invoke-virtual {v0, v1}, Lcom/anyandroid/samples/bind/MainActivity;->unbindService(Landroid/content/ServiceConnection;)V
     const-string v0, "unbindService distant"
     invoke-virtual {v2, v0}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    invoke-direct {p0}, Lcom/anyandroid/samples/bind/OrderedResult;->sendSlow()V
     return-void
 .end method
 
@@ -167,5 +172,27 @@
     invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
     move-result-object v0
     invoke-virtual {p1, v0}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    return-void
+.end method
+
+.method private sendSlow()V
+    .registers 9
+    iget-object v0, p0, Lcom/anyandroid/samples/bind/OrderedResult;->activity:Lcom/anyandroid/samples/bind/MainActivity;
+    new-instance v1, Landroid/content/Intent;
+    const-string v2, "com.anyandroid.samples.bind.SLOW"
+    invoke-direct {v1, v2}, Landroid/content/Intent;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v0}, Lcom/anyandroid/samples/bind/MainActivity;->getPackageName()Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v1, v2}, Landroid/content/Intent;->setPackage(Ljava/lang/String;)Landroid/content/Intent;
+    const/high16 v2, 0x10000000
+    invoke-virtual {v1, v2}, Landroid/content/Intent;->addFlags(I)Landroid/content/Intent;
+    new-instance v3, Lcom/anyandroid/samples/bind/SlowResult;
+    invoke-direct {v3}, Lcom/anyandroid/samples/bind/SlowResult;-><init>()V
+    const/4 v2, 0x0
+    const/4 v4, 0x0
+    const/4 v5, 0x0
+    const-string v6, "départ"
+    const/4 v7, 0x0
+    invoke-virtual/range {v0 .. v7}, Lcom/anyandroid/samples/bind/MainActivity;->sendOrderedBroadcast(Landroid/content/Intent;Ljava/lang/String;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V
     return-void
 .end method

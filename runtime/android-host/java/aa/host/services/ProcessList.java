@@ -18,6 +18,7 @@ final class ProcessList {
   private final Map<String, Object> threads = new HashMap<>();
   private final Map<Integer, String> names = new HashMap<>();
   private final Map<String, List<Runnable>> waiting = new HashMap<>();
+  private final Map<String, List<Runnable>> failures = new HashMap<>();
   private final Set<String> starting = new HashSet<>();
   private final List<java.util.function.Consumer<String>> deathListeners = new ArrayList<>();
 
@@ -32,10 +33,16 @@ final class ProcessList {
 
   /** Runs `work` once the process `name` is attached, starting it if needed. */
   void whenAttached(String name, Runnable work) {
+    whenAttached(name, work, null);
+  }
+
+  /** The same; `failed` runs instead if the process cannot be started (startProcessLocked failed). */
+  void whenAttached(String name, Runnable work, Runnable failed) {
     boolean launch;
     synchronized (this) {
       if (!threads.containsKey(name)) {
         waiting.computeIfAbsent(name, n -> new ArrayList<>()).add(work);
+        if (failed != null) failures.computeIfAbsent(name, n -> new ArrayList<>()).add(failed);
         launch = starting.add(name);
         work = null;
       } else {
@@ -53,10 +60,13 @@ final class ProcessList {
         aa.host.Processes.start(name, null);
       } catch (RuntimeException e) {
         System.err.println("W/ActivityManager: [AnyAndroid] processus " + name + " non démarré : " + e.getMessage());
+        List<Runnable> onFailure;
         synchronized (this) {
           starting.remove(name);
           waiting.remove(name);
+          onFailure = failures.remove(name);
         }
+        if (onFailure != null) for (Runnable r : onFailure) r.run();
       }
     }, "ProcessStart:" + name);
     t.setDaemon(true);
@@ -71,6 +81,7 @@ final class ProcessList {
       names.put(pid, name);
       starting.remove(name);
       run = waiting.remove(name);
+      failures.remove(name);
     }
     if (run != null) for (Runnable r : run) r.run();
   }

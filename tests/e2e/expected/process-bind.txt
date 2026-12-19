@@ -27,3 +27,4 @@ fichier distant : écrit par com.anyandroid.samples.bind:remote
 tube distant : message de com.anyandroid.samples.bind:remote
 prise distante : message de com.anyandroid.samples.bind:remote
 unbindService distant
+diffusion lente : départ
