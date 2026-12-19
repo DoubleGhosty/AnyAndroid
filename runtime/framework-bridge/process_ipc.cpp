@@ -734,7 +734,13 @@ std::shared_ptr<Link> start_child(const std::string& name, const std::string& en
   PROCESS_INFORMATION pi{};
   std::vector<wchar_t> line(cmd.begin(), cmd.end());
   line.push_back(0);
-  if (!CreateProcessW(cfg.child_executable.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+  // A child hosts services, providers and receivers, never the activity on screen (ADR-011): as
+  // ActivityManager puts such a process in the background scheduling group (OomAdjuster:
+  // PROCESS_STATE_SERVICE, SCHED_GROUP_BACKGROUND, a smaller CPU share), it runs below the first
+  // process's priority. Without it, GmsCore's three children booting their runtimes at once
+  // slowed the first process past Cronet's 4 s QUIC handshake timeout.
+  if (!CreateProcessW(cfg.child_executable.c_str(), line.data(), nullptr, nullptr, FALSE, BELOW_NORMAL_PRIORITY_CLASS,
+                      nullptr, nullptr, &si, &pi)) {
     error = "CreateProcess : erreur " + std::to_string(GetLastError());
     CloseHandle(pipe);
     return nullptr;
