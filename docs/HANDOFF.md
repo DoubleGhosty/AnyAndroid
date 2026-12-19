@@ -588,9 +588,19 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `restoreCallingIdentity` laisse une identité dans l'état du fil, héritée sinon par la
    transaction suivante du même fil du pool, d'où un refus une fois sur deux) ; `futex`
    `FUTEX_WAIT_BITSET`/`FUTEX_WAKE_BITSET` (abseil de GmsCore). Preuves :
-   `process-bind`, `process-bind-webview`, `process-gmscore-add-account-processes`. Restent :
-   tubes, sockets, périphériques dans les `Parcel` (« descripteur non transportable »), verrous
-   SQLite entre processus, puis `--processes` par défaut.
+   `process-bind`, `process-bind-webview`, `process-gmscore-add-account-processes`. Fin de P4
+   (19 décembre) : tubes et sockets dans les `Parcel` (`net_socket_export`/`net_socket_import`
+   de `libcore_net.cpp` : `WSADuplicateSocketW` pour le pid destinataire final, passé à
+   `wire_fd`) ; verrous SQLite et mémoire WAL entre processus (`framework_sqlite_vfs.cpp` :
+   table `Local\anyandroid-sqlite-<hachage du bac à sable et du chemin>-locks`, une entrée par
+   connexion, règles d'`os_unix.c` recalculées sur toutes les entrées, entrées d'un processus
+   mort libérées avant un `SQLITE_BUSY`, régions `-shm` en mappings nommés) ; délai de livraison
+   des diffusions (`BroadcastQueue` : 10 s au premier plan, 60 s sinon, fois
+   `HW_TIMEOUT_MULTIPLIER`, ANR journalisé sans tuer, processus non démarré sauté,
+   `finishReceiver` d'un autre processus ignoré). Preuves : `host-processes` (SQLite),
+   `process-bind` (tube, prise, diffusion lente). Écarts : pas d'ashmem général
+   (`android.os.SharedMemory` absent : une grande `CursorWindow` voyage copiée), état AF_UNIX
+   et `SCM_RIGHTS` non transportés. Suite : `--processes` par défaut.
 
 ## 10. Savoir-faire technique
 

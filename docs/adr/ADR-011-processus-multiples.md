@@ -75,8 +75,11 @@
   *Fait le 19 décembre : diffusions, `CursorWindow`, fichiers ordinaires, service
   `webviewupdate` (la WebView d'un enfant), et en chemin `AndroidKeyStore` dans chaque enfant et
   l'identité de l'expéditeur à travers les binders locaux ; le parcours d'ajout de compte de
-  GmsCore passe en quatre processus (e2e `process-gmscore-add-account-processes`). Restent les
-  tubes, sockets et périphériques dans les `Parcel` et les verrous SQLite.*
+  GmsCore passe en quatre processus (e2e `process-gmscore-add-account-processes`). Terminé le
+  même jour : tubes et sockets (socket Winsock dupliquée pour le destinataire), verrous SQLite
+  et mémoire WAL en mappings nommés, délai de livraison des diffusions. Écarts : pas d'ashmem
+  général (grande `CursorWindow` copiée), état AF_UNIX non transporté, ANR seulement
+  journalisé. Reste : `--processes` par défaut.*
 - **P5** : le Play Store, ses services de `:background` et `:instant_app_installer` dans leurs
   processus, jusqu'à l'écran « Sign in » (e2e avec sondes de pixels).
 - Ensuite : activités dans un autre processus (fenêtres de l'enfant), `system_server` séparé,
