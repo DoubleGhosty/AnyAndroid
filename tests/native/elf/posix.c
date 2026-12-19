@@ -81,6 +81,7 @@ extern long timegm(struct tm*);
 struct dl_phdr_info { uint64_t addr; const char* name; const void* phdr; uint16_t phnum; };
 extern int dl_iterate_phdr(int (*)(struct dl_phdr_info*, size_t, void*), void*);
 extern long syscall(long, ...);
+extern int clock_gettime(int, struct timespec*);
 extern int gettid(void);
 
 int locales(void) {
@@ -209,6 +210,23 @@ int misc(void) {
   if (timegm(&n) != 1767225600 || n.tm_year != 126 || n.tm_mon != 0 || n.tm_mday != 1 || n.tm_wday != 4) return 9;
   long before = -1;
   if (!gmtime_r(&before, &g) || g.tm_year != 69 || g.tm_hour != 23 || g.tm_sec != 59) return 10;
+  // futex(FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG) with an absolute deadline, as abseil's
+  // FutexWaiter calls it: another value is EAGAIN, a deadline (CLOCK_MONOTONIC, or CLOCK_REALTIME
+  // with FUTEX_CLOCK_REALTIME) ends the wait with ETIMEDOUT; FUTEX_WAKE_BITSET succeeds.
+  unsigned word = 5;
+  struct timespec at;
+  errno = 0;
+  if (syscall(202, &word, 9 | 128, 4, (void*)0, (void*)0, 0xffffffffL) != -1 || errno != 11) return 11;
+  if (clock_gettime(1 /* CLOCK_MONOTONIC */, &at) != 0) return 12;
+  at.tv_nsec += 20000000;
+  if (at.tv_nsec >= 1000000000) { at.tv_sec++; at.tv_nsec -= 1000000000; }
+  errno = 0;
+  if (syscall(202, &word, 9 | 128, 5, &at, (void*)0, 0xffffffffL) != -1 || errno != 110) return 13;
+  if (clock_gettime(0 /* CLOCK_REALTIME */, &at) != 0) return 14;
+  at.tv_sec -= 1;
+  errno = 0;
+  if (syscall(202, &word, 9 | 128 | 256, 5, &at, (void*)0, 0xffffffffL) != -1 || errno != 110) return 15;
+  if (syscall(202, &word, 10 | 128, 1, (void*)0, (void*)0, 0xffffffffL) < 0) return 16;
   return 0;
 }
 

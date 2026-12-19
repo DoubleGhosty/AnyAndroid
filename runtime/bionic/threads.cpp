@@ -316,7 +316,10 @@ int AA_SYSV bi_rwlock_unlock(RwLock* l) {
 
 
 // syscall(2) for the calls code issues directly: futex (FUTEX_WAIT and FUTEX_WAKE, private or
-// not, with a relative timeout; libc++'s atomic wait), gettid, getrandom; others ENOSYS.
+// not, with a relative timeout; libc++'s atomic wait; FUTEX_WAIT_BITSET and FUTEX_WAKE_BITSET
+// with an absolute timeout on CLOCK_MONOTONIC, or CLOCK_REALTIME with FUTEX_CLOCK_REALTIME, as
+// abseil's FutexWaiter uses them: the mask is taken as FUTEX_BITSET_MATCH_ANY), gettid,
+// getrandom; others ENOSYS.
 constexpr int64_t kSysFutex = 202, kSysGettid = 186, kSysGetrandom = 318;
 int64_t AA_SYSV bi_syscall(int64_t number, ...) {
   AA_SYSV_VA_START(ap, number);
@@ -324,21 +327,30 @@ int64_t AA_SYSV bi_syscall(int64_t number, ...) {
   int64_t result;
   if (number == kSysFutex) {
     auto* word = reinterpret_cast<volatile uint32_t*>(va_next_gp(list));
-    int op = int(va_next_gp(list)) & 0x7f;  // without FUTEX_PRIVATE_FLAG (128)
+    int raw_op = int(va_next_gp(list));
+    int op = raw_op & 0x7f;  // without FUTEX_PRIVATE_FLAG (128) and FUTEX_CLOCK_REALTIME (256)
     uint32_t value = uint32_t(va_next_gp(list));
     auto* timeout = reinterpret_cast<const Timespec*>(va_next_gp(list));
-    if (op == 0) {  // FUTEX_WAIT
+    if (op == 0 || op == 9) {  // FUTEX_WAIT, FUTEX_WAIT_BITSET
       if (*word != value) {
         result = fail(kEAGAIN);
       } else {
-        DWORD ms = timeout ? DWORD(timeout->tv_sec * 1000 + timeout->tv_nsec / 1000000) : INFINITE;
+        DWORD ms = INFINITE;
+        if (timeout && op == 0) {
+          ms = DWORD(timeout->tv_sec * 1000 + timeout->tv_nsec / 1000000);
+        } else if (timeout) {  // absolute deadline
+          int64_t deadline_ms = int64_t(timeout->tv_sec) * 1000 + int64_t(timeout->tv_nsec) / 1000000;
+          int64_t now_ms = (raw_op & 256) ? clock::unix_millis() : clock::monotonic_nanos() / 1000000;
+          ms = deadline_ms > now_ms ? DWORD(deadline_ms - now_ms) : 0;
+        }
         if (!WaitOnAddress(word, &value, sizeof(value), ms) && GetLastError() == ERROR_TIMEOUT) {
           result = fail(kETIMEDOUT);
         } else {
           result = 0;
         }
       }
-    } else if (op == 1) {  // FUTEX_WAKE: the count of woken waiters is not known; report the request
+    } else if (op == 1 || op == 10) {  // FUTEX_WAKE, FUTEX_WAKE_BITSET: the count of woken waiters is
+                                       // not known; report the request
       if (value == 1) WakeByAddressSingle(const_cast<uint32_t*>(word));
       else WakeByAddressAll(const_cast<uint32_t*>(word));
       result = 0;
