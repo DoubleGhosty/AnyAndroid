@@ -30,6 +30,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <exception>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -1927,6 +1928,71 @@ int32_t recv_message(Runtime& rt, Handle java_fd, Handle msg, int32_t flags, boo
 }
 
 }  // namespace
+
+// A socket or pipe end for another process of the application (ADR-011, process_ipc.cpp): the
+// Winsock socket duplicated for `target_pid` (WSADuplicateSocketW: the two processes share it,
+// as Binder shares an open file), with what the emulated socket keeps of it. "" when `fd` is not
+// one of these sockets. Not carried: the AF_UNIX state kept here (bound name, descriptors passed
+// by SCM_RIGHTS and not yet received).
+std::string net_socket_export(int32_t fd, uint32_t target_pid) {
+  auto s = socket_of(fd);
+  if (!s) return {};
+  WSAPROTOCOL_INFOW info{};
+  if (WSADuplicateSocketW(s->handle(), DWORD(target_pid), &info) != 0) return {};
+  std::string out = "sock:" + std::to_string(s->family) + ":" + std::to_string(s->type) + ":" +
+                    std::to_string(s->protocol) + ":" + std::to_string(s->win_af) + ":" +
+                    std::to_string(int(s->pipe)) + ":" + std::to_string(s->nonblocking ? 1 : 0) + ":";
+  static const char kHex[] = "0123456789abcdef";
+  const auto* bytes = reinterpret_cast<const uint8_t*>(&info);
+  for (size_t i = 0; i < sizeof info; ++i) {
+    out += kHex[bytes[i] >> 4];
+    out += kHex[bytes[i] & 15];
+  }
+  return out;
+}
+
+// The descriptor of this process for a socket net_socket_export made for it, -1 on failure.
+int32_t net_socket_import(const std::string& spec) {
+  if (spec.rfind("sock:", 0) != 0) return -1;
+  std::vector<std::string> parts;
+  size_t at = 5;
+  for (int i = 0; i < 6; ++i) {
+    size_t colon = spec.find(':', at);
+    if (colon == std::string::npos) return -1;
+    parts.push_back(spec.substr(at, colon - at));
+    at = colon + 1;
+  }
+  std::string hex = spec.substr(at);
+  WSAPROTOCOL_INFOW info{};
+  if (hex.size() != 2 * sizeof info) return -1;
+  auto nibble = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+  auto* bytes = reinterpret_cast<uint8_t*>(&info);
+  for (size_t i = 0; i < sizeof info; ++i) bytes[i] = uint8_t(nibble(hex[2 * i]) << 4 | nibble(hex[2 * i + 1]));
+  int32_t family, type, protocol, win_af, pipe;
+  bool nonblocking;
+  try {
+    family = std::stoi(parts[0]);
+    type = std::stoi(parts[1]);
+    protocol = std::stoi(parts[2]);
+    win_af = std::stoi(parts[3]);
+    pipe = std::stoi(parts[4]);
+    nonblocking = parts[5] == "1";
+  } catch (const std::exception&) {
+    return -1;
+  }
+  ensure_winsock();
+  SOCKET h = WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, &info, 0,
+                        WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+  if (h == INVALID_SOCKET) return -1;
+  u_long on = 1;
+  ioctlsocket(h, FIONBIO, &on);  // every emulated socket is non-blocking in Winsock
+  auto sock = std::make_shared<NetSocket>(h, family, type, protocol, win_af, NetSocket::Pipe(pipe));
+  sock->nonblocking = nonblocking;
+  if (family == lx::kAfUnix) sock->unix_connected = true;
+  int32_t fd = -1;
+  if (install_fd(std::move(sock), fd) != 0) return -1;
+  return fd;
+}
 
 std::optional<size_t> socket_read(Runtime& rt, int32_t fd, std::span<uint8_t> out) {
   auto s = socket_of(fd);

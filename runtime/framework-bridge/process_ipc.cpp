@@ -443,10 +443,13 @@ WireObject wire_object(Runtime& rt, uint32_t offset, Handle binder) {
 // A descriptor for another process. Its shared memory region travels by name. A regular file of
 // the sandbox, which every process of the application sees, is opened again there, with the same
 // path, status flags and offset (Binder passes the open file itself: here the two offsets are
-// separate from then on). Pipes, sockets and devices are not carried yet.
-WireObject wire_fd(Runtime& rt, uint32_t offset, int32_t fd) {
+// separate from then on). A socket or a pipe end (loopback sockets here) is duplicated for the
+// process `target` (WSADuplicateSocketW): both share it, as on Android. Devices are not carried.
+WireObject wire_fd(Runtime& rt, uint32_t offset, int32_t fd, uint32_t target) {
   std::string region = appmem_region_name(fd);
   if (!region.empty()) return {offset, 1, 0, 0, "asm:" + region};
+  std::string socket = net_socket_export(fd, target);
+  if (!socket.empty()) return {offset, 1, 0, 0, socket};
   try {
     vfs::Vfs& v = libcore_vfs();
     std::string path = v.fd_path(fd);
@@ -464,6 +467,7 @@ WireObject wire_fd(Runtime& rt, uint32_t offset, int32_t fd) {
 // The descriptor `spec` names in this process (wire_fd), -1 if it cannot be opened.
 int32_t open_wire_fd(Runtime& rt, const std::string& spec) {
   if (spec.rfind("asm:", 0) == 0) return appmem_attach_region(rt, spec.substr(4), false);
+  if (spec.rfind("sock:", 0) == 0) return net_socket_import(spec);
   if (spec.rfind("file:", 0) != 0) return -1;
   size_t a = spec.find(':', 5), b = a == std::string::npos ? a : spec.find(':', a + 1);
   if (b == std::string::npos) return -1;
@@ -500,12 +504,12 @@ Handle proxy_for(Runtime& rt, uint32_t owner, uint32_t id) {
 }
 
 // The Parcel `ptr` as a message's data and objects.
-void put_parcel(Runtime& rt, int64_t ptr, Message& m) {
+void put_parcel(Runtime& rt, int64_t ptr, Message& m, uint32_t target) {
   std::vector<std::pair<uint32_t, Handle>> binders;
   std::vector<std::pair<uint32_t, int32_t>> fds;
   m.data = parcel_wire_data(rt, ptr, binders, fds);
   for (const auto& [off, h] : binders) m.objects.push_back(wire_object(rt, off, h));
-  for (const auto& [off, fd] : fds) m.objects.push_back(wire_fd(rt, off, fd));
+  for (const auto& [off, fd] : fds) m.objects.push_back(wire_fd(rt, off, fd, target));
 }
 
 // A message's data and objects into the Parcel `ptr`.
@@ -571,7 +575,7 @@ void execute(Runtime& rt, const Message& t) {
     r.sender_pid = self_pid();
     r.target_pid = t.sender_pid;
     r.status = status;
-    if (status == kOk) put_parcel(rt, reply, r);
+    if (status == kOk) put_parcel(rt, reply, r, t.sender_pid);
     send(t.sender_pid, kReply, r);
   }
   parcel_native_destroy(data);
@@ -939,7 +943,7 @@ void register_process_natives(rt::NativeRegistry& r) {
     ProxyData p = proxy_data(rt, a.h(0));
     if (a.h(2) == kNull) rt.throw_npe("transact : données null");
     Message body;
-    put_parcel(rt, parcel_native_ptr(rt, a.h(2)), body);
+    put_parcel(rt, parcel_native_ptr(rt, a.h(2)), body, p.owner);
     Message reply = transact(rt, p.owner, p.id, uint32_t(a.i32(1)), body, uint32_t(a.i32(4)));
     if (reply.status == kDeadObject) throw_dead(rt);
     if (reply.status == kFailed) rt.throw_new("Landroid/os/RemoteException;", "[AnyAndroid] la transaction a échoué dans l'autre processus");

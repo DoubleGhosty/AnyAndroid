@@ -261,6 +261,10 @@ rt::Handle host_service_manager(rt::Runtime& rt);
 // descriptor names ("" if none), and a new descriptor for a region of another process.
 std::string appmem_region_name(int32_t fd);
 int32_t appmem_attach_region(rt::Runtime& rt, const std::string& name, bool read_only);
+// Sockets and pipe ends across processes (libcore_net.cpp, ADR-011): the socket duplicated for
+// the process `target_pid` ("" if `fd` is not a socket), and a descriptor for it there (-1).
+std::string net_socket_export(int32_t fd, uint32_t target_pid);
+int32_t net_socket_import(const std::string& spec);
 // KeyCharacterMap, KeyEvent (framework_input.cpp), registered by register_framework_natives.
 void register_framework_input(rt::NativeRegistry& r);
 // The packages of the system image (framework_packages.cpp), for the host's PackageService.

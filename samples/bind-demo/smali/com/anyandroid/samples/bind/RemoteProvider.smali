@@ -17,6 +17,9 @@
 #     }
 #     // Un fichier écrit ici, rendu au premier processus par un descripteur dans un Parcel.
 #     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+#       // « tube » : un tube ; « prise » : une paire de sockets ; écrits ici, lus par l'autre bout.
+#       String what = uri.getLastPathSegment();
+#       if ("tube".equals(what) || "prise".equals(what)) return Ends.written(what, Application.getProcessName());
 #       File f = new File(getContext().getFilesDir(), "distant.txt");
 #       try (FileOutputStream out = new FileOutputStream(f)) {
 #         out.write(("écrit par " + Application.getProcessName()).getBytes(StandardCharsets.UTF_8));
@@ -123,6 +126,23 @@
 
 .method public openFile(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;
     .registers 8
+    invoke-virtual {p1}, Landroid/net/Uri;->getLastPathSegment()Ljava/lang/String;
+    move-result-object v0
+    const-string v1, "tube"
+    invoke-virtual {v1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v1
+    if-nez v1, :ends
+    const-string v1, "prise"
+    invoke-virtual {v1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v1
+    if-eqz v1, :file
+    :ends
+    invoke-static {}, Landroid/app/Application;->getProcessName()Ljava/lang/String;
+    move-result-object v1
+    invoke-static {v0, v1}, Lcom/anyandroid/samples/bind/Ends;->written(Ljava/lang/String;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;
+    move-result-object v0
+    return-object v0
+    :file
     new-instance v0, Ljava/io/File;
     invoke-virtual {p0}, Lcom/anyandroid/samples/bind/RemoteProvider;->getContext()Landroid/content/Context;
     move-result-object v1

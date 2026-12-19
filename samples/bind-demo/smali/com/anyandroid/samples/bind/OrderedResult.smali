@@ -12,12 +12,11 @@
 #       while (c.moveToNext()) System.out.println("curseur distant : " + c.getString(0) + " = " + c.getString(1));
 #       c.close();
 #       // Le fichier qu'il rend (openFile) : un descripteur venu de « :remote ».
-#       try (InputStream in = activity.getContentResolver().openInputStream(
-#           Uri.parse("content://com.anyandroid.samples.bind.remote/fichier"))) {
-#         byte[] b = new byte[200];
-#         int n = in.read(b);
-#         System.out.println("fichier distant : " + new String(b, 0, n, StandardCharsets.UTF_8));
-#       }
+#       // Un fichier, un tube et une paire de sockets venus de « :remote » (readRemote : lit
+#       // content://…remote/<segment> par openInputStream et l'écrit après l'étiquette).
+#       readRemote(System.out, "fichier", "fichier distant : ");
+#       readRemote(System.out, "tube", "tube distant : ");
+#       readRemote(System.out, "prise", "prise distante : ");
 #       activity.unbindService(conn);
 #       System.out.println("unbindService distant");
 #     }
@@ -51,7 +50,15 @@
     sget-object v2, Ljava/lang/System;->out:Ljava/io/PrintStream;
     invoke-virtual {v2, v0}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
     invoke-direct {p0, v2}, Lcom/anyandroid/samples/bind/OrderedResult;->queryRemote(Ljava/io/PrintStream;)V
-    invoke-direct {p0, v2}, Lcom/anyandroid/samples/bind/OrderedResult;->readRemote(Ljava/io/PrintStream;)V
+    const-string v0, "fichier"
+    const-string v1, "fichier distant : "
+    invoke-direct {p0, v2, v0, v1}, Lcom/anyandroid/samples/bind/OrderedResult;->readRemote(Ljava/io/PrintStream;Ljava/lang/String;Ljava/lang/String;)V
+    const-string v0, "tube"
+    const-string v1, "tube distant : "
+    invoke-direct {p0, v2, v0, v1}, Lcom/anyandroid/samples/bind/OrderedResult;->readRemote(Ljava/io/PrintStream;Ljava/lang/String;Ljava/lang/String;)V
+    const-string v0, "prise"
+    const-string v1, "prise distante : "
+    invoke-direct {p0, v2, v0, v1}, Lcom/anyandroid/samples/bind/OrderedResult;->readRemote(Ljava/io/PrintStream;Ljava/lang/String;Ljava/lang/String;)V
     iget-object v0, p0, Lcom/anyandroid/samples/bind/OrderedResult;->activity:Lcom/anyandroid/samples/bind/MainActivity;
     iget-object v1, p0, Lcom/anyandroid/samples/bind/OrderedResult;->conn:Landroid/content/ServiceConnection;
     invoke-virtual {v0, v1}, Lcom/anyandroid/samples/bind/MainActivity;->unbindService(Landroid/content/ServiceConnection;)V
@@ -113,12 +120,18 @@
     return-void
 .end method
 
-.method private readRemote(Ljava/io/PrintStream;)V
+.method private readRemote(Ljava/io/PrintStream;Ljava/lang/String;Ljava/lang/String;)V
     .registers 9
     iget-object v0, p0, Lcom/anyandroid/samples/bind/OrderedResult;->activity:Lcom/anyandroid/samples/bind/MainActivity;
     invoke-virtual {v0}, Lcom/anyandroid/samples/bind/MainActivity;->getContentResolver()Landroid/content/ContentResolver;
     move-result-object v0
-    const-string v1, "content://com.anyandroid.samples.bind.remote/fichier"
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v2, "content://com.anyandroid.samples.bind.remote/"
+    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v1, p2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v1
     invoke-static {v1}, Landroid/net/Uri;->parse(Ljava/lang/String;)Landroid/net/Uri;
     move-result-object v1
     :try_start
@@ -137,7 +150,7 @@
     invoke-direct {v0, v1, v3, v2, v4}, Ljava/lang/String;-><init>([BIILjava/nio/charset/Charset;)V
     new-instance v1, Ljava/lang/StringBuilder;
     invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
-    const-string v2, "fichier distant : "
+    move-object v2, p3
     invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
     invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
     invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
@@ -148,7 +161,7 @@
     move-exception v0
     new-instance v1, Ljava/lang/StringBuilder;
     invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
-    const-string v2, "fichier distant : "
+    move-object v2, p3
     invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
     invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
     invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
