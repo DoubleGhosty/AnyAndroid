@@ -52,7 +52,10 @@ public final class SystemServer {
     memory.writeSystemFeaturesCache(features.getSdkFeatureVersions());
     PackageService packages = new PackageService(apkPath);
     ServiceManager.addService("package", packages);
-    ServiceManager.addService("permissionmgr", new PermissionService(packages));
+    PermissionService permissionService = new PermissionService(packages);
+    ServiceManager.addService("permissionmgr", permissionService);
+    ServiceManager.addService("permission_checker",
+        new aa.host.services.PermissionCheckerService(packages, permissionService));
     ServiceManager.addService("window", new WindowService());
     ServiceManager.addService("display", new DisplayService());
     ServiceManager.addService("input", new InputService());
