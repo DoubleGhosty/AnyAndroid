@@ -11,6 +11,13 @@
 #       System.out.println("curseur distant : " + c.getCount() + " lignes");
 #       while (c.moveToNext()) System.out.println("curseur distant : " + c.getString(0) + " = " + c.getString(1));
 #       c.close();
+#       // Le fichier qu'il rend (openFile) : un descripteur venu de « :remote ».
+#       try (InputStream in = activity.getContentResolver().openInputStream(
+#           Uri.parse("content://com.anyandroid.samples.bind.remote/fichier"))) {
+#         byte[] b = new byte[200];
+#         int n = in.read(b);
+#         System.out.println("fichier distant : " + new String(b, 0, n, StandardCharsets.UTF_8));
+#       }
 #       activity.unbindService(conn);
 #       System.out.println("unbindService distant");
 #     }
@@ -44,6 +51,7 @@
     sget-object v2, Ljava/lang/System;->out:Ljava/io/PrintStream;
     invoke-virtual {v2, v0}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
     invoke-direct {p0, v2}, Lcom/anyandroid/samples/bind/OrderedResult;->queryRemote(Ljava/io/PrintStream;)V
+    invoke-direct {p0, v2}, Lcom/anyandroid/samples/bind/OrderedResult;->readRemote(Ljava/io/PrintStream;)V
     iget-object v0, p0, Lcom/anyandroid/samples/bind/OrderedResult;->activity:Lcom/anyandroid/samples/bind/MainActivity;
     iget-object v1, p0, Lcom/anyandroid/samples/bind/OrderedResult;->conn:Landroid/content/ServiceConnection;
     invoke-virtual {v0, v1}, Lcom/anyandroid/samples/bind/MainActivity;->unbindService(Landroid/content/ServiceConnection;)V
@@ -102,5 +110,49 @@
     goto :loop
     :done
     invoke-interface {v0}, Landroid/database/Cursor;->close()V
+    return-void
+.end method
+
+.method private readRemote(Ljava/io/PrintStream;)V
+    .registers 9
+    iget-object v0, p0, Lcom/anyandroid/samples/bind/OrderedResult;->activity:Lcom/anyandroid/samples/bind/MainActivity;
+    invoke-virtual {v0}, Lcom/anyandroid/samples/bind/MainActivity;->getContentResolver()Landroid/content/ContentResolver;
+    move-result-object v0
+    const-string v1, "content://com.anyandroid.samples.bind.remote/fichier"
+    invoke-static {v1}, Landroid/net/Uri;->parse(Ljava/lang/String;)Landroid/net/Uri;
+    move-result-object v1
+    :try_start
+    invoke-virtual {v0, v1}, Landroid/content/ContentResolver;->openInputStream(Landroid/net/Uri;)Ljava/io/InputStream;
+    move-result-object v0
+    const/16 v1, 0xc8
+    new-array v1, v1, [B
+    invoke-virtual {v0, v1}, Ljava/io/InputStream;->read([B)I
+    move-result v2
+    invoke-virtual {v0}, Ljava/io/InputStream;->close()V
+    :try_end
+    .catch Ljava/io/IOException; {:try_start .. :try_end} :failed
+    new-instance v0, Ljava/lang/String;
+    const/4 v3, 0x0
+    sget-object v4, Ljava/nio/charset/StandardCharsets;->UTF_8:Ljava/nio/charset/Charset;
+    invoke-direct {v0, v1, v3, v2, v4}, Ljava/lang/String;-><init>([BIILjava/nio/charset/Charset;)V
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v2, "fichier distant : "
+    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    invoke-virtual {p1, v0}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    return-void
+    :failed
+    move-exception v0
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v2, "fichier distant : "
+    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    invoke-virtual {p1, v0}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
     return-void
 .end method

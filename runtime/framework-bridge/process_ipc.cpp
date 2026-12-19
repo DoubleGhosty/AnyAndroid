@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <exception>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -38,6 +39,7 @@
 #include "common/text.h"
 #include "framework-bridge/bridge.h"
 #include "framework-bridge/internal.h"
+#include "vfs/vfs.h"
 
 namespace aa::bridge {
 namespace {
@@ -116,7 +118,7 @@ struct WireObject {
   uint8_t kind = 0;    // 0: binder, 1: file descriptor
   uint32_t owner = 0;  // binder: pid of the process whose node it is
   uint32_t id = 0;
-  std::string fd;     // descriptor: what it opens in the receiver ("asm:<mapping>")
+  std::string fd;     // descriptor: what it opens in the receiver ("asm:<mapping>", "file:<flags>:<offset>:<path>")
 };
 
 struct Message {
@@ -438,13 +440,45 @@ WireObject wire_object(Runtime& rt, uint32_t offset, Handle binder) {
 // A descriptor for another process: what it names, so that the receiver opens the same thing.
 // Here, a region of ApplicationSharedMemory (a named file mapping); ordinary files and sockets
 // come later (ADR-011 P4).
+// A descriptor for another process. Its shared memory region travels by name. A regular file of
+// the sandbox, which every process of the application sees, is opened again there, with the same
+// path, status flags and offset (Binder passes the open file itself: here the two offsets are
+// separate from then on). Pipes, sockets and devices are not carried yet.
 WireObject wire_fd(Runtime& rt, uint32_t offset, int32_t fd) {
   std::string region = appmem_region_name(fd);
-  if (region.empty()) {
-    rt.throw_new("Ljava/lang/IllegalArgumentException;",
-                 "[AnyAndroid] descripteur " + std::to_string(fd) + " non transportable vers un autre processus (ADR-011 P4)");
+  if (!region.empty()) return {offset, 1, 0, 0, "asm:" + region};
+  try {
+    vfs::Vfs& v = libcore_vfs();
+    std::string path = v.fd_path(fd);
+    if (!path.empty() && path[0] == '/' && v.fstat(fd).type == vfs::NodeType::kFile) {
+      int32_t flags = v.open_flags(fd) & ~(vfs::kO_CREAT | vfs::kO_EXCL | vfs::kO_TRUNC);
+      int64_t pos = v.lseek(fd, 0, 1 /* SEEK_CUR */);
+      return {offset, 1, 0, 0, "file:" + std::to_string(flags) + ":" + std::to_string(pos) + ":" + path};
+    }
+  } catch (const vfs::VfsError&) {
   }
-  return {offset, 1, 0, 0, "asm:" + region};
+  rt.throw_new("Ljava/lang/IllegalArgumentException;",
+               "[AnyAndroid] descripteur " + std::to_string(fd) + " non transportable vers un autre processus (ADR-011 P4)");
+}
+
+// The descriptor `spec` names in this process (wire_fd), -1 if it cannot be opened.
+int32_t open_wire_fd(Runtime& rt, const std::string& spec) {
+  if (spec.rfind("asm:", 0) == 0) return appmem_attach_region(rt, spec.substr(4), false);
+  if (spec.rfind("file:", 0) != 0) return -1;
+  size_t a = spec.find(':', 5), b = a == std::string::npos ? a : spec.find(':', a + 1);
+  if (b == std::string::npos) return -1;
+  try {
+    int32_t flags = std::stoi(spec.substr(5, a - 5));
+    int64_t pos = std::stoll(spec.substr(a + 1, b - a - 1));
+    vfs::Vfs& v = libcore_vfs();
+    int32_t fd = v.open(spec.substr(b + 1), flags, 0);
+    if ((flags & vfs::kO_APPEND) == 0) v.lseek(fd, pos, 0 /* SEEK_SET */);
+    return fd;
+  } catch (const vfs::VfsError&) {
+    return -1;
+  } catch (const std::exception&) {  // std::stoi, std::stoll
+    return -1;
+  }
 }
 
 Handle proxy_for(Runtime& rt, uint32_t owner, uint32_t id) {
@@ -481,7 +515,7 @@ void take_parcel(Runtime& rt, int64_t ptr, const Message& m) {
   std::vector<std::pair<uint32_t, int32_t>> fds;
   for (const WireObject& o : m.objects) {
     if (o.kind == 1) {
-      int32_t fd = o.fd.rfind("asm:", 0) == 0 ? appmem_attach_region(rt, o.fd.substr(4), false) : -1;
+      int32_t fd = open_wire_fd(rt, o.fd);
       if (fd < 0) log::warn("process", "descripteur reçu non ouvert : " + o.fd);
       else fds.emplace_back(o.offset, fd);
       continue;

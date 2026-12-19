@@ -23,4 +23,5 @@ diffusion ordonnée : départ → enregistré (com.anyandroid.samples.bind:remot
 curseur distant : 2 lignes
 curseur distant : processus = com.anyandroid.samples.bind:remote
 curseur distant : réponse = 42
+fichier distant : écrit par com.anyandroid.samples.bind:remote
 unbindService distant
