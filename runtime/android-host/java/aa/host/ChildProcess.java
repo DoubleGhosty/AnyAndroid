@@ -21,6 +21,9 @@ public final class ChildProcess {
     }
     // An application process: ActivityThread.main attaches to the parent's ActivityManager,
     // which binds it with its process name and sends it its components. It ends when killed.
+    // ZygoteInit.warmUpJcaProviders: every process gets the AndroidKeyStore providers (the first
+    // one installs them in SystemServer, after keystore2).
+    Reflect.callStatic(Reflect.type("android.security.keystore2.AndroidKeyStoreProvider"), "install");
     ProcessLauncher.prelude();
     android.app.ActivityThread.main(new String[0]);
   }
