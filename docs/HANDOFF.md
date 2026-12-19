@@ -610,7 +610,12 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `tests/CMakeLists.txt` (4 pour un test de GmsCore) : sans lui `ctest -j6` lançait plusieurs
    GmsCore à quatre processus ensemble et sept tests dépassaient leurs délais. Le Play Store
    (`process-playstore-launch`, CODE 0) lance `:instant_app_installer` et `:background` dans
-   leurs processus et va jusqu'à `UnauthenticatedMainActivity`. Suite : P5.
+   leurs processus et va jusqu'à `UnauthenticatedMainActivity`. P5 fait le même jour : e2e
+   `process-playstore-sign-in`, l'écran « Google Play — Sign in » sondé au pixel (quatre
+   processus : principal, `:instant_app_installer`, `:background`, `:quick_launch`). Toucher
+   « Sign in » ne fait encore rien : le Play Store attend GmsCore lancé à côté de lui
+   (« Phenotype.API is not available ») et son authentificateur `com.google`. Suite : faire
+   tourner deux applications ensemble (le Play Store et GmsCore, application système).
 
 ## 10. Savoir-faire technique
 

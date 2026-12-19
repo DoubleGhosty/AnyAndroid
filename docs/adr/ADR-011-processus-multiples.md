@@ -84,6 +84,9 @@
   d'arrière-plan) et `PROCESSORS` pour les tests à plusieurs processus.*
 - **P5** : le Play Store, ses services de `:background` et `:instant_app_installer` dans leurs
   processus, jusqu'à l'écran « Sign in » (e2e avec sondes de pixels).
+  *Fait le 19 décembre : e2e `process-playstore-sign-in` (quatre processus, écran « Google Play
+  — Sign in » sondé au pixel). Son usage demande GmsCore lancé à côté du Play Store : hors de
+  cet ADR, qui ne traite que les processus d'une même application.*
 - Ensuite : activités dans un autre processus (fenêtres de l'enfant), `system_server` séparé,
   démarrage plus rapide des enfants (le coût mesuré d'un démarrage du framework, ≈ quelques
   secondes, est payé par processus : pas de zygote, Windows n'a pas de `fork`).
