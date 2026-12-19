@@ -245,6 +245,14 @@ void parcel_wire_load(rt::Runtime& rt, int64_t ptr, std::vector<uint8_t> data,
 int32_t remote_calling_uid();
 int32_t remote_calling_pid();
 int32_t outgoing_uid(rt::Runtime& rt);
+// The cleared calling identity of the current thread (clearCallingIdentity), saved and reset for a
+// transaction of another process, then put back (framework_natives.cpp).
+struct SavedIdentity {
+  int32_t uid;
+  uint32_t depth;
+};
+SavedIdentity begin_transaction_identity();
+void end_transaction_identity(const SavedIdentity& saved);
 // In a child process (ADR-011): the parent's service manager (handle 0); kNull in the first one.
 rt::Handle child_context_object(rt::Runtime& rt);
 // The first process's own service manager (framework_natives.cpp).

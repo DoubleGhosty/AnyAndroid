@@ -1056,4 +1056,19 @@ void register_framework_natives(rt::NativeRegistry& r) {
 rt::Handle host_service_manager(Runtime& rt) { return local_service_manager(rt); }
 int32_t outgoing_uid(Runtime& rt) { return outgoing_uid_of(rt); }
 
+// IPCThreadState::executeCommand: a transaction starts with the sender's identity, whatever an
+// earlier one on this thread cleared or restored (clearCallingIdentity, restoreCallingIdentity);
+// the thread's own identity comes back after it.
+SavedIdentity begin_transaction_identity() {
+  SavedIdentity saved{t_cleared_uid, t_cleared_depth};
+  t_cleared_uid = -1;
+  t_cleared_depth = 0;
+  return saved;
+}
+
+void end_transaction_identity(const SavedIdentity& saved) {
+  t_cleared_uid = saved.uid;
+  t_cleared_depth = saved.depth;
+}
+
 }  // namespace aa::bridge

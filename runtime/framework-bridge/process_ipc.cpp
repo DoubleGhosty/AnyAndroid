@@ -549,6 +549,7 @@ void execute(Runtime& rt, const Message& t) {
   t_remote_uid = t.sender_uid;
   t_remote_pid = int32_t(t.sender_pid);
   t_chain = t.chain;
+  SavedIdentity saved_identity = begin_transaction_identity();
   int32_t status = kOk;
   try {
     take_parcel(rt, data, t);
@@ -560,6 +561,7 @@ void execute(Runtime& rt, const Message& t) {
     log::warn("process", "transaction " + std::to_string(t.code) + " : " + rt.describe_throwable(e.exception));
     status = kFailed;
   }
+  end_transaction_identity(saved_identity);
   t_remote_uid = saved_uid;
   t_remote_pid = saved_pid;
   t_chain = saved_chain;
