@@ -86,7 +86,15 @@ class OpenFile {
   // The Windows socket behind this open file (a socket, or a pipe end made of one), -1 for any
   // other file: what the bionic shims send to and receive from.
   virtual intptr_t host_socket() const { return -1; }
+  // The Windows file handle behind this open file (a file of the host's sandbox), nullptr for any
+  // other: what another process receives, duplicated (ADR-011, a descriptor in a Parcel).
+  virtual void* host_handle() const { return nullptr; }
+  virtual bool host_readable() const { return false; }
+  virtual bool host_writable() const { return false; }
 };
+
+// An open file for a Windows file handle this process owns (received from another process).
+std::shared_ptr<OpenFile> wrap_host_handle(void* handle, bool readable, bool writable);
 
 class Mount {
  public:

@@ -93,6 +93,7 @@ struct SystemPackage {
   std::string apk;
   std::string authorities;  // the providers', separated by ';'
   std::string actions;      // the actions of its activities' intent filters, separated by ';'
+  std::string service_actions;  // the same for its services (RegisteredServicesCache, ADR-012)
 };
 
 // PackageManagerService's scan of the system partitions (InitAppsHelper: the app and priv-app
@@ -141,7 +142,7 @@ std::vector<SystemPackage> scan_system_packages(Runtime&) {
         fd = -1;
         if (bytes.empty()) continue;
         apk::Manifest m = apk::parse_manifest(apk::parse_axml(bytes));
-        SystemPackage p{m.package, apk, {}, {}};
+        SystemPackage p{m.package, apk, {}, {}, {}};
         for (const apk::Component& c : m.providers) {
           if (c.authorities.empty()) continue;
           if (!p.authorities.empty()) p.authorities += ';';
@@ -152,6 +153,11 @@ std::vector<SystemPackage> scan_system_packages(Runtime&) {
           for (const apk::IntentFilter& f : c.filters) actions.insert(f.actions.begin(), f.actions.end());
         }
         for (const std::string& a : actions) p.actions += (p.actions.empty() ? "" : ";") + a;
+        std::set<std::string> service_actions;
+        for (const apk::Component& c : m.services) {
+          for (const apk::IntentFilter& f : c.filters) service_actions.insert(f.actions.begin(), f.actions.end());
+        }
+        for (const std::string& a : service_actions) p.service_actions += (p.service_actions.empty() ? "" : ";") + a;
         out.push_back(std::move(p));
       } catch (const std::exception& e) {
         if (fd >= 0) fs.close(fd);
@@ -260,7 +266,7 @@ void register_framework_packages(rt::NativeRegistry& r) {
            }
            return rt::ret_obj(string_array(rt, lines));
          });
-  // "package\tAPK path\tauthorities\tactivity actions" for each package of the system image,
+  // "package\tAPK path\tauthorities\tactivity actions\tservice actions" for each package of the system image,
   // scanned once.
   r.bind("Laa/host/services/PackageService;", "nativeSystemPackages", "()[Ljava/lang/String;",
          [](Runtime& rt, NativeArgs&) -> uint64_t {
@@ -270,7 +276,7 @@ void register_framework_packages(rt::NativeRegistry& r) {
            {
              std::lock_guard<std::mutex> guard(lock);
              if (!scanned) {
-               for (const SystemPackage& p : scan_system_packages(rt)) lines.push_back(p.package + '\t' + p.apk + '\t' + p.authorities + '\t' + p.actions);
+               for (const SystemPackage& p : scan_system_packages(rt)) lines.push_back(p.package + '\t' + p.apk + '\t' + p.authorities + '\t' + p.actions + '\t' + p.service_actions);
                scanned = true;
              }
            }

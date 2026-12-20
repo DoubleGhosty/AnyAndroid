@@ -170,7 +170,8 @@ bool parse_args(const std::vector<std::string>& argv, Args& a) {
                                                    "--script",    "--do",       "--max-instructions", "--top", "--output",
                                                    "--partition", "--bootclasspath", "--system-image", "--data-dir", "--host-dex",
                                                    "--get",       "--locale",   "--density", "--frame-out", "--title",
-                                                   "--input", "--wall-clock", "--lib", "--call", "--process", "--binder-pipe"};
+                                                   "--input", "--wall-clock", "--lib", "--call", "--process", "--binder-pipe",
+                                                   "--uid"};
   for (size_t i = 1; i < argv.size(); ++i) {
     const std::string& s = argv[i];
     if (a.command.empty() && !text::starts_with(s, "--")) {
@@ -632,7 +633,22 @@ int cmd_exec(const Args& a) {
   std::shared_ptr<const std::vector<uint8_t>> app_bytes;
   std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> native_libs;  // lib/x86_64
   try {
-    auto bytes = read_file(path_from_utf8(file), 512u << 20);
+    // ADR-012: an APK of the system image (a system application's process, started by the first
+    // process), "image:<device path>", read from --system-image.
+    std::vector<uint8_t> bytes;
+    if (text::starts_with(file, "image:")) {
+      if (!a.has("--system-image")) throw std::runtime_error("image: demande --system-image");
+      image::OpenedImage img = image::open_image(path_from_utf8(a.get("--system-image")));
+      auto fsys = image::open_filesystem(img.source);
+      std::string device = file.substr(6);
+      try {
+        bytes = fsys->read_file(device, 1ull << 30);
+      } catch (const std::exception&) {
+        bytes = fsys->read_file("/system" + device, 1ull << 30);  // system-as-root: /product is /system/product
+      }
+    } else {
+      bytes = read_file(path_from_utf8(file), 512u << 20);
+    }
     if (a.has("--bootclasspath")) app_bytes = std::make_shared<const std::vector<uint8_t>>(bytes);
     if (bytes.size() >= 4 && bytes[0] == 'd' && bytes[1] == 'e' && bytes[2] == 'x' && bytes[3] == '\n') {
       for (auto& d : dex::DexFile::open_all(std::move(bytes), file)) {
@@ -652,6 +668,13 @@ int cmd_exec(const Args& a) {
             std::find(perms.begin(), perms.end(), "android.permission.INTERNET") != perms.end();
         int32_t shared = bridge::shared_user_uid(apk->manifest->shared_user_id);
         if (shared >= 0) bridge::libcore_config().uid = shared, vfs::owner_uid() = uint32_t(shared);
+        // A process of another package, started by the first process (ADR-012): the uid its
+        // PackageManagerService gave that package.
+        if (a.has("--uid")) {
+          int32_t uid = std::stoi(a.get("--uid"));
+          bridge::libcore_config().uid = uid;
+          vfs::owner_uid() = uint32_t(uid);
+        }
       }
       // The x86_64 libraries are served at /data/app/<package>/lib/x86_64 (G4); the others
       // (arm64-v8a, armeabi-v7a, x86) cannot run yet.
@@ -816,7 +839,7 @@ int cmd_exec(const Args& a) {
         cfg.child_options.push_back("--log-level");
         cfg.child_options.push_back(a.get("--log-level"));
       }
-      cfg.child_apk = path_utf8(fs::absolute(path_from_utf8(file)));
+      cfg.child_apk = text::starts_with(file, "image:") ? file : path_utf8(fs::absolute(path_from_utf8(file)));
       cfg.process_name = a.get("--process");
       // ADR-011: one Windows process per android:process unless --single-process (--processes,
       // the option before it became the default, is still accepted).
@@ -837,7 +860,23 @@ int cmd_exec(const Args& a) {
     code = kAppError;
   };
   int exit_code = -1;
-  runtime.on_exit_request = [&](int c) { exit_code = c; };
+  // System.exit or Process.killProcess(myPid()) on any thread ends the whole process at once, as
+  // exit_group does on Android: the other threads do not run on (GmsCore kills itself to apply a
+  // module update while holding its module loader's write lock; a process that went on blocked
+  // every service it was asked to create).
+  runtime.on_exit_request = [&](int c) {
+    exit_code = c;
+    // Who ended it, as the kernel's log of a killed process would tell: the thread and its frames.
+    if (rt::VmThread* t = runtime.current_thread()) {
+      std::string where = "fin du processus (code " + std::to_string(c) + ") demandée par le fil « " + t->name + " »";
+      for (size_t i = t->frames.size(), n = 0; i-- > 0 && n < 12; ++n) {
+        const rt::Method* m = t->frames[i].method;
+        if (m && m->owner) where += "\n    at " + m->owner->descriptor + "->" + m->name;
+      }
+      log::warn("process", where);
+    }
+    end_process(c);
+  };
   try {
     bridge::start_libcore(runtime);  // no-op without a boot class path
     // AnyAndroid's local system services (ADR-006), for the application at

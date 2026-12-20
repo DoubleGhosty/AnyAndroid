@@ -483,6 +483,9 @@ class HostFile final : public OpenFile {
     if (writable_) FlushFileBuffers(static_cast<HANDLE>(h_));
 #endif
   }
+  void* host_handle() const override { return h_; }
+  bool host_readable() const override { return readable_; }
+  bool host_writable() const override { return writable_; }
 
  private:
   void* h_;
@@ -946,6 +949,10 @@ class DevMount final : public Mount {
 };
 
 }  // namespace
+
+std::shared_ptr<OpenFile> wrap_host_handle(void* handle, bool readable, bool writable) {
+  return std::make_shared<HostFile>(handle, readable, writable);
+}
 
 // --- Host name encoding --------------------------------------------------------------------
 

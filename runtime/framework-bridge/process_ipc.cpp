@@ -440,9 +440,10 @@ WireObject wire_object(Runtime& rt, uint32_t offset, Handle binder) {
 // A descriptor for another process: what it names, so that the receiver opens the same thing.
 // Here, a region of ApplicationSharedMemory (a named file mapping); ordinary files and sockets
 // come later (ADR-011 P4).
-// A descriptor for another process. Its shared memory region travels by name. A regular file of
-// the sandbox, which every process of the application sees, is opened again there, with the same
-// path, status flags and offset (Binder passes the open file itself: here the two offsets are
+// A descriptor for another process. Its shared memory region travels by name. A regular file
+// without a Windows handle (a file of the image, which every process sees) is opened again
+// there, with the same path, status flags and offset (Binder passes the open file itself: here
+// the two offsets are
 // separate from then on). A socket or a pipe end (loopback sockets here) is duplicated for the
 // process `target` (WSADuplicateSocketW): both share it, as on Android. Devices are not carried.
 WireObject wire_fd(Runtime& rt, uint32_t offset, int32_t fd, uint32_t target) {
@@ -450,6 +451,29 @@ WireObject wire_fd(Runtime& rt, uint32_t offset, int32_t fd, uint32_t target) {
   if (!region.empty()) return {offset, 1, 0, 0, "asm:" + region};
   std::string socket = net_socket_export(fd, target);
   if (!socket.empty()) return {offset, 1, 0, 0, socket};
+  // A file of the host's sandbox: its Windows handle duplicated into the destination process,
+  // which may not see the path (another package's private data, ADR-012): the open file itself
+  // travels, as Binder passes it. Each side then keeps its own offset.
+  try {
+    vfs::Vfs& v = libcore_vfs();
+    std::shared_ptr<vfs::OpenFile> file = v.open_file(fd);
+    if (file && file->host_handle()) {
+      HANDLE process = OpenProcess(PROCESS_DUP_HANDLE, FALSE, target);
+      HANDLE copy = nullptr;
+      bool ok = process && DuplicateHandle(GetCurrentProcess(), static_cast<HANDLE>(file->host_handle()), process, &copy,
+                                           0, FALSE, DUPLICATE_SAME_ACCESS);
+      if (process) CloseHandle(process);
+      if (ok) {
+        int32_t flags = v.open_flags(fd);
+        int64_t pos = v.lseek(fd, 0, 1 /* SEEK_CUR */);
+        return {offset, 1, 0, 0,
+                "handle:" + std::to_string(uint64_t(reinterpret_cast<uintptr_t>(copy))) + ":" +
+                    std::string(file->host_readable() ? "r" : "-") + (file->host_writable() ? "w" : "-") + ":" +
+                    std::to_string(flags) + ":" + std::to_string(pos) + ":" + v.fd_path(fd)};
+      }
+    }
+  } catch (const vfs::VfsError&) {
+  }
   try {
     vfs::Vfs& v = libcore_vfs();
     std::string path = v.fd_path(fd);
@@ -468,6 +492,28 @@ WireObject wire_fd(Runtime& rt, uint32_t offset, int32_t fd, uint32_t target) {
 int32_t open_wire_fd(Runtime& rt, const std::string& spec) {
   if (spec.rfind("asm:", 0) == 0) return appmem_attach_region(rt, spec.substr(4), false);
   if (spec.rfind("sock:", 0) == 0) return net_socket_import(spec);
+  if (spec.rfind("handle:", 0) == 0) {
+    // "handle:<value>:<rw>:<flags>:<offset>:<path>", the handle already ours (wire_fd).
+    size_t a = spec.find(':', 7), b = a == std::string::npos ? a : spec.find(':', a + 1);
+    size_t c = b == std::string::npos ? b : spec.find(':', b + 1);
+    size_t d = c == std::string::npos ? c : spec.find(':', c + 1);
+    if (d == std::string::npos) return -1;
+    try {
+      HANDLE h = reinterpret_cast<HANDLE>(uintptr_t(std::stoull(spec.substr(7, a - 7))));
+      std::string rw = spec.substr(a + 1, b - a - 1);
+      int32_t flags = std::stoi(spec.substr(b + 1, c - b - 1));
+      int64_t pos = std::stoll(spec.substr(c + 1, d - c - 1));
+      vfs::Vfs& v = libcore_vfs();
+      int32_t fd = v.install(vfs::wrap_host_handle(h, rw.size() > 0 && rw[0] == 'r', rw.size() > 1 && rw[1] == 'w'),
+                             flags & ~(vfs::kO_CREAT | vfs::kO_EXCL | vfs::kO_TRUNC), spec.substr(d + 1));
+      if ((flags & vfs::kO_APPEND) == 0) v.lseek(fd, pos, 0 /* SEEK_SET */);
+      return fd;
+    } catch (const vfs::VfsError&) {
+      return -1;
+    } catch (const std::exception&) {
+      return -1;
+    }
+  }
   if (spec.rfind("file:", 0) != 0) return -1;
   size_t a = spec.find(':', 5), b = a == std::string::npos ? a : spec.find(':', a + 1);
   if (b == std::string::npos) return -1;
@@ -709,7 +755,10 @@ std::wstring quote(const std::wstring& arg) {
   return out + L"\"";
 }
 
-std::shared_ptr<Link> start_child(const std::string& name, const std::string& entry, std::string& error) {
+// `apk` and `uid`: another package's process (ADR-012), its APK ("image:<device path>" for a
+// system application) and uid; empty and -1: a process of the application itself.
+std::shared_ptr<Link> start_child(const std::string& name, const std::string& entry, const std::string& apk, int32_t uid,
+                                  std::string& error) {
   const LibcoreConfig& cfg = libcore_config();
   if (cfg.child_executable.empty() || cfg.child_apk.empty()) {
     error = "ce processus ne sait pas en démarrer d'autres (pas de commande d'enfant)";
@@ -727,7 +776,8 @@ std::shared_ptr<Link> start_child(const std::string& name, const std::string& en
   std::wstring cmd = quote(cfg.child_executable) + L" exec";
   for (const auto& o : cfg.child_options) cmd += L" " + quote(text::to_wide(o));
   cmd += L" --process " + quote(text::to_wide(name)) + L" --binder-pipe " + quote(wpipe);
-  cmd += L" " + quote(text::to_wide(cfg.child_apk)) + L" aa.host.ChildProcess";
+  if (uid >= 0) cmd += L" --uid " + std::to_wstring(uid);
+  cmd += L" " + quote(text::to_wide(apk.empty() ? cfg.child_apk : apk)) + L" aa.host.ChildProcess";
   if (!entry.empty()) cmd += L" " + quote(text::to_wide(entry));
   STARTUPINFOW si{};
   si.cb = sizeof(si);
@@ -800,12 +850,15 @@ Handle child_context_object(Runtime& rt) {
 
 void register_process_natives(rt::NativeRegistry& r) {
   const char* processes = "Laa/host/Processes;";
-  r.bind(processes, "nativeStart", "(Ljava/lang/String;Ljava/lang/String;)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+  r.bind(processes, "nativeStart", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)I",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string name = text::utf16_to_utf8(a.str(0));
     std::string entry = a.h(1) == kNull ? std::string() : text::utf16_to_utf8(a.str(1));
+    std::string apk = a.h(2) == kNull ? std::string() : text::utf16_to_utf8(a.str(2));
+    int32_t uid = a.i32(3);
     std::shared_ptr<Link> l;
     std::string error;
-    rt.run_blocking([&] { l = start_child(name, entry, error); });
+    rt.run_blocking([&] { l = start_child(name, entry, apk, uid, error); });
     if (!l) rt.throw_new("Ljava/lang/IllegalStateException;", error);
     add_link(l);
     return rt::ret_int(int32_t(l->peer));

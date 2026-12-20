@@ -13,8 +13,16 @@ public final class Processes {
    * class whose static method child() the new process runs once linked.
    */
   public static int start(String name, String entry) {
+    return start(name, entry, null, -1);
+  }
+
+  /**
+   * Starts the process `name` of another package (ADR-012): its APK (a system application's:
+   * "image:" and its path in the system image) and its uid.
+   */
+  public static int start(String name, String entry, String apk, int uid) {
     BinderPool.start();
-    return nativeStart(name, entry);
+    return nativeStart(name, entry, apk, uid);
   }
 
   /** Whether each android:process of the application is a process of its own (exec --processes). */
@@ -41,7 +49,7 @@ public final class Processes {
     return nativeStop(pid);
   }
 
-  private static native int nativeStart(String name, String entry);
+  private static native int nativeStart(String name, String entry, String apk, int uid);
 
   private static native int nativeStop(int pid);
 
