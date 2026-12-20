@@ -259,9 +259,14 @@ final class BroadcastQueue {
 
   /** Whether a manifest receiver runs in another of the application's processes (ADR-011). */
   private boolean inOwnProcess(ActivityInfo info) {
-    return processes != null && aa.host.Processes.enabled() && packages.ours(info.packageName)
-        && info.processName != null && info.applicationInfo != null
-        && !info.processName.equals(info.applicationInfo.processName);
+    if (processes == null || !aa.host.Processes.enabled() || info.processName == null || info.applicationInfo == null) {
+      return false;
+    }
+    // Another package's receiver (an explicit broadcast: implicit ones do not reach other
+    // packages yet) goes to that package's process when it runs one (ADR-012 M1, as for its
+    // providers); otherwise it is delivered here as before.
+    if (!packages.ours(info.packageName)) return processes.runsPackage(info.packageName);
+    return !info.processName.equals(info.applicationInfo.processName);
   }
 
   private boolean isSystem(int uid) {
@@ -297,9 +302,12 @@ final class BroadcastQueue {
   /** BroadcastController.registerReceiverWithFeature: the first matching sticky intent, or null. */
   Intent registerReceiver(String callerPackage, IIntentReceiver receiver, IntentFilter filter, String permission,
       int callingUid, int flags, Caller callerApp) {
-    // BroadcastController: the caller's package must be one of its process's (getPkgList); here
-    // the application's and those of the system providers running in its process.
-    if (callerPackage != null && !isSystem(callingUid) && !packages.isRunningHere(callerPackage)) {
+    // BroadcastController: the caller's package must be one of its process's (getPkgList): the
+    // first process's (the application and the system providers it hosts), or (ADR-012) the
+    // package of the child process that calls.
+    boolean ofCaller = callerPackage == null || (callerApp != null && processes != null
+        ? callerPackage.equals(processes.packageOf(callerApp.process)) : packages.isRunningHere(callerPackage));
+    if (!isSystem(callingUid) && !ofCaller) {
       throw new SecurityException("Given caller package " + callerPackage + " is not running in process "
           + android.os.Process.myPid());
     }
@@ -682,7 +690,7 @@ final class BroadcastQueue {
         if (inOwnProcess(info)) {
           // processCurBroadcastLocked in the receiver's own process, started first if needed
           // (BroadcastQueueImpl's startProcessLocked, then the delivery once attached).
-          processes.whenAttached(info.processName, () -> {
+          processes.whenAttached(info.processName, info.packageName, () -> {
             startDeliveryTimeout(record, number, process);
             Reflect.call(processes.thread(info.processName), "scheduleReceiver", receiverIntent, info, null,
                 record.resultCode, record.resultData, record.resultExtras, record.ordered, false, 0, PROCESS_STATE_TOP,

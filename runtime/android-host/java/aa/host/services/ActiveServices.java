@@ -175,9 +175,11 @@ final class ActiveServices {
   /** Whether the service runs in a process of the application other than its first (ADR-011). */
   private boolean inOwnProcess(ServiceRecord r) {
     ServiceInfo si = r.serviceInfo;
-    return processes != null && aa.host.Processes.enabled() && packages.ours(si.packageName) && si.processName != null
-        && si.applicationInfo != null
-        && !si.processName.equals(si.applicationInfo.processName);
+    if (processes == null || !aa.host.Processes.enabled() || si.processName == null || si.applicationInfo == null) {
+      return false;
+    }
+    // Another package's service runs in that package's process (ADR-012).
+    return !packages.ours(si.packageName) || !si.processName.equals(si.applicationInfo.processName);
   }
 
   /** The IApplicationThread of the service's process (null: that process is not attached yet). */
@@ -212,8 +214,27 @@ final class ActiveServices {
           System.err.println("W/ActivityManager: " + e);
         }
       }
+      // scheduleServiceRestartLocked: a service its auto-create connections still hold comes
+      // back after SERVICE_RESTART_DURATION (1 s), its process started again; its bindings are
+      // asked again and its clients connected anew.
+      boolean restart;
+      synchronized (byName) {
+        restart = hasAutoCreateConnections(r);
+      }
+      if (restart) {
+        System.err.println("W/ActivityManager: Scheduling restart of crashed service " + r.name.flattenToShortString()
+            + " in 1000ms");
+        restarts.schedule(() -> bringUp(r), 1000, java.util.concurrent.TimeUnit.MILLISECONDS);
+      }
     }
   }
+
+  private static final java.util.concurrent.ScheduledExecutorService restarts =
+      java.util.concurrent.Executors.newSingleThreadScheduledExecutor(task -> {
+        Thread t = new Thread(task, "ServiceRestart");
+        t.setDaemon(true);
+        return t;
+      });
 
   void setPackagePreparer(java.util.function.Consumer<android.content.pm.ApplicationInfo> preparer) {
     this.packagePreparer = preparer;
@@ -292,10 +313,10 @@ final class ActiveServices {
     // A service of another process of the application: that process first (startProcessLocked),
     // then this again once it is attached.
     if (inOwnProcess(r) && processes.thread(r.serviceInfo.processName) == null) {
-      processes.whenAttached(r.serviceInfo.processName, () -> {
+      processes.whenAttached(r.serviceInfo.processName, r.serviceInfo.packageName, () -> {
         bringUp(r);
         sendServiceArgs(r);
-      });
+      }, null);
       return;
     }
     List<IntentBindRecord> toRequest = new ArrayList<>();

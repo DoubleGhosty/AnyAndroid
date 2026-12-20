@@ -153,7 +153,10 @@ public final class PackageService extends IPackageManager.Stub {
 
   // --- Packages of the system image ------------------------------------------------------
 
-  /** "package\tAPK path\tauthorities" for each package of the image (framework_packages.cpp). */
+  /**
+   * "package\tAPK path\tauthorities\tactivity actions\tservice actions" for each package of the
+   * image (framework_packages.cpp).
+   */
   private static native String[] nativeSystemPackages();
 
   /** installd's data directories of a system package (/data/user/0/&lt;package&gt;...) in the sandbox. */
@@ -249,6 +252,10 @@ public final class PackageService extends IPackageManager.Stub {
       ai.sourceDir = apk;
       ai.publicSourceDir = apk;
       ai.nativeLibraryDir = new File(new File(apk).getParentFile(), "lib/x86_64").getPath();
+      // Its ABI (PackageAbiHelper): LoadedApk.makePaths then searches "<apk>!/lib/x86_64", where a
+      // system application keeps its libraries uncompressed (GmsCore's conscrypt), in its own
+      // process and in another that loads its code (ADR-012).
+      Reflect.set(ai, "primaryCpuAbi", "x86_64");
       ai.flags |= FLAG_SYSTEM;
       if (apk.contains("/priv-app/")) Reflect.set(ai, "privateFlags", (Integer) Reflect.get(ai, "privateFlags") | PRIVATE_FLAG_PRIVILEGED);
       if (ai.processName == null) ai.processName = p.packageName;
@@ -256,6 +263,9 @@ public final class PackageService extends IPackageManager.Stub {
       for (PackageParser.Activity r : p.receivers) if (r.info.processName == null) r.info.processName = ai.processName;
       for (PackageParser.Service sv : p.services) if (sv.info.processName == null) sv.info.processName = ai.processName;
       for (PackageParser.Provider pr : p.providers) if (pr.info.processName == null) pr.info.processName = ai.processName;
+      // Its <uses-library> (org.apache.http.legacy…), as for the application: its own process
+      // (ADR-012) builds its class loader from them.
+      SharedLibraries.attach(p);
       ai.initForUser(0);
       systemPackages.put(packageName, p);
       return p;
@@ -270,6 +280,18 @@ public final class PackageService extends IPackageManager.Stub {
     for (String[] e : systemIndex()) {
       if (e.length < 3 || e[2].isEmpty()) continue;
       for (String a : e[2].split(";")) if (a.equals(authority)) return e[0];
+    }
+    // An authority given as a resource (android:authorities="@string/…", GmsCore's
+    // GservicesProvider): the index keeps the reference; PackageParser resolves it.
+    for (String[] e : systemIndex()) {
+      if (e.length < 3 || !e[2].contains("@") || ours(e[0])) continue;
+      PackageParser.Package p = systemPackage(e[0]);
+      if (p == null) continue;
+      for (PackageParser.Provider pr : p.providers) {
+        if (pr.info.authority != null && java.util.Arrays.asList(pr.info.authority.split(";")).contains(authority)) {
+          return e[0];
+        }
+      }
     }
     return null;
   }
@@ -297,10 +319,17 @@ public final class PackageService extends IPackageManager.Stub {
   ServiceInfo resolveService(Intent intent, String resolvedType, long flags) {
     ComponentName component = intent.getComponent();
     if (component != null) return getServiceInfo(component, flags, 0);
-    if (!ours(intent.getPackage())) return null;
+    // Another package's exported services (ADR-012), with its processes of its own.
+    PackageParser.Package owner = ours(intent.getPackage()) ? pkg()
+        : aa.host.Processes.enabled() ? systemPackage(intent.getPackage()) : null;
+    if (owner == null) return null;
+    // ComputerEngine: another uid sees only the exported services (the package's own processes,
+    // and the system, see them all).
+    int caller = android.os.Binder.getCallingUid() % 100000;
+    boolean exportedOnly = owner != pkg() && caller != owner.applicationInfo.uid % 100000 && caller != 1000 && caller != 0;
     String type = resolvedType != null ? resolvedType : intent.getType();
-    for (PackageParser.Service s : pkg().services) {
-      if (s.intents == null) continue;
+    for (PackageParser.Service s : owner.services) {
+      if (s.intents == null || (exportedOnly && !s.info.exported)) continue;
       for (PackageParser.ServiceIntentInfo filter : s.intents) {
         if (filter.match(intent.getAction(), type, intent.getScheme(), intent.getData(), intent.getCategories(),
             "AnyAndroid") >= 0) {
@@ -367,7 +396,22 @@ public final class PackageService extends IPackageManager.Stub {
    */
   List<ServiceInfo> servicesForAction(String action) {
     List<ServiceInfo> out = new ArrayList<>();
-    for (PackageParser.Service s : pkg().services) {
+    addServicesForAction(pkg(), action, out);
+    // RegisteredServicesCache scans every package: with processes of their own (ADR-012), the
+    // image's packages that declare the action too (GmsCore's com.google authenticator).
+    if (aa.host.Processes.enabled()) {
+      for (String[] e : systemIndex()) {
+        if (e.length < 5 || e[4].isEmpty() || ours(e[0])) continue;
+        if (!java.util.Arrays.asList(e[4].split(";")).contains(action)) continue;
+        PackageParser.Package p = systemPackage(e[0]);
+        if (p != null) addServicesForAction(p, action, out);
+      }
+    }
+    return out;
+  }
+
+  private static void addServicesForAction(PackageParser.Package owner, String action, List<ServiceInfo> out) {
+    for (PackageParser.Service s : owner.services) {
       if (s.intents == null) continue;
       boolean found = false;
       for (PackageParser.ServiceIntentInfo filter : s.intents) {
@@ -377,7 +421,6 @@ public final class PackageService extends IPackageManager.Stub {
       ServiceInfo info = PackageParser.generateServiceInfo(s, GET_META_DATA, FrameworkPackageUserState.DEFAULT, 0);
       if (info != null) out.add(info);
     }
-    return out;
   }
 
   private static <C extends PackageParser.Component<?>> C find(List<C> components, ComponentName name) {
@@ -604,16 +647,43 @@ public final class PackageService extends IPackageManager.Stub {
   @Override
   public ParceledListSlice queryContentProviders(String processName, int uid, long flags, String metaDataKey) {
     List<ProviderInfo> out = new ArrayList<>();
-    if (uid != SystemServer.APP_UID) return new ParceledListSlice<>(out);
-    for (PackageParser.Provider p : pkg().providers) {
+    for (PackageParser.Package owner : packagesOfUid(uid)) addProviders(owner, processName, flags, metaDataKey, out);
+    out.sort((a, b) -> Integer.compare(b.initOrder, a.initOrder));
+    return new ParceledListSlice<>(out);
+  }
+
+  /**
+   * The packages running with `uid`: the application's, or (ADR-012) the image's packages with
+   * that uid, parsed only for those (a shared user's, or the one whose index gives it).
+   */
+  private List<PackageParser.Package> packagesOfUid(int uid) {
+    List<PackageParser.Package> out = new ArrayList<>();
+    if (uid == pkg().applicationInfo.uid) out.add(pkg());
+    String[][] index = systemIndex();
+    for (int i = 0; i < index.length; i++) {
+      String name = index[i][0];
+      if (ours(name) || systemPackageUid(name) != uid && !(uid < FIRST_SYSTEM_PACKAGE_UID && sharesUid(name, uid))) continue;
+      PackageParser.Package p = systemPackage(name);
+      if (p != null && p.applicationInfo.uid == uid) out.add(p);
+    }
+    return out;
+  }
+
+  /** Whether the package may run with a system shared uid (its uid is only known once parsed). */
+  private boolean sharesUid(String packageName, int uid) {
+    PackageParser.Package p = systemPackages.get(packageName);
+    return p != null && p.applicationInfo.uid == uid;
+  }
+
+  private void addProviders(PackageParser.Package owner, String processName, long flags, String metaDataKey,
+      List<ProviderInfo> out) {
+    for (PackageParser.Provider p : owner.providers) {
       ProviderInfo info = PackageParser.generateProviderInfo(p, (int) flags, FrameworkPackageUserState.DEFAULT, 0);
       if (info == null) continue;
       if (processName != null && !processName.equals(info.processName)) continue;
       if (metaDataKey != null && (info.metaData == null || !info.metaData.containsKey(metaDataKey))) continue;
       out.add(info);
     }
-    out.sort((a, b) -> Integer.compare(b.initOrder, a.initOrder));
-    return new ParceledListSlice<>(out);
   }
 
   /** Activities of the application matching the intent: by component, else by intent filter. */
@@ -989,7 +1059,19 @@ public final class PackageService extends IPackageManager.Stub {
   @Override
   public int checkUidPermission(String permName, int uid) {
     String name = getNameForUid(uid);
-    return name == null ? PERMISSION_DENIED : checkPermission(permName, name, 0);
+    if (name == null) return PERMISSION_DENIED;
+    if (checkPermission(permName, name, 0) == PERMISSION_GRANTED) return PERMISSION_GRANTED;
+    // A shared user holds what any of its packages holds (SharedUserSetting): ContactsProvider
+    // requests MANAGE_USERS for android.uid.shared, which the Contacts application shares.
+    java.util.List<PackageParser.Package> sharing = new java.util.ArrayList<>();
+    synchronized (this) {
+      if (pkg().applicationInfo.uid == uid) sharing.add(pkg());
+      for (PackageParser.Package p : systemPackages.values()) if (p.applicationInfo.uid == uid) sharing.add(p);
+    }
+    for (PackageParser.Package p : sharing) {
+      if (p.requestedPermissions != null && p.requestedPermissions.contains(permName)) return PERMISSION_GRANTED;
+    }
+    return PERMISSION_DENIED;
   }
 
   @Override

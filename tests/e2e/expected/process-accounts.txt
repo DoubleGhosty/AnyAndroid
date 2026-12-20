@@ -2,7 +2,7 @@ démarrage : ActivityThread.main
 processus attaché : com.anyandroid.samples.accounts
 application : android.app.Application
 cycle : MainActivity.onCreate
-types : 1 com.anyandroid.demo
+types : 2 com.anyandroid.demo
 ajout : true
 comptes : 1
 mot de passe : secret

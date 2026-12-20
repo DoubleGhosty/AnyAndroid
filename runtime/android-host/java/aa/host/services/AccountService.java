@@ -236,7 +236,19 @@ public final class AccountService extends IAccountManager.Stub {
       if (si.metaData == null || !si.metaData.containsKey(AUTHENTICATOR_META_DATA_NAME)) continue;
       int xml = si.metaData.getInt(AUTHENTICATOR_META_DATA_NAME);
       if (xml == 0) continue;
-      org.xmlpull.v1.XmlPullParser parser = (org.xmlpull.v1.XmlPullParser) Reflect.call(res, "getXml", xml);
+      // RegisteredServicesCache reads each package's resources (ADR-012: another package's
+      // authenticator, its own APK's resources).
+      Object pkgRes = res;
+      if (!packages.ours(si.packageName)) {
+        try {
+          pkgRes = Reflect.call(Reflect.call(app, "createPackageContext", si.packageName, 0), "getResources");
+        } catch (RuntimeException e) {
+          System.err.println("W/Account: Unable to load resources for pacakge " + si.packageName + ": " + e);
+          continue;
+        }
+      }
+      final Object res2 = pkgRes;
+      org.xmlpull.v1.XmlPullParser parser = (org.xmlpull.v1.XmlPullParser) Reflect.call(res2, "getXml", xml);
       try {
         int event = parser.next();
         while (event != END_DOCUMENT && event != START_TAG) event = parser.next();
@@ -244,7 +256,7 @@ public final class AccountService extends IAccountManager.Stub {
           System.err.println("W/Account: Meta-data does not start with " + AUTHENTICATOR_ATTRIBUTES_NAME + " tag");
           continue;
         }
-        Object sa = Reflect.call(res, "obtainAttributes", parser, sorted);
+        Object sa = Reflect.call(res2, "obtainAttributes", parser, sorted);
         try {
           String type = (String) Reflect.call(sa, "getString", Arrays.binarySearch(sorted, ids[3]));
           int label = (Integer) Reflect.call(sa, "getResourceId", Arrays.binarySearch(sorted, ids[1]), 0);

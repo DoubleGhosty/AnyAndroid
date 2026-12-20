@@ -214,11 +214,23 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
     # :instant_app_installer, :background, :quick_launch) each a Windows process, shows its
     # "Google Play — Sign in" screen (UnauthenticatedMainActivity). Probes: the background, the
     # four colours of the logo, the "Sign in" button on both sides of its text, the menu's dots.
-    aa_e2e(process-playstore-sign-in CODE 0 MATCH "cycle : com.google.android.finsky.unauthenticated.activity.UnauthenticatedMainActivity.onResume"
+    # CODE ANY: with GmsCore beside it (ADR-012), the Play Store's Dynamite client may restart its
+    # process once GmsCore's modules are set up ("Module config changed, forcing restart"), as on
+    # a fresh phone; its process is also system_server here, so the run ends with it (a separate
+    # system_server comes with activities in child processes, ADR-012 M2). The screen is tested.
+    aa_e2e(process-playstore-sign-in CODE ANY MATCH "cycle : com.google.android.finsky.unauthenticated.activity.UnauthenticatedMainActivity.onResume"
       FRAME 1080x1920 "540,300,#FFFFFF" "500,570,#34A853" "600,640,#FBBC04" "500,705,#EA4335" "470,640,#4285F4"
             "420,1342,#0B57D0" "660,1342,#0B57D0" "1043,95,#444746" "540,1700,#FFFFFF"
       ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-           --input "after-frames 1\nsleep 40000\nsettle 3000\nquit"
+           --input "after-frames 1\nsleep 30000\nsettle 3000\nquit"
+           ${AA_GAPPS_DIR}/Phonesky.apk aa.host.ProcessLauncher com.android.vending)
+    # ADR-012 M1: the Play Store binds GmsCore's services (Phenotype, clearcut, checkin…): GmsCore,
+    # a system application of the GMS image, runs in its own Windows processes beside it, with its
+    # own uid and its APK read from the image.
+    aa_e2e(process-playstore-gmscore CODE 0
+      MATCH "processus attaché : com\\.google\\.android\\.gms \\(un autre processus Windows : true\\)"
+      ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+           --input "after-frames 1\nsleep 40000\nquit"
            ${AA_GAPPS_DIR}/Phonesky.apk aa.host.ProcessLauncher com.android.vending)
   endif()
   # The AppSearch schema of GmsCore's People module, set twice as its CPG session manager does
@@ -987,7 +999,7 @@ add_test(NAME fuzz-hello-exec COMMAND aa_fuzz ${S}/hello-dex.apk 3000 3 Lcom/any
 # process, many threads busy, counts for two).
 foreach(spec
     "e2e-process-gmscore-add-account 4" "e2e-process-gmscore-add-account-single-process 2" "e2e-net-gmscore-fcm 4" "e2e-process-gmscore-settings 3"
-    "e2e-process-gmscore-people-schema 3" "e2e-process-playstore-launch 4" "e2e-process-playstore-sign-in 4" "e2e-process-gmscore-signatures 2"
+    "e2e-process-gmscore-people-schema 3" "e2e-process-playstore-launch 6" "e2e-process-playstore-sign-in 6" "e2e-process-playstore-gmscore 6" "e2e-process-gmscore-signatures 2"
     "e2e-process-gmscore-cronet 2" "e2e-net-gmscore-cronet-quic 2" "e2e-process-microg-switch 2"
     "e2e-process-microg-login 2" "e2e-process-microg-accounts 2" "e2e-process-bind 2" "e2e-process-bind-webview 2")
   string(REPLACE " " ";" spec "${spec}")

@@ -87,7 +87,8 @@ public final class ActivityService extends IActivityManager.Stub {
     String child = pid != android.os.Process.myPid() ? aa.host.Processes.nameOf(pid) : null;
     if (child != null) {
       try {
-        android.content.pm.ApplicationInfo ai = packages.getApplicationInfo(packages.packageName(), 0, 0);
+        // Its package's (ADR-012: another package's process is bound with that package).
+        android.content.pm.ApplicationInfo ai = packages.getApplicationInfo(processes.packageOf(child), 0, 0);
         aa.host.ProcessLauncher.bindApplication(app, ai, child, android.app.ActivityThread.getPackageManager(), false);
       } catch (android.os.RemoteException e) {
         throw new IllegalStateException(e);
@@ -108,11 +109,12 @@ public final class ActivityService extends IActivityManager.Stub {
   }
 
   private boolean bootCompleted;
-  private final ProcessList processes = new ProcessList();
+  private final ProcessList processes;
 
   public ActivityService(PackageService packages, AlarmService alarms, NotificationService notifications) {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
+    this.processes = new ProcessList(packages);
     this.services = new ActiveServices(packages, notifications);
     this.services.setPackagePreparer(this::preparePackage);
     this.services.setProcessList(processes);
@@ -647,7 +649,9 @@ public final class ActivityService extends IActivityManager.Stub {
    * caller gets the published provider's binder, as from ContentProviderHelper once published.
    */
   private ContentProviderHolder remoteProvider(String name, ProviderInfo info, String process, String first) {
-    if (!process.equals(first)) processes.whenAttached(process, () -> {});
+    // Another package's provider (ADR-012): its process, even its first one, is started here.
+    boolean foreign = !info.packageName.equals(packages.packageName());
+    if (foreign || !process.equals(first)) processes.whenAttached(process, info.packageName, () -> {}, null);
     long until = System.currentTimeMillis() + CONTENT_PROVIDER_WAIT_TIMEOUT;
     synchronized (publishedProviders) {
       while (!publishedProviders.containsKey(name)) {
@@ -672,9 +676,27 @@ public final class ActivityService extends IActivityManager.Stub {
   private ContentProviderHolder applicationProvider(String name) {
     ProviderInfo info = packages.providerForAuthority(name, 0x400 | 0x800);  // STOCK_PM_FLAGS | GET_URI_PERMISSION_PATTERNS
     if (info == null) return null;
-    if (!info.packageName.equals(packages.packageName())) return systemProvider(info);
     String first = info.applicationInfo == null ? packages.processName() : info.applicationInfo.processName;
     String process = info.processName != null ? info.processName : first;
+    if (!info.packageName.equals(packages.packageName())) {
+      // Another package's provider (ADR-012, M1): published by that package's process when the
+      // package already runs one (started for a service: GmsCore's for the Play Store), unless
+      // the caller is that process (ContentProviderRecord.canRunHere: same process and uid);
+      // otherwise hosted here as before (processes are still told apart by name alone, and the
+      // image's applications share names with the one launched: android.process.acore). With
+      // --single-process, always hosted here.
+      if (!aa.host.Processes.enabled()) return systemProvider(info);
+      int callerUid = Binder.getCallingUid();
+      if (process.equals(callerProcess()) && info.applicationInfo != null
+          && info.applicationInfo.uid % 100000 == callerUid % 100000) {
+        ContentProviderHolder holder = new ContentProviderHolder(info);
+        holder.provider = null;
+        aa.host.Reflect.set(holder, "mLocal", true);
+        return holder;
+      }
+      if (!processes.runsPackage(info.packageName)) return systemProvider(info);
+      return remoteProvider(name, info, process, first);
+    }
     if (aa.host.Processes.enabled()) {
       if (!info.multiprocess && !process.equals(callerProcess())) return remoteProvider(name, info, process, first);
     } else if (!info.multiprocess && !process.equals(first)
