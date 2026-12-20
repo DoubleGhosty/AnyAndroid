@@ -616,6 +616,18 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    « Sign in » ne fait encore rien : le Play Store attend GmsCore lancé à côté de lui
    (« Phenotype.API is not available ») et son authentificateur `com.google`. Suite : faire
    tourner deux applications ensemble (le Play Store et GmsCore, application système).
+   ADR-012 M1 (20 décembre) : `ProcessList` démarre le processus d'un autre paquet
+   (`exec image:<chemin> --uid <uid>`, `Processes.start(nom, entrée, apk, uid)`), le lie avec
+   l'`ApplicationInfo` de son paquet ; services d'un autre paquet dans ses processus ; ses
+   fournisseurs et récepteurs explicites seulement s'il tourne déjà (`runsPackage`), sinon
+   hébergés comme avant : nos processus se distinguent par leur nom seul, et Contacts et
+   ContactsProvider partagent `android.process.acore` (M1 bis : nom et uid). Fichiers passés par
+   poignée Windows dupliquée (`OpenFile::host_handle`) ; `on_exit_request` finit le processus
+   (exit_group) et écrit le fil ; processus mort avant de s'attacher relancé ; services relancés
+   (`scheduleServiceRestartLocked`) ; `checkUidPermission` d'un uid partagé = union de ses
+   paquets ; `canRunHere` exige le même uid. Preuve : `process-playstore-gmscore`. Suite : M2
+   (activités d'un enfant, puis `system_server` séparé, qui ôte la limite « une application qui se
+   relance termine tout »).
 
 ## 10. Savoir-faire technique
 

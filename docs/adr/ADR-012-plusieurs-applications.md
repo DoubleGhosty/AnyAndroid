@@ -1,0 +1,75 @@
+# ADR-012 — Plusieurs applications ensemble : les processus des autres paquets (G5)
+
+- **Statut** : accepté le 2026-12-19 (étape G5, demandé pour le Play Store après l'ADR-011 P5).
+- **Contexte** : sur un téléphone, une application parle sans cesse à d'autres : le Play Store
+  lie une quinzaine de services de GmsCore (`phenotype.service.START`, `clearcut`,
+  `BIND_SHARED_PREFS`, `checkin`, `c2dm`…), lit ses fournisseurs (`com.google.android.gsf.gservices`,
+  `com.google.settings`) et lui demande d'ajouter un compte (`AccountManager.addAccount`, dont
+  l'authentificateur `com.google` est GmsCore). Chaque paquet tourne dans ses propres processus,
+  avec son uid, démarrés par `ActivityManagerService` à la demande. AnyAndroid lance une seule
+  application (`exec <apk>`) : depuis l'ADR-011 ses processus sont séparés, mais un service
+  implicite d'un autre paquet est « not found » (« Phenotype.API is not available on this
+  device »), un service explicite d'un paquet de l'image tourne dans le processus de
+  l'application, et les fournisseurs des paquets de l'image y sont hébergés sur un fil propre
+  à leur paquet (`systemProvider`). Toucher « Sign in » dans le Play Store ne fait rien.
+- **Options écartées** : (1) héberger le code des autres paquets dans le processus de
+  l'application, comme les fournisseurs aujourd'hui : un seul `Application` par processus
+  (l'erreur que l'ADR-011 a levée), des statiques partagées entre paquets, l'uid du code
+  deviné par chargeur de classes ; (2) un « appareil » complet dès maintenant (pilote binder,
+  `servicemanager` et `system_server` en processus séparés) : le transport de l'ADR-011 suffit,
+  le premier processus restant `system_server`.
+
+## Décision
+
+1. **Un paquet de l'image a ses processus, comme l'application** : avec les processus séparés
+   (le défaut), un composant d'un autre paquet tourne dans le processus Windows de son
+   `android:process`, démarré à la demande par `ProcessList` avec l'APK de ce paquet lu dans
+   l'image (`exec image:<chemin> --uid <uid>`) et l'uid que `PackageService` lui a donné.
+   `attachApplication` le lie par `bindApplication` avec l'`ApplicationInfo` de son paquet et
+   ses fournisseurs (`queryContentProviders` par uid).
+2. **Les composants suivent** : services (implicites avec paquet, explicites ; seuls les
+   exportés pour un autre uid, comme `queryIntentServices`) et fournisseurs (publiés par le
+   processus de leur paquet, attendus comme ceux de l'ADR-011). L'appelant les atteint par
+   Binder, avec son uid. Les récepteurs déclarés des autres paquets ne reçoivent toujours rien
+   (ils ne sont pas cherchés aujourd'hui) : les livrer démarrerait un processus par paquet pour
+   chaque diffusion implicite exemptée (`BOOT_COMPLETED` à toutes les applications de l'image
+   GMS), un choix à mesurer en M1 bis.
+3. **Ce qui reste du premier processus** : `system_server` (ses services, `SettingsProvider`) et
+   l'application lancée. Avec `--single-process`, rien ne change : les autres paquets restent
+   hébergés comme avant.
+
+4. **M1 restreint (décidé le 2026-12-20)** : un fournisseur d'un autre paquet n'est publié par le
+   processus de ce paquet que si ce paquet en fait déjà tourner un (démarré pour un service :
+   GmsCore pour le Play Store) ; sinon il reste hébergé dans le premier processus comme avant.
+   Raison : nos processus se distinguent par leur nom seul, alors qu'Android les distingue par
+   nom et uid ; les applications de l'image partagent des noms avec celle qu'on lance
+   (Contacts et ContactsProvider : `android.process.acore`), et déplacer tous les fournisseurs
+   cassait huit tests (Contacts, DeskClock, Messaging, son). Risque accepté : un même fournisseur
+   peut exister deux fois si on le demande avant que son paquet tourne puis après. La suite,
+   **M1 bis**, identifie les processus par nom et uid puis déplace tous les fournisseurs.
+
+## Jalons
+
+- **M1** : services et fournisseurs des autres paquets dans leurs processus. Preuve :
+  le Play Store lié aux services de GmsCore (plus de « Phenotype.API is not available »), e2e
+  sur le vrai Play Store et le vrai GmsCore de l'image.
+  *Fait le 20 décembre (restreint, point 4) : e2e `process-playstore-gmscore`. En route : liaison
+  avec l'`ApplicationInfo` du paquet, services non exportés visibles du seul même uid, autorités
+  données en ressource, `<uses-library>` et ABI des paquets de l'image, processus mort au
+  démarrage relancé, service relancé à la mort de son processus, fichiers passés par poignée
+  Windows dupliquée, `System.exit` d'un fil quelconque qui finit le processus, authentificateurs
+  de tous les paquets, permissions d'un uid partagé, `getPkgList` du processus appelant.*
+- **M1 bis** : processus identifiés par nom et uid ; tous les fournisseurs des autres paquets
+  dans leurs processus ; récepteurs déclarés des autres paquets.
+- **M2** : activités dans un autre processus (fenêtres d'un enfant composées par le premier
+  processus : mémoire graphique partagée entre processus). Preuve : « Sign in » du Play Store
+  ouvre le parcours d'ajout de compte de GmsCore (e2e avec sondes de pixels).
+- **M3** : le Play Store connecté à un compte Google (vérifié à la main, identifiants et réseau
+  requis).
+
+## Conséquences
+
+- Plus de mémoire et de démarrage : chaque paquet appelé démarre un runtime (sans zygote) ; un
+  processus inutilisé n'est pas encore arrêté (ActivityManager le tue selon sa mémoire).
+- Les tests qui hébergeaient les fournisseurs des paquets de l'image (Contacts, Agenda,
+  DocumentsUI…) passent par des processus séparés : plus fidèle, plus lent.
