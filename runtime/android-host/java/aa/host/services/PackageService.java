@@ -251,7 +251,10 @@ public final class PackageService extends IPackageManager.Stub {
       if (withApplication) nativeMountPackageData(p.packageName);
       ai.sourceDir = apk;
       ai.publicSourceDir = apk;
-      ai.nativeLibraryDir = new File(new File(apk).getParentFile(), "lib/x86_64").getPath();
+      // Its own process (ADR-012: exec image:<APK>) serves the APK's x86_64 libraries at
+      // /data/app/<package>/lib/x86_64, as for the application: GmsCore's NativeHotLoader loads
+      // libgmscore from there (the image has no lib directory beside the APK).
+      ai.nativeLibraryDir = "/data/app/" + p.packageName + "/lib/x86_64";
       // Its ABI (PackageAbiHelper): LoadedApk.makePaths then searches "<apk>!/lib/x86_64", where a
       // system application keeps its libraries uncompressed (GmsCore's conscrypt), in its own
       // process and in another that loads its code (ADR-012).

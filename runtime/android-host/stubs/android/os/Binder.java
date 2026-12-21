@@ -37,4 +37,8 @@ public class Binder implements IBinder {
   public IInterface queryLocalInterface(String descriptor) {
     return null;
   }
+
+  public boolean isBinderAlive() {
+    throw new RuntimeException("stub");
+  }
 }

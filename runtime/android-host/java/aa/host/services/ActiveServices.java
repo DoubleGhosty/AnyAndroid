@@ -170,6 +170,36 @@ final class ActiveServices {
   void setProcessList(ProcessList processes) {
     this.processes = processes;
     processes.addDeathListener(this::processDied);
+    processes.addDeathListener(name -> removeDeadConnections());
+  }
+
+  /**
+   * IServiceConnection.connected for one connection. As publishServiceLocked and
+   * killServicesLocked do, a failure (the client's process has died) is logged and does not
+   * reach the service's process: a dead client would otherwise make every publication fail.
+   */
+  private static void connected(android.app.IServiceConnection conn, ComponentName name, IBinder service, boolean dead) {
+    try {
+      Reflect.call(conn, "connected", name, service, null, dead);
+    } catch (RuntimeException e) {
+      System.err.println("W/ActivityManager: Failure sending service " + name.flattenToShortString() + " to connection "
+          + conn.asBinder() + ": " + e);
+    }
+  }
+
+  /**
+   * cleanUpApplicationRecordLocked for the connections of a process that died: each connection
+   * whose client is gone is removed, as its process would have unbound it (onUnbind, then the
+   * service brought down if nothing else keeps it).
+   */
+  private void removeDeadConnections() {
+    List<android.app.IServiceConnection> dead = new ArrayList<>();
+    synchronized (byName) {
+      for (Map.Entry<IBinder, List<ConnectionRecord>> e : connections.entrySet()) {
+        if (!e.getValue().isEmpty() && !e.getKey().isBinderAlive()) dead.add(e.getValue().get(0).conn);
+      }
+    }
+    for (android.app.IServiceConnection conn : dead) unbindService(conn);
   }
 
   /** Whether the service runs in a process of the application other than its first (ADR-011). */
@@ -208,11 +238,7 @@ final class ActiveServices {
         }
       }
       for (ConnectionRecord c : conns) {
-        try {
-          Reflect.call(c.conn, "connected", r.name, null, null, true);  // dead: the binder is gone
-        } catch (RuntimeException e) {
-          System.err.println("W/ActivityManager: " + e);
-        }
+        connected(c.conn, r.name, null, true);  // dead: the binder is gone
       }
       // scheduleServiceRestartLocked: a service its auto-create connections still hold comes
       // back after SERVICE_RESTART_DURATION (1 s), its process started again; its bindings are
@@ -403,7 +429,7 @@ final class ActiveServices {
       }
     }
     for (ConnectionRecord c : conns) {
-      Reflect.call(c.conn, "connected", r.name, null, null, true);
+      connected(c.conn, r.name, null, true);
     }
     if (!created) return;
     for (IntentBindRecord b : bound) {
@@ -449,7 +475,7 @@ final class ActiveServices {
       received = r.created && b.received;
     }
     if (received) {
-      Reflect.call(conn, "connected", r.name, ready, null, false);
+      connected(conn, r.name, ready, false);
       boolean rebind;
       synchronized (byName) {
         rebind = b.connections.size() == 1 && b.doRebind;
@@ -482,7 +508,7 @@ final class ActiveServices {
       targets.addAll(b.connections);
     }
     for (ConnectionRecord c : targets) {
-      Reflect.call(c.conn, "connected", b.service.name, service, null, false);
+      connected(c.conn, b.service.name, service, false);
     }
   }
 
