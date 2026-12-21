@@ -64,6 +64,27 @@
 - **M2** : activités dans un autre processus (fenêtres d'un enfant composées par le premier
   processus : mémoire graphique partagée entre processus). Preuve : « Sign in » du Play Store
   ouvre le parcours d'ajout de compte de GmsCore (e2e avec sondes de pixels).
+  Constat du 22 décembre : les activités des paquets de l'image sont aujourd'hui hébergées dans
+  le processus de l'application ; « Sign in » ouvre ainsi le parcours de GmsCore jusqu'à
+  `PreAddAccountActivity` (« Checking info… »), qui attend un signal de checkin que GmsCore
+  donne en mémoire dans son propre processus : l'activité doit tourner chez son paquet.
+  Étapes :
+  - **M2a, surfaces entre processus** : un `SurfaceControl` passe dans un `Parcel` (identifiant
+    de couche) ; les tampons d'une couche vivent en mémoire partagée nommée (l'enfant dessine,
+    le premier processus compose, comme le `BufferQueue` partagé avec SurfaceFlinger) ; les
+    `SurfaceControl.Transaction` d'un enfant s'appliquent à l'arbre de couches du premier
+    processus par un service de composition. Preuve : une fenêtre ajoutée par un processus
+    enfant (`WindowManager.addView` depuis le service `:remote` de bind-demo) visible à l'écran,
+    sondée au pixel.
+  - **M2b, entrées** : `InputChannel` entre processus (paire de sockets, comme sur Android).
+    Preuve : un toucher sur cette fenêtre reçu par l'enfant.
+  - **M2c, activités d'un processus de l'application** : `ActivityTaskService` lance une
+    activité dans le processus de son `android:process` (`LaunchActivityItem` vers le fil de ce
+    processus). Preuve : une activité `:remote` de bind-demo affichée et touchée.
+  - **M2d, activités des autres paquets** : idem dans le processus de leur paquet. Preuve :
+    « Sign in » du Play Store mène à `MinuteMaidActivity` de GmsCore.
+  - **M2e, `system_server` séparé** : l'application lancée devient un processus comme les
+    autres ; une application qui se relance ne termine plus l'exécution.
 - **M3** : le Play Store connecté à un compte Google (vérifié à la main, identifiants et réseau
   requis).
 
