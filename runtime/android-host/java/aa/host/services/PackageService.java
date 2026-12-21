@@ -721,7 +721,12 @@ public final class PackageService extends IPackageManager.Stub {
         if (intent.getPackage() != null && !intent.getPackage().equals(e[0])) continue;
         if (!java.util.Arrays.asList(e[3].split(";")).contains(action)) continue;
         PackageParser.Package p = systemPackage(e[0]);
-        if (p != null) matchComponents(p, intent, type, flags, userId, false, true, out);
+        if (p == null) continue;
+        // ComputerEngine: another uid sees only the exported activities; the package itself (GmsCore
+        // resolving its own PRE_ADD_ACCOUNT) and the system see them all.
+        int caller = android.os.Binder.getCallingUid() % 100000;
+        boolean exportedOnly = caller != p.applicationInfo.uid % 100000 && caller != 1000 && caller != 0;
+        matchComponents(p, intent, type, flags, userId, false, exportedOnly, out);
       }
     }
     return out;
