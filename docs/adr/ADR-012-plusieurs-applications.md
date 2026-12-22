@@ -119,6 +119,15 @@
     Les activités des autres paquets restent dans le premier processus (M2d).*
   - **M2d, activités des autres paquets** : idem dans le processus de leur paquet. Preuve :
     « Sign in » du Play Store mène à `MinuteMaidActivity` de GmsCore.
+    *Fait le 22 décembre : une activité d'un autre paquet (sauf celles de la plateforme,
+    `android`, et du processus `system`) est lancée dans le processus de son `android:process`,
+    démarré avec l'APK et l'uid de ce paquet comme ses services (M1), au lieu d'être hébergée dans
+    le premier processus (`preparePackage` sauté). Preuves : e2e `process-playstore-add-account`
+    (« Sign in » du vrai Play Store mène, dans les processus de GmsCore, à
+    `PreAddAccountActivity`, en `--system-server`) ; vu à la main, jusqu'à la page de connexion de
+    Google (`MinuteMaidActivity` : « Sign in », champ « Email or phone ») sans une mort de
+    processus ; `process-contacts-default-account` : l'activité de Settings tourne dans le
+    processus de Settings (uid système), le test attend son démarrage.*
   - **M2e, `system_server` séparé** : l'application lancée devient un processus comme les
     autres ; une application qui se relance ne termine plus l'exécution.
     *Fait le 22 décembre, sur option (`exec --system-server`) : le premier processus est lié

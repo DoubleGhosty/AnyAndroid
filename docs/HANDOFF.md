@@ -648,8 +648,10 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `inOwnProcess` (ATS, `ActiveServices`, `BroadcastQueue`) vrai pour tout le paquet ;
    `ActivityTaskService.processDied` relance au lieu de retirer (`reportedResumed`,
    `processDeaths`). Ne pas lire les ressources de l'`Application` du premier processus pour un
-   autre paquet : comparer à son `getPackageName()`. Suite : M2d, puis `--system-server` par
-   défaut (sondes à déplacer dans le processus de l'application).
+   autre paquet : comparer à son `getPackageName()`. M2d (22 décembre) : `inOwnProcess` d'ATS
+   vrai pour une activité d'un autre paquet (sauf `android` et le processus `system`),
+   `preparePackage` sauté alors ; preuve `process-playstore-add-account`. Suite :
+   `--system-server` par défaut (sondes à déplacer dans le processus de l'application), puis M3.
 
 ## 10. Savoir-faire technique
 

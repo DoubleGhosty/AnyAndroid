@@ -226,6 +226,21 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
       ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
            --input "after-frames 1\nsleep 30000\nsettle 3000\nquit"
            ${AA_GAPPS_DIR}/Phonesky.apk aa.host.ProcessLauncher com.android.vending)
+    # ADR-012 M2d: "Sign in" on that screen asks GmsCore's com.google authenticator to add an
+    # account; the intent it answers starts GmsCore's add-account activities in GmsCore's own
+    # processes (another package's activities in that package's processes), up to
+    # PreAddAccountActivity, as on a phone. With a system_server of its own (M2e), GmsCore and the
+    # Play Store restarting themselves do not end the run. Seen by hand, the flow goes on to
+    # Google's sign-in page (MinuteMaidActivity), which depends on Google's servers.
+    if(AA_WEBVIEW2_LOADER)
+      aa_e2e(process-playstore-add-account CODE 0
+        MATCH "cycle : auth.uiflows.addaccount.PreAddAccountActivity.onResume"
+        ARGS exec --system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE}
+             --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsleep 55000\nsettle 3000\ntap 540 1342\nsleep 90000\nquit"
+             ${AA_GAPPS_DIR}/Phonesky.apk aa.host.ProcessLauncher com.android.vending)
+      set_tests_properties(e2e-process-playstore-add-account PROPERTIES ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
+    endif()
     # ADR-012 M1: the Play Store binds GmsCore's services (Phenotype, clearcut, checkin…): GmsCore,
     # a system application of the GMS image, runs in its own Windows processes beside it, with its
     # own uid and its APK read from the image.
@@ -526,7 +541,7 @@ if(AA_LIBCORE_DIR)
         FRAME 1080x1920 "540,1000,#6A1B9A" "100,400,#6A1B9A" "900,1700,#6A1B9A"
         ARGS exec --trace-input --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE}
              --host-dex ${AA_HOST_DEX}
-             --input "after-frames 1\nsettle 1500\nsleep 8000\ntap 540 1000\nsettle 1500\nsleep 1000\nquit"
+             --input "after-frames 1\nsettle 1500\nsleep 20000\ntap 540 1000\nsettle 1500\nsleep 1000\nquit"
              ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind
              --action com.anyandroid.samples.bind.OPEN_REMOTE)
       # ADR-012 M2e: with a system_server of its own (exec --system-server), the application's
@@ -552,7 +567,7 @@ if(AA_LIBCORE_DIR)
         FRAME 1080x1920 "540,1000,#EDEDF6" "900,1700,#EDEDF6"
         ARGS exec --trace-input --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE}
              --host-dex ${AA_HOST_DEX}
-             --input "after-frames 1\nsettle 1500\nsleep 8000\nkey BACK\nsettle 1500\nsleep 2000\nquit"
+             --input "after-frames 1\nsettle 1500\nsleep 20000\nkey BACK\nsettle 1500\nsleep 2000\nquit"
              ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind
              --action com.anyandroid.samples.bind.OPEN_REMOTE)
       # G5: accounts with an authenticator of the APK (res/xml/authenticator.xml): its type is
@@ -749,15 +764,16 @@ quit"
       set_tests_properties(e2e-process-contacts PROPERTIES FIXTURES_REQUIRED gsi-apps)
       # J3, an activity of another application: Contacts' "+" opens its editor, which asks for
       # android.provider.action.SET_DEFAULT_ACCOUNT, an exported activity of Settings: resolved
-      # among the system's packages, it runs in this process with Settings' Application, uid
-      # (android.uid.system) and data. "Device only" is chosen there. Probes: the back button,
+      # among the system's packages, it runs in Settings' own process (ADR-012 M2d: started with
+      # its APK and uid android.uid.system; the wait covers that start). "Device only" is chosen
+      # there. Probes: the back button,
       # a stroke of the "Where to save contacts" header, the card, the radio button selected
       # (its center filled), the page.
       aa_e2e(process-contacts-default-account CODE 0 MATCH "activité au premier plan"
         FRAME 1080x1920 "115,35,#E1E2ED" "70,411,#4C5E8B" "540,480,#FAF8FE" "113,578,#4C5E8B" "136,578,#4C5E8B"
               "540,1200,#EDEDF6"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-             --input "after-frames 1\nsettle 4000\ntap 930 1805\nsettle 8000\ntap 540 578\nsettle 6000\nquit"
+             --input "after-frames 1\nsettle 4000\ntap 930 1805\nsleep 15000\nsettle 8000\ntap 540 578\nsettle 6000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/Contacts.apk aa.host.ProcessLauncher com.android.contacts)
       set_tests_properties(e2e-process-contacts-default-account PROPERTIES FIXTURES_REQUIRED gsi-apps)
       # Dialer (its FileProvider read through resolveContentProvider, ContactsProvider in the
@@ -1062,7 +1078,8 @@ foreach(spec
     "e2e-process-gmscore-cronet 2" "e2e-net-gmscore-cronet-quic 2" "e2e-process-microg-switch 2"
     "e2e-process-microg-login 2" "e2e-process-microg-accounts 2" "e2e-process-bind 2" "e2e-process-bind-webview 2"
     "e2e-process-bind-touch 2" "e2e-process-bind-activity 2"
-    "e2e-process-bind-activity-back 2" "e2e-process-bind-system-server 3" "e2e-process-bind-self-restart 2")
+    "e2e-process-bind-activity-back 2" "e2e-process-bind-system-server 3" "e2e-process-bind-self-restart 2"
+    "e2e-process-playstore-add-account 6")
   string(REPLACE " " ";" spec "${spec}")
   list(GET spec 0 aa_test)
   list(GET spec 1 aa_procs)

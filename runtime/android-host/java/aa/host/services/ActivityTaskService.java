@@ -176,8 +176,9 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     }
     // An activity of another package (a system application's): it runs in this process, on
     // the main thread, with its package's Application, uid and data, as its providers do.
+    // In its own process (ADR-012 M2d), it is prepared there by bindApplication.
     ActivityService activityService = sActivityService;
-    if (activityService != null) activityService.preparePackage(info.applicationInfo);
+    if (activityService != null && !inOwnProcess(info)) activityService.preparePackage(info.applicationInfo);
     int launchFlags = intent.getFlags();
     int launchMode = info.launchMode;
     boolean singleTaskLike = launchMode == LAUNCH_SINGLE_TASK || launchMode == LAUNCH_SINGLE_INSTANCE
@@ -755,7 +756,11 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     if (as == null || !aa.host.Processes.enabled() || info.processName == null || info.applicationInfo == null) {
       return false;
     }
-    if (!as.ownsPackage(info.packageName)) return false;
+    if (!as.ownsPackage(info.packageName)) {
+      // Another package's activity runs in that package's process (M2d), started with its APK
+      // and uid, as its services do; the platform's (ResolverActivity…) stays in system_server.
+      return !"android".equals(info.packageName) && !"system".equals(info.processName);
+    }
     // With a system_server of its own (M2e), the main process is a child like the others.
     return aa.host.Processes.systemServer() || !info.processName.equals(info.applicationInfo.processName);
   }
