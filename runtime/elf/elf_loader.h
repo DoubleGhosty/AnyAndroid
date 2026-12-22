@@ -75,13 +75,16 @@ struct AArch64Translator {
   // Runs the AArch64 function at `fn` with integer arguments (X0-X7) and returns X0.
   uint64_t (*run)(uintptr_t fn, std::span<const uint64_t> args) = nullptr;
   // The address AArch64 code uses for a symbol of the host found at `host`: a trampoline into the
-  // translator for a function, the object itself for data or AArch64 code.
+  // translator for a function, the object itself for data or AArch64 code; `host` 0 when the host
+  // has no such symbol (the result is 0 unless the translator stands in for it).
   uintptr_t (*import)(uintptr_t host, std::string_view name) = nullptr;
   // The guest resolver of R_AARCH64_TLSDESC (the descriptor's first word; its second is a
   // TlsIndex*).
   uintptr_t tls_descriptor = 0;
   // An AArch64 library's code mapped (added) or unmapped.
   void (*code)(uintptr_t begin, uintptr_t end, bool added) = nullptr;
+  // AT_HWCAP of the translated CPU, passed to IFUNC resolvers.
+  uint64_t hwcap = 0;
 };
 // Installs the translator: AArch64 objects are refused without it.
 void set_aarch64_translator(const AArch64Translator* translator);

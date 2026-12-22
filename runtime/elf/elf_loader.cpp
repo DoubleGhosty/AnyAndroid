@@ -152,10 +152,10 @@ using InitFn = void(AA_SYSV*)(int, char**, char**);
 using FiniFn = void(AA_SYSV*)();
 
 // An IFUNC resolver, in the code of the library: x86_64 (System V) or AArch64 (the translator,
-// with AT_HWCAP in X0 as bionic's call_ifunc_resolver passes it; 0: no optional feature).
+// with AT_HWCAP in X0 as bionic's call_ifunc_resolver passes it).
 uintptr_t call_resolver(bool aarch64, uintptr_t fn) {
   if (!aarch64) return reinterpret_cast<IfuncResolver>(fn)();
-  const uint64_t hwcap = 0;
+  const uint64_t hwcap = g_aarch64->hwcap;
   return uintptr_t(g_aarch64->run(fn, std::span<const uint64_t>(&hwcap, 1)));
 }
 
@@ -337,10 +337,11 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
     } else {
       std::string sym = str(s.name);
       void* found = resolve ? resolve(sym) : nullptr;
+      // The host's functions are x86_64 code: AArch64 code calls them through trampolines (or
+      // the translator's stand-ins, which may exist where the host has nothing).
+      if (lib->aarch64_) found = reinterpret_cast<void*>(g_aarch64->import(reinterpret_cast<uintptr_t>(found), sym));
       if (found) {
         v = reinterpret_cast<uintptr_t>(found);
-        // The host's functions are x86_64 code: AArch64 code calls them through trampolines.
-        if (lib->aarch64_) v = g_aarch64->import(v, sym);
       } else if (bind != kStbWeak) {
         fail(name, "cannot locate symbol \"" + sym + "\" referenced by \"" + name + "\"");
       }

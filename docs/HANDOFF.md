@@ -181,7 +181,7 @@ Avec `-DAA_ARM64=ON` (activé par la CI Windows), dynarmic et le module `runtime
 construits et le chargeur ELF exécute les `.so` AArch64 par traduction
 ([ADR-013](adr/ADR-013-bibliotheques-arm64.md) ; tests unitaires `arm64_runs_aarch64_library` et
 `arm64_calls_the_host`, `arm64_is_called_back_by_the_host`,
-`arm64_atomics_and_host_pointers`).
+`arm64_atomics_and_host_pointers`, `arm64_sees_arm64_structures`).
 Avec `-DAA_R8_JAR` le code d'hôte Java est construit et les suites `host-probe`,
 `host-services` et `launch` s'ajoutent (elles exigent aussi `AA_SYSTEM_IMAGE`).
 

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -21,6 +22,7 @@
 #include "elf/elf_loader.h"
 #include "elf/elf_tls.h"
 #include "test.h"
+#include "vfs/vfs.h"
 
 using namespace aa;
 
@@ -243,3 +245,32 @@ TEST(arm64_atomics_and_host_pointers) {
   CHECK_EQ(call(*lib, "rewrite_code", {reinterpret_cast<uintptr_t>(code)}), uint64_t(12));
 }
 
+TEST(arm64_sees_arm64_structures) {
+  arm64::install();
+  std::filesystem::path dir = std::filesystem::temp_directory_path() / ("aa-arm64-" + std::to_string(GetCurrentProcessId()));
+  std::filesystem::remove_all(dir);
+  vfs::Vfs fs;
+  fs.mount("/data", vfs::host_mount(dir, false));
+  fs.mount("/dev", vfs::dev_mount());
+  bionic::Process p;
+  p.vfs = &fs;
+  bionic::attach(std::move(p));
+  fs.mkdir("/data/dir", 0700);
+
+  std::vector<uint8_t> file = arm64_lib("libaa_arm64abi.so");
+  CHECK(file.size() > 1000);
+  auto lib = elf::Library::load(file, "libaa_arm64abi.so", [](std::string_view sym) { return bionic::lookup(sym); });
+  lib->run_initializers();
+  const char* path = "/data/ten.txt";
+  CHECK_EQ(int64_t(call(*lib, "stat_size", {reinterpret_cast<uintptr_t>(path)})), int64_t(10));
+  const char* d = "/data/dir";
+  CHECK_EQ(int64_t(call(*lib, "directory_flags", {reinterpret_cast<uintptr_t>(d), reinterpret_cast<uintptr_t>(path)})),
+           int64_t(1));
+  CHECK_EQ(int64_t(call(*lib, "flags_and_epoll")), int64_t(1));
+  CHECK_EQ(int64_t(call(*lib, "ids_and_hwcap")), int64_t(1));
+
+  lib.reset();
+  bionic::attach({});
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}

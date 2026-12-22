@@ -3,6 +3,7 @@
 
 #include "elf/elf_loader.h"
 #include "elf/elf_tls.h"
+#include "arm64/guest_abi.h"
 
 #include <windows.h>
 
@@ -95,10 +96,12 @@ bool host_code(uintptr_t address) {
   return (mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
 }
 
-// The address AArch64 code uses for the host's symbol `name` at `host`: a trampoline for a
-// function, the object itself for data.
+// The address AArch64 code uses for the host's symbol `name` at `host` (0: the host has none): a
+// trampoline for a function, the object itself for data. A function whose arm64 ABI differs from
+// the shim's x86_64 one binds to its stand-in (guest_abi.h), also when the host has no such symbol.
 uintptr_t import_symbol(uintptr_t host, std::string_view name) {
-  if (!host_code(host)) return host;
+  if (uintptr_t stand_in = guest_override(name)) host = stand_in;
+  if (!host || !host_code(host)) return host;
   Imports& im = imports();
   std::lock_guard<std::mutex> guard(im.lock);
   if (auto it = im.trampolines.find(host); it != im.trampolines.end()) return it->second;
@@ -879,6 +882,7 @@ void install() {
     t.import = &import_symbol;
     t.tls_descriptor = tls_descriptor_code();
     t.code = &note_code;
+    t.hwcap = guest_hwcap();
     return t;
   }();
   elf::set_aarch64_translator(&translator);
