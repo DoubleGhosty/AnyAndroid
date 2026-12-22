@@ -441,12 +441,19 @@ PropertyStore& properties() {
         // absent from this image
       }
     }
+    // With the AArch64 translator (ADR-013), arm64-v8a after x86_64, as on an x86_64 device with a
+    // native bridge (Build.SUPPORTED_64_BIT_ABIS).
+#ifdef AA_HAVE_ARM64
+    constexpr const char* kAbiList = "x86_64,arm64-v8a";
+#else
+    constexpr const char* kAbiList = "x86_64";
+#endif
     const std::pair<const char*, const char*> device[] = {
         {"ro.product.manufacturer", "AnyAndroid"}, {"ro.product.brand", "anyandroid"},
         {"ro.product.model", "AnyAndroid (Windows)"}, {"ro.product.device", "anyandroid_x86_64"},
         {"ro.product.name", "anyandroid_x86_64"}, {"ro.hardware", "anyandroid"},
-        {"ro.product.cpu.abi", "x86_64"}, {"ro.product.cpu.abilist", "x86_64"},
-        {"ro.product.cpu.abilist64", "x86_64"}, {"ro.product.cpu.abilist32", ""},
+        {"ro.product.cpu.abi", "x86_64"}, {"ro.product.cpu.abilist", kAbiList},
+        {"ro.product.cpu.abilist64", kAbiList}, {"ro.product.cpu.abilist32", ""},
         {"ro.debuggable", "0"}, {"ro.secure", "1"}, {"ro.boot.hardware", "anyandroid"},
         {"ro.serialno", "unknown"}, {"ro.build.characteristics", "default"}};
     for (const auto& [k, v] : device) store.values[k] = v;  // the device is AnyAndroid, whatever the image says

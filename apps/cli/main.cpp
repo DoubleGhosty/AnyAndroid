@@ -659,7 +659,8 @@ int cmd_exec(const Args& a) {
   // In libcore mode the file is also served as /data/app/<package>/base.apk,
   // the class path of the system class loader (ADR-006 J2).
   std::shared_ptr<const std::vector<uint8_t>> app_bytes;
-  std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> native_libs;  // lib/x86_64
+  std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> native_libs;  // lib/<native_abi_dir>
+  std::string native_abi_dir = "x86_64";
   try {
     // ADR-012: an APK of the system image (a system application's process, started by the first
     // process), "image:<device path>", read from --system-image.
@@ -699,14 +700,25 @@ int cmd_exec(const Args& a) {
           vfs::owner_uid() = uint32_t(uid);
         }
       }
-      // The x86_64 libraries are served at /data/app/<package>/lib/x86_64 (G4); the others
-      // (arm64-v8a, armeabi-v7a, x86) cannot run yet.
-      for (const auto& lib : apk->native_libs) {
-        std::string name = lib.path.substr(lib.path.rfind('/') + 1);
-        if (lib.abi == "x86_64" && lib.path == "lib/x86_64/" + name && apk->zip) {
-          native_libs[name] = std::make_shared<const std::vector<uint8_t>>(apk->zip->read(lib.path));
+      // The x86_64 libraries are served at /data/app/<package>/lib/x86_64 (G4); an APK without
+      // them has its arm64-v8a ones served at lib/arm64 when the AArch64 translator is built
+      // (ADR-013), as PackageManagerService picks the first ABI of the device's list the APK has
+      // (x86_64, then arm64-v8a with a native bridge). armeabi-v7a and x86 cannot run.
+      auto collect = [&](const std::string& abi) {
+        for (const auto& lib : apk->native_libs) {
+          std::string name = lib.path.substr(lib.path.rfind('/') + 1);
+          if (lib.abi == abi && lib.path == "lib/" + abi + "/" + name && apk->zip) {
+            native_libs[name] = std::make_shared<const std::vector<uint8_t>>(apk->zip->read(lib.path));
+          }
         }
+      };
+      collect("x86_64");
+#ifdef AA_HAVE_ARM64
+      if (native_libs.empty()) {
+        collect("arm64-v8a");
+        if (!native_libs.empty()) native_abi_dir = "arm64";
       }
+#endif
       if (!apk->native_libs.empty() && native_libs.empty()) {
         log::warn("compat", "bibliothèques natives présentes, aucune pour x86_64 : elles ne seront pas chargées");
       }
@@ -828,6 +840,7 @@ int cmd_exec(const Args& a) {
       lo.package = package;
       lo.app_files["base.apk"] = app_bytes;
       lo.native_libs = native_libs;
+      lo.native_abi_dir = native_abi_dir;
       fs::path bcp_dir = path_from_utf8(a.get("--bootclasspath"));
       if (a.has("--system-image")) {
         image::OpenedImage img = image::open_image(path_from_utf8(a.get("--system-image")));

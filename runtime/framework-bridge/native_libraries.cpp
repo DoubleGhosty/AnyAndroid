@@ -15,6 +15,9 @@
 #include <set>
 #include <string>
 
+#ifdef AA_HAVE_ARM64
+#include "arm64/arm64.h"
+#endif
 #include "apk-inspector/zip_reader.h"
 #include "bionic/bionic.h"
 #include "common/log.h"
@@ -86,9 +89,36 @@ std::vector<uint8_t> open_library(const std::string& name) {
   return {};
 }
 
+#ifdef AA_HAVE_ARM64
+// The AArch64 translator (ADR-013): libraries of lib/arm64-v8a load and run; the JNI functions
+// taking a va_list get it converted from AAPCS64 by the signature of their jmethodID.
+void install_arm64(rt::Runtime& rt) {
+  arm64::install();
+  arm64::set_jni_signature([](uint64_t mid) -> const char* {
+    const auto* m = reinterpret_cast<const rt::Method*>(uintptr_t(mid));
+    return m ? m->signature.c_str() : nullptr;
+  });
+  const JNINativeInterface* t = rt::jni_env(rt)->functions;
+  auto add = [](auto fn, uint8_t method_arg, uint8_t va_arg) {
+    arm64::register_jni_va_function(reinterpret_cast<uintptr_t>(fn), method_arg, va_arg);
+  };
+#define AA_ARM64_JNI_V(Name)                    \
+  add(t->Call##Name##MethodV, 2, 3);            \
+  add(t->CallNonvirtual##Name##MethodV, 3, 4);  \
+  add(t->CallStatic##Name##MethodV, 2, 3);
+  AA_ARM64_JNI_V(Object) AA_ARM64_JNI_V(Boolean) AA_ARM64_JNI_V(Byte) AA_ARM64_JNI_V(Char) AA_ARM64_JNI_V(Short)
+  AA_ARM64_JNI_V(Int) AA_ARM64_JNI_V(Long) AA_ARM64_JNI_V(Float) AA_ARM64_JNI_V(Double) AA_ARM64_JNI_V(Void)
+#undef AA_ARM64_JNI_V
+  add(t->NewObjectV, 2, 3);
+}
+#endif
+
 elf::Linker& linker(rt::Runtime& rt) {
   Libraries& l = libraries();
   if (!l.linker) {
+#ifdef AA_HAVE_ARM64
+    install_arm64(rt);
+#endif
     l.linker = std::make_unique<elf::Linker>(&open_library, [](std::string_view sym) { return bionic::lookup(sym); },
                                              [](std::string_view name) { return bionic::is_system_library(name); });
     bionic::Process p;

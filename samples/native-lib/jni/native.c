@@ -10,6 +10,7 @@
 // GetDirectBufferAddress 230, GetDirectBufferCapacity 231) and reads it from Java (FindClass,
 // GetMethodID 33, CallIntMethodA 51: ByteBuffer.getInt, big-endian). It then checks AF_UNIX from
 // native code (unix_check, logged: 0 when every check passed).
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -84,6 +85,24 @@ typedef void* (*GetDirectBufferAddressFn)(JNIEnv*, jobject);
 typedef int64_t (*GetDirectBufferCapacityFn)(JNIEnv*, jobject);
 typedef jmethodID (*GetMethodIDFn)(JNIEnv*, jclass, const char*, const char*);
 typedef jint (*CallIntMethodAFn)(JNIEnv*, jobject, jmethodID, const jvalue*);
+typedef jint (*CallIntMethodFn)(JNIEnv*, jobject, jmethodID, ...);
+typedef jint (*CallIntMethodVFn)(JNIEnv*, jobject, jmethodID, va_list);
+
+// The ABI this library was built for (lib/x86_64, or lib/arm64-v8a run by translation).
+#if defined(__aarch64__)
+static const char kAbi[] = "arm64-v8a";
+#else
+static const char kAbi[] = "x86_64";
+#endif
+
+// CallIntMethodV with this library's own va_list (AAPCS64's on arm64).
+static jint call_int_v(JNIEnv* env, jobject obj, jmethodID m, ...) {
+  va_list ap;
+  va_start(ap, m);
+  jint r = ((CallIntMethodVFn)(*env)[50])(env, obj, m, ap);
+  va_end(ap);
+  return r;
+}
 
 static unsigned char direct_bytes[16] = {0x12, 0x34, 0x56, 0x78};
 
@@ -94,7 +113,7 @@ static __thread int calls;
 jstring Java_com_anyandroid_samples_nativelib_MainActivity_stringFromJNI(JNIEnv* env, jclass cls, jint value) {
   char* text = malloc(128);
   if (!text) return NULL;
-  snprintf(text, 128, "Bonjour du code natif : %d (%s)", value, "x86_64");
+  snprintf(text, 128, "Bonjour du code natif : %d (%s)", value, kAbi);
   const char* path = "/data/data/com.anyandroid.samples.nativelib/native.txt";
   int fd = open(path, O_CREAT | O_TRUNC | O_RDWR, 0600);
   char back[64] = {0};
@@ -207,6 +226,11 @@ jint JNI_OnLoad(JavaVM* vm, void* reserved) {
     jint value = get_int ? ((CallIntMethodAFn)(*env)[51])(env, buffer, get_int, &at) : 0;
     __android_log_print(ANDROID_LOG_INFO, "native-lib", "tampon direct : même adresse %d, capacité %ld, getInt(0) 0x%x",
                         address == direct_bytes, (long)capacity, (unsigned)value);
+    // The same method through the variadic and the va_list forms.
+    jint by_varargs = get_int ? ((CallIntMethodFn)(*env)[49])(env, buffer, get_int, 0) : 0;
+    jint by_va_list = get_int ? call_int_v(env, buffer, get_int, 0) : 0;
+    __android_log_print(ANDROID_LOG_INFO, "native-lib", "JNI variadique : 0x%x, va_list : 0x%x (%s)", (unsigned)by_varargs,
+                        (unsigned)by_va_list, kAbi);
   }
   __android_log_print(ANDROID_LOG_INFO, "native-lib", "AF_UNIX : %d", unix_check());
   return JNI_VERSION_1_6;

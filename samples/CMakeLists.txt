@@ -5,8 +5,12 @@ set(AA_SAMPLES_DIR ${CMAKE_BINARY_DIR}/samples CACHE INTERNAL "Dossier des APK d
 set(outputs "")
 
 function(aa_sample name)
-  cmake_parse_arguments(S "" "" "EXTRA_ARGS;DEPENDS" ${ARGN})
-  set(dir ${CMAKE_CURRENT_SOURCE_DIR}/${name})
+  cmake_parse_arguments(S "" "DIR" "EXTRA_ARGS;DEPENDS" ${ARGN})
+  # DIR: the sample's sources when they are another sample's (same app, other contents).
+  if(NOT S_DIR)
+    set(S_DIR ${name})
+  endif()
+  set(dir ${CMAKE_CURRENT_SOURCE_DIR}/${S_DIR})
   file(GLOB_RECURSE smali CONFIGURE_DEPENDS ${dir}/smali/*.smali)
   # Compiled resources (resources.arsc + binary layouts) when res/ exists.
   set(res_args "")
@@ -89,6 +93,32 @@ add_custom_command(OUTPUT ${native_so}
 aa_sample(native-lib DEPENDS ${native_so} EXTRA_ARGS
   --stub-lib lib/arm64-v8a/libnative.so:aarch64
   --asset ${native_so}=lib/x86_64/libnative.so)
+# native-lib-arm64: the same application with only lib/arm64-v8a/libnative.so, the same jni/native.c
+# built for aarch64-linux-android26, run by translation (ADR-013, -DAA_ARM64=ON).
+if(AA_ARM64)
+  set(arm_flags --target=aarch64-linux-android26 -fPIC -O2 -nostdlib -shared -fuse-ld=lld
+      -Wl,-z,max-page-size=16384 -fstack-protector-strong -fno-emulated-tls)
+  set(arm_stubs)
+  foreach(name c log)
+    set(stub ${native_dir}/arm64/system/lib${name}.so)
+    add_custom_command(OUTPUT ${stub}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${native_dir}/arm64/system
+      COMMAND ${AA_CLANG} ${arm_flags} -Wl,-soname,lib${name}.so ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/jni/empty.c -o ${stub}
+      DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/jni/empty.c
+      COMMENT "clang : lib${name}.so arm64 (vide)"
+      VERBATIM)
+    list(APPEND arm_stubs ${stub})
+  endforeach()
+  set(arm_so ${native_dir}/arm64/libnative.so)
+  add_custom_command(OUTPUT ${arm_so}
+    COMMAND ${AA_CLANG} ${arm_flags} -Wl,-soname,libnative.so -Wl,--no-as-needed
+            ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/jni/native.c ${arm_stubs} -o ${arm_so}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/jni/native.c ${arm_stubs}
+    COMMENT "clang : libnative.so arm64"
+    VERBATIM)
+  aa_sample(native-lib-arm64 DIR native-lib DEPENDS ${arm_so} EXTRA_ARGS
+    --asset ${arm_so}=lib/arm64-v8a/libnative.so)
+endif()
 
 # GMS-like profile delivered as an app bundle: base + per-ABI config splits.
 aa_sample(gms-profile)

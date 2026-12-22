@@ -53,13 +53,36 @@ constexpr size_t kExtraStackWords = 8;
 
 // How an import takes a va_list (AAPCS64's then, System V's for the host): the indexes of the
 // format and of the va_list among its arguments.
-enum class VaKind : uint8_t { kNone, kPrintf, kWidePrintf, kScanf };
+// kJni: a JNI function whose va_list holds the arguments of the method named by its jmethodID
+// argument (format_arg).
+enum class VaKind : uint8_t { kNone, kPrintf, kWidePrintf, kScanf, kJni };
 struct Import {
   uintptr_t host = 0;
   VaKind va = VaKind::kNone;
   uint8_t format_arg = 0, va_arg = 0;
   std::string name;
 };
+
+// Host functions reached through pointers (not imports by name) that take a va_list: the JNI
+// functions Call*MethodV and NewObjectV.
+struct VaFunctions {
+  std::mutex lock;
+  std::unordered_map<uintptr_t, Import> by_address;
+  const char* (*jni_signature)(uint64_t method) = nullptr;
+};
+VaFunctions& va_functions() {
+  static auto* v = new VaFunctions();
+  return *v;
+}
+Import host_function(uintptr_t address) {
+  VaFunctions& v = va_functions();
+  std::lock_guard<std::mutex> guard(v.lock);
+  auto it = v.by_address.find(address);
+  if (it != v.by_address.end()) return it->second;
+  Import im;
+  im.host = address;
+  return im;
+}
 
 struct VaFunction {
   std::string_view name;
@@ -228,6 +251,22 @@ class VaConverter {
         if (quad_length) quad(); else floating();
       } else if (c != 'm') {
         integer();
+      }
+    }
+  }
+  // The parameters of a JNI method signature, "(...)R": doubles and floats (promoted to double, as
+  // varargs) from the vector registers, everything else (int, long, references) 8-byte slots.
+  void jni_signature(const char* s) {
+    if (!s || *s != '(') return;
+    for (++s; *s && *s != ')'; ++s) {
+      if (*s == 'D' || *s == 'F') {
+        floating();
+        continue;
+      }
+      integer();
+      while (*s == '[') ++s;
+      if (*s == 'L') {
+        while (*s && *s != ';') ++s;
       }
     }
   }
@@ -483,9 +522,7 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
     // then back to the caller (X30).
     if (exception == Dynarmic::A64::Exception::NoExecuteFault && host_code(pc)) {
       try {
-        Import im;
-        im.host = pc;
-        call_host(im);
+        call_host(host_function(pc));
         jit_->SetPC(jit_->GetRegister(30));
         return;
       } catch (const std::exception& e) {
@@ -769,6 +806,10 @@ void Translator::call_host(const Import& im) {
     if (im.va == VaKind::kPrintf) va->printf_format(reinterpret_cast<const char*>(uintptr_t(x[im.format_arg])));
     if (im.va == VaKind::kWidePrintf) va->printf_format(reinterpret_cast<const char32_t*>(uintptr_t(x[im.format_arg])));
     if (im.va == VaKind::kScanf) va->scanf_format(reinterpret_cast<const char*>(uintptr_t(x[im.format_arg])));
+    if (im.va == VaKind::kJni) {
+      const char* (*signature)(uint64_t) = va_functions().jni_signature;
+      va->jni_signature(signature ? signature(x[im.format_arg]) : nullptr);
+    }
     c.gpr[im.va_arg] = reinterpret_cast<uintptr_t>(va->list());
   }
   c.stack = stack;
@@ -873,6 +914,23 @@ double call_double(uintptr_t fn, std::span<const uint64_t> args) {
 }
 
 uint64_t thread_pointer() { return thread().tpidr_el0(); }
+
+void register_jni_va_function(uintptr_t fn, uint8_t method_arg, uint8_t va_arg) {
+  VaFunctions& v = va_functions();
+  std::lock_guard<std::mutex> guard(v.lock);
+  Import im;
+  im.host = fn;
+  im.va = VaKind::kJni;
+  im.format_arg = method_arg;
+  im.va_arg = va_arg;
+  v.by_address[fn] = im;
+}
+
+void set_jni_signature(const char* (*signature)(uint64_t method)) {
+  VaFunctions& v = va_functions();
+  std::lock_guard<std::mutex> guard(v.lock);
+  v.jni_signature = signature;
+}
 
 void install() {
   static const elf::AArch64Translator translator = [] {

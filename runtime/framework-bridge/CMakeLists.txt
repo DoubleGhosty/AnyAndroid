@@ -65,3 +65,8 @@ if(WIN32)
   target_link_libraries(aa_bridge PRIVATE ws2_32 iphlpapi winmm)  # winmm: waveOut (audio_flinger.cpp)  # sockets and interfaces of libcore (libcore_net.cpp)
 endif()
 target_link_libraries(aa_bridge PUBLIC aa_dex aa_vfs aa_res aa_text aa_elf aa_bionic aa_webview)
+if(AA_ARM64)
+  # lib/arm64-v8a by translation (ADR-013).
+  target_link_libraries(aa_bridge PRIVATE aa_arm64)
+  target_compile_definitions(aa_bridge PRIVATE AA_HAVE_ARM64)
+endif()

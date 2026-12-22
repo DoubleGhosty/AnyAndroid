@@ -118,7 +118,12 @@ public final class PackageService extends IPackageManager.Stub {
         ai.uid = SystemServer.APP_UID;
         ai.sourceDir = apkPath;
         ai.publicSourceDir = apkPath;
-        ai.nativeLibraryDir = new File(new File(apkPath).getParentFile(), "lib/x86_64").getPath();
+        // The ABI PackageManagerService derives (PackageAbiHelper): x86_64, or arm64-v8a when the
+        // process serves the APK's arm64 libraries (no x86_64 ones, the AArch64 translator built).
+        File arm64 = new File(new File(apkPath).getParentFile(), "lib/arm64");
+        boolean translated = arm64.isDirectory();
+        ai.nativeLibraryDir = translated ? arm64.getPath() : new File(new File(apkPath).getParentFile(), "lib/x86_64").getPath();
+        if (translated) Reflect.set(ai, "primaryCpuAbi", "arm64-v8a");
         if (ai.processName == null) ai.processName = p.packageName;
         // ParsingPackageUtils.fixProcessName: a component without a process of its own runs in
         // the application's (PackageParser leaves it null).
