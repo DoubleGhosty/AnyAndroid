@@ -80,6 +80,17 @@ public final class SqliteProbe {
       }
       return out + " (binaire " + binary + ")";
     });
+    // REGEXP of SQLite's ICU extension (Android's SQLite has it): the whole text must match; the
+    // pattern MediaProvider excludes pending files with; NULL for a NULL text.
+    check("REGEXP", () -> {
+      try (Cursor c = db.rawQuery("SELECT 'abc' REGEXP 'a.c', 'xabc' REGEXP 'a.c',"
+          + " '/sdcard/.pending-1700000000-photo.jpg' REGEXP '.*/\\.pending-(\\d+)-([^/]+)$',"
+          + " '/sdcard/photo.jpg' REGEXP '.*/\\.pending-(\\d+)-([^/]+)$', NULL REGEXP 'a'", null)) {
+        c.moveToNext();
+        return c.getString(0) + " " + c.getString(1) + " " + c.getString(2) + " " + c.getString(3) + " "
+            + c.getString(4);
+      }
+    });
     check("types et conversions", () -> {
       StringBuilder b = new StringBuilder();
       try (Cursor c = db.rawQuery("SELECT id, name, score, data FROM t WHERE id <= ? ORDER BY id", new String[] {"3"})) {

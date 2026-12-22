@@ -22,7 +22,7 @@
 //
 // Not done (unbound, so an UnsatisfiedLinkError names them):
 // nativeExecuteForBlobFileDescriptor (ashmem), aggregate functions,
-// nativeGetDbConfig. Android's SQL functions: _DELETE_FILE
+// nativeGetDbConfig. Android's SQL functions: _DELETE_FILE and the ICU extension's REGEXP
 // only (PHONE_NUMBERS_EQUAL and _PHONE_NUMBER_STRIPPED_REVERSED, used by the
 // contacts provider, are not ported); the LOCALIZED and UNICODE collations
 // compare with ICU4J's Collator (Android: ICU4C's ucol_strcoll, same rules).
@@ -45,6 +45,7 @@
 #include "framework-bridge/handles.h"
 #include "framework-bridge/internal.h"
 #include "framework-bridge/sqlite_bridge.h"
+#include "regex/regex.h"
 #include "vfs/vfs.h"
 
 namespace aa::bridge {
@@ -436,6 +437,40 @@ int register_collator(Runtime& rt, sqlite3* db, const char* name, const std::str
 
 // _DELETE_FILE (sqlite3_android.cpp): unlink of a file under EXTERNAL_STORAGE
 // (/sdcard here), no ".." components; 1 when deleted, 0 otherwise, null for a refused path.
+// REGEXP (SQLite's ICU extension, ext/icu/icu.c icuRegexpFunc, built into Android's SQLite: the
+// android functions of sqlite3_android.cpp have none): "text REGEXP pattern" calls
+// REGEXP(pattern, text); true when the whole text matches (uregex_matches), with ICU's syntax
+// (our engine, as java.util.regex); a NULL argument gives NULL; the compiled pattern is kept as
+// the statement's auxiliary data. MediaProvider's queries exclude pending files with it.
+void regexp(sqlite3_context* context, int argc, sqlite3_value** argv) {
+  using Compiled = std::shared_ptr<const regex::Pattern>;
+  auto* pattern = static_cast<Compiled*>(sqlite3_get_auxdata(context, 0));
+  Compiled local;
+  if (!pattern) {
+    const unsigned char* source = sqlite3_value_text(argv[0]);
+    if (!source) return;
+    try {
+      local = regex::Pattern::compile(text::utf8_to_utf16(reinterpret_cast<const char*>(source)), 0);
+    } catch (const std::exception&) {
+      sqlite3_result_error(context, "Error compiling regular expression", -1);
+      return;
+    }
+    sqlite3_set_auxdata(context, 0, new Compiled(local), [](void* p) { delete static_cast<Compiled*>(p); });
+    pattern = &local;
+  }
+  const unsigned char* text = argc > 1 ? sqlite3_value_text(argv[1]) : nullptr;
+  if (!text) return;
+  std::u16string input = text::utf8_to_utf16(reinterpret_cast<const char*>(text));
+  regex::Matcher m(*pattern);
+  int32_t length = int32_t(input.size());
+  m.set_input(std::move(input), 0, length);
+  try {
+    sqlite3_result_int(context, m.matches() ? 1 : 0);
+  } catch (const std::exception&) {
+    sqlite3_result_error(context, "Error matching regular expression", -1);
+  }
+}
+
 void delete_file(sqlite3_context* context, int argc, sqlite3_value** argv) {
   if (argc != 1) {
     sqlite3_result_int(context, 0);
@@ -1058,6 +1093,9 @@ void register_framework_sqlite(rt::NativeRegistry& r) {
     // register_android_functions (UTF16_STORAGE 0): _DELETE_FILE; the UNICODE collation.
     if (sqlite3_create_function(db, "_DELETE_FILE", 1, SQLITE_UTF8, nullptr, delete_file, nullptr, nullptr) !=
             SQLITE_OK ||
+        // SQLite's ICU extension (ext/icu/icu.c), built into Android's: REGEXP.
+        sqlite3_create_function(db, "regexp", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC | SQLITE_INNOCUOUS, nullptr, regexp,
+                                nullptr, nullptr) != SQLITE_OK ||
         register_collator(rt, db, "UNICODE", "") != SQLITE_OK) {
       fail("Could not register Android SQL functions.");
     }
