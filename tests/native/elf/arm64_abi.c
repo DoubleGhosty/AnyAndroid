@@ -99,3 +99,21 @@ long ids_and_hwcap(void) {
   if ((hw & 3) != 3 || (hw & (1ul << 8))) return -2;
   return 1;
 }
+
+// setjmp and longjmp (AArch64 code of the translator): a jump from five frames down, the value
+// returned by setjmp the second time, 0 turned into 1, callee-saved registers restored.
+typedef long jmp_buf[32];
+int setjmp(jmp_buf env);
+void longjmp(jmp_buf env, int value);
+static jmp_buf jump_buffer;
+__attribute__((noinline)) static void deep(int n, int value) {
+  if (n == 0) longjmp(jump_buffer, value);
+  deep(n - 1, value);
+}
+long jumps(int value) {
+  volatile long count = 0;
+  int r = setjmp(jump_buffer);
+  ++count;
+  if (count == 1) deep(5, value);
+  return r * 100 + count;
+}

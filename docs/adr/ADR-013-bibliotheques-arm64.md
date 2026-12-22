@@ -1,6 +1,6 @@
 # ADR-013 : bibliothèques natives ARM64 par traduction
 
-- **Statut** : accepté, en cours (22 décembre 2026 ; A1 à A4 faits le même jour)
+- **Statut** : accepté, en cours (22 décembre 2026 ; A1 à A5 faits le même jour : MuPDF viewer, e2e `process-mupdf-arm64`)
 - **Étape** : G4 (≈ 25 % de l'étape)
 
 ## Contexte

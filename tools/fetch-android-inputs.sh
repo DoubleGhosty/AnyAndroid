@@ -11,12 +11,15 @@
 #     host code in Java (ADR-006; -DAA_R8_JAR=<dir>/tools/r8-<version>.jar);
 #   - optionally the WebView2 loader (WebView2Loader.dll x64) from the NuGet
 #     package Microsoft.Web.WebView2, for the WebView (ADR-010;
-#     -DAA_WEBVIEW2_LOADER=<dir>/tools/webview2/WebView2Loader.dll).
+#     -DAA_WEBVIEW2_LOADER=<dir>/tools/webview2/WebView2Loader.dll);
+#   - optionally MuPDF viewer from F-Droid's official repository, an application whose
+#     native code exists only for ARM (ADR-013 A5; -DAA_ARM64=ON
+#     -DAA_MUPDF_APK=<dir>/apps/mupdf-270.apk).
 #
 # Running it means accepting the "GSI License Agreement" shown on
 # https://developer.android.com/topic/generic-system-image/releases.
 #
-#   tools/fetch-android-inputs.sh <output dir> [--gms] [--microg] [--r8] [--webview2]
+#   tools/fetch-android-inputs.sh <output dir> [--gms] [--microg] [--r8] [--webview2] [--mupdf]
 #
 # Needs curl, unzip, sha256sum, python3 and the AnyAndroid CLI: set AA_CLI to
 # its path (default build/apps/cli/anyandroid.exe; on Linux, AA_CLI="wine
@@ -38,17 +41,21 @@ WEBVIEW2_LOADER_SHA=37996d81f0f3a13e93549f74f722fce25d70b00e93e4a470c34b75d7231b
 R8_VERSION=9.5.23
 R8_URL=https://dl.google.com/dl/android/maven2/com/android/tools/r8/$R8_VERSION/r8-$R8_VERSION.jar
 R8_SHA=748ab0ef66e85b54cec5ad83d168999db9e3dad8c8f63170e836eff195cbd09b
+# MuPDF viewer 1.28.5a (versionCode 270), F-Droid's build.
+MUPDF_URL=https://f-droid.org/repo/com.artifex.mupdf.viewer.app_270.apk
+MUPDF_SHA=18c1f0b47d89870ddbf3b93d4f4d444e479c686377c696ef54dbe0e73a7b0a0e
 
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ $# -ge 1 ] || usage
 OUT=$1; shift
-WANT_GMS=0; WANT_MICROG=0; WANT_R8=0; WANT_WEBVIEW2=0
+WANT_GMS=0; WANT_MICROG=0; WANT_R8=0; WANT_WEBVIEW2=0; WANT_MUPDF=0
 for a in "$@"; do
   case $a in
     --gms) WANT_GMS=1 ;;
     --microg) WANT_MICROG=1 ;;
     --r8) WANT_R8=1 ;;
     --webview2) WANT_WEBVIEW2=1 ;;
+    --mupdf) WANT_MUPDF=1 ;;
     *) usage ;;
   esac
 done
@@ -147,7 +154,14 @@ if [ $WANT_WEBVIEW2 = 1 ]; then
   echo "$WEBVIEW2_LOADER_SHA  $OUT/tools/webview2/WebView2Loader.dll" | sha256sum -c --quiet
 fi
 
+if [ $WANT_MUPDF = 1 ]; then
+  echo "== MuPDF viewer (f-droid.org)"
+  mkdir -p "$OUT/apps"
+  fetch "$MUPDF_URL" "$OUT/apps/mupdf-270.apk" "$MUPDF_SHA"
+fi
+
 echo "Terminé : $OUT"
 echo "Tests G2/G3 : cmake -S . -B build -DAA_LIBCORE_DIR=$OUT/libcore17 -DAA_SYSTEM_IMAGE=$OUT/aosp17/system.img"
 [ $WANT_WEBVIEW2 = 1 ] && echo "WebView (ADR-010) : ajouter -DAA_WEBVIEW2_LOADER=$OUT/tools/webview2/WebView2Loader.dll"
+[ $WANT_MUPDF = 1 ] && echo "ARM64 (ADR-013 A5) : ajouter -DAA_ARM64=ON -DAA_MUPDF_APK=$OUT/apps/mupdf-270.apk"
 [ $WANT_R8 = 1 ] && echo "Code d'hôte Java : ajouter -DAA_R8_JAR=$OUT/tools/r8-$R8_VERSION.jar (JDK >= 17 requis)"

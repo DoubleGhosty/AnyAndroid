@@ -2,7 +2,10 @@
 // android-17.0.0_r1.
 #include "arm64/guest_abi.h"
 
+#include <windows.h>
+
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -190,6 +193,40 @@ int64_t AA_SYSV g_syscall(int64_t number, uint64_t a1, uint64_t a2, uint64_t a3,
   return shim<int64_t(AA_SYSV*)(int64_t, ...)>("syscall")(x86, a1, a2, a3, a4, a5, a6);
 }
 
+// --- setjmp and longjmp ----------------------------------------------------------------------------
+
+// They save and restore the guest's own registers, so they are AArch64 code (assembled by clang
+// from the source below; the translator reads them in a page of their own). jmp_buf: [0] the
+// savemask of sigsetjmp, x19-x30 at words 2-13, sp at 14, d8-d15 at 15-22, inside bionic's 32
+// words. The signal mask is neither saved nor restored (sigsetjmp's savemask is only kept).
+//
+//   g_setjmp:    mov x1, #1                  g_longjmp:   ldp x19, x20, [x0, #16]
+//   g_sigsetjmp: str x1, [x0]                             ... ldp x29, x30, [x0, #96]
+//                stp x19, x20, [x0, #16]                  ldr x2, [x0, #112]; mov sp, x2
+//                ... stp x29, x30, [x0, #96]              ldp d8, d9, [x0, #120] ... d14, d15
+//                mov x2, sp; str x2, [x0, #112]           cmp w1, #0
+//                stp d8, d9, [x0, #120] ... d14, d15      csinc w0, w1, wzr, ne   (0 -> 1)
+//                mov x0, #0; ret                          ret
+constexpr uint32_t kJmpCode[] = {
+    0xd2800021, 0xf9000001, 0xa9015013, 0xa9025815, 0xa9036017, 0xa9046819, 0xa905701b, 0xa906781d,  // setjmp
+    0x910003e2, 0xf9003802, 0x6d07a408, 0x6d08ac0a, 0x6d09b40c, 0x6d0abc0e, 0xd2800000, 0xd65f03c0,
+    0xa9415013, 0xa9425815, 0xa9436017, 0xa9446819, 0xa945701b, 0xa946781d, 0xf9403802, 0x9100005f,  // longjmp
+    0x6d47a408, 0x6d48ac0a, 0x6d49b40c, 0x6d4abc0e, 0x7100003f, 0x1a9f1420, 0xd65f03c0,
+};
+constexpr size_t kSetjmp = 0, kSigsetjmp = 4, kLongjmp = 64;  // byte offsets
+
+uintptr_t jmp_code() {
+  static const uintptr_t at = [] {
+    void* page = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!page) throw std::runtime_error("arm64 : page de setjmp impossible");
+    std::memcpy(page, kJmpCode, sizeof kJmpCode);
+    DWORD old;
+    VirtualProtect(page, 4096, PAGE_READONLY, &old);
+    return reinterpret_cast<uintptr_t>(page);
+  }();
+  return at;
+}
+
 // --- getauxval -----------------------------------------------------------------------------------
 
 constexpr uint64_t kAtPagesz = 6, kAtHwcap = 16, kAtHwcap2 = 26;
@@ -222,7 +259,12 @@ uintptr_t guest_override(std::string_view name) {
     };
   }();
   auto it = kOverrides.find(std::string(name));
-  return it == kOverrides.end() ? 0 : it->second;
+  if (it != kOverrides.end()) return it->second;
+  // AArch64 code (the translator runs it like the library's own).
+  if (name == "setjmp" || name == "_setjmp") return jmp_code() + kSetjmp;
+  if (name == "sigsetjmp") return jmp_code() + kSigsetjmp;
+  if (name == "longjmp" || name == "_longjmp" || name == "siglongjmp") return jmp_code() + kLongjmp;
+  return 0;
 }
 
 }  // namespace aa::arm64

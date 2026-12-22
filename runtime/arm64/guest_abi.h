@@ -8,7 +8,8 @@
 
 namespace aa::arm64 {
 
-// The host function an AArch64 import of `name` binds to instead of the shim (0: the shim itself).
+// What an AArch64 import of `name` binds to instead of the shim (0: the shim itself): a host
+// function, or AArch64 code of the translator's own (setjmp and longjmp).
 uintptr_t guest_override(std::string_view name);
 
 // AT_HWCAP of the translated CPU: what dynarmic executes (FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32),

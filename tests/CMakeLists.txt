@@ -449,6 +449,22 @@ if(AA_LIBCORE_DIR)
       # SCM_RIGHTS, SOCK_SEQPACKET records; "AF_UNIX : 0" when all pass.
       # Probes: the action bar, strokes of the "4" and of the "2" of "42" (add(40, 2)), the
       # background after the text and below it.
+      # ADR-013 A5: a real application whose native code exists only for arm64-v8a, MuPDF viewer
+      # (F-Droid, com.artifex.mupdf.viewer.app 1.28.5a, versionCode 270; libmupdf_java.so for
+      # arm64-v8a, armeabi-v7a and x86, no x86_64), given as AA_MUPDF_APK (outside the repository,
+      # see tools/fetch-android-inputs.sh). tests/e2e/data/arm64.pdf is pushed to /sdcard and
+      # opened by ACTION_VIEW: the page (a blue rectangle, two lines of Helvetica) is rendered by
+      # the translated library into a Bitmap through libjnigraphics.
+      set(AA_MUPDF_APK "" CACHE FILEPATH "MuPDF viewer d'F-Droid (versionCode 270), code natif arm64 seulement (ADR-013 A5)")
+      if(AA_ARM64 AND AA_MUPDF_APK AND EXISTS ${AA_MUPDF_APK})
+        aa_e2e(process-mupdf-arm64 CODE 0 MATCH "cycle : com.artifex.mupdf.viewer.DocumentActivity.onResume"
+          ERROR_MATCH "I/MuPDF: +Opening document from memory buffer of size 693"
+          FRAME 1080x1920 "540,560,#194CCC" "132,790,#000000" "130,900,#000000" "300,900,#FFFFFF" "540,1200,#FFFFFF" "540,50,#292929"
+          ARGS exec --push ${E}/data/arm64.pdf=/sdcard/arm64.pdf --input "after-frames 1\nsettle 6000\nquit"
+               --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${AA_MUPDF_APK} aa.host.ProcessLauncher com.artifex.mupdf.viewer.app
+               --action android.intent.action.VIEW --data file:///sdcard/arm64.pdf --type application/pdf)
+      endif()
       if(AA_ARM64)
         # The same application with only lib/arm64-v8a (ADR-013, A4): JNI_OnLoad, RegisterNatives,
         # Java_ methods, direct buffers, AF_UNIX, files and __thread in AArch64 code, translated.

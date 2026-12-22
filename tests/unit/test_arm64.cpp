@@ -268,6 +268,8 @@ TEST(arm64_sees_arm64_structures) {
            int64_t(1));
   CHECK_EQ(int64_t(call(*lib, "flags_and_epoll")), int64_t(1));
   CHECK_EQ(int64_t(call(*lib, "ids_and_hwcap")), int64_t(1));
+  CHECK_EQ(int64_t(call(*lib, "jumps", {7})), int64_t(702));
+  CHECK_EQ(int64_t(call(*lib, "jumps", {0})), int64_t(102));  // longjmp(env, 0) returns 1
 
   lib.reset();
   bionic::attach({});

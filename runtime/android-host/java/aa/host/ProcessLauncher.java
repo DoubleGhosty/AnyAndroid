@@ -45,6 +45,9 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
    * Settings' "Google", com.android.settings.action.EXTRA_SETTINGS).
    */
   private static String launchAction;
+  // --type: the launch intent's MIME type (with --data), resolved with it as an intent filter's
+  // <data android:mimeType> requires.
+  private static String launchType;
 
   private ProcessLauncher(String pkg) {
     this.pkg = pkg;
@@ -135,6 +138,7 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     for (int i = 1; i + 1 < args.length; i++) {
       if (args[i].equals("--data")) launchData = args[i + 1];
       if (args[i].equals("--action")) launchAction = args[i + 1];
+      if (args[i].equals("--type")) launchType = args[i + 1];
     }
     ActivityService.onAttach(new ProcessLauncher(args[0]));
     boolean untilResumed = args.length > 1 && args[1].equals("--until-resumed");
@@ -325,16 +329,25 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     ActivityInfo info;
   }
 
-  /** The launch intent (MAIN and LAUNCHER, or --action, and --data) and its activity. */
+  private static void setData(Intent intent, android.net.Uri data) {
+    if (data != null && launchType != null) Reflect.call(intent, "setDataAndType", data, launchType);
+    if (data != null && launchType == null) Reflect.call(intent, "setData", data);
+  }
+
+  /** The launch intent (MAIN and LAUNCHER, or --action, with --data and --type) and its activity. */
   private LaunchIntent launchIntent(IPackageManager pm) throws Exception {
     Intent intent = new Intent(launchAction != null ? launchAction : "android.intent.action.MAIN");
     if (launchAction == null) intent.addCategory("android.intent.category.LAUNCHER");
     intent.setPackage(pkg);
-    ResolveInfo ri = pm.resolveIntent(intent, null, 0, 0);
+    // With --action, the data takes part in the resolution, as for startActivity (the filters'
+    // <data>); the launcher activity (MAIN, LAUNCHER) is found without it, the data then given to it.
+    android.net.Uri data = launchData != null ? android.net.Uri.parse(launchData) : null;
+    if (launchAction != null) setData(intent, data);
+    ResolveInfo ri = pm.resolveIntent(intent, launchAction != null ? launchType : null, 0, 0);
     if (ri == null) throw new IllegalStateException("[AnyAndroid] pas d'activité de lancement dans " + pkg);
     ActivityInfo info = ri.activityInfo;
     intent.setComponent(new ComponentName(pkg, info.name));
-    if (launchData != null) Reflect.call(intent, "setData", android.net.Uri.parse(launchData));
+    if (launchAction == null) setData(intent, data);
     LaunchIntent out = new LaunchIntent();
     out.intent = intent;
     out.info = info;

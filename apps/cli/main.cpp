@@ -120,6 +120,8 @@ void usage() {
       "        sleep MS, settle MS (attend la fin des événements puis MS ms sans nouvelle image),\n"
       "        rotate 0|90|180|270 (tourne l'appareil ; touchers suivants dans l'écran tourné), quit.\n"
       "      --trace-input : écrit sur stdout une ligne par événement d'entrée terminé.\n"
+      "      --push <fichier>=<chemin> : copie un fichier de l'hôte sur l'appareil avant le démarrage\n"
+      "        (comme adb push ; par exemple un document dans /sdcard).\n"
       "      --audio-summary : aucun son vers la sortie de l'hôte ; à la fin, une ligne par piste\n"
       "        audio (trames lues et rendues, crête, somme de contrôle).\n"
       "      --wall-clock AAAA-MM-JJTHH:MM:SSZ : l'horloge murale part de cet instant (UTC) puis\n"
@@ -174,7 +176,7 @@ bool parse_args(const std::vector<std::string>& argv, Args& a) {
                                                    "--partition", "--bootclasspath", "--system-image", "--data-dir", "--host-dex",
                                                    "--get",       "--locale",   "--density", "--frame-out", "--title",
                                                    "--input", "--wall-clock", "--lib", "--call", "--process", "--binder-pipe",
-                                                   "--uid", "--wall-clock-offset"};
+                                                   "--uid", "--wall-clock-offset", "--push"};
   for (size_t i = 1; i < argv.size(); ++i) {
     const std::string& s = argv[i];
     if (a.command.empty() && !text::starts_with(s, "--")) {
@@ -857,6 +859,26 @@ int cmd_exec(const Args& a) {
       }
       bridge::libcore_config().vfs = vfs::make_android_vfs(lo);
       log::info("vfs", "données de l'application : " + path_utf8(lo.data_root));
+      // --push <host file>=<device path>: a file put on the device before the start, as
+      // `adb push` (a document for the application to open, in /sdcard).
+      if (a.has("--push")) {
+        std::string spec = a.get("--push");
+        size_t eq = spec.rfind('=');
+        if (eq == std::string::npos || eq == 0 || eq + 1 >= spec.size()) {
+          err("--push : <fichier de l'hôte>=<chemin de l'appareil> attendu");
+          return kUsage;
+        }
+        std::vector<uint8_t> bytes = read_file(path_from_utf8(spec.substr(0, eq)), 512u << 20);
+        std::string device = spec.substr(eq + 1);
+        auto& v = *bridge::libcore_config().vfs;
+        for (size_t slash = device.find('/', 1); slash != std::string::npos; slash = device.find('/', slash + 1)) {
+          try {
+            v.mkdir(device.substr(0, slash), 0771);
+          } catch (const vfs::VfsError&) {  // already there, or a mount point
+          }
+        }
+        v.write_file(device, bytes);
+      }
       // The other processes of the application (ADR-011): the same executable and start-up, the
       // same sandbox (/data is shared by the processes of a phone), the same APK.
       auto& cfg = bridge::libcore_config();

@@ -27,8 +27,8 @@ directement son code, avec le vrai framework d'Android 17.
   réseau et HTTPS, les fichiers, les notifications, les alarmes, la rotation de l'écran.
 
 Le code natif **ARM64 seulement** (la plupart des jeux et beaucoup d'applications du Play Store)
-commence à tourner par traduction (option `AA_ARM64`) : une application d'exemple dont le code
-natif n'existe qu'en ARM64 s'affiche ; les vraies applications de ce type restent à essayer.
+tourne par traduction (option `AA_ARM64`) : la lecture de PDF MuPDF, dont le code natif n'existe
+qu'en ARM, ouvre et affiche un document ; d'autres applications de ce type restent à essayer.
 
 Ce qui ne marche pas encore : l'OpenGL et la 3D, l'essentiel des vrais Google Play Services, les vérifications
 d'intégrité des applications bancaires. Voir [Limites](#limites).
@@ -195,7 +195,7 @@ le code d'un APK, `run` demande une confirmation.
 | G1 | La machine virtuelle : fils, mémoire, réflexion, JNI | terminée |
 | G2 | La vraie bibliothèque Java d'Android (libcore) | terminée |
 | G3 | Le vrai framework : activités, fenêtres, dessin, texte, son | terminée |
-| G4 | Le code natif des applications (`.so`) | 85 % |
+| G4 | Le code natif des applications (`.so`) | 88 % |
 | G5 | Les services Google : microG, puis les GApps | 47 % |
 
 Chaque avancée est prouvée par des tests automatiques sur les vraies applications d'Android ; le
