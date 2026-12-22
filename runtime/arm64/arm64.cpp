@@ -15,11 +15,13 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
 #include <dynarmic/interface/A64/a64.h>
 #include <dynarmic/interface/A64/config.h>
+#include <dynarmic/interface/exclusive_monitor.h>
 
 extern "C" __attribute__((sysv_abi)) void aa_arm64_host_call(void* call);
 extern "C" void aa_arm64_guest_entry();
@@ -302,6 +304,88 @@ void store(uint64_t at, T v) {
   std::memcpy(reinterpret_cast<void*>(uintptr_t(at)), &v, sizeof v);
 }
 
+// --- Exclusive accesses and atomics -----------------------------------------------------------
+
+// LDXR/STXR: dynarmic's global monitor, one processor id per translator (threads and nesting
+// levels), the store done by a compare-and-swap with the value LDXR read (another thread's store in
+// between fails it, as it clears the reservation on a real core).
+constexpr size_t kProcessors = 1024;
+Dynarmic::ExclusiveMonitor& monitor() {
+  static auto* m = new Dynarmic::ExclusiveMonitor(kProcessors);
+  return *m;
+}
+struct ProcessorIds {
+  std::mutex lock;
+  std::vector<bool> used = std::vector<bool>(kProcessors, false);
+};
+ProcessorIds& processor_ids() {
+  static auto* p = new ProcessorIds();
+  return *p;
+}
+size_t acquire_processor() {
+  ProcessorIds& p = processor_ids();
+  std::lock_guard<std::mutex> guard(p.lock);
+  for (size_t i = 0; i < kProcessors; ++i) {
+    if (!p.used[i]) {
+      p.used[i] = true;
+      return i;
+    }
+  }
+  throw std::runtime_error("arm64 : trop de traducteurs simultanés");
+}
+void release_processor(size_t id) {
+  ProcessorIds& p = processor_ids();
+  std::lock_guard<std::mutex> guard(p.lock);
+  p.used[id] = false;
+}
+
+// A 16-byte compare-and-swap (LOCK CMPXCHG16B, every x86-64 CPU Windows runs on): `expected`
+// becomes the value in memory; true when `value` was written.
+bool compare_and_swap_128(uint64_t at, uint64_t expected[2], const uint64_t value[2]) {
+  bool done;
+  __asm__ volatile("lock cmpxchg16b %1"
+                   : "=@ccz"(done), "+m"(*reinterpret_cast<volatile uint64_t(*)[2]>(uintptr_t(at))), "+a"(expected[0]),
+                     "+d"(expected[1])
+                   : "b"(value[0]), "c"(value[1])
+                   : "memory");
+  return done;
+}
+
+template <typename T>
+bool compare_and_swap(uint64_t at, T expected, T value) {
+  return __atomic_compare_exchange_n(reinterpret_cast<T*>(uintptr_t(at)), &expected, value, false, __ATOMIC_SEQ_CST,
+                                     __ATOMIC_SEQ_CST);
+}
+
+// The ARMv8.1 atomics (LSE) that dynarmic does not decode: LD<op> and SWP (ADD, CLR, EOR, SET,
+// SMAX, SMIN, UMAX, UMIN), CAS and CASP, as sequentially consistent host atomics (they cover the
+// acquire and release forms). Returns false for any other instruction.
+template <typename T>
+bool lse_op(unsigned op, bool swap, uint64_t address, uint64_t source, uint64_t& old_out) {
+  using S = std::make_signed_t<T>;
+  T* p = reinterpret_cast<T*>(uintptr_t(address));
+  const T v = T(source);
+  T old = __atomic_load_n(p, __ATOMIC_SEQ_CST), next;
+  do {
+    if (swap) {
+      next = v;
+    } else {
+      switch (op) {
+        case 0: next = T(old + v); break;
+        case 1: next = T(old & ~v); break;
+        case 2: next = T(old ^ v); break;
+        case 3: next = T(old | v); break;
+        case 4: next = S(old) > S(v) ? old : v; break;
+        case 5: next = S(old) < S(v) ? old : v; break;
+        case 6: next = old > v ? old : v; break;
+        default: next = old < v ? old : v; break;
+      }
+    }
+  } while (!__atomic_compare_exchange_n(p, &old, next, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+  old_out = old;
+  return true;
+}
+
 // The guest's registers at a call (from the host) and its results.
 struct GuestRegs {
   uint64_t x[8] = {};
@@ -319,14 +403,16 @@ class Thread;
 class Translator final : public Dynarmic::A64::UserCallbacks {
  public:
   explicit Translator(Thread& thread, uint64_t* tpidr_el0);
-  ~Translator() override = default;
+  ~Translator() override {
+    jit_.reset();
+    release_processor(processor_);
+  }
 
   // Runs `fn` from `sp` until it returns to the sentinel.
   void run(uintptr_t fn, uint64_t sp, GuestRegs& r);
   uint64_t sp() const { return jit_->GetSP(); }
 
   // Memory: the host's, at the same address.
-  std::optional<std::uint32_t> MemoryReadCode(Dynarmic::A64::VAddr vaddr) override { return load<uint32_t>(vaddr); }
   std::uint8_t MemoryRead8(Dynarmic::A64::VAddr vaddr) override { return load<uint8_t>(vaddr); }
   std::uint16_t MemoryRead16(Dynarmic::A64::VAddr vaddr) override { return load<uint16_t>(vaddr); }
   std::uint32_t MemoryRead32(Dynarmic::A64::VAddr vaddr) override { return load<uint32_t>(vaddr); }
@@ -343,14 +429,48 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
     store(vaddr + 8, value[1]);
   }
 
+  bool MemoryWriteExclusive8(Dynarmic::A64::VAddr a, std::uint8_t v, std::uint8_t e) override { return compare_and_swap(a, e, v); }
+  bool MemoryWriteExclusive16(Dynarmic::A64::VAddr a, std::uint16_t v, std::uint16_t e) override { return compare_and_swap(a, e, v); }
+  bool MemoryWriteExclusive32(Dynarmic::A64::VAddr a, std::uint32_t v, std::uint32_t e) override { return compare_and_swap(a, e, v); }
+  bool MemoryWriteExclusive64(Dynarmic::A64::VAddr a, std::uint64_t v, std::uint64_t e) override { return compare_and_swap(a, e, v); }
+  bool MemoryWriteExclusive128(Dynarmic::A64::VAddr a, Dynarmic::A64::Vector v, Dynarmic::A64::Vector e) override {
+    uint64_t expected[2] = {e[0], e[1]};
+    const uint64_t value[2] = {v[0], v[1]};
+    return compare_and_swap_128(a, expected, value);
+  }
+
   void InterpreterFallback(Dynarmic::A64::VAddr pc, size_t) override {
-    fault_ = "arm64 : instruction non traduite à 0x" + hex(pc);
+    if (emulate(pc)) {
+      jit_->SetPC(pc + 4);
+      return;
+    }
+    fault_ = "arm64 : instruction non traduite à 0x" + hex(pc) + " (" + hex(load<uint32_t>(pc)) + ")";
     jit_->HaltExecution();
   }
   void CallSVC(std::uint32_t swi) override;
   void ExceptionRaised(Dynarmic::A64::VAddr pc, Dynarmic::A64::Exception exception) override {
-    fault_ = "arm64 : exception " + std::to_string(int(exception)) + " à 0x" + hex(pc);
+    // A branch to host code (a function pointer of the host: JNI tables, dlsym...): a host call,
+    // then back to the caller (X30).
+    if (exception == Dynarmic::A64::Exception::NoExecuteFault && host_code(pc)) {
+      try {
+        Import im;
+        im.host = pc;
+        call_host(im);
+        jit_->SetPC(jit_->GetRegister(30));
+        return;
+      } catch (const std::exception& e) {
+        fault_ = e.what();
+      }
+    } else {
+      fault_ = "arm64 : exception " + std::to_string(int(exception)) + " à 0x" + hex(pc);
+    }
     jit_->HaltExecution();
+  }
+  // Instruction fetch: guest code is read where it is; host code is not AArch64 (nullopt: the
+  // NoExecuteFault above).
+  std::optional<std::uint32_t> MemoryReadCode(Dynarmic::A64::VAddr vaddr) override {
+    if (host_code(vaddr)) return std::nullopt;
+    return load<uint32_t>(vaddr);
   }
   void AddTicks(std::uint64_t) override {}
   std::uint64_t GetTicksRemaining() override { return 1u << 20; }
@@ -368,9 +488,16 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
   }
   void call_host(const Import& im);
   void tls_descriptor();
+  bool emulate(uint64_t pc);
+  uint64_t reg(unsigned n) const { return n == 31 ? 0 : jit_->GetRegister(n); }  // XZR
+  uint64_t base(unsigned n) const { return n == 31 ? jit_->GetSP() : jit_->GetRegister(n); }
+  void set_reg(unsigned n, uint64_t v) {
+    if (n != 31) jit_->SetRegister(n, v);
+  }
 
   Thread& thread_;
   uint64_t* tpidr_el0_;
+  size_t processor_ = acquire_processor();
   uint64_t tpidrro_el0_ = 0;
   std::unique_ptr<Dynarmic::A64::Jit> jit_;
   bool returned_ = false;
@@ -434,7 +561,76 @@ Translator::Translator(Thread& thread, uint64_t* tpidr_el0) : thread_(thread), t
   config.tpidr_el0 = tpidr_el0_;
   config.tpidrro_el0 = &tpidrro_el0_;
   config.enable_cycle_counting = false;
+  config.global_monitor = &monitor();
+  config.processor_id = processor_;
   jit_ = std::make_unique<Dynarmic::A64::Jit>(config);
+}
+
+bool Translator::emulate(uint64_t pc) {
+  const uint32_t i = load<uint32_t>(pc);
+  const unsigned size = i >> 30, rs = (i >> 16) & 31, rn = (i >> 5) & 31, rt = i & 31;
+  // LD<op> / SWP: size 111 0 00 A R 1 Rs o3 opc 00 Rn Rt (o3 opc = 1 100 is LDAPR: a load).
+  if ((i & 0x3F200C00u) == 0x38200000u) {
+    const unsigned o3 = (i >> 15) & 1, opc = (i >> 12) & 7;
+    if (o3 && opc == 4) {  // LDAPR: an acquire load (TSO covers it)
+      uint64_t v = 0;
+      std::memcpy(&v, reinterpret_cast<const void*>(uintptr_t(base(rn))), size_t(1) << size);
+      set_reg(rt, v);
+      return true;
+    }
+    if (o3 && opc != 0) return false;
+    uint64_t old = 0;
+    const uint64_t a = base(rn), v = reg(rs);
+    switch (size) {
+      case 0: lse_op<uint8_t>(opc, o3, a, v, old); break;
+      case 1: lse_op<uint16_t>(opc, o3, a, v, old); break;
+      case 2: lse_op<uint32_t>(opc, o3, a, v, old); break;
+      default: lse_op<uint64_t>(opc, o3, a, v, old); break;
+    }
+    set_reg(rt, old);
+    return true;
+  }
+  // CAS: size 001000 1 L 1 Rs o0 11111 Rn Rt.
+  if ((i & 0x3FA07C00u) == 0x08A07C00u) {
+    const uint64_t a = base(rn), expected = reg(rs), value = reg(rt);
+    uint64_t old = 0;
+    auto cas = [&](auto zero) {
+      using T = decltype(zero);
+      T e = T(expected);
+      __atomic_compare_exchange_n(reinterpret_cast<T*>(uintptr_t(a)), &e, T(value), false, __ATOMIC_SEQ_CST,
+                                  __ATOMIC_SEQ_CST);
+      old = e;  // the value in memory, written or not
+    };
+    switch (size) {
+      case 0: cas(uint8_t{}); break;
+      case 1: cas(uint16_t{}); break;
+      case 2: cas(uint32_t{}); break;
+      default: cas(uint64_t{}); break;
+    }
+    set_reg(rs, old);
+    return true;
+  }
+  // CASP: 0 sz 001000 0 L 1 Rs o0 11111 Rn Rt (register pairs).
+  if ((i & 0xBFA07C00u) == 0x08207C00u) {
+    const bool wide = (i >> 30) & 1;
+    const uint64_t a = base(rn);
+    if (!wide) {
+      const uint64_t e = (reg(rs) & 0xFFFFFFFFu) | (reg(rs + 1) << 32), v = (reg(rt) & 0xFFFFFFFFu) | (reg(rt + 1) << 32);
+      uint64_t old = e;
+      __atomic_compare_exchange_n(reinterpret_cast<uint64_t*>(uintptr_t(a)), &old, v, false, __ATOMIC_SEQ_CST,
+                                  __ATOMIC_SEQ_CST);
+      set_reg(rs, old & 0xFFFFFFFFu);
+      set_reg(rs + 1, old >> 32);
+    } else {
+      uint64_t old[2] = {reg(rs), reg(rs + 1)};
+      const uint64_t value[2] = {reg(rt), reg(rt + 1)};
+      compare_and_swap_128(a, old, value);
+      set_reg(rs, old[0]);
+      set_reg(rs + 1, old[1]);
+    }
+    return true;
+  }
+  return false;
 }
 
 void Translator::run(uintptr_t fn, uint64_t sp, GuestRegs& r) {

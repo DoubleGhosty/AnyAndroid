@@ -186,3 +186,55 @@ TEST(arm64_is_called_back_by_the_host) {
   const char* text = "abc";
   CHECK_EQ(call(*lib, "guarded", {reinterpret_cast<uintptr_t>(text)}), uint64_t(('a' * 31 + 'b') * 31 + 'c'));
 }
+
+namespace {
+
+long long AA_SYSV table_add_host(long long a, long long b) { return a * 1000 + b; }
+double AA_SYSV table_scale_host(double d, long long k) { return d * double(k); }
+
+}  // namespace
+
+TEST(arm64_atomics_and_host_pointers) {
+  arm64::install();
+  std::vector<uint8_t> file = arm64_lib("libaa_arm64atomics.so");
+  CHECK(file.size() > 1000);
+  auto lib = elf::Library::load(file, "libaa_arm64atomics.so", nullptr);
+  lib->run_initializers();
+
+  // Four threads on one counter: LDAXR/STLXR, LDADDAL, CASAL; no update lost.
+  constexpr int kThreads = 4;
+  constexpr long kEach = 20000;
+  alignas(8) long long exclusive = 0, lse = 0;
+  alignas(4) int cas = 0;
+  std::vector<std::thread> threads;
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([&] {
+      call(*lib, "add_exclusive", {reinterpret_cast<uintptr_t>(&exclusive), kEach});
+      call(*lib, "add_lse", {reinterpret_cast<uintptr_t>(&lse), kEach});
+      call(*lib, "add_cas", {reinterpret_cast<uintptr_t>(&cas), kEach});
+    });
+  }
+  for (std::thread& t : threads) t.join();
+  CHECK_EQ(exclusive, kThreads * kEach);
+  CHECK_EQ(lse, kThreads * kEach);
+  CHECK_EQ(cas, int(kThreads * kEach));
+
+  alignas(16) long long v[6] = {7, 0xFF, 5, 0, 1, 2};
+  CHECK_EQ(call(*lib, "lse_misc", {reinterpret_cast<uintptr_t>(v)}), uint64_t(7 + 0xFF + 5 + 1 + 2));
+  CHECK_EQ(v[0], 100LL);
+  CHECK_EQ(v[1], 0x0FLL);
+  CHECK_EQ(v[2], 7LL);
+  CHECK_EQ(v[4], 30LL);
+  CHECK_EQ(v[5], 40LL);
+
+  // A table of host functions called through plain pointers.
+  struct Table {
+    void* add;
+    void* scale;
+  } table{reinterpret_cast<void*>(&table_add_host), reinterpret_cast<void*>(&table_scale_host)};
+  CHECK_EQ(call(*lib, "table_add", {reinterpret_cast<uintptr_t>(&table), 12, 34}), uint64_t(12034));
+  void* scale = lib->symbol("table_scale_fixed");
+  CHECK(scale != nullptr);
+  const uint64_t args[] = {reinterpret_cast<uintptr_t>(&table)};
+  CHECK_EQ(arm64::call_double(reinterpret_cast<uintptr_t>(scale), args), 10.0);  // a double through D0 and XMM0
+}

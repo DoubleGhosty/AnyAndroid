@@ -14,6 +14,9 @@
 // the translator; each thread has a translator per nesting level (guest -> host -> guest) and a
 // TLS block for TPIDR_EL0 (stack guard at slot 5); R_AARCH64_TLSDESC resolves through the
 // translator to the ELF TLS blocks of elf_tls.h.
+// A4 (part): LDXR/STXR through dynarmic's global monitor (STXR as a host compare-and-swap), the
+// LSE atomics dynarmic does not decode emulated with host atomics, and branches into host code
+// (function pointers of the host: JNI tables, dlsym) turned into host calls.
 #pragma once
 
 #include <cstdint>
