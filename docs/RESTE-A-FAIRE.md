@@ -1,0 +1,302 @@
+# Ce qui reste à faire vers « Android natif sur Windows »
+
+*Analyse du 22 décembre 2026, sur `main` au commit `8ef2f32`.* Sources : [README.md](../README.md),
+[STATUS.md](STATUS.md), [HANDOFF.md](HANDOFF.md) §9 et §11, les ADR, `tests/CMakeLists.txt` et
+les marques « Not done », « non implémenté » et `throw_unsupported` du code. Ce document ne
+compte aucun jalon : il liste ce qui manque. Les preuves restent dans STATUS.md.
+
+Effort : **S** = un jour ou moins, **M** = quelques jours, **L** = une à trois semaines,
+**XL** = plus d'un mois. « Utilisateur » : le travail demande un compte, un téléchargement
+qu'il doit accepter, ou une décision qui lui revient.
+
+## 1. Résumé
+
+| Étape | Avancement (STATUS) | Ce qui la termine |
+|---|---:|---|
+| G0 Mesure | 100 % | fait |
+| G1 Runtime | 100 % | fait |
+| G2 libcore AOSP | 100 % | fait (0 native manquante) |
+| G3 framework.jar, application AOSP | 100 % | fait (DeskClock, Calendar, Settings…) |
+| G4 Couche native ELF | 88 % | les écarts de l'ABI ARM64, les signaux, la mémoire partagée, `libandroid`/`libmediandk` |
+| G5 microG puis GApps | 50 % | critère de l'ADR-002 : « GSF + GmsCore démarrent, connexion d'un compte de test, **notification FCM reçue** » ; puis le Play Store qui installe |
+| **Total pondéré** | **≈ 87 %** | |
+
+Le but (README, STATUS) : un APK s'ouvre comme un programme Windows ordinaire, dans sa fenêtre,
+sans machine virtuelle ni émulateur, Google Play Services compris. Les pourcentages mesurent le
+plan des ADR. **Ils ne couvrent pas** plusieurs sujets sans lesquels un utilisateur ordinaire ne
+pourra pas s'en servir : OpenGL ES, codecs média, performance, installateur, lanceur,
+notifications Windows, isolation. Ces sujets sont regroupés en §2.3. Une fois G4 et G5 à 100 %,
+le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
+
+## 2. Par étape
+
+### 2.1 G4 : code natif (88 %)
+
+**ABI ARM64 incomplète** (STATUS G4 « Pas encore », ADR-013 « Écarts connus »).
+- *Manque* : les structures de plus de 16 octets passées ou rendues par valeur (AAPCS64 : par
+  adresse et X8 ; System V : autrement), les HFA, plus de huit arguments flottants, les positions
+  `%n$` dans les `va_list` reconstruits, `fenv`/FPCR, `mallinfo`, les `syscall` bruts (`SVC #0`)
+  autres que `futex`, `gettid` et `getrandom`, le masque de signaux de `sigsetjmp`.
+- *Pourquoi* : chaque écart fait planter ou rend un résultat faux dans une bibliothèque ARM
+  seulement. Ces bibliothèques font la majorité du Play Store et des jeux.
+- *Comment* : `runtime/arm64/host_call.S`, `guest_abi.cpp`. Pour les structures, il faut la
+  signature : la prendre aux imports connus (table des shims) ou au `jmethodID`, comme pour
+  `Call*MethodV`. Prouver par des tests unitaires du type `arm64_calls_the_host`.
+- *Effort* : M. *Utilisateur* : non.
+
+**Fautes et signaux de l'invité.**
+- *Manque* : une faute de l'invité dans un rappel termine le processus. Pas de gestionnaire de
+  signal de l'invité, pas d'exception C++ qui traverse des cadres de l'hôte, pas de
+  `sigaltstack`. Côté x86_64 aussi : aucun signal né d'une faute du processeur (`SIGSEGV`,
+  `SIGBUS`, `SIGFPE`), d'une minuterie (`timer_create`, `alarm`) ou d'un autre processus
+  (ADR-009, « Écarts restants »).
+- *Pourquoi* : les moteurs de jeu, Breakpad/Crashpad (rapports de plantage) et les machines
+  virtuelles embarquées (JavaScriptCore, Hermes, mono) se servent de `SIGSEGV`. Sans lui, ces
+  applications meurent.
+- *Comment* : le gestionnaire vectorisé (VEH) de `runtime/bionic/signals.cpp` et
+  `runtime/elf/elf_tls.cpp` change une faute en signal délivré au fil, avec un `ucontext` Linux
+  construit (x86_64 ou arm64). Minuteries : `CreateTimerQueueTimer` plus l'APC déjà en place.
+  Entre processus : une trame sur le canal de `process_ipc.cpp`.
+- *Effort* : L. *Utilisateur* : non.
+
+**Mémoire partagée.**
+- *Manque* : ashmem, `memfd_create`, `android.os.SharedMemory`, `AHardwareBuffer`, les blobs de
+  `Parcel` (`readBlob` lève une exception, `framework_parcel.cpp:505`). Une projection `mmap`
+  partagée ne voit pas les écritures faites ensuite par un descripteur (ADR-009). Une
+  `CursorWindow` de plus de 16 Kio voyage copiée.
+- *Pourquoi* : les grands `Bitmap` passés par Binder (notifications, partage), les gros curseurs,
+  les codecs et Chromium en dépendent.
+- *Comment* : un mapping Windows nommé derrière un descripteur du VFS. Le mécanisme existe déjà
+  pour `ApplicationSharedMemory` et les régions `-shm` de SQLite. Le passage par poignée dupliquée
+  existe aussi (`OpenFile::host_handle`).
+- *Effort* : L. *Utilisateur* : non.
+
+**AF_UNIX et descripteurs.**
+- *Manque* : `SCM_CREDENTIALS` natif, l'état AF_UNIX (nom, `SCM_RIGHTS` en attente) qui passe
+  d'un processus à l'autre, AF_NETLINK (EAFNOSUPPORT), `MessageQueue.nativeSetFileDescriptorEvents`
+  (`framework_natives.cpp:411`, non pris en charge).
+- *Effort* : M. *Utilisateur* : non.
+
+**Bibliothèques NDK de la plateforme.**
+- *Manque* : `libjnigraphics` ne gère que les `Bitmap` ARGB_8888. `libandroid` est partielle
+  (`ANativeWindow`, `AAssetManager`, `ASensorManager`…). `libmediandk` est absente. Symboles
+  encore manquants, d'après STATUS : OpenCV 125, CameraX 7, Mapbox 142 (dont EGL/GLES).
+- *Comment* : `runtime/bionic/jnigraphics.cpp` et `looper.cpp` servent de modèles ;
+  `anyandroid native load <apk|.so>` donne la liste exacte des symboles manquants.
+- *Effort* : M pour `libandroid`. `libmediandk` dépend des codecs (§2.3). *Utilisateur* : non.
+
+**Chargeur ELF.** Il manque les versions de symboles et l'ordre `DT_SYMBOLIC`
+(`elf_loader.h:31`). Il n'y a qu'un espace de noms par processus, et les `DT_NEEDED` ne sont pas
+cherchés dans `/system`. Une méthode native qui reçoit plus de 16 arguments sur la pile n'est pas
+prise en charge (`jni.cpp:1179`). *Effort* : M. *Utilisateur* : non.
+
+**ARM 32 bits** (armeabi-v7a), non pris en charge. Cela touche les anciens jeux et les
+applications qui ne livrent que du 32 bits. dynarmic a une interface A32, mais il faudrait un
+second ABI bionic et une autre taille de pointeur. *Effort* : XL. *Utilisateur* : décision de
+périmètre.
+
+**Validation sur d'autres applications ARM seulement.** MuPDF est la seule
+(`process-mupdf-arm64`). D'autres applications F-Droid, prises avec leur SHA-256 comme
+`fetch-android-inputs.sh --mupdf`, révéleraient les écarts suivants. *Effort* : M.
+*Utilisateur* : non pour F-Droid.
+
+**Performance de la traduction** : de l'ordre de ×2 à ×5 (ADR-013). Rien n'a été mesuré ni
+optimisé. *Effort* : L.
+
+### 2.2 G5 : services Google (50 %)
+
+**Le Play Store installe des applications.**
+- *État* : connecté à un compte le 22 décembre, à la main (M3 de l'ADR-012). Le catalogue, le
+  téléchargement et l'installation n'ont pas été essayés.
+- *Manque certain* : `PackageInstallerService` ne fait pas les sessions (« Not done: sessions
+  (createSession, openSession, commit), uninstall, archiving »). Une installation à l'exécution
+  demande aussi : l'ajout du paquet à `PackageService` (aujourd'hui, l'index vient de l'image et
+  des APK passés à `exec`), le stockage persistant sous `/data/app`, les diffusions
+  `PACKAGE_ADDED`, puis le lancement de l'application installée.
+- *Pourquoi* : c'est l'usage attendu de « Google Play compris ».
+- *Comment* : porter `PackageInstallerSession` et la partie installation de
+  `PackageManagerService` (Android 17), d'abord prouvés par un e2e sans réseau : une application
+  d'exemple installe un APK local par session. Ensuite seulement le Play Store.
+- *Effort* : L, puis M pour le parcours du Play Store. *Utilisateur* : non pour les sessions ;
+  oui pour l'essai du Play Store (compte, réseau).
+
+**Test en échec : `e2e-process-gmscore-add-account-single-process`.** Le sélecteur de compte
+s'ouvre au lieu de l'écran d'ajout, et cela arrive aussi avec l'ancien code. Hypothèse à
+vérifier, non établie : un compte ou un état gardé dans un dossier de données que le test partage
+avec les essais manuels. *Effort* : S à M. *Utilisateur* : non.
+
+**Message FCM reçu par une application** : c'est le critère de sortie de G5 dans l'ADR-002. La
+connexion MCS est prouvée (`net-gmscore-fcm`), mais aucun message n'a été poussé. Il faut un
+projet Firebase (identifiants d'expéditeur) et une application d'exemple qui s'enregistre.
+*Effort* : M. *Utilisateur* : **oui** (projet Firebase).
+
+**Connexion MCS persistante.** Le heartbeat de 300 s est vu. Pas vérifiés : la tenue sur des
+heures, la reconnexion quand l'hôte perd le réseau. `ConnectivityService` ne suit ni les adresses,
+ni les routes, ni la perte du réseau de l'hôte. Une alarme ne se déclenche que tant qu'AnyAndroid
+tourne (`AlarmService`). *Effort* : M. *Utilisateur* : non (réseau seulement).
+
+**Play Integrity, SafetyNet, DroidGuard.** Garde-fou de l'ADR-002 §5 : aucun contournement, aucune
+usurpation d'empreinte. Les applications qui exigent l'intégrité de l'appareil (banques, une
+partie du streaming) **resteront refusées**. Ce qu'il reste à faire : faire tourner DroidGuard
+honnêtement (`__progname` lui est déjà fourni) et dire dans le README quel verdict on obtient.
+*Utilisateur* : l'enregistrement officiel de l'identifiant GSF auprès de Google est sa décision.
+
+**Applications Google : Gmail, Maps, YouTube, jamais essayées.** Gmail est sans doute le plus
+proche (WebView, comptes, synchronisation). Maps demande OpenGL ES. YouTube demande MediaCodec
+(H.264, VP9 ou AV1) et la vidéo sur `Surface`. *Effort* : M par application, sans compter GL et
+les codecs. *Utilisateur* : APK venus de l'image GMS ou fournis par lui, et un compte.
+
+**Écarts des processus multiples (ADR-011, ADR-012).**
+- Les diffusions implicites exemptées (`BOOT_COMPLETED`…) ne vont qu'à l'application lancée
+  (`BroadcastQueue.java:52`). *M*.
+- MediaProvider met environ 20 s à démarrer (plus sous `ctest -j6`). Pistes : le démarrer en
+  arrière-plan au « boot », lire les APEX à la demande (STATUS, « Problèmes connus » : environ
+  3 s par index). *M*.
+- L'ANR est seulement journalisé. Les processus inutilisés ne sont jamais arrêtés. Chaque
+  processus démarre un runtime complet (pas de zygote). *M*.
+- `AccountService` ne compare pas les signatures des uid comme le fait AOSP. Avec plusieurs
+  comptes, `getAccountByTypeAndFeatures` rend `ERROR_CODE_UNSUPPORTED_OPERATION` (il faudrait
+  `ChooseAccountActivity`). *S à M*.
+- Les superpositions RRO de l'image ne sont pas appliquées. Le stockage aconfig des APEX n'est
+  pas servi (HANDOFF §11). *S à M*.
+
+### 2.3 Hors des étapes, mais nécessaire à l'objectif
+
+**OpenGL ES, EGL, Vulkan.** `framework_egl.cpp` rend `EGL_NO_DISPLAY`, et HWUI dessine en
+logiciel.
+- *Bloque* : Gallery2 (`GLSurfaceView`), Mapbox et Maps, l'aperçu de CameraX, les jeux,
+  probablement les moteurs qui exigent GL ou Vulkan.
+- *Comment* : écrire d'abord un ADR. Options : ANGLE sur Direct3D 11 (rapide, licence BSD), ou
+  SwiftShader ou Mesa llvmpipe (logiciel, plus simple à intégrer). La surface EGL doit se
+  brancher sur le compositeur existant. Premier jalon : Gallery2 en e2e.
+- *Effort* : XL. *Utilisateur* : approbation de la dépendance.
+
+**Codecs média.** `MediaCodec` n'a aucun codec (`framework_media_player.cpp:370`). Le son couvre
+WAV, Ogg Vorbis et MP3. Absents : AAC, Opus, FLAC, toute la vidéo, `VolumeShaper`, les effets.
+*Comment* : Media Foundation de Windows (H.264, AAC), ou libopus, libvpx et dav1d. *Effort* : L à
+XL.
+
+**Matériel.**
+- Caméra : aucune (`getNumberOfCameras` = 0) ; Media Foundation vers une HAL Camera2. *XL*.
+- Capteurs : absents (`SystemSensorManager`) ; API Sensor de Windows. *M*.
+- Position : seul le fournisseur `passive` existe ; `Windows.Devices.Geolocation`. *M*.
+  *Utilisateur* : autorisation de position côté Windows.
+- Bluetooth, Wi-Fi, téléphonie : absents par choix (« appareil sans… »). Priorité basse.
+
+**Intégration Windows.**
+- Pas de service `clipboard` dans `SystemServer.java` : il faut le relier au presse-papiers
+  Win32. *S à M*.
+- IME : `InputMethodService` n'a aucune méthode de saisie. La saisie composée (accents morts,
+  CJK, emoji) demande TSF ou IMM. *M à L*.
+- Accessibilité : il faudrait un pont vers UI Automation. *L*.
+- Notifications : `NotificationService` les enregistre mais rien ne s'affiche (`StatusBarService`
+  : « Not done: everything SystemUI shows »). Il faut les toasts de Windows, ce qui demande un
+  AppUserModelID, donc un paquet installé. *M*.
+- Fenêtres : une seule fenêtre Win32. Elle ne change pas de forme à la rotation, et redimensionner
+  ne change pas la configuration. Les activités translucides ne sont pas gérées, ni les tâches en
+  fenêtres séparées, ni `singleInstancePerTask`, ni les documents récents. *L*.
+
+**Permissions.** Toutes sont accordées (STATUS, ligne 762). Il manque les demandes à
+l'exécution par le `PermissionController` de l'image. C'est un enjeu de sécurité et de
+fidélité. *M*.
+
+**Lanceur et produit pour le grand public.**
+- Aujourd'hui, tout se lance par une ligne de commande `exec --bootclasspath … --system-image …`.
+  Il n'y a pas d'écran d'accueil (« sans écran d'accueil à montrer, le processus se termine »).
+- Il faudrait : un installateur (MSIX ou autre), l'association des `.apk`, des raccourcis dans le
+  menu Démarrer par application, et la récupération guidée de la GSI (plusieurs Go, licence que
+  l'utilisateur accepte).
+- *Effort* : L. *Utilisateur* : décisions (forme de distribution, certificat de signature).
+
+**Performance.** Le bytecode est interprété, sans JIT. GmsCore met encore environ 18 s à
+démarrer. Chaque processus refait l'amorçage. *Comment* : profiler d'abord. Ensuite, une image
+préchargée des classes du framework (ce qui tiendrait lieu de zygote, puisque `fork` n'existe pas
+sous Windows), puis un JIT x86_64 ou une compilation à l'avance. *Effort* : XL.
+
+**Sécurité et isolation.** Le modèle de menaces traite le code Android comme non fiable. Pourtant,
+le code natif des `.so` tourne directement dans le processus, avec tous les droits de l'utilisateur
+Windows. *Comment* : AppContainer ou un jeton à faible intégrité par processus d'application, puis
+réexaminer le bac à sable du VFS. *Effort* : L. *Utilisateur* : décision (cela peut casser
+WebView2 et le réseau).
+
+**Licence** : « à décider » (README ; Apache-2.0 envisagée par l'ADR-002, D3). Rien ne peut être
+distribué avant. *Utilisateur* : **oui**.
+
+### 2.4 Tests et outillage
+
+- Des tests dépassent leur délai sous la charge de `ctest -j6` (MediaProvider, GmsCore à quatre
+  processus). `PROCESSORS` existe déjà dans `tests/CMakeLists.txt`. À ajouter : un
+  `RESOURCE_LOCK` pour les tests GmsCore et MediaProvider, et des délais revus. *S*.
+- La CI Windows n'a que la configuration à 27 suites. Le vrai framework ne se vérifie qu'en local
+  (119 appels `aa_e2e` dans `tests/CMakeLists.txt`). Un exécuteur auto-hébergé avec les entrées
+  Android changerait cela. *M*. *Utilisateur* : machine et décision.
+- M3 n'a aucun test automatique (il faut un compte). Le garder manuel, en le documentant dans
+  STATUS.
+- `tools/progress.py` : chiffres codés en dur, SVG non échappé, lien vers un autre compte
+  (HANDOFF §11). *S à M*.
+- L'en-tête de STATUS.md date du 9 décembre (« 61 suites ») : à rafraîchir après la prochaine
+  campagne complète. *S*.
+
+## 3. Priorités recommandées
+
+L'ordre suit la valeur pour l'objectif : d'abord la robustesse de ce qui existe, puis le Play
+Store qui installe, puis les applications natives ARM, puis les manques qui bloquent des familles
+entières d'applications.
+
+1. **Réparer `e2e-process-gmscore-add-account-single-process`** (S/M). Sans utilisateur.
+2. **Supprimer les dépassements de délai sous `ctest -j6`** (verrous de ressources, délais) (S).
+   Sans utilisateur.
+3. **Sessions de `PackageInstaller` et installation à l'exécution**, avec un e2e qui installe un
+   APK local puis le lance (L). Sans utilisateur.
+4. **Combler l'ABI ARM64** (structures par valeur, HFA, plus de huit flottants, `%n$`, `fenv`,
+   masque de `sigsetjmp`), avec des tests unitaires (M). Sans utilisateur.
+5. **Essayer trois ou quatre autres applications F-Droid ARM seulement** et corriger ce qu'elles
+   révèlent (M). Sans utilisateur.
+6. **Signaux nés des fautes (x86_64 et invité ARM64), minuteries, gestionnaires de l'invité** (L).
+   Sans utilisateur.
+7. **Mémoire partagée** (`SharedMemory`, ashmem, `memfd`, blobs de `Parcel`) (L). Sans
+   utilisateur.
+8. **Diffusions implicites exemptées vers tous les paquets ; MediaProvider démarré en
+   arrière-plan** (M). Sans utilisateur.
+9. **`clipboard` et notifications vers Windows** (M). Sans utilisateur.
+10. **Demandes de permissions à l'exécution** par le `PermissionController` de l'image (M). Sans
+    utilisateur.
+11. **ADR OpenGL ES** (ANGLE ou rendu logiciel), puis EGL et GLES2 jusqu'à Gallery2 (XL). Sans
+    utilisateur pour l'ADR et le prototype ; il approuve la dépendance.
+12. **MediaCodec sur Media Foundation** (AAC, H.264) (L). Sans utilisateur.
+13. **Le Play Store : parcourir le catalogue, installer une application gratuite** (M, après le
+    point 3). **Avec l'utilisateur** (compte, réseau).
+14. **Un message FCM reçu par une application d'exemple** : critère de sortie de G5 (M). **Avec
+    l'utilisateur** (projet Firebase).
+15. **Gmail, depuis l'image GMS** (M). **Avec l'utilisateur** (compte).
+16. **Profilage et chemins rapides de l'interpréteur**, puis étude d'un JIT ou d'une image
+    préchargée (XL). Sans utilisateur.
+17. **IME par TSF et fenêtres multiples redimensionnables** (L). Sans utilisateur.
+18. **Lanceur, installateur, raccourcis Windows** (L). **Décisions de l'utilisateur**.
+19. **Isolation par AppContainer** (L). **Décision de l'utilisateur**.
+20. **Licence du projet** (S). **Décision de l'utilisateur**.
+
+## 4. Risques et inconnues
+
+- **Intégrité et comptes** : un appareil honnête « AnyAndroid » n'est pas certifié. Google peut
+  limiter certaines fonctions du compte sur un appareil non enregistré. Des connexions
+  automatisées pourraient faire signaler le compte : les vérifications qui touchent un vrai
+  compte restent manuelles.
+- **Côté serveur de Google** : le checkin, MCS et les API du Play Store peuvent changer sans
+  préavis. Les tests réseau (`AA_NETWORK_TESTS`) sont par nature instables (exemples dans STATUS :
+  coupure du Wi-Fi, « No service »).
+- **Juridique** : licence GSI, conditions des GApps, aucun binaire Google dans le dépôt. La
+  licence du projet n'est pas choisie, ce qui bloque toute distribution.
+- **OpenGL** : la voie (ANGLE ou rendu logiciel) n'est pas choisie. HWUI et les applications
+  supposent souvent un GPU ; le coût réel est inconnu.
+- **Performance** : même complètes, les applications lourdes pourraient rester trop lentes avec un
+  interpréteur et une traduction ARM de ×2 à ×5. Rien n'est mesuré.
+- **Mécanismes propres à Windows** : la correction de `%fs` par VEH vers les emplacements TLS du
+  TEB, `QueueUserAPC2` (Windows 11) et `WSADuplicateSocketW` lient le projet à Windows 10 ou 11
+  récents. Ils sont fragiles face à du code qui se protège (anti-triche, DRM).
+- **Dépendances tierces** (dynarmic, Expat, BoringSSL…) : il faut suivre leur entretien et leurs
+  failles.
+- **Mémoire** : un runtime complet par processus et quatre processus pour GmsCore. Sur une machine
+  modeste, la consommation n'a pas été mesurée.
+- **Couverture** : la CI publique ne voit pas le vrai framework. Une régression peut passer
+  inaperçue entre deux campagnes locales complètes.
