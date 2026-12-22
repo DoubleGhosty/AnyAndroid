@@ -254,7 +254,30 @@ void collect_methods(rt::Class* c, bool public_only, bool inherited, bool constr
   }
 }
 
+// Class.getField's search: the class's own public field, then its superinterfaces' (each in
+// order, recursively), then its superclass's (JLS 8.3, Class.getField).
+rt::Field* find_public_field(rt::Class* c, const std::string& name) {
+  if (!c) return nullptr;
+  if (rt::Field* f = c->declared_field(name, ""); f && (f->access & dex::kAccPublic)) return f;
+  for (rt::Class* i : c->interfaces) {
+    if (rt::Field* f = find_public_field(i, name)) return f;
+  }
+  return find_public_field(c->super, name);
+}
+
+// The interfaces of a class, each once: its superclasses', then its own after their superinterfaces
+// (the order of ART's ifTable).
+void all_interfaces(rt::Class* k, std::vector<rt::Class*>& out) {
+  if (!k) return;
+  all_interfaces(k->super, out);
+  for (rt::Class* i : k->interfaces) {
+    all_interfaces(i, out);
+    if (std::find(out.begin(), out.end(), i) == out.end()) out.push_back(i);
+  }
+}
+
 rt::Field* find_field(rt::Class* c, const std::string& name, bool public_only, bool inherited) {
+  if (public_only && inherited) return find_public_field(c, name);
   for (rt::Class* k = c; k; k = inherited ? k->super : nullptr) {
     if (rt::Field* f = k->declared_field(name, "")) {
       if (!public_only || (f->access & dex::kAccPublic)) return f;
@@ -734,11 +757,23 @@ void register_class_reflection(rt::NativeRegistry& r) {
   auto fields = [](bool public_only, bool inherited) {
     return [public_only, inherited](Runtime& rt, NativeArgs& a) -> uint64_t {
       std::vector<Handle> objs;
-      for (rt::Class* k = class_arg(rt, a.h(0), "Class"); k; k = inherited ? k->super : nullptr) {
+      rt::Class* self = class_arg(rt, a.h(0), "Class");
+      for (rt::Class* k = self; k; k = inherited ? k->super : nullptr) {
         for (const auto& f : k->fields) {
           if (!public_only || (f->access & dex::kAccPublic)) objs.push_back(make_field_object(rt, f.get()));
         }
         if (!inherited) break;
+      }
+      // getFields (getPublicFieldsRecursive): then the public fields of its interfaces, in ART's
+      // ifTable order (BaseColumns._ID of MediaStore's column classes, read by ProjectionHelper).
+      if (inherited && public_only) {
+        std::vector<rt::Class*> interfaces;
+        all_interfaces(self, interfaces);
+        for (rt::Class* i : interfaces) {
+          for (const auto& f : i->fields) {
+            if (f->access & dex::kAccPublic) objs.push_back(make_field_object(rt, f.get()));
+          }
+        }
       }
       return object_array(rt, "[Ljava/lang/reflect/Field;", objs);
     };
