@@ -1,8 +1,5 @@
 // The process and its threads as bionic reports them: ids, end of the process, prctl,
-// scheduling, signal sets and masks.
-//
-// Signals are not delivered (G4: no signal is raised in an AnyAndroid process): a thread's
-// mask is kept and read back, as sigprocmask and pthread_sigmask would. fork does not exist:
+// scheduling (signals: signals.cpp). fork does not exist:
 // __register_atfork accepts handlers that never run. exit and _exit end the whole process, as
 // on Android, where it is the application's.
 #include <windows.h>
@@ -22,80 +19,7 @@ namespace aa::bionic {
 
 namespace {
 
-// bionic x86_64: sigset_t is an unsigned long, one bit per signal 1 to 64 (bit sig - 1).
-using SigSet = uint64_t;
-constexpr int kNsig = 64;
-thread_local SigSet t_mask = 0;
 
-int AA_SYSV bi_sigemptyset(SigSet* set) {
-  if (!set) return fail(kEINVAL);
-  *set = 0;
-  return 0;
-}
-int AA_SYSV bi_sigfillset(SigSet* set) {
-  if (!set) return fail(kEINVAL);
-  *set = ~SigSet(0);
-  return 0;
-}
-int AA_SYSV bi_sigaddset(SigSet* set, int sig) {
-  if (!set || sig < 1 || sig > kNsig) return fail(kEINVAL);
-  *set |= SigSet(1) << (sig - 1);
-  return 0;
-}
-int AA_SYSV bi_sigdelset(SigSet* set, int sig) {
-  if (!set || sig < 1 || sig > kNsig) return fail(kEINVAL);
-  *set &= ~(SigSet(1) << (sig - 1));
-  return 0;
-}
-int AA_SYSV bi_sigismember(const SigSet* set, int sig) {
-  if (!set || sig < 1 || sig > kNsig) return fail(kEINVAL);
-  return (*set >> (sig - 1)) & 1 ? 1 : 0;
-}
-// SIG_BLOCK 0, SIG_UNBLOCK 1, SIG_SETMASK 2 (asm-generic). SIGKILL (9) and SIGSTOP (19) are never
-// blocked, as the kernel ignores them in a mask.
-int mask(int how, const SigSet* set, SigSet* old) {
-  if (old) *old = t_mask;
-  if (!set) return 0;
-  SigSet unblockable = (SigSet(1) << (9 - 1)) | (SigSet(1) << (19 - 1));
-  switch (how) {
-    case 0: t_mask |= *set; break;
-    case 1: t_mask &= ~*set; break;
-    case 2: t_mask = *set; break;
-    default: return kEINVAL;
-  }
-  t_mask &= ~unblockable;
-  return 0;
-}
-int AA_SYSV bi_pthread_sigmask(int how, const SigSet* set, SigSet* old) { return mask(how, set, old); }
-
-// sigaction (bionic's LP64 struct sigaction: int sa_flags, the handler, sa_mask, sa_restorer;
-// 32 bytes): the disposition of each signal is kept and read back, never used, as no signal is
-// delivered. SIGKILL and SIGSTOP refuse a new one (EINVAL), as the kernel does.
-struct LinuxSigaction {
-  int32_t sa_flags;
-  int32_t padding;
-  uint64_t handler;
-  SigSet sa_mask;
-  uint64_t sa_restorer;
-};
-static_assert(sizeof(LinuxSigaction) == 32);
-std::mutex g_sigaction_lock;
-LinuxSigaction g_actions[kNsig + 1] = {};
-int AA_SYSV bi_sigaction(int sig, const LinuxSigaction* act, LinuxSigaction* old) {
-  if (sig < 1 || sig > kNsig) return fail(kEINVAL);
-  if (act && (sig == 9 || sig == 19)) return fail(kEINVAL);
-  std::lock_guard<std::mutex> lock(g_sigaction_lock);
-  if (old) *old = g_actions[sig];
-  if (act) {
-    g_actions[sig] = *act;
-    g_actions[sig].padding = 0;
-  }
-  return 0;
-}
-int AA_SYSV bi_sigprocmask(int how, const SigSet* set, SigSet* old) {
-  int e = mask(how, set, old);
-  return e ? fail(e) : 0;
-}
 
 // Ends the process: _exit at once, exit after the exit handlers (__cxa_finalize) and stdio.
 [[noreturn]] void AA_SYSV bi__exit(int status) {
@@ -389,15 +313,6 @@ void add_process(Table& t) {
   t["setrlimit64"] = addr(&bi_setrlimit);
   t["prlimit"] = addr(&bi_prlimit);
   t["prlimit64"] = addr(&bi_prlimit);
-  t["sigemptyset"] = addr(&bi_sigemptyset);
-  t["sigfillset"] = addr(&bi_sigfillset);
-  t["sigaddset"] = addr(&bi_sigaddset);
-  t["sigdelset"] = addr(&bi_sigdelset);
-  t["sigismember"] = addr(&bi_sigismember);
-  t["pthread_sigmask"] = addr(&bi_pthread_sigmask);
-  t["sigprocmask"] = addr(&bi_sigprocmask);
-  t["sigaction"] = addr(&bi_sigaction);
-  t["sigaction64"] = addr(&bi_sigaction);
   t["setpriority"] = addr(&bi_setpriority);
   t["uname"] = addr(&bi_uname);
   t["sched_setaffinity"] = addr(&bi_sched_setaffinity);

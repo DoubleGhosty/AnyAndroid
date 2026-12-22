@@ -134,6 +134,18 @@ le verrou global. `mmap` de fichier copie le contenu (pas de cache de pages part
 une projection partagée accessible en écriture est réécrite par `msync` et `munmap`. Écarts : aucun
 signal n'est délivré, AF_UNIX et AF_NETLINK natifs refusés (EAFNOSUPPORT), pas de `SCM_RIGHTS`.
 
+Signaux le 22 décembre (`runtime/bionic/signals.cpp`) : disposition de chaque signal (`sigaction`,
+`SA_SIGINFO`, `SA_RESETHAND`, `SA_NODEFER`, masque du gestionnaire), masque et signaux en attente
+par fil, délivrance au fil appelant avant le retour de l'appel (`raise`, `kill` ou `pthread_kill`
+de lui-même) et à un autre fil par une APC utilisateur spéciale (`QueueUserAPC2`) qui l'interrompt
+où qu'il s'exécute, comme un signal ; un signal bloqué reste en attente jusqu'au déblocage ou à
+`sigwait`/`sigtimedwait` ; signal du processus au fil appelant, sinon à un fil qui ne le bloque
+pas ; actions par défaut (fin du processus, code 128 + signal, ou ignoré pour `SIGCHLD`, `SIGCONT`,
+`SIGURG`, `SIGWINCH` et les signaux d'arrêt) ; `abort` lance d'abord le gestionnaire de `SIGABRT`.
+Preuve : test unitaire `bionic_signals` sur du code compilé pour Android (`libaa_posixtest.so`).
+Écarts restants : pas de signal né d'une faute du processeur (`SIGSEGV`…), d'un autre processus ou
+d'une minuterie (`timer_create`, `alarm`), pas de `sigaltstack`.
+
 - **G4-J1** : Parseur ELF-64 et validation de structure (`elf_types.h`, `elf_reader.h`/`.cpp`).
 - **G4-J2** : Projection mémoire et gestion des segments `PT_LOAD` (`elf_image.h`/`.cpp`).
 - **G4-J3** : Moteur de réallocations dynamiques x86_64 (`elf_reloc.h`/`.cpp`).

@@ -476,3 +476,92 @@ int sockets(void) {
   if (socket(1 /* AF_UNIX */, 1, 0) != -1 || errno != 97) return 27;  // EAFNOSUPPORT (not yet)
   return 0;
 }
+
+// --- Signals (signals.cpp of the shims) ------------------------------------------------------
+typedef unsigned long sigset_t;
+struct siginfo_lp64 {
+  int si_signo, si_errno, si_code, pad;
+  int si_pid;
+  unsigned si_uid;
+  void* si_value;
+  char rest[96];
+};
+struct sigaction_lp64 {
+  int sa_flags;
+  void* handler;  // sa_handler or sa_sigaction
+  sigset_t sa_mask;
+  void (*sa_restorer)(void);
+};
+struct timespec_lp64 { long tv_sec, tv_nsec; };
+extern int sigaction(int, const struct sigaction_lp64*, struct sigaction_lp64*);
+extern int sigprocmask(int, const sigset_t*, sigset_t*);
+extern int sigpending(sigset_t*);
+extern int sigqueue(int, int, void*);
+extern int sigtimedwait(const sigset_t*, struct siginfo_lp64*, const struct timespec_lp64*);
+extern int raise(int);
+extern int pthread_kill(pthread_t, int);
+extern int getpid(void);
+extern int gettid(void);
+
+static volatile int sig_got, sig_code, sig_count, sig_tid, spin_stop;
+static void* volatile sig_value;
+static void on_info(int sig, struct siginfo_lp64* info, void* ucontext) {
+  (void)ucontext;
+  sig_got = sig;
+  sig_code = info->si_code;
+  sig_value = info->si_value;
+  sig_tid = gettid();
+  spin_stop = 1;
+}
+static void on_plain(int sig) { (void)sig; sig_count++; }
+static volatile int spinner_tid;
+static void* spin(void* arg) {
+  (void)arg;
+  spinner_tid = gettid();
+  for (long i = 0; !spin_stop && i < 4000000000L; ++i) {
+  }
+  return 0;
+}
+
+int signals(void) {
+  struct sigaction_lp64 act = {4 /* SA_SIGINFO */, (void*)on_info, 0, 0}, old;
+  // A signal raised by the thread itself: handled before raise returns, SI_TKILL.
+  if (sigaction(10 /* SIGUSR1 */, &act, &old) != 0) return 1;
+  if (raise(10) != 0 || sig_got != 10 || sig_code != -6) return 2;
+  // sigqueue: the value travels (SI_QUEUE).
+  if (sigqueue(getpid(), 10, (void*)42) != 0 || sig_value != (void*)42 || sig_code != -1) return 3;
+  // Blocked, a signal stays pending; unblocked, it is delivered.
+  struct sigaction_lp64 plain = {0, (void*)on_plain, 0, 0};
+  if (sigaction(12 /* SIGUSR2 */, &plain, 0) != 0) return 4;
+  sigset_t usr2 = 1UL << (12 - 1), pending = 0;
+  if (sigprocmask(0 /* SIG_BLOCK */, &usr2, 0) != 0 || raise(12) != 0 || sig_count != 0) return 5;
+  if (sigpending(&pending) != 0 || !(pending & usr2)) return 6;
+  if (sigprocmask(1 /* SIG_UNBLOCK */, &usr2, 0) != 0 || sig_count != 1) return 7;
+  // sigtimedwait takes a blocked pending signal without its handler.
+  struct siginfo_lp64 info;
+  struct timespec_lp64 wait = {1, 0};
+  sigprocmask(0, &usr2, 0);
+  raise(12);
+  if (sigtimedwait(&usr2, &info, &wait) != 12 || info.si_signo != 12 || sig_count != 1) return 8;
+  sigprocmask(1, &usr2, 0);
+  // Another thread, busy in a loop: the signal interrupts it and its handler runs there.
+  pthread_t t;
+  spin_stop = 0;
+  sig_tid = 0;
+  if (pthread_create(&t, 0, spin, 0) != 0) return 9;
+  while (!spinner_tid) {
+  }
+  if (pthread_kill(t, 10) != 0) return 10;
+  pthread_join(t, 0);
+  if (!spin_stop || sig_tid != spinner_tid) return 11;
+  // SA_RESETHAND: the handler once, then the default action again.
+  struct sigaction_lp64 once = {(int)0x80000000 /* SA_RESETHAND */, (void*)on_plain, 0, 0}, now;
+  sig_count = 0;
+  if (sigaction(12, &once, 0) != 0 || raise(12) != 0 || sig_count != 1) return 12;
+  if (sigaction(12, 0, &now) != 0 || now.handler != 0) return 13;
+  // SIGCHLD's default action ignores it; SIGKILL refuses a handler.
+  if (raise(17) != 0) return 14;
+  if (sigaction(9, &plain, 0) != -1 || errno != 22) return 15;
+  sigaction(10, &old, 0);
+  return 0;
+}

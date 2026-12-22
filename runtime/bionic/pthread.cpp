@@ -263,7 +263,7 @@ int AA_SYSV bi_getname_np(Thread* t, char* buf, size_t size) {
 
 int AA_SYSV bi_kill(Thread* t, int sig) {
   if (!t) return kESRCH;
-  return sig == 0 ? 0 : kEINVAL;  // no signal is delivered yet
+  return signal_thread(t->tid, sig);  // signals.cpp
 }
 int AA_SYSV bi_gettid_np(Thread* t) { return int(t->tid); }
 

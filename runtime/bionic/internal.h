@@ -64,6 +64,11 @@ void add_pthread(Table& t);
 void add_mman(Table& t);
 void add_net(Table& t);
 void add_process(Table& t);
+void add_signals(Table& t);
+// signals.cpp: a signal for the thread `tid` (pthread_kill; the error returned), and SIGABRT's
+// handler before abort ends the process.
+int signal_thread(uint32_t tid, int sig);
+void raise_abort();
 void add_zlib(Table& t);
 void add_looper(Table& t);
 // __cxa_finalize(nullptr): every exit handler, before exit() ends the process (stdlib.cpp).

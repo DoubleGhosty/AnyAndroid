@@ -12,6 +12,7 @@ add_library(aa_bionic STATIC
   math.cpp
   net.cpp
   process.cpp
+  signals.cpp
   zlib.cpp
   mman.cpp
   pthread.cpp

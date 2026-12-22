@@ -38,6 +38,7 @@ const Table& table() {
     add_mman(t);
     add_net(t);
     add_process(t);
+    add_signals(t);
     add_zlib(t);
     add_looper(t);
     add_locale(t);
@@ -240,6 +241,7 @@ void AA_SYSV bi_set_abort_message(const char* msg) {
   if (g_abort_message.empty() && msg) g_abort_message = msg;
 }
 [[noreturn]] void AA_SYSV bi_abort() {
+  raise_abort();  // SIGABRT's handler, if any (bionic's abort raises it first)
   std::string message;
   {
     std::lock_guard<std::mutex> lock(g_abort_lock);

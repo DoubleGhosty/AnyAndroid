@@ -390,3 +390,14 @@ TEST(bionic_media_provider_imports) {
   f.vfs.removexattr("/data/tree", "user.uuid");
   CHECK_THROWS(f.vfs.getxattr("/data/tree", "user.uuid"), vfs::VfsError);
 }
+
+// Signals of the shims (signals.cpp) on code compiled for Android (libaa_posixtest.so): delivery
+// to the raising thread with SA_SIGINFO (SI_TKILL), sigqueue's value, a blocked signal pending
+// then delivered when unblocked, sigtimedwait, delivery to another thread busy in a loop (a
+// special user APC interrupts it, the handler runs there), SA_RESETHAND, SIGCHLD ignored by
+// default, SIGKILL's action refused.
+TEST(bionic_signals) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_posixtest.so");
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "signals")(), 0);
+}
