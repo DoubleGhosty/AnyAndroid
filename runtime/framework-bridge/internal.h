@@ -177,6 +177,11 @@ void register_framework_surface(rt::NativeRegistry& r);
 bool surface_send_to_parent(const std::string& payload);
 void surface_message(uint32_t from, const std::string& payload);
 void surface_child_died(uint32_t pid);
+// Input across processes (ADR-012 M2b): the messages of the dispatcher of the first process and of
+// a child's receivers (input_dispatcher.cpp), over their link (process_ipc.cpp). `pid` 0: the parent.
+bool input_send(uint32_t pid, const std::string& payload);
+void input_message(uint32_t from, const std::string& payload);
+void input_peer_died(uint32_t pid);
 // android.graphics.Interpolator (framework_interpolator.cpp), registered by register_framework_graphics.
 void register_framework_interpolator(rt::NativeRegistry& r);
 // HWUI's uirenderer::Interpolator handles of NativeInterpolatorFactory (framework_interpolator.cpp):

@@ -96,6 +96,7 @@ struct Channel {
   std::string name;
   std::shared_ptr<rt::GlobalRef> token;  // created on first request, shared by dups and the peer
   uint64_t connection = 0;               // shared by the pair, 0 for none
+  uint32_t owner = 0;                    // the process that opened the pair when another one (ADR-012 M2b)
 };
 
 // android.view.InputEventReceiver: reads a channel's events on a Looper; the
@@ -104,9 +105,10 @@ struct InputReceiver {
   std::shared_ptr<Channel> channel;
 };
 
+// Unique across processes (ADR-012 M2b): the process id in the high half.
 uint64_t next_connection_id() {
-  static std::atomic<uint64_t> next{1};
-  return next.fetch_add(1);
+  static std::atomic<uint32_t> next{1};
+  return (uint64_t(GetCurrentProcessId()) << 32) | next.fetch_add(1);
 }
 
 // A change of a layer that a transaction carries (layer_state_t, one setter): the setter's
@@ -1244,11 +1246,12 @@ void register_framework_surface(rt::NativeRegistry& r) {
     int64_t connection = parcel_read_i64(rt, parcel_obj, &ok);
     if (!ok) return 0;
     if (uint32_t(writer) == GetCurrentProcessId()) return rt::ret_long(channels().add(channel(rt, h)));
-    // A channel of another process (ADR-012 M2a): its name and connection here; its events
-    // cross processes with M2b.
+    // A channel of another process (ADR-012 M2b): its name and connection here; its events come
+    // from that process's dispatcher.
     auto c = std::make_shared<Channel>();
     c->name = name;
     c->connection = uint64_t(connection);
+    c->owner = uint32_t(writer);
     return rt::ret_long(channels().add(std::move(c)));
   });
 
@@ -1264,9 +1267,10 @@ void register_framework_surface(rt::NativeRegistry& r) {
            auto recv = std::make_shared<InputReceiver>();
            recv->channel = channel(rt, long_field(rt, a.h(1), "mPtr"));
            uint64_t connection = recv->channel->connection;
+           uint32_t owner = recv->channel->owner;
            int64_t queue_ptr = long_field(rt, a.h(2), "mPtr");
            int64_t handle = input_receivers().add(std::move(recv));
-           if (connection != 0) input_receiver_attached(rt, handle, connection, a.h(0), queue_ptr);
+           if (connection != 0) input_receiver_attached(rt, handle, connection, a.h(0), queue_ptr, owner);
            return rt::ret_long(handle);
          }, S::kPartial, "événements du répartiteur d'entrées, sans socket");
   r.bind(ier, "nativeDispose", "(JZ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {

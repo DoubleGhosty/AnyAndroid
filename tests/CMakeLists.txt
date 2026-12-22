@@ -500,6 +500,15 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nsettle 1500\nsleep 30000\nquit"
              ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind)
+      # ADR-012 M2b: a tap on that window, read by the dispatcher of the first process, reaches its
+      # receiver in the :remote process (its click listener prints and paints the window blue), and
+      # the event's end goes back to the dispatcher. Probes: blue where green was, the activity
+      # around it.
+      aa_e2e(process-bind-touch CODE 0 MATCH "distant : appui reçu par com\\.anyandroid\\.samples\\.bind:remote"
+        FRAME 1080x1920 "540,1000,#1565C0" "300,1100,#1565C0" "900,800,#1565C0" "540,600,#EDEDF6" "100,1000,#EDEDF6"
+        ARGS exec --trace-input --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 1500\nsleep 12000\ntap 540 1000\nsettle 1500\nsleep 2000\nquit"
+             ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind)
       # G5: accounts with an authenticator of the APK (res/xml/authenticator.xml): its type is
       # found, an account added and read back, getAuthToken binds the authenticator's service
       # and saves the token it gives (a second request is answered from the database without
@@ -1005,7 +1014,8 @@ foreach(spec
     "e2e-process-gmscore-add-account 4" "e2e-process-gmscore-add-account-single-process 2" "e2e-net-gmscore-fcm 4" "e2e-process-gmscore-settings 3"
     "e2e-process-gmscore-people-schema 3" "e2e-process-playstore-launch 6" "e2e-process-playstore-sign-in 6" "e2e-process-playstore-gmscore 6" "e2e-process-gmscore-signatures 2"
     "e2e-process-gmscore-cronet 2" "e2e-net-gmscore-cronet-quic 2" "e2e-process-microg-switch 2"
-    "e2e-process-microg-login 2" "e2e-process-microg-accounts 2" "e2e-process-bind 2" "e2e-process-bind-webview 2")
+    "e2e-process-microg-login 2" "e2e-process-microg-accounts 2" "e2e-process-bind 2" "e2e-process-bind-webview 2"
+    "e2e-process-bind-touch 2")
   string(REPLACE " " ";" spec "${spec}")
   list(GET spec 0 aa_test)
   list(GET spec 1 aa_procs)

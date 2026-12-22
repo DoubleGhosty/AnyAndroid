@@ -86,6 +86,15 @@
     Preuve : e2e `process-bind`, fenêtre verte du service `:remote` sondée au pixel.*
   - **M2b, entrées** : `InputChannel` entre processus (paire de sockets, comme sur Android).
     Preuve : un toucher sur cette fenêtre reçu par l'enfant.
+    *Fait le 22 décembre, sans socket : le répartiteur reste dans le premier processus. Un
+    `InputChannel` lu dans un `Parcel` d'un autre processus garde son propriétaire ; quand son
+    `InputEventReceiver` s'attache, l'enfant l'annonce (ATTACH) et le répartiteur lui envoie dès
+    lors les événements de cette connexion (trame `kInput`, avec son numéro de séquence et le
+    cadre de la fenêtre pour reconstruire le `MotionEvent`). L'enfant les lit sur son Looper
+    comme ici (lots et chaînes compris) et renvoie la fin de chacun (FINISHED, traité ou non,
+    abandonné) ; DETACH ou la mort de l'enfant vident l'attente. Les identifiants de connexion
+    portent le pid. Preuve : e2e `process-bind-touch`, un appui sur la fenêtre de `:remote`
+    déclenche son écouteur, qui la peint en bleu (sondes).*
   - **M2c, activités d'un processus de l'application** : `ActivityTaskService` lance une
     activité dans le processus de son `android:process` (`LaunchActivityItem` vers le fil de ce
     processus). Preuve : une activité `:remote` de bind-demo affichée et touchée.

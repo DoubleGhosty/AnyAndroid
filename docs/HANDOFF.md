@@ -628,6 +628,15 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    paquets ; `canRunHere` exige le même uid. Preuve : `process-playstore-gmscore`. Suite : M2
    (activités d'un enfant, puis `system_server` séparé, qui ôte la limite « une application qui se
    relance termine tout »).
+   M2a et M2b (22 décembre) : un enfant envoie au premier processus, par la trame `kSurface`,
+   ses couches (plage d'identifiants `((pid % 32000) + 1) << 16`), les opérations de ses
+   transactions (`LayerOp`, appliquées par `apply_op`) et ses images (deux mappings nommés
+   `Local\anyandroid-surface-<pid>-<couche>-<0|1>`) ; le compositeur du premier processus les
+   compose. Les entrées passent par la trame `kInput` : ATTACH quand l'`InputEventReceiver` de
+   l'enfant s'attache (le canal lu d'un `Parcel` d'un autre processus garde son `owner`), EVENT
+   avec le numéro de séquence du répartiteur, FINISHED en retour, DETACH ; identifiants de
+   connexion préfixés du pid. Preuves : `process-bind` (fenêtre de `:remote` sondée),
+   `process-bind-touch` (appui reçu par `:remote`, fenêtre repeinte). Suite : M2c.
 
 ## 10. Savoir-faire technique
 

@@ -97,6 +97,7 @@ struct Message {
   int64_t down_time = 0, event_time = 0;  // key
   std::shared_ptr<MotionEvent> motion;    // motion: display coordinates, window transform
   InputEventInfo info;
+  int32_t frame_left = 0, frame_top = 0;  // motion: the window's frame (to rebuild it in another process)
 };
 
 // An event published and not finished yet (an entry of the wait queue).
@@ -129,6 +130,11 @@ struct Connection {
   std::map<uint32_t, std::vector<uint32_t>> chains;  // batch seq -> the seqs of its earlier samples
   std::optional<Batch> batch;
   bool batched_event_pending = false;  // NativeInputEventReceiver::mBatchedInputEventPending
+  // Across processes (ADR-012 M2b). In the first process: the child whose receiver reads the
+  // connection (its messages go there instead of a local Looper). In a child: the process whose
+  // dispatcher publishes on it (finished events go back there).
+  uint32_t remote_pid = 0;
+  uint32_t owner = 0;
 };
 
 struct Dispatcher {
@@ -237,12 +243,133 @@ std::optional<Post> publish_locked(Dispatcher& d, Connection& c, Message m) {
   m.seq = seq;
   c.wait_queue[seq] = InFlight{m.kind == Message::Kind::kFocus, m.info};
   c.socket.push_back(std::move(m));
-  if (c.receiver == 0 || c.callback_posted) return std::nullopt;
+  if (c.remote_pid != 0 || c.receiver == 0 || c.callback_posted) return std::nullopt;
   c.callback_posted = true;
   return Post{c.id, c.receiver, c.queue};
 }
 
 bool consume_events(Runtime& rt, int64_t receiver, bool consume_batches);
+
+// --- Across processes (ADR-012 M2b) -------------------------------------------------------------
+//
+// The dispatcher of the first process publishes on the connection of a window whose receiver lives
+// in a child process: the messages go to that child (EVENT, with the dispatcher's sequence
+// number), which puts them in its own connection of the same id and reads them on its Looper as
+// here (batches and chains included). The child tells when its receiver attaches (ATTACH) or goes
+// (DETACH), and the fate of each event (FINISHED): the first process applies it to its wait queue.
+
+enum InputMessage : uint8_t { kInputEvent = 1, kInputAttach = 2, kInputFinished = 3, kInputDetach = 4 };
+
+struct Writer {
+  std::string out;
+  void u8(uint8_t v) { out.push_back(char(v)); }
+  void u32(uint32_t v) { out.append(reinterpret_cast<const char*>(&v), 4); }
+  void u64(uint64_t v) { out.append(reinterpret_cast<const char*>(&v), 8); }
+  void f32(float v) { out.append(reinterpret_cast<const char*>(&v), 4); }
+  void str(const std::string& v) {
+    u32(uint32_t(v.size()));
+    out += v;
+  }
+};
+struct Reader {
+  const std::string& in;
+  size_t at = 1;
+  bool ok = true;
+  template <typename T>
+  T get() {
+    T v{};
+    if (at + sizeof(T) > in.size()) {
+      ok = false;
+      return v;
+    }
+    std::memcpy(&v, in.data() + at, sizeof(T));
+    at += sizeof(T);
+    return v;
+  }
+  std::string str() {
+    uint32_t n = get<uint32_t>();
+    if (!ok || at + n > in.size()) {
+      ok = false;
+      return {};
+    }
+    std::string v(in.data() + at, n);
+    at += n;
+    return v;
+  }
+};
+
+std::string encode_event(uint64_t connection, const Message& m) {
+  Writer w;
+  w.u8(kInputEvent);
+  w.u64(connection);
+  w.u32(m.seq);
+  w.u8(uint8_t(m.kind));
+  w.u8(m.has_focus ? 1 : 0);
+  w.u64(uint64_t(m.down_time));
+  w.u64(uint64_t(m.event_time));
+  const InputEventInfo& e = m.info;
+  w.u8(uint8_t(e.type));
+  w.u32(uint32_t(e.action));
+  w.f32(e.x);
+  w.f32(e.y);
+  w.f32(e.horizontal);
+  w.f32(e.vertical);
+  w.u32(uint32_t(e.key_code));
+  w.u32(uint32_t(e.meta_state));
+  w.u32(uint32_t(e.repeat));
+  w.u32(uint32_t(e.characters.size()));
+  for (char16_t c : e.characters) w.out.append(reinterpret_cast<const char*>(&c), 2);
+  w.u32(uint32_t(m.frame_left));
+  w.u32(uint32_t(m.frame_top));
+  return w.out;
+}
+
+using Sends = std::vector<std::pair<uint32_t, std::string>>;
+
+// The messages of a remote connection, for its child (under the lock). Focus events are not
+// reported: they leave the wait queue as they go.
+void flush_remote_locked(Connection& c, Sends& sends) {
+  if (c.remote_pid == 0) return;
+  while (!c.socket.empty()) {
+    Message m = std::move(c.socket.front());
+    c.socket.pop_front();
+    if (m.kind == Message::Kind::kFocus) c.wait_queue.erase(m.seq);
+    sends.emplace_back(c.remote_pid, encode_event(c.id, m));
+  }
+}
+
+void send_all(Sends& sends) {
+  for (auto& [pid, payload] : sends) input_send(pid, payload);
+  sends.clear();
+}
+
+std::string encode_short(InputMessage kind, uint64_t connection) {
+  Writer w;
+  w.u8(kind);
+  w.u64(connection);
+  return w.out;
+}
+
+// In a child: the reports of a connection the first process publishes on go back to it; the
+// others go to the listener.
+void deliver_reports(uint64_t connection, uint32_t owner, std::vector<InputFinished>& reports) {
+  if (owner == 0) {
+    emit(reports);
+    return;
+  }
+  for (const InputFinished& r : reports) {
+    Writer w;
+    w.u8(kInputFinished);
+    w.u64(connection);
+    w.u32(r.seq);
+    w.u8(r.handled ? 1 : 0);
+    w.u8(r.dropped ? 1 : 0);
+    w.str(r.reason);
+    input_send(owner, w.out);
+  }
+  reports.clear();
+}
+
 
 // Posts reads to the Looper of their receivers (the GIL held). A queue that
 // is gone drops the connection's events.
@@ -255,15 +382,17 @@ void post_reads(Runtime& rt, const std::vector<Post>& posts) {
     } catch (const rt::JavaThrow&) {
       Dispatcher& d = dispatcher();
       std::vector<InputFinished> reports;
+      uint32_t owner = 0;
       {
         std::lock_guard<std::mutex> guard(d.lock);
         if (auto c = connection_locked(d, p.connection); c && c->receiver == p.receiver) {
           abort_connection_locked(*c, "boucle de la fenêtre arrêtée", reports);
           c->callback_posted = false;
+          owner = c->owner;
         }
       }
       d.changed.notify_all();
-      emit(reports);
+      deliver_reports(p.connection, owner, reports);
     }
   }
 }
@@ -380,10 +509,14 @@ Handle obtain_key_event(Runtime& rt, const Message& m) {
 void abandon(int64_t receiver, uint32_t seq, const std::string& reason) {
   Dispatcher& d = dispatcher();
   std::vector<InputFinished> reports;
+  uint64_t connection = 0;
+  uint32_t owner = 0;
   {
     std::lock_guard<std::mutex> guard(d.lock);
     auto c = receiver_connection_locked(d, receiver);
     if (!c) return;
+    connection = c->id;
+    owner = c->owner;
     std::vector<uint32_t> seqs{seq};
     if (auto chain = c->chains.find(seq); chain != c->chains.end()) {
       seqs.insert(seqs.begin(), chain->second.begin(), chain->second.end());
@@ -397,7 +530,7 @@ void abandon(int64_t receiver, uint32_t seq, const std::string& reason) {
     }
   }
   d.changed.notify_all();
-  emit(reports);
+  deliver_reports(connection, owner, reports);
 }
 
 // One event to Java: a focus event to InputEventReceiver.dispatchFocusEvent
@@ -436,10 +569,14 @@ bool consume_events(Runtime& rt, int64_t receiver, bool consume_batches) {
   Dispatcher& d = dispatcher();
   bool consumed_batch = false;
   std::shared_ptr<rt::GlobalRef> weak;
+  uint64_t connection = 0;
+  uint32_t owner = 0;
   {
     std::lock_guard<std::mutex> guard(d.lock);
     auto c = receiver_connection_locked(d, receiver);
     if (!c) return false;
+    connection = c->id;
+    owner = c->owner;
     if (consume_batches) {
       c->batched_event_pending = false;
     } else {
@@ -460,7 +597,7 @@ bool consume_events(Runtime& rt, int64_t receiver, bool consume_batches) {
     }
     if (!reports.empty()) {
       d.changed.notify_all();
-      emit(reports);
+      deliver_reports(connection, owner, reports);
     }
     if (notify) {
       // A batch waits: the receiver asks its next frame to consume it.
@@ -527,6 +664,10 @@ bool publish_event_locked(Dispatcher& d, const Entry& e, uint64_t connection, in
   if (e.kind == Entry::Kind::kMotion) {
     m.kind = Message::Kind::kMotion;
     m.motion = make_motion(e, action, w->frame);
+    m.down_time = e.down_time;
+    m.event_time = e.event_time;
+    m.frame_left = w->frame.left;
+    m.frame_top = w->frame.top;
   } else {
     m.kind = Message::Kind::kKey;
     m.down_time = e.down_time;
@@ -652,6 +793,15 @@ void run_dispatcher() {
         }
         break;
     }
+    Sends sends;  // the windows of child processes (ADR-012 M2b)
+    for (auto& [id, c] : d.connections) flush_remote_locked(*c, sends);
+    if (!sends.empty()) {
+      d.busy = true;
+      guard.unlock();
+      send_all(sends);
+      guard.lock();
+      d.busy = false;
+    }
     if (!posts.empty() || text) {
       Runtime* rt = d.runtime;
       d.busy = true;
@@ -721,7 +871,7 @@ void notify_input(Dispatcher& d) { d.changed.notify_all(); }
 // --- Natives -------------------------------------------------------------------------------------
 
 void input_receiver_attached(Runtime& rt, int64_t receiver, uint64_t connection, Handle weak_receiver,
-                             int64_t queue_ptr) {
+                             int64_t queue_ptr, uint32_t owner) {
   Dispatcher& d = dispatcher();
   auto weak = std::make_shared<rt::GlobalRef>(rt, weak_receiver);
   std::shared_ptr<rt::GlobalRef> previous;  // released after the lock, with the GIL
@@ -736,12 +886,15 @@ void input_receiver_attached(Runtime& rt, int64_t receiver, uint64_t connection,
     c->weak = std::move(weak);
     c->queue = queue_ptr;
     c->callback_posted = false;
+    c->owner = owner;
     d.receivers[receiver] = connection;
     if (!c->socket.empty()) {
       c->callback_posted = true;
       posts.push_back(Post{connection, receiver, queue_ptr});
     }
   }
+  // The first process sends this connection's events here from now on.
+  if (owner != 0) input_send(owner, encode_short(kInputAttach, connection));
   post_reads(rt, posts);
 }
 
@@ -749,6 +902,7 @@ void input_receiver_disposed(Runtime&, int64_t receiver) {
   Dispatcher& d = dispatcher();
   std::vector<InputFinished> reports;
   std::shared_ptr<rt::GlobalRef> weak;  // released after the lock, with the GIL
+  std::optional<std::pair<uint32_t, uint64_t>> detach;
   {
     std::lock_guard<std::mutex> guard(d.lock);
     auto c = receiver_connection_locked(d, receiver);
@@ -759,36 +913,183 @@ void input_receiver_disposed(Runtime&, int64_t receiver) {
     c->queue = 0;
     c->callback_posted = false;
     weak = std::move(c->weak);
-    if (c->closed) d.connections.erase(c->id);
+    if (c->owner != 0) {  // the first process drops what it waits for (DETACH)
+      detach = std::make_pair(c->owner, c->id);
+      reports.clear();
+      d.connections.erase(c->id);
+    } else if (c->closed) {
+      d.connections.erase(c->id);
+    }
+  }
+  if (detach) input_send(detach->first, encode_short(kInputDetach, detach->second));
+  notify_input(d);
+  emit(reports);
+}
+
+namespace {
+
+// finishInputEvent on a connection: the event and the earlier samples of its batch leave the wait
+// queue, reported as finished (or dropped, from another process).
+void finish_locked(Connection& c, uint32_t seq, bool handled, bool was_dropped, const std::string& reason,
+                   std::vector<InputFinished>& reports) {
+  std::vector<uint32_t> seqs{seq};
+  if (auto chain = c.chains.find(seq); chain != c.chains.end()) {
+    seqs.insert(seqs.begin(), chain->second.begin(), chain->second.end());
+    c.chains.erase(chain);
+  }
+  for (uint32_t s : seqs) {
+    auto it = c.wait_queue.find(s);
+    if (it == c.wait_queue.end()) continue;  // dropped meanwhile
+    if (!it->second.focus) {
+      if (was_dropped) {
+        reports.push_back(dropped(it->second.info, s, c.name, reason));
+      } else {
+        InputFinished r;
+        r.seq = s;
+        r.handled = handled;
+        r.window = c.name;
+        r.event = it->second.info;
+        reports.push_back(std::move(r));
+      }
+    }
+    c.wait_queue.erase(it);
+  }
+}
+
+}  // namespace
+
+void input_receiver_finished(int64_t receiver, uint32_t seq, bool handled) {
+  Dispatcher& d = dispatcher();
+  std::vector<InputFinished> reports;
+  uint64_t connection = 0;
+  uint32_t owner = 0;
+  {
+    std::lock_guard<std::mutex> guard(d.lock);
+    auto c = receiver_connection_locked(d, receiver);
+    if (!c) return;
+    connection = c->id;
+    owner = c->owner;
+    finish_locked(*c, seq, handled, false, {}, reports);
+  }
+  notify_input(d);
+  deliver_reports(connection, owner, reports);
+}
+
+// A message of another process (ADR-012 M2b), on its link's reader thread, without the GIL.
+void input_message(uint32_t from, const std::string& payload) {
+  if (payload.empty()) return;
+  Dispatcher& d = dispatcher();
+  Reader r{payload};
+  const uint8_t kind = uint8_t(payload[0]);
+  std::vector<InputFinished> reports;
+  Sends sends;
+  std::vector<Post> posts;
+  Runtime* rt = nullptr;
+  {
+    std::lock_guard<std::mutex> guard(d.lock);
+    const uint64_t connection = r.get<uint64_t>();
+    if (!r.ok) return;
+    switch (kind) {
+      case kInputAttach: {  // the first process: a child's receiver reads this connection
+        auto c = ensure_connection_locked(d, connection);
+        c->remote_pid = from;
+        flush_remote_locked(*c, sends);
+        break;
+      }
+      case kInputDetach: {
+        auto c = connection_locked(d, connection);
+        if (!c || c->remote_pid != from) break;
+        abort_connection_locked(*c, "récepteur fermé", reports);
+        c->remote_pid = 0;
+        if (c->closed && c->receiver == 0) d.connections.erase(connection);
+        break;
+      }
+      case kInputFinished: {
+        uint32_t seq = r.get<uint32_t>();
+        bool handled = r.get<uint8_t>() != 0;
+        bool was_dropped = r.get<uint8_t>() != 0;
+        std::string reason = r.str();
+        auto c = connection_locked(d, connection);
+        if (!r.ok || !c || c->remote_pid != from) break;
+        finish_locked(*c, seq, handled, was_dropped, reason, reports);
+        break;
+      }
+      case kInputEvent: {  // a child: an event of the first process's dispatcher
+        Message m;
+        m.seq = r.get<uint32_t>();
+        m.kind = Message::Kind(r.get<uint8_t>());
+        m.has_focus = r.get<uint8_t>() != 0;
+        m.down_time = int64_t(r.get<uint64_t>());
+        m.event_time = int64_t(r.get<uint64_t>());
+        InputEventInfo& e = m.info;
+        e.type = Type(r.get<uint8_t>());
+        e.action = int32_t(r.get<uint32_t>());
+        e.x = r.get<float>();
+        e.y = r.get<float>();
+        e.horizontal = r.get<float>();
+        e.vertical = r.get<float>();
+        e.key_code = int32_t(r.get<uint32_t>());
+        e.meta_state = int32_t(r.get<uint32_t>());
+        e.repeat = int32_t(r.get<uint32_t>());
+        uint32_t n = r.get<uint32_t>();
+        if (!r.ok || n > 100000) break;
+        for (uint32_t i = 0; i < n; ++i) e.characters.push_back(char16_t(r.get<uint16_t>()));
+        m.frame_left = int32_t(r.get<uint32_t>());
+        m.frame_top = int32_t(r.get<uint32_t>());
+        if (!r.ok) break;
+        if (m.kind == Message::Kind::kMotion) {
+          Entry entry;
+          entry.kind = Entry::Kind::kMotion;
+          entry.info = e;
+          entry.down_time = m.down_time;
+          entry.event_time = m.event_time;
+          InputRect frame;
+          frame.left = m.frame_left;
+          frame.top = m.frame_top;
+          m.motion = make_motion(entry, e.action, frame);
+        }
+        auto c = connection_locked(d, connection);
+        if (!c || c->owner != from) break;  // its receiver went away meanwhile
+        c->wait_queue[m.seq] = InFlight{m.kind == Message::Kind::kFocus, m.info};
+        c->socket.push_back(std::move(m));
+        if (c->receiver != 0 && !c->callback_posted && d.runtime) {
+          c->callback_posted = true;
+          posts.push_back(Post{c->id, c->receiver, c->queue});
+          rt = d.runtime;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  send_all(sends);
+  if (rt) {
+    // Not on the link's reader thread: waiting there for the runtime could block the Binder
+    // reply its holder waits for.
+    std::thread([rt, posts = std::move(posts)] {
+      try {
+        Runtime::Scope scope(*rt, "InputIPC");
+        post_reads(*rt, posts);
+      } catch (const rt::JavaThrow&) {
+        log::warn("input", "exception Java pendant la remise d'un événement d'un autre processus");
+      }
+    }).detach();
   }
   notify_input(d);
   emit(reports);
 }
 
-void input_receiver_finished(int64_t receiver, uint32_t seq, bool handled) {
+// A linked process ended: the connections its receivers read drop what they wait for.
+void input_peer_died(uint32_t pid) {
   Dispatcher& d = dispatcher();
   std::vector<InputFinished> reports;
   {
     std::lock_guard<std::mutex> guard(d.lock);
-    auto c = receiver_connection_locked(d, receiver);
-    if (!c) return;
-    std::vector<uint32_t> seqs{seq};
-    if (auto chain = c->chains.find(seq); chain != c->chains.end()) {
-      seqs.insert(seqs.begin(), chain->second.begin(), chain->second.end());
-      c->chains.erase(chain);
-    }
-    for (uint32_t s : seqs) {
-      auto it = c->wait_queue.find(s);
-      if (it == c->wait_queue.end()) continue;  // dropped meanwhile
-      if (!it->second.focus) {
-        InputFinished r;
-        r.seq = s;
-        r.handled = handled;
-        r.window = c->name;
-        r.event = it->second.info;
-        reports.push_back(std::move(r));
-      }
-      c->wait_queue.erase(it);
+    for (auto& [id, c] : d.connections) {
+      if (c->remote_pid != pid) continue;
+      abort_connection_locked(*c, "processus de la fenêtre mort", reports);
+      c->remote_pid = 0;
     }
   }
   notify_input(d);
@@ -843,6 +1144,7 @@ void register_input_windows(rt::NativeRegistry& r) {
            Dispatcher& d = dispatcher();
            {
              std::lock_guard<std::mutex> guard(d.lock);
+             if (!d.runtime) d.runtime = &rt;
              for (const InputWindow& w : windows) ensure_connection_locked(d, w.connection)->name = w.name;
              d.windows = std::move(windows);
              update_focus_locked(d);

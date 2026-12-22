@@ -27,8 +27,10 @@ uint64_t input_channel_connection(rt::Runtime& rt, rt::Handle input_channel);
 // MessageQueue.mPtr of its Looper. Events already published on the
 // connection are delivered from now on. The first receiver gives the
 // dispatcher its runtime.
+// `owner`: the process whose dispatcher publishes on the channel when it is another one (ADR-012
+// M2b), 0 for this one.
 void input_receiver_attached(rt::Runtime& rt, int64_t receiver, uint64_t connection, rt::Handle weak_receiver,
-                             int64_t queue_ptr);
+                             int64_t queue_ptr, uint32_t owner = 0);
 // nativeDispose: the events of the connection not finished yet are dropped.
 void input_receiver_disposed(rt::Runtime& rt, int64_t receiver);
 // nativeFinishInputEvent (InputConsumer::sendFinishedSignal).
