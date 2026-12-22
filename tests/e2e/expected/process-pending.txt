@@ -1,61 +1,62 @@
 démarrage : ActivityThread.main
-processus attaché : com.anyandroid.samples.pending
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.pending (un autre processus Windows : true)
 application : android.app.Application
 cycle : MainActivity.onCreate
 cycle : MainActivity.onStart
 cycle : MainActivity.onResume
-cycle : MainActivity.onPause
 activité au premier plan
+cycle : MainActivity.onPause
 cycle : SecondActivity.onCreate
 cycle : SecondActivity.onStart
 cycle : SecondActivity.onResume
 SecondActivity ouverte par l'intention différée 1
-cycle : SecondActivity.onPause
 activité au premier plan
+cycle : SecondActivity.onPause
 cycle : MainActivity.onResume
+activité au premier plan
 cycle : SecondActivity.onStop
 cycle : SecondActivity.onDestroy
 cycle : MainActivity.onPause
-activité au premier plan
 cycle : SecondActivity.onCreate
 cycle : SecondActivity.onStart
 cycle : SecondActivity.onResume
 SecondActivity ouverte par l'intention différée 2
-cycle : SecondActivity.onPause
 activité au premier plan
+cycle : SecondActivity.onPause
 cycle : ThirdActivity.onCreate
 cycle : ThirdActivity.onStart
 cycle : ThirdActivity.onResume
 ThirdActivity, sous SecondActivity dans getActivities
+activité au premier plan
 cycle : SecondActivity.onStop
 cycle : SecondActivity.onDestroy
 cycle : ThirdActivity.onPause
-activité au premier plan
 cycle : MainActivity.onResume
+activité au premier plan
 cycle : ThirdActivity.onStop
 cycle : ThirdActivity.onDestroy
 cycle : MainActivity.onPause
-activité au premier plan
 cycle : SecondActivity.onCreate
 cycle : SecondActivity.onStart
 cycle : SecondActivity.onResume
 SecondActivity ouverte par l'intention différée 3
-cycle : SecondActivity.onPause
 activité au premier plan
+cycle : SecondActivity.onPause
 résultat 99 : code -1, réponse différée
 cycle : MainActivity.onResume
+activité au premier plan
 cycle : SecondActivity.onStop
 cycle : SecondActivity.onDestroy
-activité au premier plan
 cycle : MainActivity.onPause
 cycle : SecondActivity.onCreate
 cycle : SecondActivity.onStart
 cycle : SecondActivity.onResume
 SecondActivity ouverte par l'intention différée 4
-cycle : SecondActivity.onPause
 activité au premier plan
+cycle : SecondActivity.onPause
 cycle : MainActivity.onResume
 fin des intentions différées
+activité au premier plan
 cycle : SecondActivity.onStop
 cycle : SecondActivity.onDestroy
-activité au premier plan

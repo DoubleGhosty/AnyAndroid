@@ -106,7 +106,7 @@
     qui a une activité ; la mort du processus retire ses activités de l'historique. L'activité
     initiale reste dans le premier processus quel que soit son `android:process`. Chaque enfant
     enregistre le journal du cycle de vie (`Looper.setObserver`, juste après `BIND_APPLICATION`)
-    et publie les textes de ses vues pour les sondes (`ViewTexts`, `aa.texts:<processus>`).
+    et publie les textes de ses vues pour les sondes (`ProcessDebug`, `aa.debug:<processus>`).
     `InputManagerService` garde un écouteur de périphériques par pid, comme AOSP (une seconde
     application dans un autre processus se tuait sur « already registered »). Preuves : e2e
     `process-bind-activity` (`RemoteActivity` de `:remote`, sondée orange puis violette après un
@@ -143,8 +143,19 @@
     (tout le scénario de bind-demo dans des enfants), `process-bind-self-restart` (une activité qui
     tue son processus à sa première création est recréée dans un nouveau, sondée) et
     `process-gmscore-add-account` en `--system-server`, revenu à CODE 0 ; vu à la main, le parcours
-    va jusqu'à `MinuteMaidActivity` sans une mort de processus. Pas encore par défaut : les sondes
-    (`--probe`) reçoivent l'`Application` du premier processus.*
+    va jusqu'à `MinuteMaidActivity` sans une mort de processus. **Par défaut depuis le même jour**
+    (`--app-in-system-server` garde l'ancien mode, `--single-process` aussi) : les sondes
+    (`--probe`) tournent dans le processus de l'activité du dessus (`ProcessDebug`, transaction
+    PROBE ; `endFromProbe` y passe par le service `aa.launcher` du premier processus) ;
+    `--until-resumed` attend que ce processus ait dessiné son image (transaction DRAWN) ;
+    `--wall-clock` est transmis aux enfants (décalage `--wall-clock-offset`) ; `TaskInfo.token`
+    porte un `WindowContainerToken` par tâche (le `Parcel` vers un autre processus le demande) ;
+    « activité au premier plan » est écrit par le processus de l'application, sur son fil
+    principal à la fin de la reprise (`onActivityPostResumed`), à peu près où le premier processus
+    l'écrivait quand il était celui de l'application : écrit par `system_server`, son ordre avec
+    les lignes de l'application variait d'une exécution à l'autre ; une activité terminée dans
+    son `onCreate`, jamais reprise, n'en a plus. Le résumé audio
+    (`--audio-summary`) ne compte que le premier processus : ses deux tests gardent l'ancien mode.*
 - **M3** : le Play Store connecté à un compte Google (vérifié à la main, identifiants et réseau
   requis).
 

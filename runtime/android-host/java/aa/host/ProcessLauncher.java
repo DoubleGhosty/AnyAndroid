@@ -92,14 +92,45 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
   /** AA_STACKS_EVERY_MS of the host's environment, -1 when unset. */
   private static native long nativeStacksEveryMs();
 
-  /** Ends the process from a probe's own thread, on the main Looper (see --probe). */
+  /** True in the first process (system_server, and the application's unless --system-server). */
+  private static boolean firstProcess;
+
+  /**
+   * Ends the run from a probe's own thread, on the main Looper of the first process (see
+   * --probe); from a probe that runs in the application's process (--system-server), through
+   * the first process's "aa.launcher" service.
+   */
   public static void endFromProbe() {
+    if (!firstProcess) {
+      try {
+        android.os.IBinder launcher = android.os.ServiceManager.getService("aa.launcher");
+        android.os.Parcel data = android.os.Parcel.obtain();
+        android.os.Parcel reply = android.os.Parcel.obtain();
+        launcher.transact(1, data, reply, 0);
+        data.recycle();
+        reply.recycle();
+      } catch (android.os.RemoteException e) {
+        throw new IllegalStateException(e);
+      }
+      return;
+    }
     new Handler(Looper.getMainLooper()).post(() -> {
       throw new Stop();
     });
   }
 
+  /** The first process's end of the run, for a probe of another process (endFromProbe). */
+  private static final class EndService extends android.os.Binder {
+    @Override
+    protected boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply, int flags) {
+      if (code != 1) return false;
+      endFromProbe();
+      return true;
+    }
+  }
+
   public static void main(String[] args) {
+    firstProcess = true;
     dumpStacksLater();
     for (int i = 1; i + 1 < args.length; i++) {
       if (args[i].equals("--data")) launchData = args[i + 1];
@@ -112,19 +143,12 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     // the process running (the main Looper free) and ends it itself later (endFromProbe).
     String probe = args.length > 2 && args[1].equals("--probe") ? args[2] : null;
     boolean[] probed = {false};
+    // The application's process tells when an activity is in the foreground: this one when it
+    // is the application's, else the child (ADR-012 M2e, Launcher.LifecycleLog).
+    boolean apart = Processes.systemServer();
     ActivityTaskService.onResumed = () -> new Handler(Looper.getMainLooper()).post(() -> {
-      Launcher.log("activité au premier plan");
-      if (untilResumed) throw new Stop();
-      if (probe != null && !probed[0]) {
-        probed[0] = true;
-        try {
-          Object result = Class.forName(probe).getMethod("run", Object.class).invoke(null, ActivityThread.currentApplication());
-          if (Boolean.FALSE.equals(result)) return;
-        } catch (ReflectiveOperationException e) {
-          throw new IllegalStateException(e);
-        }
-        throw new Stop();
-      }
+      if (!apart) Launcher.log("activité au premier plan");
+      onForeground(untilResumed, probe, probed);
     });
     ActivityTaskService.onStackEmpty = () -> new Handler(Looper.getMainLooper()).post(() -> {
       Launcher.log("pile d'activités vide");
@@ -137,6 +161,7 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
       throw new Stop();
     });
     prelude();
+    if (Processes.systemServer()) android.os.ServiceManager.addService("aa.launcher", new EndService());
     Launcher.log("démarrage : ActivityThread.main");
     try {
       ActivityThread.main(new String[0]);
@@ -146,6 +171,36 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     // An Android process ends when it is killed, not when main returns: the
     // framework's HandlerThreads are not daemons.
     System.exit(0);
+  }
+
+  /** On the main Looper once an activity is in the foreground: --until-resumed, then --probe. */
+  private static void onForeground(boolean untilResumed, String probe, boolean[] probed) {
+    if (untilResumed) {
+      // The application is a child (M2e): its first frame reaches the compositor before the end.
+      if (Processes.systemServer()) {
+        try {
+          ProcessDebug.awaitDrawn(ActivityTaskService.topProcessName());
+        } catch (Exception e) {
+          throw new IllegalStateException(e);
+        }
+      }
+      throw new Stop();
+    }
+    if (probe != null && !probed[0]) {
+      probed[0] = true;
+      try {
+        if (Processes.systemServer()) {
+          // The application is a child (M2e): the probe runs there, with its Application.
+          if (ProcessDebug.runProbe(ActivityTaskService.topProcessName(), probe)) return;
+        } else {
+          Object result = Class.forName(probe).getMethod("run", Object.class).invoke(null, ActivityThread.currentApplication());
+          if (Boolean.FALSE.equals(result)) return;
+        }
+      } catch (Exception e) {
+        throw new IllegalStateException(e);
+      }
+      throw new Stop();
+    }
   }
 
   /** What every process of an application does before ActivityThread.main (also a child, ADR-011). */

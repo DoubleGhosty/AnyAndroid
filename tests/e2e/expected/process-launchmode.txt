@@ -1,48 +1,50 @@
 démarrage : ActivityThread.main
-processus attaché : com.anyandroid.samples.launchmode
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.launchmode (un autre processus Windows : true)
 application : android.app.Application
 cycle : MainActivity.onCreate
 cycle : MainActivity.onStart
 cycle : MainActivity.onResume
-cycle : MainActivity.onPause
 activité au premier plan
+cycle : MainActivity.onPause
 cycle : TopActivity.onCreate
 cycle : TopActivity.onStart
 cycle : TopActivity.onResume
+activité au premier plan
 cycle : TopActivity.onPause
 TopActivity reçoit l'intention 2
 cycle : TopActivity.onResume
-cycle : MainActivity.onStop
 activité au premier plan
+cycle : MainActivity.onStop
 cycle : TopActivity.onPause
 MainActivity reçoit l'intention 3
 cycle : MainActivity.onStart
 cycle : MainActivity.onResume
+activité au premier plan
 cycle : TopActivity.onStop
 cycle : TopActivity.onDestroy
 cycle : MainActivity.onPause
-activité au premier plan
 cycle : PlainActivity.onCreate
 cycle : PlainActivity.onStart
 cycle : PlainActivity.onResume
+activité au premier plan
 cycle : PlainActivity.onPause
 cycle : MainActivity.onStop
-activité au premier plan
 cycle : TaskActivity.onCreate
 cycle : TaskActivity.onStart
 cycle : TaskActivity.onResume
+activité au premier plan
 cycle : TaskActivity.onPause
 MainActivity reçoit l'intention 6
 cycle : PlainActivity.onStop
 cycle : PlainActivity.onDestroy
-activité au premier plan
 cycle : MainActivity.onStart
 cycle : MainActivity.onResume
+activité au premier plan
 cycle : MainActivity.onPause
 TaskActivity reçoit l'intention 7
 fin de la chaîne
-activité au premier plan
 cycle : TaskActivity.onResume
+activité au premier plan
 cycle : MainActivity.onStop
 cycle : MainActivity.onDestroy
-activité au premier plan

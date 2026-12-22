@@ -1,5 +1,6 @@
 démarrage : ActivityThread.main
-processus attaché : com.anyandroid.samples.platform
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
 application : android.app.Application
 cycle : MainActivity.onCreate
 cycle : MainActivity.onStart

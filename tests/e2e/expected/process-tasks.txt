@@ -1,54 +1,55 @@
 démarrage : ActivityThread.main
-processus attaché : com.anyandroid.samples.tasks
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.tasks (un autre processus Windows : true)
 application : android.app.Application
 cycle : MainActivity.onCreate
 MainActivity créée : tâche 1, racine
 cycle : MainActivity.onStart
 cycle : MainActivity.onResume
-cycle : MainActivity.onPause
 activité au premier plan
+cycle : MainActivity.onPause
 cycle : OtherActivity.onCreate
 OtherActivity créée : tâche 2, racine
 cycle : OtherActivity.onStart
 cycle : OtherActivity.onResume
 tâches : 2 .OtherActivity (1) 1 .MainActivity (1)
+activité au premier plan
 cycle : OtherActivity.onPause
 cycle : MainActivity.onStop
-activité au premier plan
 cycle : NextActivity.onCreate
 NextActivity créée : tâche 2
 cycle : NextActivity.onStart
 cycle : NextActivity.onResume
+activité au premier plan
 cycle : NextActivity.onPause
 cycle : OtherActivity.onStop
-activité au premier plan
 cycle : SoloActivity.onCreate
 SoloActivity créée : tâche 3, racine
 cycle : SoloActivity.onStart
 cycle : SoloActivity.onResume
 tâches : 3 .SoloActivity (1) 2 .NextActivity (2) 1 .MainActivity (1)
+activité au premier plan
 cycle : SoloActivity.onPause
 cycle : NextActivity.onStop
-activité au premier plan
 cycle : NextActivity.onCreate
 NextActivity créée : tâche 1
 cycle : NextActivity.onStart
 cycle : NextActivity.onResume
 tâches : 1 .NextActivity (2) 3 .SoloActivity (1) 2 .NextActivity (2)
+activité au premier plan
 cycle : NextActivity.onPause
 cycle : SoloActivity.onStop
-activité au premier plan
 cycle : SoloActivity.onStart
 cycle : SoloActivity.onResume
 SoloActivity revient : tâche 3
-cycle : SoloActivity.onPause
 activité au premier plan
+cycle : SoloActivity.onPause
 cycle : NextActivity.onStart
 cycle : NextActivity.onResume
 NextActivity revient : tâche 2
 tâches : 2 .NextActivity (2) 1 .NextActivity (2)
 fin des tâches
+activité au premier plan
 cycle : SoloActivity.onStop
 cycle : SoloActivity.onDestroy
 cycle : NextActivity.onStop
-activité au premier plan

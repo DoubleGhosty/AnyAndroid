@@ -1,21 +1,20 @@
 démarrage : ActivityThread.main
-processus attaché : com.anyandroid.samples.result
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.result (un autre processus Windows : true)
 application : android.app.Application
 cycle : MainActivity.onCreate
 cycle : MainActivity.onStart
 cycle : MainActivity.onResume
+activité au premier plan
 cycle : MainActivity.onPause
-activité au premier plan
 cycle : DetailActivity.onCreate
-activité au premier plan
 résultat 42 : code -1, réponse bonjour
 cycle : MainActivity.onResume
+activité au premier plan
 cycle : DetailActivity.onDestroy
 cycle : MainActivity.onPause
-activité au premier plan
 cycle : DetailActivity.onCreate
-activité au premier plan
 résultat 7 : code 0, réponse (aucune donnée)
 cycle : MainActivity.onResume
-cycle : DetailActivity.onDestroy
 activité au premier plan
+cycle : DetailActivity.onDestroy

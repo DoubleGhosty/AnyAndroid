@@ -13,6 +13,8 @@ public class Application extends ContextWrapper {
   public interface ActivityLifecycleCallbacks {
     void onActivityCreated(Activity activity, Bundle savedInstanceState);
 
+    default void onActivityPostResumed(Activity activity) {}
+
     void onActivityStarted(Activity activity);
 
     void onActivityResumed(Activity activity);

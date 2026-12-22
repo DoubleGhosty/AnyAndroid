@@ -1,5 +1,6 @@
 démarrage : ActivityThread.main
-processus attaché : com.anyandroid.samples.nav
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.nav (un autre processus Windows : true)
 application : android.app.Application
 cycle : MainActivity.onCreate
 cycle : MainActivity.onStart
@@ -11,29 +12,29 @@ cycle : MainActivity.onPause
 cycle : DetailActivity.onCreate
 cycle : DetailActivity.onStart
 cycle : DetailActivity.onResume
-cycle : MainActivity.onStop
 activité au premier plan
+cycle : MainActivity.onStop
 entrée : appui 540,261 → traité
 entrée : relâchement 540,261 → traité
 cycle : DetailActivity.onPause
 cycle : MainActivity.onStart
 cycle : MainActivity.onResume
+activité au premier plan
 cycle : DetailActivity.onStop
 cycle : DetailActivity.onDestroy
-activité au premier plan
 entrée : appui 540,261 → traité
 entrée : relâchement 540,261 → traité
 cycle : MainActivity.onPause
 cycle : DetailActivity.onCreate
 cycle : DetailActivity.onStart
 cycle : DetailActivity.onResume
-cycle : MainActivity.onStop
 activité au premier plan
+cycle : MainActivity.onStop
 entrée : appui sur la touche BACK → traité
 entrée : relâchement de la touche BACK → traité
 cycle : DetailActivity.onPause
 cycle : MainActivity.onStart
 cycle : MainActivity.onResume
+activité au premier plan
 cycle : DetailActivity.onStop
 cycle : DetailActivity.onDestroy
-activité au premier plan

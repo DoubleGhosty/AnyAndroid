@@ -96,6 +96,10 @@ int64_t unix_millis() { return host_unix_millis() + g_wall_offset.load(std::memo
 
 void set_wall_clock(int64_t unix_ms) { g_wall_offset.store(unix_ms - host_unix_millis(), std::memory_order_relaxed); }
 
+int64_t wall_clock_offset() { return g_wall_offset.load(std::memory_order_relaxed); }
+
+void set_wall_clock_offset(int64_t offset_ms) { g_wall_offset.store(offset_ms, std::memory_order_relaxed); }
+
 bool parse_utc(const char* text, int64_t& unix_ms) {
   int y, mo, d, h, mi, s;
   char z = 0;

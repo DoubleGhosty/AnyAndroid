@@ -11,7 +11,8 @@
 #         case 2: scheduledAt = SystemClock.elapsedRealtime();
 #                 s.schedule(b.setMinimumLatency(500).build()); break;              // délai minimal
 #         case 3: s.schedule(b.setRequiredNetworkType(NETWORK_TYPE_ANY).setOverrideDeadline(800).build());
-#                 log("tâche 3 en attente, raison " + s.getPendingJobReason(3)); break;  // réseau, échéance
+#                 // Prête ou déjà lancée par le planificateur (autre processus) : raison 0 ou -1.
+#                 log("tâche 3 retenue par une contrainte " + (s.getPendingJobReason(3) > 0)); break;
 #         case 4: JobInfo j = b.build();                                            // deux travaux
 #                 s.enqueue(j, new JobWorkItem(new Intent().putExtra("n", "premier")));
 #                 s.enqueue(j, new JobWorkItem(new Intent().putExtra("n", "second"))); break;
@@ -120,12 +121,18 @@
     move-result-object v3
     invoke-virtual {v2, v3}, Landroid/app/job/JobScheduler;->schedule(Landroid/app/job/JobInfo;)I
     new-instance v3, Ljava/lang/StringBuilder;
-    const-string v4, "t\u00e2che 3 en attente, raison "
+    const-string v4, "t\u00e2che 3 retenue par une contrainte "
     invoke-direct {v3, v4}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
     const/4 v4, 0x3
     invoke-virtual {v2, v4}, Landroid/app/job/JobScheduler;->getPendingJobReason(I)I
     move-result v4
-    invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    if-gtz v4, :held
+    const/4 v4, 0x0
+    goto :reason_done
+    :held
+    const/4 v4, 0x1
+    :reason_done
+    invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
     invoke-virtual {v3}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
     move-result-object v3
     invoke-static {v3}, Lcom/anyandroid/samples/jobs/DemoJobService;->log(Ljava/lang/String;)V

@@ -16,6 +16,10 @@ int64_t unix_millis();
 // Sets the wall clock to `unix_ms` now; it then flows with the host's (anyandroid exec
 // --wall-clock: the tests fix the date an application shows). The monotonic clock is unchanged.
 void set_wall_clock(int64_t unix_ms);
+// The offset set_wall_clock left from the host's clock (0 without one), and setting it as such:
+// a child process (ADR-011) shares its parent's wall clock.
+int64_t wall_clock_offset();
+void set_wall_clock_offset(int64_t offset_ms);
 
 // "YYYY-MM-DDTHH:MM:SSZ" (UTC) as milliseconds since the Unix epoch; false if malformed.
 bool parse_utc(const char* text, int64_t& unix_ms);

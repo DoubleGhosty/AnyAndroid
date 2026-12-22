@@ -1,13 +1,14 @@
 démarrage : ActivityThread.main
-processus attaché : com.anyandroid.samples.bind
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.bind (un autre processus Windows : true)
 application : android.app.Application
 cycle : MainActivity.onCreate
 bindService A : true
 cycle : MainActivity.onStart
 cycle : MainActivity.onResume
+activité au premier plan
 service : onCreate
 service : onBind com.anyandroid.samples.bind.ECHO
-activité au premier plan
 connexion A : com.anyandroid.samples.bind.EchoService, echo
 bindService B : true
 connexion B : com.anyandroid.samples.bind.EchoService, echo

@@ -1,5 +1,6 @@
 démarrage : ActivityThread.main
-processus attaché : com.anyandroid.samples.jobs
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.jobs (un autre processus Windows : true)
 application : android.app.Application
 cycle : MainActivity.onCreate
 cycle : MainActivity.onStart
@@ -7,7 +8,7 @@ cycle : MainActivity.onResume
 activité au premier plan
 tâche 1 : onStartJob, rien à faire
 tâche 2 : délai de 500 ms respecté true
-tâche 3 en attente, raison 0
+tâche 3 retenue par une contrainte false
 tâche 3 : échéance dépassée false
 travail : premier, livraison 1
 travail : second, livraison 1

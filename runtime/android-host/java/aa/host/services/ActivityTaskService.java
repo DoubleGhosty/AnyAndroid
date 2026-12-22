@@ -316,6 +316,12 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     final int taskId;
     final String rootAffinity;
     final boolean singleInstance;
+    /**
+     * WindowContainer.mRemoteToken: the task's WindowContainerToken, which TaskInfo.token carries
+     * (a Binder of its own: written to a Parcel, a TaskInfo for another process needs one).
+     */
+    final Object remoteToken = Reflect.newInstance(Reflect.type("android.window.WindowContainerToken"),
+        Reflect.callStatic(Reflect.type("android.window.IWindowContainerToken$Stub"), "asInterface", new Binder()));
 
     Task(String affinity, boolean singleInstance) {
       this.taskId = nextTaskId++;
@@ -765,6 +771,16 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     return aa.host.Processes.systemServer() || !info.processName.equals(info.applicationInfo.processName);
   }
 
+  /** The process of the top activity (its android:process), null with none. */
+  public static String topProcessName() {
+    ActivityTaskService service = sInstance;
+    if (service == null) return null;
+    synchronized (service) {
+      ActivityRecord top = service.stack.peek();
+      return top == null ? null : top.info.processName;
+    }
+  }
+
   /** Runs `work` once the process `name` of `packageName` is attached (started if needed). */
   public static void whenProcessAttached(String name, String packageName, Runnable work, Runnable failed) {
     sActivityService.processes().whenAttached(name, packageName, work, failed);
@@ -1184,6 +1200,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       Reflect.set(info, "numActivities", t.size());
       Reflect.set(info, "isRunning", true);
       Reflect.set(info, "isVisible", t == front);
+      Reflect.set(info, "token", t.remoteToken);
       list.add(info);
     }
     return list;
@@ -1234,6 +1251,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
         if (top != null) Reflect.set(info, "topActivity", new ComponentName(top.info.packageName, top.info.name));
         Reflect.set(info, "numActivities", t.size());
         Reflect.set(info, "isRunning", true);
+        Reflect.set(info, "token", t.remoteToken);
         return info;
       }
     }

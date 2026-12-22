@@ -639,7 +639,7 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `process-bind-touch` (appui reçu par `:remote`, fenêtre repeinte). M2c (22 décembre) :
    `ActivityRecord.thread`, `threadOf(rec)` (l'activité initiale et celles du processus principal :
    `sApplicationThread`), `launchWhenAttached` ; les enfants enregistrent `LifecycleLog` par
-   `Looper.setObserver` et publient `ViewTexts` (`aa.texts:<processus>`) pour les sondes ;
+   `Looper.setObserver` et publient `ProcessDebug` (`aa.debug:<processus>`) pour les sondes ;
    `InputService` : écouteurs par pid. Preuves : `process-bind-activity`,
    `process-bind-activity-back`, et GmsCore (`.ui`) dans `process-gmscore-settings`,
    `process-gmscore-add-account`, `net-gmscore-fcm`. M2e (22 décembre, option
@@ -651,7 +651,11 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    autre paquet : comparer à son `getPackageName()`. M2d (22 décembre) : `inOwnProcess` d'ATS
    vrai pour une activité d'un autre paquet (sauf `android` et le processus `system`),
    `preparePackage` sauté alors ; preuve `process-playstore-add-account`. Suite :
-   `--system-server` par défaut (sondes à déplacer dans le processus de l'application), puis M3.
+   `--system-server` par défaut (même jour ; `--app-in-system-server` pour l'ancien mode) :
+   sondes par `ProcessDebug` (PROBE, DRAWN) et `aa.launcher`, `--wall-clock-offset` vers les
+   enfants. Une référence e2e montre désormais « processus attaché : system (system_server
+   seul) » puis le processus de l'application « (un autre processus Windows : true) ». Suite :
+   M3, M1 bis.
 
 ## 10. Savoir-faire technique
 

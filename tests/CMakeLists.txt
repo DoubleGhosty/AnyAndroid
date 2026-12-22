@@ -208,7 +208,10 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
   # process of before, the main process's Application did not fit them (ClassCastException).
   get_filename_component(AA_GAPPS_DIR ${AA_GMS_CORE} DIRECTORY)
   if(EXISTS ${AA_GAPPS_DIR}/Phonesky.apk)
-    aa_e2e(process-playstore-launch CODE 0 MATCH "cycle : AssetBrowserActivity.onResume"
+    # AssetBrowserActivity, the launcher's, hands over to UnauthenticatedMainActivity (no account)
+    # from its onCreate when GmsCore's checks answer at once, its process a child of a
+    # system_server of its own (ADR-012 M2e): the screen reached is tested.
+    aa_e2e(process-playstore-launch CODE 0 MATCH "cycle : AssetBrowserActivity.onCreate"
       ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
            --input "after-frames 1\nquit"
            ${AA_GAPPS_DIR}/Phonesky.apk aa.host.ProcessLauncher com.android.vending)
@@ -471,7 +474,7 @@ if(AA_LIBCORE_DIR)
         FRAME 1080x1920 "540,28,#1A1B20" "124,248,#7B7D86" "505,1741,#30323A" "561,1737,#30323A"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --trace-input
-             --input "after-frames 1\nsettle 1500\ntap 540 332\nsettle 1000\ntap 540 332\nsettle 1000\ntap 540 332\nsettle 600\nquit"
+             --input "after-frames 1\nsettle 1500\ntap 540 332\nsettle 1000\ntap 540 332\nsettle 1000\ntap 540 332\nsleep 1200\nquit"
              ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic)
       # J9: navigation on the activity stack of the host's ActivityTaskService. A tap on
       # "Ouvrir le détail" starts DetailActivity with an extra (onPause, onCreate, onStart,
@@ -662,8 +665,10 @@ quit"
       # setDataSource asks for MediaProvider's uid (FileUtils.getMediaProviderAppId): the index of
       # the image's packages is built then (about 3 s, the APEX modules being read whole), hence
       # the wait.
+      # Audio summary (--audio-summary) of the first process: the application's main process stays
+      # there (--app-in-system-server, ADR-012 M2e), its sound with it.
       aa_e2e(process-sound CODE 0 GOLDEN process-sound.txt
-        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+        ARGS exec --app-in-system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --audio-summary --input "after-frames 1
 settle 9000
 quit"
@@ -1029,12 +1034,14 @@ quit"
       # (later under a loaded parallel ctest): neither is probed. The
       # trace shows the wake lock then startForeground; the log shows the notification of the
       # foreground service posted on DeskClock's timer channel (not displayed: no status bar).
+      # The audio summary counts the first process's sound: the application stays there
+      # (--app-in-system-server, ADR-012 M2e).
       aa_e2e(process-deskclock-timer-expired CODE 0
         MATCH "service : PowerService.acquireWakeLock.*service : ActivityService.setServiceForeground.*sortie audio : piste [0-9]+ : 48000 Hz stéréo, [1-9][0-9]* trames lues, [1-9][0-9]* trames rendues"
         ERROR_MATCH "notification publiée 0[|]com.android.deskclock[|][0-9]+[|]null[|]10000 [(]canal TimerModelNotification, service au premier plan[)]"
         FRAME 1080x1920 "540,1805,#FFFFFF" "527,1805,#FFFFFF" "553,1805,#FFFFFF" "152,1795,#FFFFFF"
-        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-             --trace-services --audio-summary
+        ARGS exec --app-in-system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE}
+             --host-dex ${AA_HOST_DEX} --trace-services --audio-summary
              --input "after-frames 1\nsettle 2000\ntap 608 100\nsettle 3000\ntap 540 900\nsettle 2000\ntap 540 1805\nsleep 8000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)
       set_tests_properties(e2e-process-deskclock-timer-expired PROPERTIES FIXTURES_REQUIRED gsi-apps)

@@ -1,5 +1,6 @@
 démarrage : ActivityThread.main
-processus attaché : com.anyandroid.samples.rotation
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.rotation (un autre processus Windows : true)
 application : android.app.Application
 cycle : MainActivity.onCreate
 MainActivity.onCreate : portrait 411x731 dp, rotation 0, relances 0
@@ -20,22 +21,22 @@ cycle : HandlesActivity.onCreate
 HandlesActivity.onCreate : paysage 731x411 dp, rotation 1
 cycle : HandlesActivity.onStart
 cycle : HandlesActivity.onResume
-cycle : MainActivity.onStop
 activité au premier plan
+cycle : MainActivity.onStop
 HandlesActivity.onConfigurationChanged : portrait 411x731 dp, rotation 0
 cycle : HandlesActivity.onPause
 cycle : LandscapeActivity.onCreate
 LandscapeActivity.onCreate : paysage 731x411 dp, rotation 1
 cycle : LandscapeActivity.onStart
 cycle : LandscapeActivity.onResume
-cycle : HandlesActivity.onStop
 activité au premier plan
+cycle : HandlesActivity.onStop
 cycle : LandscapeActivity.onPause
 cycle : HandlesActivity.onStart
 cycle : HandlesActivity.onResume
+activité au premier plan
 cycle : LandscapeActivity.onStop
 cycle : LandscapeActivity.onDestroy
-activité au premier plan
 cycle : HandlesActivity.onPause
 cycle : MainActivity.onDestroy
 MainActivity.onDestroy
@@ -43,6 +44,6 @@ cycle : MainActivity.onCreate
 MainActivity.onCreate : portrait 411x731 dp, rotation 0, relances 2
 cycle : MainActivity.onStart
 cycle : MainActivity.onResume
+activité au premier plan
 cycle : HandlesActivity.onStop
 cycle : HandlesActivity.onDestroy
-activité au premier plan

@@ -93,8 +93,28 @@ public final class Launcher {
     log("activité au premier plan");
   }
 
-  /** Prints the lifecycle events of the application's activities. */
+  /**
+   * Prints the lifecycle events of the application's activities. With `foreground`, in the
+   * application's processes when system_server is apart (ADR-012 M2e): "activité au premier
+   * plan" at the end of a resume (onActivityPostResumed), on the main thread, before anything
+   * it runs next (a service the system then creates there, a binder thread it then serves).
+   */
   static final class LifecycleLog implements Application.ActivityLifecycleCallbacks {
+    private final boolean foreground;
+
+    LifecycleLog() {
+      this(false);
+    }
+
+    LifecycleLog(boolean foreground) {
+      this.foreground = foreground;
+    }
+
+    @Override
+    public void onActivityPostResumed(Activity a) {
+      if (foreground) log("activité au premier plan");
+    }
+
     @Override
     public void onActivityCreated(Activity a, Bundle state) {
       log("cycle : " + a.getLocalClassName() + ".onCreate");

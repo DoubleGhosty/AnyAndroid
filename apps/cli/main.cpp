@@ -105,8 +105,9 @@ void usage() {
       "      --system-image <system.img> : sert /system et /apex depuis l'image (ADR-005) ;\n"
       "      chaque android:process de l'application est un processus Windows, comme sur un téléphone\n"
       "        (ADR-011) ; --single-process : un seul processus pour tous (comportement d'avant) ;\n"
-      "      --system-server : le premier processus n'est que system_server, le processus principal de\n"
-      "        l'application est un autre, relancé s'il meurt (ADR-012 M2e) ;\n"
+      "        le premier processus n'est que system_server, le processus principal de l'application\n"
+      "        est un autre, relancé s'il meurt (ADR-012 M2e) ; --app-in-system-server : le processus\n"
+      "        principal de l'application est aussi system_server (comportement d'avant) ;\n"
       "      --data-dir <dossier> : bac à sable des zones inscriptibles (/data, /sdcard) ;\n"
       "      --profile : à la fin, les méthodes les plus coûteuses (instructions, appels) sur stderr.\n"
       "      --trace-services : écrit sur stdout chaque appel du framework aux services de l'hôte.\n"
@@ -173,7 +174,7 @@ bool parse_args(const std::vector<std::string>& argv, Args& a) {
                                                    "--partition", "--bootclasspath", "--system-image", "--data-dir", "--host-dex",
                                                    "--get",       "--locale",   "--density", "--frame-out", "--title",
                                                    "--input", "--wall-clock", "--lib", "--call", "--process", "--binder-pipe",
-                                                   "--uid"};
+                                                   "--uid", "--wall-clock-offset"};
   for (size_t i = 1; i < argv.size(); ++i) {
     const std::string& s = argv[i];
     if (a.command.empty() && !text::starts_with(s, "--")) {
@@ -785,6 +786,8 @@ int cmd_exec(const Args& a) {
     }
     aa::clock::set_wall_clock(at);
   }
+  // A child process (ADR-011): its parent's wall clock, as an offset from the host's.
+  if (a.has("--wall-clock-offset")) aa::clock::set_wall_clock_offset(std::stoll(a.get("--wall-clock-offset")));
   // Sound: the host's default device, or with --audio-summary none and a summary at the end.
   bridge::audio::configure_output({a.has("--audio-summary")});
   if (a.has("--trace-input")) {
@@ -841,16 +844,25 @@ int cmd_exec(const Args& a) {
         cfg.child_options.push_back("--log-level");
         cfg.child_options.push_back(a.get("--log-level"));
       }
+      // --wall-clock: the children share the first process's clock (the application's main
+      // process is one of them with a system_server of its own, ADR-012 M2e).
+      if (aa::clock::wall_clock_offset() != 0) {
+        cfg.child_options.push_back("--wall-clock-offset");
+        cfg.child_options.push_back(std::to_string(aa::clock::wall_clock_offset()));
+      }
       cfg.child_apk = text::starts_with(file, "image:") ? file : path_utf8(fs::absolute(path_from_utf8(file)));
       cfg.process_name = a.get("--process");
       // ADR-011: one Windows process per android:process unless --single-process (--processes,
       // the option before it became the default, is still accepted).
       cfg.processes = !a.has("--single-process");
-      cfg.system_server = a.has("--system-server");
-      if (cfg.system_server && !cfg.processes) {
-        err("--system-server et --single-process s'excluent");
+      // ADR-012 M2e: a system_server of its own by default; --app-in-system-server keeps the
+      // application's main process in the first one (the mode before), as --single-process does.
+      // --system-server, the option before it became the default, is still accepted.
+      if (a.has("--system-server") && a.has("--app-in-system-server")) {
+        err("--system-server et --app-in-system-server s'excluent");
         return kUsage;
       }
+      cfg.system_server = cfg.processes && !a.has("--app-in-system-server");
       cfg.binder_pipe = a.get("--binder-pipe");
     } catch (const std::exception& e) {
       err("système de fichiers de l'application : " + std::string(e.what()));

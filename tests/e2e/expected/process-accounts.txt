@@ -1,5 +1,6 @@
 démarrage : ActivityThread.main
-processus attaché : com.anyandroid.samples.accounts
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.accounts (un autre processus Windows : true)
 application : android.app.Application
 cycle : MainActivity.onCreate
 types : 2 com.anyandroid.demo
@@ -8,8 +9,8 @@ comptes : 1
 mot de passe : secret
 cycle : MainActivity.onStart
 cycle : MainActivity.onResume
-authentificateur : getAuthToken jeton
 activité au premier plan
+authentificateur : getAuthToken jeton
 jeton : jeton-1
 jeton enregistré : jeton-1
 suppression : true, comptes 0

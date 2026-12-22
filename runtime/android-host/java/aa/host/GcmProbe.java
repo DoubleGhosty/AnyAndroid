@@ -65,13 +65,13 @@ public final class GcmProbe {
    * its android:process (ADR-012 M2c), or in this one.
    */
   private static java.util.List<String> diagnosticsText(Object app) throws Exception {
-    java.util.List<String> out = ViewTexts.local("gcm.GcmDiagnostics");
+    java.util.List<String> out = ProcessDebug.local("gcm.GcmDiagnostics");
     if (!out.isEmpty()) return out;
     Object pm = app.getClass().getMethod("getPackageManager").invoke(app);
     android.content.pm.ActivityInfo info = (android.content.pm.ActivityInfo) pm.getClass()
         .getMethod("getActivityInfo", android.content.ComponentName.class, int.class)
         .invoke(pm, new android.content.ComponentName("com.google.android.gms", "com.google.android.gms.gcm.GcmDiagnostics"), 0);
-    return ViewTexts.remote(info.processName, "gcm.GcmDiagnostics");
+    return ProcessDebug.remote(info.processName, "gcm.GcmDiagnostics");
   }
 
   /** A value of GSF's Gservices, as Gservices.getString reads it (null when absent). */

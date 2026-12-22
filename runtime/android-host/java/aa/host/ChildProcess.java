@@ -46,8 +46,17 @@ public final class ChildProcess {
       android.app.Application app = android.app.ActivityThread.currentApplication();
       if (app == null) return;
       android.os.Looper.setObserver(null);
-      app.registerActivityLifecycleCallbacks(new Launcher.LifecycleLog());
-      ViewTexts.publish(android.app.Application.getProcessName());
+      // With a system_server of its own (its "aa.launcher" service, ADR-012 M2e), this process
+      // also tells when one of its activities is in the foreground.
+      boolean foreground = Reflect.callStatic(Reflect.type("android.os.ServiceManager"), "checkService", "aa.launcher") != null;
+      app.registerActivityLifecycleCallbacks(new Launcher.LifecycleLog(foreground));
+      ProcessDebug.publish(android.app.Application.getProcessName());
+      // The application's main process (a child with a system_server of its own, ADR-012 M2e)
+      // tells its Application, as the first process does when it is the application's.
+      android.content.pm.ApplicationInfo ai = (android.content.pm.ApplicationInfo) Reflect.call(app, "getApplicationInfo");
+      if (android.app.Application.getProcessName().equals(ai.processName)) {
+        Launcher.log("application : " + app.getClass().getName());
+      }
     }
 
     @Override
