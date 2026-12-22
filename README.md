@@ -8,7 +8,7 @@
 Pas d'émulateur, pas de machine virtuelle, pas de Linux caché : AnyAndroid lit l'APK et exécute
 directement son code, avec le vrai framework d'Android 17.
 
-> **Avancement : ≈ 86 % vers « Android natif sur Windows »** · détail dans
+> **Avancement : ≈ 87 % vers « Android natif sur Windows »** · détail dans
 > [docs/STATUS.md](docs/STATUS.md).
 >
 > **Prototype de recherche.** Plusieurs applications d'Android 17 fonctionnent déjà, mais
@@ -183,8 +183,9 @@ le code d'un APK, `run` demande une confirmation.
 - **Services système partiels** : chaque appel manquant est consigné, et beaucoup d'applications
   rencontrent encore un manque.
 - **Vrais Google Play Services à leurs débuts** : microG fonctionne (connexion à un compte Google,
-  Cloud Messaging) ; le GmsCore de Google, tiré d'une image GMS, affiche son écran « Google
-  services », sans plus pour l'instant.
+  Cloud Messaging) ; avec le GmsCore de Google tiré d'une image GMS, le vrai Play Store se
+  connecte à un compte Google ; parcourir le catalogue et installer des applications restent à
+  essayer.
 - **Plus lent qu'un téléphone** : le bytecode est interprété (pas de compilation à la volée).
 
 ## Avancement
@@ -196,7 +197,7 @@ le code d'un APK, `run` demande une confirmation.
 | G2 | La vraie bibliothèque Java d'Android (libcore) | terminée |
 | G3 | Le vrai framework : activités, fenêtres, dessin, texte, son | terminée |
 | G4 | Le code natif des applications (`.so`) | 88 % |
-| G5 | Les services Google : microG, puis les GApps | 47 % |
+| G5 | Les services Google : microG, puis les GApps | 50 % |
 
 Chaque avancée est prouvée par des tests automatiques sur les vraies applications d'Android ; le
 détail, jour après jour, est dans [docs/STATUS.md](docs/STATUS.md).

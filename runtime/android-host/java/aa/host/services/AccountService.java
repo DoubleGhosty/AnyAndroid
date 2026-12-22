@@ -293,16 +293,25 @@ public final class AccountService extends IAccountManager.Stub {
     return uid == SYSTEM_UID || uid == 0;
   }
 
-  /** The package of a uid: the application's for its uid, "android" for the system. */
+  /**
+   * The package of a uid: "android" for the system, else the one PackageManager names for it (the
+   * application, or a package of the image in its own process: GmsCore adding its com.google
+   * account, ADR-012).
+   */
   private String packageOf(int uid) {
-    return isSystem(uid) ? "android" : packages.packageName();
+    if (isSystem(uid)) return "android";
+    String name = packages.getNameForUid(uid);
+    return name != null ? name : packages.packageName();
   }
 
   /** getTypesForCaller: every known type if otherwise permitted, else those the caller authenticates. */
   private List<String> typesForCaller(int callingUid, boolean otherwisePermitted) {
     List<String> types = new ArrayList<>();
     for (AuthenticatorDescription d : authenticators()) {
-      if (otherwisePermitted || (!isSystem(callingUid) && d.packageName.equals(packageOf(callingUid)))) {
+      // AOSP: the authenticator's uid has the caller's signature (checkSignatures); here, the
+      // authenticator's package runs as the caller's uid (signatures are not compared).
+      if (otherwisePermitted || (!isSystem(callingUid) && (d.packageName.equals(packageOf(callingUid))
+          || packages.getPackageUid(d.packageName, 0, 0) == callingUid))) {
         types.add(d.type);
       }
     }
@@ -313,7 +322,7 @@ public final class AccountService extends IAccountManager.Stub {
     return type != null && typesForCaller(callingUid, false).contains(type);
   }
 
-  /** checkPackageSignature, packages compared by name (every application runs as uid 10000 here). */
+  /** checkPackageSignature, packages compared by name (signatures are not compared here). */
   private int checkPackageSignature(String type, String packageName) {
     AuthenticatorDescription d = type == null ? null : authenticatorFor(type);
     if (d != null && d.packageName.equals(packageName)) return SIGNATURE_CHECK_UID_MATCH;
