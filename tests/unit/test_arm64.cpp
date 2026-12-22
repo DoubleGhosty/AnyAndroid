@@ -276,3 +276,90 @@ TEST(arm64_sees_arm64_structures) {
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
 }
+
+TEST(arm64_positional_printf_arguments) {
+  arm64::install();
+  bionic::attach({});
+  std::vector<uint8_t> file = arm64_lib("libaa_arm64imports.so");
+  CHECK(file.size() > 1000);
+  auto lib = elf::Library::load(file, "libaa_arm64imports.so", [](std::string_view sym) -> void* {
+    if (sym == "host_mix") return reinterpret_cast<void*>(&host_mix);
+    return bionic::lookup(sym);
+  });
+  lib->run_initializers();
+
+  // `%n$` and `*n$` through an AAPCS64 va_list: read in position order, passed on in the order of
+  // the conversions with a format without positions.
+  char out[128] = {};
+  uint64_t n = call(*lib, "positional", {reinterpret_cast<uintptr_t>(out), sizeof out});
+  CHECK_EQ(std::string(out), std::string("seven-7-2.50-    42|7|1.5"));
+  CHECK_EQ(n, uint64_t(std::strlen(out)));
+  // The same for wide characters (32 bits on Android).
+  uint32_t wide[32] = {};
+  n = call(*lib, "positional_wide", {reinterpret_cast<uintptr_t>(wide), 32});
+  const char32_t expected[] = U"2:a:0.5";
+  CHECK_EQ(n, uint64_t(7));
+  CHECK(std::equal(std::begin(expected), std::end(expected), std::begin(wide)));
+}
+
+namespace {
+
+// libaa_arm64abi.so with /data (a host directory) and /dev mounted; `body` runs with it loaded.
+template <typename Body>
+void with_abi_library(const char* tag, Body body) {
+  arm64::install();
+  std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / ("aa-arm64-" + std::string(tag) + std::to_string(GetCurrentProcessId()));
+  std::filesystem::remove_all(dir);
+  vfs::Vfs fs;
+  fs.mount("/data", vfs::host_mount(dir, false));
+  fs.mount("/dev", vfs::dev_mount());
+  bionic::Process p;
+  p.vfs = &fs;
+  bionic::attach(std::move(p));
+  std::vector<uint8_t> file = arm64_lib("libaa_arm64abi.so");
+  CHECK(file.size() > 1000);
+  auto lib = elf::Library::load(file, "libaa_arm64abi.so", [](std::string_view sym) { return bionic::lookup(sym); });
+  lib->run_initializers();
+  body(*lib);
+  lib.reset();
+  bionic::attach({});
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+}  // namespace
+
+TEST(arm64_floating_point_environment) {
+  with_abi_library("fenv", [](const elf::Library& lib) {
+    // fegetround...feupdateenv on the guest's FPCR and FPSR: the rounding of a division follows
+    // FPCR.RMode, a division by zero sets FE_DIVBYZERO, environments are saved and restored.
+    CHECK_EQ(int64_t(call(lib, "floating_environment")), int64_t(1));
+    CHECK_EQ(int64_t(call(lib, "floating_environment")), int64_t(1));  // left at the default
+    // A rounding mode set in a callback (host -> guest, the next level) holds in its caller.
+    CHECK_EQ(int64_t(call(lib, "rounding_through_callback")), int64_t(1));
+    // The host's own rounding is not the guest's.
+    volatile double one = 1.0, three = 3.0;
+    double third = one / three;
+    uint64_t b;
+    std::memcpy(&b, &third, sizeof b);
+    CHECK_EQ(b, uint64_t(0x3FD5555555555555ull));
+  });
+}
+
+TEST(arm64_raw_system_calls) {
+  with_abi_library("svc", [](const elf::Library& lib) {
+    const char* path = "/data/ten.txt";
+    CHECK_EQ(int64_t(call(lib, "stat_size", {reinterpret_cast<uintptr_t>(path)})), int64_t(10));
+    // SVC #0: gettid, getpid, getrandom, clock_gettime, write, read, close, futex, nanosleep,
+    // sched_yield, openat; -errno as the kernel returns it, errno untouched; syscall() -1/errno.
+    CHECK_EQ(int64_t(call(lib, "raw_syscalls")), int64_t(1));
+  });
+}
+
+TEST(arm64_results_in_memory) {
+  with_abi_library("mallinfo", [](const elf::Library& lib) {
+    // mallinfo returns 80 bytes at the address in X8 (System V's hidden first argument).
+    CHECK_EQ(int64_t(call(lib, "mallinfo_counts")), int64_t(1));
+  });
+}

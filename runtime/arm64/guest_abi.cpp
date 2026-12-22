@@ -4,6 +4,10 @@
 
 #include <windows.h>
 
+#include <malloc.h>
+
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -180,18 +184,112 @@ int AA_SYSV g_epoll_pwait(int epfd, Arm64Epoll* events, int max, int timeout, co
 
 // --- syscall -------------------------------------------------------------------------------------
 
-// The numbers the shim's syscall knows, arm64's (asm-generic/unistd.h) to x86_64's; any other is
-// ENOSYS there too.
+// bionic's syscall(): the raw call (guest_syscall), a result in [-4095, -1] turned into -1 and
+// errno (libc/arch-arm64/bionic/syscall.S: cmn x0, #(MAX_ERRNO + 1)).
 int64_t AA_SYSV g_syscall(int64_t number, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6) {
-  static const std::unordered_map<int64_t, int64_t> kNumbers = {
-      {98, 202},   // futex
-      {178, 186},  // gettid
-      {278, 318},  // getrandom
-  };
-  auto it = kNumbers.find(number);
-  int64_t x86 = it != kNumbers.end() ? it->second : -1;
-  return shim<int64_t(AA_SYSV*)(int64_t, ...)>("syscall")(x86, a1, a2, a3, a4, a5, a6);
+  const uint64_t args[6] = {a1, a2, a3, a4, a5, a6};
+  const int64_t r = guest_syscall(number, args);
+  if (r < 0 && r >= -4095) {
+    bionic::error_number() = int(-r);
+    return -1;
+  }
+  return r;
 }
+
+// --- mallinfo ------------------------------------------------------------------------------------
+
+// bionic's struct mallinfo (malloc.h; mallinfo2 is the same symbol): ten size_t, 80 bytes,
+// returned in memory.
+struct Mallinfo {
+  uint64_t arena, ordblks, smblks, hblks, hblkhd, usmblks, fsmblks, uordblks, fordblks, keepcost;
+};
+static_assert(sizeof(Mallinfo) == 80);
+
+// The shims' malloc is the C runtime's, on its heap: the committed bytes of its regions (arena),
+// the blocks in use (uordblks; those outside every region, allocated apart by the system, also in
+// hblkhd), the free blocks (fordblks, their count in ordblks). The unused fields stay 0.
+Mallinfo* AA_SYSV g_mallinfo(Mallinfo* out) {
+  Mallinfo m{};
+  HANDLE heap = reinterpret_cast<HANDLE>(_get_heap_handle());
+  if (HeapLock(heap)) {
+    PROCESS_HEAP_ENTRY e{};
+    uintptr_t first = 0, last = 0;  // the current region's blocks
+    while (HeapWalk(heap, &e)) {
+      const uintptr_t at = reinterpret_cast<uintptr_t>(e.lpData);
+      if (e.wFlags & PROCESS_HEAP_REGION) {
+        m.arena += e.Region.dwCommittedSize;
+        first = reinterpret_cast<uintptr_t>(e.Region.lpFirstBlock);
+        last = reinterpret_cast<uintptr_t>(e.Region.lpLastBlock);
+      } else if (e.wFlags & PROCESS_HEAP_ENTRY_BUSY) {
+        m.uordblks += e.cbData;
+        if (at < first || at >= last) m.hblkhd += e.cbData;
+      } else if (!(e.wFlags & PROCESS_HEAP_UNCOMMITTED_RANGE)) {
+        m.fordblks += e.cbData;
+        ++m.ordblks;
+      }
+    }
+    HeapUnlock(heap);
+  }
+  m.usmblks = m.arena + m.hblkhd;
+  std::memcpy(out, &m, sizeof m);
+  return out;
+}
+
+// --- Floating-point environment ------------------------------------------------------------------
+
+// bionic's libm/fenv-arm64.c reads and writes FPCR and FPSR: AArch64 code, so that the guest's own
+// registers are the environment. Values of bits/fenv_arm.h: rounding modes 0-3 (FPCR.RMode, bits
+// 22-23: TONEAREST 0, UPWARD 1, DOWNWARD 2, TOWARDZERO 3), exceptions FPSR's cumulative flags
+// (INVALID 1, DIVBYZERO 2, OVERFLOW 4, UNDERFLOW 8, INEXACT 0x10, DENORMAL 0x80; FE_ALL_EXCEPT
+// 0x9f); fenv_t {uint32 fpcr; uint32 fpsr}. Traps are not supported (feenableexcept -1), as there.
+//
+//   fegetenv:        mrs x1, fpcr; mrs x2, fpsr; stp w1, w2, [x0]; mov w0, #0; ret
+//   fesetenv:        ldp w1, w2, [x0]; msr fpcr, x1; msr fpsr, x2; mov w0, #0; ret
+//   feclearexcept:   mov w2, #0x9f; and w0, w0, w2; mrs x1, fpsr; bic w1, w1, w0; msr fpsr, x1; ...
+//   fegetexceptflag: (masked excepts) mrs x3, fpsr; and w3, w3, w1; str w3, [x0]; ...
+//   fesetexceptflag: (masked excepts) ldr w4, [x0]; mrs x3, fpsr; bic w3, w3, w1; and w4, w4, w1;
+//                    orr w3, w3, w4; msr fpsr, x3; ...
+//   feraiseexcept:   (masked excepts) mrs x3, fpsr; orr w3, w3, w0; msr fpsr, x3; ...
+//   fetestexcept:    (masked excepts) mrs x3, fpsr; and w0, w0, w3; ret
+//   fegetround:      mrs x0, fpcr; ubfx w0, w0, #22, #2; ret
+//   fesetround:      cmp w0, #3; b.hi 1f; mrs x1, fpcr; bfi w1, w0, #22, #2; msr fpcr, x1;
+//                    mov w0, #0; ret; 1: mov w0, #-1; ret
+//   feholdexcept:    mrs x1, fpcr; mrs x2, fpsr; stp w1, w2, [x0]; mov w3, #0x9f;
+//                    bic w2, w2, w3; msr fpsr, x2; ...
+//   feupdateenv:     mrs x3, fpsr; mov w2, #0x9f; and w3, w3, w2; ldp w1, w4, [x0]; msr fpcr, x1;
+//                    orr w4, w4, w3; msr fpsr, x4; ...
+//   feenableexcept:  mov w0, #-1; ret        fedisableexcept, fegetexcept: mov w0, #0; ret
+constexpr uint32_t kFenvCode[] = {
+    0xd53b4401, 0xd53b4422, 0x29000801, 0x52800000, 0xd65f03c0,                                       // 0x00 fegetenv
+    0x29400801, 0xd51b4401, 0xd51b4422, 0x52800000, 0xd65f03c0,                                       // 0x14 fesetenv
+    0x528013e2, 0x0a020000, 0xd53b4421, 0x0a200021, 0xd51b4421, 0x52800000, 0xd65f03c0,               // 0x28 feclearexcept
+    0x528013e2, 0x0a020021, 0xd53b4423, 0x0a010063, 0xb9000003, 0x52800000, 0xd65f03c0,               // 0x44 fegetexceptflag
+    0x528013e2, 0x0a020021, 0xb9400004, 0xd53b4423, 0x0a210063, 0x0a010084, 0x2a040063, 0xd51b4423,   // 0x60 fesetexceptflag
+    0x52800000, 0xd65f03c0,
+    0x528013e2, 0x0a020000, 0xd53b4423, 0x2a000063, 0xd51b4423, 0x52800000, 0xd65f03c0,               // 0x88 feraiseexcept
+    0x528013e2, 0x0a020000, 0xd53b4423, 0x0a030000, 0xd65f03c0,                                       // 0xa4 fetestexcept
+    0xd53b4400, 0x53165c00, 0xd65f03c0,                                                               // 0xb8 fegetround
+    0x71000c1f, 0x540000c8, 0xd53b4401, 0x330a0401, 0xd51b4401, 0x52800000, 0xd65f03c0, 0x12800000,   // 0xc4 fesetround
+    0xd65f03c0,
+    0xd53b4401, 0xd53b4422, 0x29000801, 0x528013e3, 0x0a230042, 0xd51b4422, 0x52800000, 0xd65f03c0,   // 0xe8 feholdexcept
+    0xd53b4423, 0x528013e2, 0x0a020063, 0x29401001, 0xd51b4401, 0x2a030084, 0xd51b4424, 0x52800000,   // 0x108 feupdateenv
+    0xd65f03c0,
+    0x12800000, 0xd65f03c0,                                                                           // 0x12c feenableexcept
+    0x52800000, 0xd65f03c0,                                                                           // 0x134 fedisableexcept
+};
+static_assert(sizeof kFenvCode == 0x13c);
+struct FenvEntry {
+  std::string_view name;
+  size_t offset;
+};
+constexpr FenvEntry kFenvEntries[] = {
+    {"fegetenv", 0x00},         {"fesetenv", 0x14},       {"feclearexcept", 0x28},  {"fegetexceptflag", 0x44},
+    {"fesetexceptflag", 0x60},  {"feraiseexcept", 0x88},  {"fetestexcept", 0xa4},   {"fegetround", 0xb8},
+    {"fesetround", 0xc4},       {"feholdexcept", 0xe8},   {"feupdateenv", 0x108},   {"feenableexcept", 0x12c},
+    {"fedisableexcept", 0x134}, {"fegetexcept", 0x134},
+};
+// FE_DFL_ENV (&__fe_dfl_env, data of libm): FPCR and FPSR at 0.
+const uint32_t kDefaultFenv[2] = {0, 0};
 
 // --- setjmp and longjmp ----------------------------------------------------------------------------
 
@@ -214,12 +312,16 @@ constexpr uint32_t kJmpCode[] = {
     0x6d47a408, 0x6d48ac0a, 0x6d49b40c, 0x6d4abc0e, 0x7100003f, 0x1a9f1420, 0xd65f03c0,
 };
 constexpr size_t kSetjmp = 0, kSigsetjmp = 4, kLongjmp = 64;  // byte offsets
+constexpr size_t kFenv = 256;  // kFenvCode in the same page
+static_assert(sizeof kJmpCode <= kFenv && kFenv + sizeof kFenvCode <= 4096);
 
-uintptr_t jmp_code() {
+// The page of the translator's own AArch64 stand-ins: kJmpCode at 0, kFenvCode at kFenv.
+uintptr_t stand_in_code() {
   static const uintptr_t at = [] {
     void* page = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!page) throw std::runtime_error("arm64 : page de setjmp impossible");
     std::memcpy(page, kJmpCode, sizeof kJmpCode);
+    std::memcpy(static_cast<uint8_t*>(page) + kFenv, kFenvCode, sizeof kFenvCode);
     DWORD old;
     VirtualProtect(page, 4096, PAGE_READONLY, &old);
     return reinterpret_cast<uintptr_t>(page);
@@ -255,16 +357,54 @@ uintptr_t guest_override(std::string_view name) {
         {"open64", f(&g_open)},         {"openat", f(&g_openat)},         {"openat64", f(&g_openat)},
         {"__open_2", f(&g_open_2)},     {"__openat_2", f(&g_openat_2)},   {"fcntl", f(&g_fcntl)},
         {"epoll_ctl", f(&g_epoll_ctl)}, {"epoll_wait", f(&g_epoll_wait)}, {"epoll_pwait", f(&g_epoll_pwait)},
-        {"syscall", f(&g_syscall)},     {"getauxval", f(&g_getauxval)},
+        {"syscall", f(&g_syscall)},     {"getauxval", f(&g_getauxval)},   {"mallinfo", f(&g_mallinfo)},
     };
   }();
   auto it = kOverrides.find(std::string(name));
   if (it != kOverrides.end()) return it->second;
   // AArch64 code (the translator runs it like the library's own).
-  if (name == "setjmp" || name == "_setjmp") return jmp_code() + kSetjmp;
-  if (name == "sigsetjmp") return jmp_code() + kSigsetjmp;
-  if (name == "longjmp" || name == "_longjmp" || name == "siglongjmp") return jmp_code() + kLongjmp;
+  if (name == "setjmp" || name == "_setjmp") return stand_in_code() + kSetjmp;
+  if (name == "sigsetjmp") return stand_in_code() + kSigsetjmp;
+  if (name == "longjmp" || name == "_longjmp" || name == "siglongjmp") return stand_in_code() + kLongjmp;
+  for (const FenvEntry& e : kFenvEntries) {
+    if (e.name == name) return stand_in_code() + kFenv + e.offset;
+  }
+  // Data.
+  if (name == "__fe_dfl_env") return reinterpret_cast<uintptr_t>(kDefaultFenv);
   return 0;
+}
+
+bool guest_indirect_result(std::string_view name) { return name == "mallinfo"; }
+
+// Arm64's numbers (asm-generic/unistd.h) to the shims; futex, gettid and getrandom through the
+// shim's syscall, at x86_64's numbers (asm-x86/unistd_64.h: 202, 186, 318).
+int64_t guest_syscall(int64_t number, const uint64_t a[6]) {
+  constexpr int64_t kOpenat = 56, kClose = 57, kRead = 63, kWrite = 64, kExitGroup = 94, kFutex = 98, kNanosleep = 101,
+                    kClockGettime = 113, kSchedYield = 124, kGetpid = 172, kGettid = 178, kGetrandom = 278;
+  constexpr int64_t kEnosys = 38;
+  auto p = [](uint64_t v) { return reinterpret_cast<void*>(uintptr_t(v)); };
+  using Syscall = int64_t(AA_SYSV*)(int64_t, ...);
+  int& error = bionic::error_number();
+  const int saved = error;
+  int64_t r;
+  switch (number) {
+    case kOpenat: r = g_openat(int(a[0]), static_cast<const char*>(p(a[1])), int(a[2]), unsigned(a[3])); break;
+    case kClose: r = shim<int(AA_SYSV*)(int)>("close")(int(a[0])); break;
+    case kRead: r = shim<int64_t(AA_SYSV*)(int, void*, size_t)>("read")(int(a[0]), p(a[1]), size_t(a[2])); break;
+    case kWrite: r = shim<int64_t(AA_SYSV*)(int, const void*, size_t)>("write")(int(a[0]), p(a[1]), size_t(a[2])); break;
+    case kExitGroup: shim<void(AA_SYSV*)(int)>("_exit")(int(a[0])); return 0;  // does not return
+    case kFutex: r = shim<Syscall>("syscall")(202, a[0], a[1], a[2], a[3], a[4], a[5]); break;
+    case kNanosleep: r = shim<int(AA_SYSV*)(const void*, void*)>("nanosleep")(p(a[0]), p(a[1])); break;
+    case kClockGettime: r = shim<int(AA_SYSV*)(int, void*)>("clock_gettime")(int(a[0]), p(a[1])); break;
+    case kSchedYield: r = shim<int(AA_SYSV*)()>("sched_yield")(); break;
+    case kGetpid: r = shim<int(AA_SYSV*)()>("getpid")(); break;
+    case kGettid: r = shim<Syscall>("syscall")(186); break;
+    case kGetrandom: r = shim<Syscall>("syscall")(318, a[0], a[1], a[2]); break;
+    default: return -kEnosys;
+  }
+  if (r == -1) r = -int64_t(error);  // the shims fail as libc does: -1 and errno
+  error = saved;
+  return r;
 }
 
 }  // namespace aa::arm64

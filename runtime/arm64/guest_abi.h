@@ -1,5 +1,6 @@
 // What differs between bionic's arm64 ABI and its x86_64 one, for the imports of AArch64 code
-// (ADR-013): structure layouts, flag values and system call numbers. The shims implement x86_64's;
+// (ADR-013): structure layouts, flag values, system call numbers, the floating-point environment
+// (FPCR and FPSR of the guest) and structures returned in memory. The shims implement x86_64's;
 // these functions stand in front of them for AArch64 callers.
 #pragma once
 
@@ -9,8 +10,18 @@
 namespace aa::arm64 {
 
 // What an AArch64 import of `name` binds to instead of the shim (0: the shim itself): a host
-// function, or AArch64 code of the translator's own (setjmp and longjmp).
+// function, AArch64 code of the translator's own (setjmp and longjmp, the floating-point
+// environment), or data (__fe_dfl_env).
 uintptr_t guest_override(std::string_view name);
+
+// Whether the import `name` returns a structure in memory (larger than 16 bytes): AAPCS64 passes
+// the result's address in X8, System V as a hidden first argument (mallinfo).
+bool guest_indirect_result(std::string_view name);
+
+// A system call of AArch64 code (SVC #0: the number in X8, the arguments in X0-X5) with the
+// kernel's convention: the result, or a negative errno (errno itself is left untouched). Numbers
+// without a stand-in give -ENOSYS.
+int64_t guest_syscall(int64_t number, const uint64_t args[6]);
 
 // AT_HWCAP of the translated CPU: what dynarmic executes (FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32),
 // not LSE atomics (emulated, slower than LDXR/STXR loops).

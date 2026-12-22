@@ -7,6 +7,7 @@
 
 #include <windows.h>
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <deque>
@@ -19,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <unordered_map>
 #include <vector>
 
@@ -33,6 +35,8 @@ namespace aa::arm64 {
 
 namespace {
 
+// A system call of the guest: SVC #0, the number in X8 (guest_syscall).
+constexpr uint32_t kSyscallSvc = 0;
 // The return address of a call from the host: SVC #0xFFFF, which stops the translator.
 constexpr uint32_t kReturnSvc = 0xFFFF;
 constexpr uint32_t kSvcReturn = 0xD4000001u | (kReturnSvc << 5);  // SVC #imm16: 0xD4000001 | imm16 << 5
@@ -56,10 +60,13 @@ constexpr size_t kExtraStackWords = 8;
 // kJni: a JNI function whose va_list holds the arguments of the method named by its jmethodID
 // argument (format_arg).
 enum class VaKind : uint8_t { kNone, kPrintf, kWidePrintf, kScanf, kJni };
+// indirect_result: the function returns a structure in memory (guest_indirect_result), at the
+// address AAPCS64 passes in X8 and System V as a hidden first argument.
 struct Import {
   uintptr_t host = 0;
   VaKind va = VaKind::kNone;
   uint8_t format_arg = 0, va_arg = 0;
+  bool indirect_result = false;
   std::string name;
 };
 
@@ -131,6 +138,7 @@ uintptr_t import_symbol(uintptr_t host, std::string_view name) {
   Import entry;
   entry.host = host;
   entry.name = std::string(name);
+  entry.indirect_result = guest_indirect_result(name);
   for (const VaFunction& f : kVaFunctions) {
     if (f.name == name) {
       entry.va = f.kind;
@@ -183,77 +191,110 @@ class VaConverter {
  public:
   explicit VaConverter(uint64_t list) { std::memcpy(&a_, reinterpret_cast<const void*>(uintptr_t(list)), sizeof a_); }
 
-  void integer() {
-    uint64_t v;
-    if (a_.gr_offs < 0) {
-      std::memcpy(&v, reinterpret_cast<const void*>(uintptr_t(a_.gr_top + int64_t(a_.gr_offs))), 8);
-      a_.gr_offs += 8;
-    } else {
-      std::memcpy(&v, reinterpret_cast<const void*>(uintptr_t(a_.stack)), 8);
-      a_.stack += 8;
-    }
-    slots_.push_back(v);
-  }
-  void floating() {
-    uint64_t v;
-    if (a_.vr_offs < 0) {
-      std::memcpy(&v, reinterpret_cast<const void*>(uintptr_t(a_.vr_top + int64_t(a_.vr_offs))), 8);
-      a_.vr_offs += 16;
-    } else {
-      std::memcpy(&v, reinterpret_cast<const void*>(uintptr_t(a_.stack)), 8);
-      a_.stack += 8;
-    }
-    slots_.push_back(v);
-  }
-  // long double: binary128 on both (a whole vector register; 16-byte aligned in memory).
-  void quad() {
-    uint64_t v[2];
-    if (a_.vr_offs < 0) {
-      std::memcpy(v, reinterpret_cast<const void*>(uintptr_t(a_.vr_top + int64_t(a_.vr_offs))), 16);
-      a_.vr_offs += 16;
-    } else {
-      a_.stack = (a_.stack + 15) & ~uint64_t(15);
-      std::memcpy(v, reinterpret_cast<const void*>(uintptr_t(a_.stack)), 16);
-      a_.stack += 16;
-    }
-    if (slots_.size() % 2) slots_.push_back(0);  // the overflow area starts 16-byte aligned
-    slots_.push_back(v[0]);
-    slots_.push_back(v[1]);
-  }
+  // The next argument, read where AAPCS64 put it, appended to the System V slots.
+  void integer() { slots_.push_back(read_integer()); }
+  void floating() { slots_.push_back(read_floating()); }
 
-  // The arguments a printf format consumes, in order (bionic's vfprintf: flags, `*` width and
-  // precision, length modifiers, conversions; `%n$` positions are not supported).
+  // The arguments a printf format consumes (bionic's vfprintf: flags, `*` width and precision,
+  // length modifiers, conversions). With positions (`%n$`, `*n$`), as its __find_arguments: each
+  // conversion takes the next position, `%n$` setting it, `*n$` naming its own; the arguments are
+  // read in position order by their types (a position no conversion names as an int), then put
+  // back in the order of the conversions, for a format without positions (format()): the shims'
+  // printf reads its arguments in order.
   template <typename Char>
   void printf_format(const Char* f) {
+    enum class Kind : uint8_t { kInt, kDouble, kQuad };
+    constexpr size_t kMaxPosition = 256;
+    std::vector<Kind> kinds(1);   // by position, from 1
+    std::vector<size_t> uses;     // the positions, in the order the conversions consume them
+    std::basic_string<Char> plain;
+    bool positional = false;
+    size_t next = 1;
+    auto take = [&](size_t position, Kind kind) {
+      if (position >= kinds.size()) kinds.resize(position + 1, Kind::kInt);
+      kinds[position] = kind;
+      uses.push_back(position);
+    };
+    // Digits then `$` at p: the position (p after the `$`); 0 otherwise (p unchanged).
+    auto position = [&](const Char*& p) -> size_t {
+      const Char* q = p;
+      size_t n = 0;
+      while (*q >= '0' && *q <= '9' && n <= kMaxPosition) n = n * 10 + size_t(*q++ - '0');
+      if (q == p || *q != '$' || n == 0 || n > kMaxPosition) return 0;
+      p = q + 1;
+      positional = true;
+      return n;
+    };
     while (*f) {
-      if (*f++ != '%') continue;
-      if (*f == '%') {
-        ++f;
+      if (*f != '%') {
+        plain += *f++;
         continue;
       }
+      plain += *f++;
+      if (*f == '%') {
+        plain += *f++;
+        continue;
+      }
+      if (size_t n = position(f)) next = n;
       bool quad_length = false;
-      for (;; ++f) {
+      for (;;) {
         Char c = *f;
         if (c == '*') {
-          integer();
-        } else if (c == 'L') {
+          ++f;
+          size_t n = position(f);
+          take(n ? n : next++, Kind::kInt);
+          plain += c;
+          continue;
+        }
+        if (c == 'L') {
           quad_length = true;
         } else if (!(c == '-' || c == '+' || c == ' ' || c == '#' || c == '0' || c == '\'' || c == '.' ||
                      (c >= '1' && c <= '9') || c == 'h' || c == 'l' || c == 'j' || c == 'z' || c == 't' ||
                      c == 'q')) {
           break;
         }
+        plain += c;
+        ++f;
       }
       Char c = *f;
       if (!c) break;
+      plain += c;
       ++f;
       if (c == 'f' || c == 'F' || c == 'e' || c == 'E' || c == 'g' || c == 'G' || c == 'a' || c == 'A') {
-        if (quad_length) quad(); else floating();
+        take(next++, quad_length ? Kind::kQuad : Kind::kDouble);
       } else if (c != 'm') {
-        integer();
+        take(next++, Kind::kInt);
+      }
+    }
+    std::vector<std::array<uint64_t, 2>> values(kinds.size());
+    for (size_t i = 1; i < kinds.size(); ++i) {
+      if (kinds[i] == Kind::kQuad) {
+        values[i] = read_quad();
+      } else {
+        values[i][0] = kinds[i] == Kind::kDouble ? read_floating() : read_integer();
+      }
+    }
+    for (size_t at : uses) {
+      if (kinds[at] == Kind::kQuad) {
+        if (slots_.size() % 2) slots_.push_back(0);  // the overflow area keeps it 16-byte aligned
+        slots_.push_back(values[at][0]);
+        slots_.push_back(values[at][1]);
+      } else {
+        slots_.push_back(values[at][0]);
+      }
+    }
+    if (positional) {
+      if constexpr (std::is_same_v<Char, char>) {
+        narrow_ = std::move(plain);
+        format_ = narrow_.c_str();
+      } else {
+        wide_ = std::move(plain);
+        format_ = wide_.c_str();
       }
     }
   }
+  // The format to pass instead of the guest's (its positions taken out), or null.
+  const void* format() const { return format_; }
   // The parameters of a JNI method signature, "(...)R": doubles and floats (promoted to double, as
   // varargs) from the vector registers, everything else (int, long, references) 8-byte slots.
   void jni_signature(const char* s) {
@@ -301,9 +342,48 @@ class VaConverter {
   }
 
  private:
+  uint64_t read_integer() {
+    uint64_t v;
+    if (a_.gr_offs < 0) {
+      std::memcpy(&v, reinterpret_cast<const void*>(uintptr_t(a_.gr_top + int64_t(a_.gr_offs))), 8);
+      a_.gr_offs += 8;
+    } else {
+      std::memcpy(&v, reinterpret_cast<const void*>(uintptr_t(a_.stack)), 8);
+      a_.stack += 8;
+    }
+    return v;
+  }
+  uint64_t read_floating() {
+    uint64_t v;
+    if (a_.vr_offs < 0) {
+      std::memcpy(&v, reinterpret_cast<const void*>(uintptr_t(a_.vr_top + int64_t(a_.vr_offs))), 8);
+      a_.vr_offs += 16;
+    } else {
+      std::memcpy(&v, reinterpret_cast<const void*>(uintptr_t(a_.stack)), 8);
+      a_.stack += 8;
+    }
+    return v;
+  }
+  // long double: binary128 on both (a whole vector register; 16-byte aligned in memory).
+  std::array<uint64_t, 2> read_quad() {
+    std::array<uint64_t, 2> v;
+    if (a_.vr_offs < 0) {
+      std::memcpy(v.data(), reinterpret_cast<const void*>(uintptr_t(a_.vr_top + int64_t(a_.vr_offs))), 16);
+      a_.vr_offs += 16;
+    } else {
+      a_.stack = (a_.stack + 15) & ~uint64_t(15);
+      std::memcpy(v.data(), reinterpret_cast<const void*>(uintptr_t(a_.stack)), 16);
+      a_.stack += 16;
+    }
+    return v;
+  }
+
   A64VaList a_;
   std::vector<uint64_t> slots_;
   SysvVaList sysv_{};
+  std::string narrow_;
+  std::u32string wide_;
+  const void* format_ = nullptr;
 };
 
 // See host_call.S.
@@ -480,6 +560,12 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
   // Runs `fn` from `sp` until it returns to the sentinel.
   void run(uintptr_t fn, uint64_t sp, GuestRegs& r);
   uint64_t sp() const { return jit_->GetSP(); }
+  // The floating-point environment (FPCR, FPSR): one per thread, carried between nesting levels.
+  std::pair<uint32_t, uint32_t> fp_state() const { return {jit_->GetFpcr(), jit_->GetFpsr()}; }
+  void set_fp_state(std::pair<uint32_t, uint32_t> s) {
+    jit_->SetFpcr(s.first);
+    jit_->SetFpsr(s.second);
+  }
 
   // Memory: the host's, at the same address.
   std::uint8_t MemoryRead8(Dynarmic::A64::VAddr vaddr) override { return load<uint8_t>(vaddr); }
@@ -625,6 +711,9 @@ class Thread {
     if (sp < reinterpret_cast<uintptr_t>(stack_) + 64 * 1024) throw std::runtime_error("arm64 : pile de l'invité épuisée");
     if (r.stack_words) std::memcpy(reinterpret_cast<void*>(uintptr_t(sp)), r.stack, r.stack_words * 8);
     Translator& t = *translators_[depth_];
+    // The floating-point environment is the thread's: the inner level starts with the outer one's
+    // and gives it back (fesetround in a callback holds after it).
+    if (depth_) t.set_fp_state(translators_[depth_ - 1]->fp_state());
     ++depth_;
     try {
       t.run(fn, sp, r);
@@ -633,6 +722,7 @@ class Thread {
       throw;
     }
     --depth_;
+    if (depth_) translators_[depth_ - 1]->set_fp_state(t.fp_state());
   }
   uint64_t tpidr_el0() const { return tpidr_el0_; }
 
@@ -761,6 +851,13 @@ void Translator::CallSVC(std::uint32_t swi) {
       tls_descriptor();
       return;
     }
+    if (swi == kSyscallSvc) {
+      uint64_t args[6];
+      for (size_t i = 0; i < 6; ++i) args[i] = jit_->GetRegister(i);
+      jit_->SetRegister(0, uint64_t(guest_syscall(int64_t(jit_->GetRegister(8)), args)));
+      sync_code();
+      return;
+    }
     if (swi == kReturnSvc) {
       returned_ = true;
     } else {
@@ -783,28 +880,35 @@ void Translator::tls_descriptor() {
 
 // An import: AAPCS64 (X0-X7, V0-V7, then the stack) to System V (six integer registers, eight
 // vector registers, then the stack, in the same order: X6, X7, then the guest's stack words), the
-// results back (RAX, RDX to X0, X1; XMM0, XMM1 to V0, V1). A va_list argument is converted.
+// results back (RAX, RDX to X0, X1; XMM0, XMM1 to V0, V1). A va_list argument is converted. The
+// address of a result in memory (X8) becomes System V's hidden first argument, before X0.
 void Translator::call_host(const Import& im) {
   HostCall c{};
   c.fn = im.host;
   uint64_t x[8];
   for (size_t i = 0; i < 8; ++i) x[i] = jit_->GetRegister(i);
-  for (size_t i = 0; i < 6; ++i) c.gpr[i] = x[i];
+  uint64_t integers[9];
+  size_t n = 0;
+  if (im.indirect_result) integers[n++] = jit_->GetRegister(8);
+  for (size_t i = 0; i < 8; ++i) integers[n++] = x[i];
+  for (size_t i = 0; i < 6; ++i) c.gpr[i] = integers[i];
   for (size_t i = 0; i < 8; ++i) {
     Dynarmic::A64::Vector v = jit_->GetVector(i);
     c.xmm[i][0] = v[0];
     c.xmm[i][1] = v[1];
   }
-  uint64_t stack[2 + kExtraStackWords];
-  stack[0] = x[6];
-  stack[1] = x[7];
-  std::memcpy(stack + 2, reinterpret_cast<const void*>(uintptr_t(jit_->GetSP())), kExtraStackWords * 8);
+  uint64_t stack[3 + kExtraStackWords];
+  size_t count = 0;
+  for (size_t i = 6; i < n; ++i) stack[count++] = integers[i];
+  std::memcpy(stack + count, reinterpret_cast<const void*>(uintptr_t(jit_->GetSP())), kExtraStackWords * 8);
+  count += kExtraStackWords;
   std::optional<VaConverter> va;
   if (im.va != VaKind::kNone) {
     // Both indexes are below 6 for every function of kVaFunctions: registers.
     va.emplace(x[im.va_arg]);
     if (im.va == VaKind::kPrintf) va->printf_format(reinterpret_cast<const char*>(uintptr_t(x[im.format_arg])));
     if (im.va == VaKind::kWidePrintf) va->printf_format(reinterpret_cast<const char32_t*>(uintptr_t(x[im.format_arg])));
+    if (const void* format = va->format()) c.gpr[im.format_arg] = reinterpret_cast<uintptr_t>(format);
     if (im.va == VaKind::kScanf) va->scanf_format(reinterpret_cast<const char*>(uintptr_t(x[im.format_arg])));
     if (im.va == VaKind::kJni) {
       const char* (*signature)(uint64_t) = va_functions().jni_signature;
@@ -813,7 +917,7 @@ void Translator::call_host(const Import& im) {
     c.gpr[im.va_arg] = reinterpret_cast<uintptr_t>(va->list());
   }
   c.stack = stack;
-  c.count = 2 + kExtraStackWords;
+  c.count = count;
   aa_arm64_host_call(&c);
   sync_code();
   jit_->SetRegister(0, c.rax);

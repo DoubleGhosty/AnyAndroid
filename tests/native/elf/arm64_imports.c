@@ -56,3 +56,20 @@ double parse(const char* s) { return strtod(s, 0); }
 double mix(void) { return host_mix(1, 2.5, 3, 4.5, 5, 6, 7, 8, 9, 10.5); }
 
 int scan(const char* s, int* a, char* word, double* d) { return sscanf(s, "%d %15s %lf", a, word, d); }
+
+// Positional arguments through a va_list: `%n$` out of order, a width named by `*n$`, a position
+// used twice, doubles among integers, a long double.
+int positional(char* out, size_t n) {
+  return formatted(out, n, "%2$s-%1$d-%3$.2f-%4$*5$d|%1$d|%6$Lg", 7, "seven", 2.5, 42, 6, 1.5L);
+}
+
+typedef __WCHAR_TYPE__ wchar_t;
+int vswprintf(wchar_t* out, size_t n, const wchar_t* fmt, va_list ap);
+static int wide_formatted(wchar_t* out, size_t n, const wchar_t* fmt, ...) {
+  va_list ap;
+  __builtin_va_start(ap, fmt);
+  int r = vswprintf(out, n, fmt, ap);
+  __builtin_va_end(ap);
+  return r;
+}
+int positional_wide(wchar_t* out, size_t n) { return wide_formatted(out, n, L"%2$d:%1$s:%3$.1f", "a", 2, 0.5); }

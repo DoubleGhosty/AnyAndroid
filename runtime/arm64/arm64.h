@@ -18,7 +18,10 @@
 // LSE atomics dynarmic does not decode emulated with host atomics, and branches into host code
 // (function pointers of the host: JNI tables, dlsym) turned into host calls; the imports whose arm64
 // ABI differs bind to stand-ins (guest_abi.h); a log of changed code ranges (libraries mapped and
-// unmapped, IC IVAU) invalidates every translator's stale translations.
+// unmapped, IC IVAU) invalidates every translator's stale translations. Direct system calls
+// (SVC #0) go to guest_syscall; fenv works on the guest's FPCR and FPSR, one environment per thread
+// across nesting levels; a structure returned in memory (X8) is passed as System V's hidden first
+// argument; printf positions (`%n$`) in a va_list are resolved before the host's printf.
 #pragma once
 
 #include <cstdint>
