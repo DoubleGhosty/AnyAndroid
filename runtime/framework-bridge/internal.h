@@ -404,5 +404,8 @@ int64_t register_free_function(std::function<void(int64_t)> fn);
 
 // AF_UNIX for native code (libcore_net.cpp): the libcore's sockets through bionic's shims.
 bionic::UnixSockets unix_socket_hooks(rt::Runtime& rt);
+// libjnigraphics: Process::bitmap and Process::unlock_bitmap (framework_images.cpp).
+std::pair<std::function<bool(void*, void*, bool, bionic::BitmapPixels*)>, std::function<bool(void*, void*)>>
+bitmap_hooks(rt::Runtime& rt);
 
 }  // namespace aa::bridge

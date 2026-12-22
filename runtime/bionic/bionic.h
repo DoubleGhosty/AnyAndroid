@@ -49,6 +49,14 @@ struct NetInterface {
 // in the VFS, SCM_RIGHTS within the process), for native code: the same sockets, so that a
 // descriptor goes either way between Java and native code. Each returns its result or -errno;
 // they wait without the VFS's lock and take it themselves.
+// A Bitmap's pixels as libjnigraphics describes them (AndroidBitmapInfo).
+struct BitmapPixels {
+  uint32_t width = 0, height = 0, stride = 0;
+  int32_t format = 0;  // ANDROID_BITMAP_FORMAT_*
+  uint32_t flags = 0;  // ANDROID_BITMAP_FLAGS_*
+  void* pixels = nullptr;
+};
+
 struct UnixSockets {
   using In = std::vector<std::pair<const void*, size_t>>;
   using Out = std::vector<std::pair<void*, size_t>>;
@@ -107,6 +115,12 @@ struct Process {
   // AF_UNIX (socket(AF_UNIX), socketpair, SCM_RIGHTS): the libcore's. Default: none
   // (EAFNOSUPPORT, socketpair as a pair of plain loopback sockets).
   UnixSockets unix_sockets;
+  // libjnigraphics (AndroidBitmap_*): the pixels of an android.graphics.Bitmap given by JNI.
+  // `get` fills `out` (false: not a Bitmap of a format given to native code) and, with `lock`,
+  // keeps its pixels where they are until `unlock`, which tells the Bitmap they changed.
+  // Default: none (ANDROID_BITMAP_RESULT_BAD_PARAMETER).
+  std::function<bool(void* env, void* bitmap, bool lock, BitmapPixels* out)> bitmap;
+  std::function<bool(void* env, void* bitmap)> unlock_bitmap;
 };
 
 // The process's name as native code sees it (__progname, getprogname): "app_process64" until

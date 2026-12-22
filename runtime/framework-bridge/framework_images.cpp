@@ -14,9 +14,15 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
+
+#include "bionic/bionic.h"
+#include "dex-engine/jni.h"
 
 #include "framework-bridge/handles.h"
 #include "framework-bridge/native_memory.h"
@@ -1243,6 +1249,81 @@ PixelTarget bitmap_pixels(rt::Runtime& rt, int64_t handle) {
   t.premultiplied = b->is_premultiplied;
   t.owner = b;
   return t;
+}
+
+// libjnigraphics (bionic::Process::bitmap): the Bitmap behind a JNI reference, read through the
+// JNIEnv as native code would (its mNativePtr), then its pixels under the runtime's lock. Only
+// ARGB_8888 is given out: the bridge keeps every Bitmap as 32-bit RGBA, which is
+// ANDROID_BITMAP_FORMAT_RGBA_8888 for that configuration alone. A locked Bitmap's buffer is kept
+// until unlockPixels, which counts as a change of its pixels (Bitmap.notifyPixelsChanged).
+namespace {
+struct LockedBitmaps {
+  std::mutex lock;
+  std::map<int64_t, std::pair<std::shared_ptr<PixelBuffer>, int>> held;  // handle -> buffer, locks
+};
+LockedBitmaps& locked_bitmaps() {
+  static auto* l = new LockedBitmaps;
+  return *l;
+}
+int64_t bitmap_handle(void* env, void* object) {
+  auto* e = static_cast<JNIEnv*>(env);
+  jclass cls = e->functions->FindClass(e, "android/graphics/Bitmap");
+  if (!cls) {
+    e->functions->ExceptionClear(e);
+    return 0;
+  }
+  int64_t h = 0;
+  if (e->functions->IsInstanceOf(e, static_cast<jobject>(object), cls)) {
+    jfieldID f = e->functions->GetFieldID(e, cls, "mNativePtr", "J");
+    if (f) h = e->functions->GetLongField(e, static_cast<jobject>(object), f);
+  }
+  e->functions->DeleteLocalRef(e, cls);
+  return h;
+}
+}  // namespace
+
+std::pair<std::function<bool(void*, void*, bool, bionic::BitmapPixels*)>, std::function<bool(void*, void*)>>
+bitmap_hooks(rt::Runtime& rt) {
+  auto get = [&rt](void* env, void* object, bool lock, bionic::BitmapPixels* out) {
+    int64_t h = bitmap_handle(env, object);
+    if (!h) return false;
+    rt::NativeAccess access(rt);
+    auto b = img_tables().bitmaps.get(h);
+    if (!b) return false;
+    std::lock_guard<std::mutex> guard(b->lock);
+    constexpr int32_t kArgb8888 = 5, kFormatRgba8888 = 1;
+    constexpr uint32_t kPremul = 0, kOpaque = 1, kUnpremul = 2;
+    if (b->config != kArgb8888 || b->recycled) return false;
+    out->width = uint32_t(b->width);
+    out->height = uint32_t(b->height);
+    out->stride = uint32_t(b->width) * 4;
+    out->format = kFormatRgba8888;
+    out->flags = !b->has_alpha ? kOpaque : b->is_premultiplied ? kPremul : kUnpremul;
+    out->pixels = b->pixels->data.data();
+    if (lock) {
+      LockedBitmaps& l = locked_bitmaps();
+      std::lock_guard<std::mutex> held(l.lock);
+      auto& entry = l.held[h];
+      entry.first = b->pixels;
+      ++entry.second;
+    }
+    return true;
+  };
+  auto unlock = [&rt](void* env, void* object) {
+    int64_t h = bitmap_handle(env, object);
+    if (!h) return false;
+    rt::NativeAccess access(rt);
+    if (auto b = img_tables().bitmaps.get(h)) {
+      std::lock_guard<std::mutex> guard(b->lock);
+      ++b->generation_id;
+    }
+    LockedBitmaps& l = locked_bitmaps();
+    std::lock_guard<std::mutex> held(l.lock);
+    auto it = l.held.find(h);
+    if (it != l.held.end() && --it->second.second <= 0) l.held.erase(it);
+    return true;
+  };
+  return {get, unlock};
 }
 
 void register_framework_images(rt::NativeRegistry& r) {

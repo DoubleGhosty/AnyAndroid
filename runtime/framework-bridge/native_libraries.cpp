@@ -14,6 +14,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <tuple>
 
 #ifdef AA_HAVE_ARM64
 #include "arm64/arm64.h"
@@ -146,6 +147,7 @@ elf::Linker& linker(rt::Runtime& rt) {
       }
     };
     p.unix_sockets = unix_socket_hooks(rt);  // AF_UNIX: the libcore's sockets (libcore_net.cpp)
+    std::tie(p.bitmap, p.unlock_bitmap) = bitmap_hooks(rt);  // libjnigraphics (framework_images.cpp)
     p.linker = l.linker.get();
     // The GIL guards the VFS and the Linker; native code runs without it (invoke_jni). No C++
     // exception may cross the native frames that called the shim, as for a JNI function

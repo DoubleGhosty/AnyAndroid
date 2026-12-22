@@ -6,6 +6,7 @@ add_library(aa_bionic STATIC
   error_text.cpp
   files.cpp
   format.cpp
+  jnigraphics.cpp
   locale.cpp
   log.cpp
   looper.cpp

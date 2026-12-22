@@ -70,6 +70,7 @@ void add_signals(Table& t);
 int signal_thread(uint32_t tid, int sig);
 void raise_abort();
 void add_zlib(Table& t);
+void add_jnigraphics(Table& t);
 void add_looper(Table& t);
 // __cxa_finalize(nullptr): every exit handler, before exit() ends the process (stdlib.cpp).
 void run_exit_handlers();

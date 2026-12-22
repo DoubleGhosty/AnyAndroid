@@ -183,6 +183,25 @@ uint64_t AA_SYSV bi_crc32_combine(uint64_t crc1, uint64_t crc2, int64_t len2) {
 
 const char* AA_SYSV bi_zlibVersion() { return "1.3.1"; }
 
+// compress, compress2, compressBound, uncompress (zlib's compress.c and uncompr.c): one call, a
+// zlib stream; uLong is 64 bits on LP64. compressBound is zlib 1.3.1's formula.
+uint64_t AA_SYSV bi_compressBound(uint64_t len) { return len + (len >> 12) + (len >> 14) + (len >> 25) + 13; }
+int AA_SYSV bi_compress2(uint8_t* dest, uint64_t* dest_len, const uint8_t* source, uint64_t source_len, int level) {
+  mz_ulong n = mz_ulong(*dest_len);
+  int r = mz_compress2(dest, &n, source, mz_ulong(source_len), level);
+  *dest_len = n;
+  return r;
+}
+int AA_SYSV bi_compress(uint8_t* dest, uint64_t* dest_len, const uint8_t* source, uint64_t source_len) {
+  return bi_compress2(dest, dest_len, source, source_len, MZ_DEFAULT_COMPRESSION);
+}
+int AA_SYSV bi_uncompress(uint8_t* dest, uint64_t* dest_len, const uint8_t* source, uint64_t source_len) {
+  mz_ulong n = mz_ulong(*dest_len);
+  int r = mz_uncompress(dest, &n, source, mz_ulong(source_len));
+  *dest_len = n;
+  return r;
+}
+
 }  // namespace
 
 void add_zlib(Table& t) {
@@ -201,6 +220,10 @@ void add_zlib(Table& t) {
   t["adler32"] = addr(&bi_adler32);
   t["crc32_combine"] = addr(&bi_crc32_combine);
   t["zlibVersion"] = addr(&bi_zlibVersion);
+  t["compressBound"] = addr(&bi_compressBound);
+  t["compress2"] = addr(&bi_compress2);
+  t["compress"] = addr(&bi_compress);
+  t["uncompress"] = addr(&bi_uncompress);
 }
 
 }  // namespace aa::bionic

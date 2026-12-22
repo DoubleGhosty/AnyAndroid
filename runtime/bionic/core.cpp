@@ -40,6 +40,7 @@ const Table& table() {
     add_process(t);
     add_signals(t);
     add_zlib(t);
+    add_jnigraphics(t);
     add_looper(t);
     add_locale(t);
     // The *_l functions of an explicit locale: bionic ignores the locale (its only one is
@@ -101,7 +102,9 @@ bool is_system_library(std::string_view name) {
   std::string_view base = basename(name);
   // The NDK's platform libraries are always there on a phone: a .so that names them loads, and an
   // import the shims do not provide fails as bionic reports it ("cannot locate symbol").
-  for (const char* lib : {"libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "libandroid.so", "libjnigraphics.so",
+  // libstdc++.so: bionic's minimal C++ runtime, which an NDK library may still name; what it
+  // imports from it must be among the shims.
+  for (const char* lib : {"libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "libstdc++.so", "libandroid.so", "libjnigraphics.so",
                           "libEGL.so", "libGLESv2.so", "libGLESv3.so", "libmediandk.so",
                           "libstatssocket.so"}) {  // the statsd APEX's: events dropped (log.cpp)
     if (base == lib) return true;

@@ -278,6 +278,13 @@ int AA_SYSV bi_setsid() { return int(GetCurrentProcessId()); }
 // posix_spawn: no process of the application's own making (fork, exec): ENOSYS, returned as
 // the error (not -1); the file actions are kept nowhere.
 int AA_SYSV bi_posix_spawn(int*, const char*, const void*, const void*, char* const*, char* const*) { return 38; }
+// system (bionic's: posix_spawn of /system/bin/sh -c): no shell to start, as posix_spawn above.
+// system(NULL) asks whether a shell exists: 0. Otherwise -1, errno ENOSYS (posix_spawn's error).
+int AA_SYSV bi_system(const char* command) {
+  if (!command) return 0;
+  set_errno(kENOSYS);
+  return -1;
+}
 int AA_SYSV bi_spawn_file_actions_init(void*) { return 0; }
 int AA_SYSV bi_spawn_file_actions_destroy(void*) { return 0; }
 int AA_SYSV bi_spawn_file_actions_addclose(void*, int) { return 0; }
@@ -296,6 +303,7 @@ void add_process(Table& t) {
   t["setsid"] = addr(&bi_setsid);
   t["posix_spawn"] = addr(&bi_posix_spawn);
   t["posix_spawnp"] = addr(&bi_posix_spawn);
+  t["system"] = addr(&bi_system);
   t["posix_spawn_file_actions_init"] = addr(&bi_spawn_file_actions_init);
   t["posix_spawn_file_actions_destroy"] = addr(&bi_spawn_file_actions_destroy);
   t["posix_spawn_file_actions_addclose"] = addr(&bi_spawn_file_actions_addclose);
