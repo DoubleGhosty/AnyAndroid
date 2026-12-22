@@ -54,17 +54,6 @@ final class ProcessList {
     return key(name, ai != null ? ai.uid : 0);
   }
 
-  /** Whether a process of that package (not the application's) is attached or starting. */
-  synchronized boolean runsPackage(String packageName) {
-    for (Map.Entry<String, String> e : packageOf.entrySet()) {
-      if (e.getValue().equals(packageName) && !packages.ours(packageName)
-          && (threads.containsKey(e.getKey()) || starting.contains(e.getKey()))) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   /** The package whose process `key` is (the application's when none was recorded). */
   synchronized String packageOf(String key) {
     String p = packageOf.get(key);

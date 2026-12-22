@@ -710,6 +710,18 @@ public final class PackageService extends IPackageManager.Stub {
     }
     String type = resolvedType != null ? resolvedType : intent.getType();
     if (intent.getPackage() == null || ours(intent.getPackage())) matchComponents(pkg(), intent, type, flags, userId, receivers, false, out);
+    // A broadcast for one system package (Intent.setPackage): its manifest receivers, those another
+    // uid may reach exported only (ComputerEngine.queryIntentReceiversInternal for the package).
+    // Implicit broadcasts reach the application's own only here: those exempted from the
+    // background limits (BOOT_COMPLETED…) would start a process for each of the image's packages.
+    if (receivers && intent.getPackage() != null && !ours(intent.getPackage())) {
+      PackageParser.Package p = systemPackage(intent.getPackage());
+      if (p != null) {
+        int caller = android.os.Binder.getCallingUid() % 100000;
+        boolean exportedOnly = caller != p.applicationInfo.uid % 100000 && caller != 1000 && caller != 0;
+        matchComponents(p, intent, type, flags, userId, true, exportedOnly, out);
+      }
+    }
     // Then the exported activities of the system's packages that declare the action
     // (ComputerEngine.queryIntentActivitiesInternal over every package): they run in this process
     // (ActivityService.preparePackage), as their providers do.

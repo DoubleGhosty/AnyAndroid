@@ -263,10 +263,10 @@ final class BroadcastQueue {
     if (processes == null || !aa.host.Processes.enabled() || info.processName == null || info.applicationInfo == null) {
       return false;
     }
-    // Another package's receiver (an explicit broadcast: implicit ones do not reach other
-    // packages yet) goes to that package's process when it runs one (ADR-012 M1, as for its
-    // providers); otherwise it is delivered here as before.
-    if (!packages.ours(info.packageName)) return processes.runsPackage(info.packageName);
+    // Another package's receiver (a broadcast for it: its component or its package) goes to that
+    // package's process, started if needed (ADR-012 M1 bis, as its providers and services).
+    // The platform's (package "android", process "system") stay in system_server.
+    if (!packages.ours(info.packageName)) return !"android".equals(info.packageName) && !"system".equals(info.processName);
     // With a system_server of its own (ADR-012 M2e), the main process is a child like the others.
     return aa.host.Processes.systemServer() || !info.processName.equals(info.applicationInfo.processName);
   }

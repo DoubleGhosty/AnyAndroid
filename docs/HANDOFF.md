@@ -660,7 +660,9 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    dans leur processus ; `exec image:/apex/…` et `image cat` lisent un APK de module APEX ;
    attributs étendus du VFS (`Mount::getxattr`…, flux NTFS `aa.xattr.<hex>`). Démarrer
    MediaProvider coûte ≈ 20 s : les tests qui l'utilisent attendent. Suite : M3, récepteurs
-   déclarés des autres paquets.
+   déclarés des autres paquets : faits (`BroadcastQueue.inOwnProcess` vrai pour un autre
+   paquet hors plateforme, `PackageService.componentsFor` cherche les récepteurs d'un paquet
+   système visé par `setPackage`) ; preuve `process-bind-other-receiver`.
 
 ## 10. Savoir-faire technique
 

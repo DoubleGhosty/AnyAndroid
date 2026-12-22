@@ -554,6 +554,16 @@ if(AA_LIBCORE_DIR)
         ARGS exec --system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE}
              --host-dex ${AA_HOST_DEX} --input "after-frames 1\nsettle 1500\nsleep 30000\nquit"
              ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind)
+      # ADR-012 M1 bis: an explicit broadcast to the exported receiver of an application of the
+      # image (DeskClock's AlarmInitReceiver, which logs the action it gets): delivered in that
+      # package's own process, started for it with its APK and uid.
+      aa_e2e(process-bind-other-receiver CODE 0
+        MATCH "processus attaché : com\\.android\\.deskclock \\(un autre processus Windows : true\\)"
+        ERROR_MATCH "AlarmInitReceiver com\\.anyandroid\\.samples\\.bind\\.HELLO"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsleep 15000\nquit"
+             ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind
+             --action com.anyandroid.samples.bind.PING_OTHER)
       # An activity that kills its process at its first creation (Process.killProcess, as GmsCore
       # restarts itself): the run goes on, the process is started again and the activity
       # recreated there (appDiedLocked). Probe: its teal background.
@@ -1093,7 +1103,7 @@ foreach(spec
     "e2e-process-microg-login 2" "e2e-process-microg-accounts 2" "e2e-process-bind 2" "e2e-process-bind-webview 2"
     "e2e-process-bind-touch 2" "e2e-process-bind-activity 2"
     "e2e-process-bind-activity-back 2" "e2e-process-bind-system-server 3" "e2e-process-bind-self-restart 2"
-    "e2e-process-playstore-add-account 6"
+    "e2e-process-playstore-add-account 6" "e2e-process-bind-other-receiver 3"
     # MediaProvider in its own process (ADR-012 M1 bis) for DeskClock's ringtones and the sound sample.
     "e2e-process-deskclock 3" "e2e-process-deskclock-alarms 3" "e2e-process-deskclock-expand-alarm 3" "e2e-process-deskclock-new-alarm 3" "e2e-process-deskclock-stopwatch 3" "e2e-process-deskclock-timer 3" "e2e-process-deskclock-timer-expired 3" "e2e-process-sound 3")
   string(REPLACE " " ";" spec "${spec}")

@@ -78,7 +78,13 @@
   fichiers en attente ; « no such function: REGEXP » sinon). Preuves : test unitaire
   `bionic_media_provider_imports`, e2e `host-sqlite` (REGEXP : correspondance entière, motif de
   MediaProvider, NULL), DeskClock (alarmes, sonnerie) et `process-sound` avec MediaProvider dans
-  son processus. Restent les récepteurs déclarés des autres paquets.*
+  son processus. Le même jour, les récepteurs déclarés des autres paquets : une diffusion pour
+  un autre paquet (son composant, ou son paquet par `setPackage`) est livrée dans le processus de
+  ce paquet, démarré pour elle (sauf la plateforme) ; preuve : e2e `process-bind-other-receiver`
+  (bind-demo diffuse vers l'`AlarmInitReceiver` exporté de DeskClock, qui la reçoit dans son
+  processus, uid 10069). Écart déclaré : les diffusions implicites exemptées des limites
+  d'arrière-plan (`BOOT_COMPLETED`…) ne vont qu'à l'application lancée ; les livrer à toutes celles
+  de l'image démarrerait un processus pour chacune.*
 - **M2** : activités dans un autre processus (fenêtres d'un enfant composées par le premier
   processus : mémoire graphique partagée entre processus). Preuve : « Sign in » du Play Store
   ouvre le parcours d'ajout de compte de GmsCore (e2e avec sondes de pixels).
