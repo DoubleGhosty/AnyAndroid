@@ -23,19 +23,31 @@ public final class InputService extends IInputManager.Stub {
     return "";
   }
 
-  /** The registered listener (one per process, as InputManagerService keeps them). */
-  private android.hardware.input.IInputDevicesChangedListener devicesListener;
+  /** The registered listeners by calling pid (InputManagerService.mInputDevicesChangedListeners). */
+  private final java.util.Map<Integer, android.hardware.input.IInputDevicesChangedListener> devicesListeners =
+      new java.util.HashMap<>();
 
   /**
-   * registerInputDevicesChangedListener: the devices never change here (a touchscreen and a
-   * keyboard), so the listener is kept and never called.
+   * registerInputDevicesChangedListener: one listener per process (its pid), dropped when the
+   * process dies (binderDied). The devices never change here (a touchscreen and a keyboard), so
+   * the listeners are kept and never called.
    */
   public synchronized void registerInputDevicesChangedListener(android.hardware.input.IInputDevicesChangedListener listener) {
     if (listener == null) throw new IllegalArgumentException("listener must not be null");
-    if (devicesListener != null) {
+    int pid = android.os.Binder.getCallingPid();
+    if (devicesListeners.containsKey(pid)) {
       throw new SecurityException("The calling process has already registered an InputDevicesChangedListener.");
     }
-    devicesListener = listener;
+    try {
+      listener.asBinder().linkToDeath(() -> {
+        synchronized (InputService.this) {
+          devicesListeners.remove(pid);
+        }
+      }, 0);
+    } catch (android.os.RemoteException e) {
+      return;  // already dead
+    }
+    devicesListeners.put(pid, listener);
   }
 
   public InputService() {

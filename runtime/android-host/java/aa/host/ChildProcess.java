@@ -25,7 +25,33 @@ public final class ChildProcess {
     // one installs them in SystemServer, after keystore2).
     Reflect.callStatic(Reflect.type("android.security.keystore2.AndroidKeyStoreProvider"), "install");
     ProcessLauncher.prelude();
+    android.os.Looper.setObserver(new LifecycleHook());
     android.app.ActivityThread.main(new String[0]);
+  }
+
+  /**
+   * The lifecycle log of the activities of this process (ADR-012 M2c), as the first process has
+   * it: registered on the main thread right after the message that created the Application
+   * (BIND_APPLICATION), before any activity is launched; then the observer goes.
+   */
+  private static final class LifecycleHook implements android.os.Looper.Observer {
+    @Override
+    public Object messageDispatchStarting() {
+      return null;
+    }
+
+    @Override
+    public void messageDispatched(Object token, android.os.Message msg) {
+      if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) return;
+      android.app.Application app = android.app.ActivityThread.currentApplication();
+      if (app == null) return;
+      android.os.Looper.setObserver(null);
+      app.registerActivityLifecycleCallbacks(new Launcher.LifecycleLog());
+      ViewTexts.publish(android.app.Application.getProcessName());
+    }
+
+    @Override
+    public void dispatchingThrewException(Object token, android.os.Message msg, Exception exception) {}
   }
 
   private static native void nativeLink();

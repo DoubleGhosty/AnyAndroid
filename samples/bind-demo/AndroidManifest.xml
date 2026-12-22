@@ -13,6 +13,14 @@
         <category android:name="android.intent.category.LAUNCHER"/>
       </intent-filter>
     </activity>
+    <!-- Une activité du processus « :remote », lancée par OpenRemote (ADR-012 M2c). -->
+    <activity android:name=".OpenRemote" android:exported="false">
+      <intent-filter>
+        <action android:name="com.anyandroid.samples.bind.OPEN_REMOTE"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+      </intent-filter>
+    </activity>
+    <activity android:name=".RemoteActivity" android:process=":remote" android:exported="false"/>
     <!-- Un service d'un autre processus : ses appels arrivent sur un fil de liaison. -->
     <service android:name=".RemoteService" android:process=":remote" android:exported="false">
       <intent-filter>

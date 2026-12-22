@@ -122,6 +122,18 @@ public final class ActivityService extends IActivityManager.Stub {
     this.broadcasts.setProcessList(processes);
     this.intentSenders = new PendingIntentController(packages, alarms, services, broadcasts);
     ActivityTaskService.sIntentSenders = intentSenders;
+    // The activities of a process that dies leave the history (ADR-012 M2c).
+    this.processes.addDeathListener(ActivityTaskService::processDied);
+  }
+
+  /** The processes of the application and of the packages it uses (ADR-011, ADR-012). */
+  ProcessList processes() {
+    return processes;
+  }
+
+  /** Whether the package is the application's own (PackageService.ours). */
+  boolean ownsPackage(String packageName) {
+    return packages.ours(packageName);
   }
 
   /** ActivityManagerService.startService: the checks, then {@link ActiveServices}. */

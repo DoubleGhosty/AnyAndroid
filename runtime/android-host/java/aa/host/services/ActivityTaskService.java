@@ -79,6 +79,10 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     boolean pausing;
     /** ActivityRecord.mSizeConfigurations: what reportSizeConfigurations gave. */
     Object sizeConfigurations;
+    /** The IApplicationThread of its process once launched (ActivityRecord.app; null: the first one). */
+    Object thread;
+    /** Its process is being started: the launch waits for it to attach (ADR-012 M2c). */
+    boolean awaitingProcess;
 
     ActivityRecord(IBinder token, Intent intent, ActivityInfo info) {
       this.token = token;
@@ -133,6 +137,8 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       // sets it when it schedules the resume (not when the client reports it).
       rec.state = STATE_RESUMED;
       rec.launchedFromHome = true;
+      // The launcher runs it in the first process, whatever its android:process (ADR-012 M2c).
+      rec.thread = sApplicationThread;
       rec.task = service.new Task(affinityOf(info), info.launchMode == LAUNCH_SINGLE_INSTANCE);
       service.stack.push(rec);
       service.activities.put(token, rec);
@@ -528,11 +534,11 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
 
   /** ActivityRecord.sendResult: at once to a resumed activity, otherwise at its next resume. */
   private void sendResult(ActivityRecord to, String who, int requestCode, int resultCode, Intent data) {
-    if (to.state == STATE_RESUMED && sApplicationThread != null) {
+    if (to.state == STATE_RESUMED && threadOf(to) != null) {
       java.util.List<Object> list = new java.util.ArrayList<>();
       list.add(Reflect.newInstance(Reflect.type("android.app.ResultInfo"), who, requestCode, resultCode, data,
           new Binder()));
-      schedule(Reflect.newInstance(Reflect.type("android.app.servertransaction.ActivityResultItem"), to.token, list));
+      schedule(to, Reflect.newInstance(Reflect.type("android.app.servertransaction.ActivityResultItem"), to.token, list));
       return;
     }
     addResult(to, who, requestCode, resultCode, data);
@@ -545,10 +551,10 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   private void deliverNewIntent(ActivityRecord rec, Intent intent, String referrer) {
     Object ri = Reflect.newInstance(Reflect.type("com.android.internal.content.ReferrerIntent"), new Intent(intent),
         referrer);
-    if ((rec.state == STATE_RESUMED || rec.state == STATE_PAUSED) && sApplicationThread != null) {
+    if ((rec.state == STATE_RESUMED || rec.state == STATE_PAUSED) && threadOf(rec) != null) {
       java.util.List<Object> list = new java.util.ArrayList<>();
       list.add(ri);
-      schedule(Reflect.newInstance(Reflect.type("android.app.servertransaction.NewIntentItem"), rec.token, list,
+      schedule(rec, Reflect.newInstance(Reflect.type("android.app.servertransaction.NewIntentItem"), rec.token, list,
           rec.state == STATE_RESUMED));
       return;
     }
@@ -556,8 +562,13 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     rec.newIntents.add(ri);
   }
 
-  private void schedule(Object item) {
-    Object thread = sApplicationThread;
+  /** A transaction of one item for the process of `rec`. */
+  private void schedule(ActivityRecord rec, Object item) {
+    scheduleOn(threadOf(rec), item);
+  }
+
+  private static void scheduleOn(Object thread, Object item) {
+    if (thread == null) return;
     Object transaction = Reflect.newInstance(Reflect.type("android.app.servertransaction.ClientTransaction"), thread);
     Reflect.call(transaction, "addTransactionItem", item);
     Reflect.call(thread, "scheduleTransaction", transaction);
@@ -727,9 +738,89 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     }
   }
 
+  // --- Processes of the activities (ADR-012 M2c) -----------------------------------------------
+
+  /**
+   * Whether the activity runs in a process of the application other than its first: its
+   * android:process. Activities of other packages still run in the first process (M2d).
+   */
+  private static boolean inOwnProcess(ActivityInfo info) {
+    ActivityService as = sActivityService;
+    if (as == null || !aa.host.Processes.enabled() || info.processName == null || info.applicationInfo == null) {
+      return false;
+    }
+    return as.ownsPackage(info.packageName) && !info.processName.equals(info.applicationInfo.processName);
+  }
+
+  /** The IApplicationThread of the activity's process (ActivityRecord.app.getThread); null: not attached. */
+  private static Object threadOf(ActivityRecord rec) {
+    if (rec.thread != null) return rec.thread;
+    if (rec.launchedFromHome || !inOwnProcess(rec.info)) return sApplicationThread;
+    return sActivityService.processes().thread(rec.info.processName);
+  }
+
+  /**
+   * realStartActivityLocked waits for its process: startProcessLocked, then the launch once it
+   * attaches (attachApplication); if the process cannot start, the activity is dropped.
+   */
+  private boolean launchWhenAttached(ActivityRecord rec) {
+    if (!inOwnProcess(rec.info) || threadOf(rec) != null) return false;
+    if (rec.awaitingProcess) return true;
+    rec.awaitingProcess = true;
+    String process = rec.info.processName;
+    System.err.println("I/ActivityTaskManager: [AnyAndroid] " + rec.info.name + " attend son processus " + process);
+    sActivityService.processes().whenAttached(process, rec.info.packageName, () -> {
+      synchronized (ActivityTaskService.this) {
+        rec.awaitingProcess = false;
+        if (rec.finishing || !activities.containsKey(rec.token) || rec.state != STATE_INITIALIZING) return;
+        if (stack.peek() == rec) launchAndResume(rec);
+      }
+    }, () -> {
+      synchronized (ActivityTaskService.this) {
+        rec.awaitingProcess = false;
+        System.err.println("W/ActivityTaskManager: [AnyAndroid] processus " + process + " non démarré : "
+            + rec.info.name + " abandonnée");
+        removeDead(rec);
+      }
+    });
+    return true;
+  }
+
+  /** An activity whose process is gone (appDiedLocked, removeHistoryRecords): out of the history. */
+  private void removeDead(ActivityRecord rec) {
+    rec.finishing = true;
+    boolean wasTop = stack.peek() == rec;
+    stack.remove(rec);
+    activities.remove(rec.token);
+    if (stack.isEmpty()) {
+      Runnable empty = onStackEmpty;
+      if (empty != null) empty.run();
+    } else if (wasTop) {
+      resumeTop();
+    }
+  }
+
+  /** appDiedLocked for activities: those of the dead process leave the history. */
+  static void processDied(String process) {
+    ActivityTaskService service = sInstance;
+    if (service == null) return;
+    synchronized (service) {
+      java.util.List<ActivityRecord> dead = new java.util.ArrayList<>();
+      for (ActivityRecord r : service.stack) {
+        if (r.thread != null && r.thread != sApplicationThread && process.equals(r.info.processName)) dead.add(r);
+      }
+      for (ActivityRecord r : dead) {
+        System.err.println("I/ActivityTaskManager: [AnyAndroid] " + r.info.name + " : processus " + process + " mort");
+        service.removeDead(r);
+      }
+    }
+  }
+
   private void launchAndResume(ActivityRecord rec) {
-    Object thread = sApplicationThread;
+    if (launchWhenAttached(rec)) return;
+    Object thread = threadOf(rec);
     if (thread == null) return;
+    rec.thread = thread;
     rec.state = STATE_RESUMED;  // set when the resume is scheduled, as resumeTopActivity does
     updateRotation();  // ensureVisibilityAndConfig: the display turns before the launch
     rec.lastConfig = DisplayService.displayConfiguration();
@@ -753,7 +844,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   }
 
   private void pauseActivity(ActivityRecord rec, boolean finished) {
-    Object thread = sApplicationThread;
+    Object thread = threadOf(rec);
     if (thread == null) return;
     rec.pausing = true;
     try {
@@ -768,7 +859,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   }
 
   private void resumeActivity(ActivityRecord rec) {
-    Object thread = sApplicationThread;
+    Object thread = threadOf(rec);
     if (thread == null) return;
     rec.state = STATE_RESUMED;  // set when the resume is scheduled, as resumeTopActivity does
     // resumeTopActivity: the display turns to its orientation, then ensureActivityConfiguration
@@ -800,7 +891,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   }
 
   private void stopActivity(ActivityRecord rec) {
-    Object thread = sApplicationThread;
+    Object thread = threadOf(rec);
     if (thread == null) return;
     try {
       Object stop = Reflect.newInstance(Reflect.type("android.app.servertransaction.StopActivityItem"), rec.token);
@@ -813,7 +904,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   }
 
   private void destroyActivity(ActivityRecord rec) {
-    Object thread = sApplicationThread;
+    Object thread = threadOf(rec);
     if (thread == null) return;
     try {
       Object destroy = Reflect.newInstance(Reflect.type("android.app.servertransaction.DestroyActivityItem"),
@@ -897,8 +988,14 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     DisplayService.setRotation(rotation);
     Object thread = sApplicationThread;
     if (thread == null) return;
-    schedule(Reflect.newInstance(Reflect.type("android.app.servertransaction.ConfigurationChangeItem"),
-        DisplayService.displayConfiguration(), 0));
+    // Every process with an activity gets the global configuration (ConfigurationChangeItem).
+    java.util.Set<Object> threads = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    threads.add(thread);
+    for (ActivityRecord r : stack) if (r.thread != null) threads.add(r.thread);
+    for (Object t : threads) {
+      scheduleOn(t, Reflect.newInstance(Reflect.type("android.app.servertransaction.ConfigurationChangeItem"),
+          DisplayService.displayConfiguration(), 0));
+    }
     // ensureActivityConfiguration skips the activities that will not be visible (shouldBeVisible):
     // with one full-screen task, all but the top one (translucent activities are not modelled).
     boolean relaunched = top != null && top.lastConfig != null && ensureConfiguration(top);
@@ -919,7 +1016,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
    * ActivityConfigurationChangeItem (onConfigurationChanged). True for a relaunch.
    */
   private boolean ensureConfiguration(ActivityRecord rec) {
-    if (rec.lastConfig == null || sApplicationThread == null) return false;
+    if (rec.lastConfig == null || threadOf(rec) == null) return false;
     Object config = DisplayService.displayConfiguration();
     int changes = (Integer) Reflect.call(rec.lastConfig, "diff", config);
     // getConfigurationChanges: size changes that cross none of the activity's buckets do not count.
@@ -933,7 +1030,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       relaunch(rec, changes);
       return true;
     }
-    schedule(Reflect.newInstance(Reflect.type("android.app.servertransaction.ActivityConfigurationChangeItem"),
+    schedule(rec, Reflect.newInstance(Reflect.type("android.app.servertransaction.ActivityConfigurationChangeItem"),
         rec.token, overrideConfiguration(), Reflect.newInstance(Reflect.type("android.window.ActivityWindowInfo")),
         0));
     return false;
@@ -945,7 +1042,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
    * go with a relaunch that resumes.
    */
   private void relaunch(ActivityRecord rec, int changes) {
-    Object thread = sApplicationThread;
+    Object thread = threadOf(rec);
     boolean andResume = rec.state == STATE_RESUMED;
     java.util.List<Object> results = andResume && rec.results != null ? new java.util.ArrayList<>(rec.results) : null;
     java.util.List<Object> intents = andResume && rec.newIntents != null ? new java.util.ArrayList<>(rec.newIntents) : null;
@@ -1265,7 +1362,12 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
         service.moveTaskToBack(token);
         return;
       }
-      if (callback != null) callback.requestFinish();  // a local callback: no RemoteException
+      if (callback == null) return;
+      try {
+        callback.requestFinish();  // a proxy when the activity runs in another process (ADR-012 M2c)
+      } catch (Exception e) {
+        System.err.println("W/ActivityTaskManager: requestFinish : " + e);
+      }
     }
   }
 

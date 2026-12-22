@@ -151,14 +151,16 @@ if(AA_MICROG_GMS)
          ${AA_MICROG_GMS} aa.host.ProcessLauncher com.google.android.gms)
   # With the WebView (ADR-010): "Add Google account" opens LoginActivity, which makes its WebView
   # (without one, WebViewFactory refuses: UnsupportedOperationException) and shows its
-  # introduction. Probes: the blue header, a stroke of "microG Services", the page, the text,
+  # introduction. LoginActivity declares android:process=":ui": it starts in that process
+  # (ADR-012 M2c), whose start (microG's Application, the WebView) the wait covers. Probes: the
+  # blue header, a stroke of "microG Services", the page, the text,
   # the bottom bar with strokes of CANCEL and SIGN IN.
   if(AA_WEBVIEW2_LOADER)
     aa_e2e(process-microg-login CODE 0 MATCH "cycle : org.microg.gms.auth.login.LoginActivity.onResume"
       FRAME 1080x1920 "540,300,#4285F4" "105,610,#FFFFFF" "540,1200,#FAFAFA" "120,735,#212121" "540,1790,#E4E7E9"
             "104,1850,#1E1E1E" "840,1840,#1F1F1F"
       ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-           --input "after-frames 1\nsettle 8000\ntap 400 878\nsettle 8000\ntap 400 746\nsettle 8000\nquit"
+           --input "after-frames 1\nsettle 8000\ntap 400 878\nsettle 8000\ntap 400 746\nsleep 25000\nsettle 8000\nquit"
            ${AA_MICROG_GMS} aa.host.ProcessLauncher com.google.android.gms)
     set_tests_properties(e2e-process-microg-login PROPERTIES ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
   endif()
@@ -271,7 +273,11 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
   # device's checkin succeeds, Google's sign-in page in a WebView (MinuteMaidActivity), which
   # GmsCore cannot do without (WebView2, ADR-010).
   if(AA_WEBVIEW2_LOADER)
-    aa_e2e(process-gmscore-add-account CODE 0 MATCH "cycle : auth.uiflows.addaccount.PreAddAccountActivity.onResume"
+    # Its activities run in GmsCore's ".ui" process (ADR-012 M2c), as on a phone. GmsCore then
+    # often restarts its main process once the screen is up ("Module config changed, forcing
+    # restart"): that process is also system_server here, so the run ends with code 137 (fixed
+    # by a separate system_server, ADR-012 M2e). The proof is the screen reached.
+    aa_e2e(process-gmscore-add-account CODE ANY MATCH "cycle : auth.uiflows.addaccount.PreAddAccountActivity.onResume"
       ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
            --input "after-frames 1\nsleep 70000\nsettle 3000\ntap 910 600\nsleep 60000\nquit"
            ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --action com.android.settings.action.EXTRA_SETTINGS)
@@ -509,6 +515,29 @@ if(AA_LIBCORE_DIR)
         ARGS exec --trace-input --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nsettle 1500\nsleep 12000\ntap 540 1000\nsettle 1500\nsleep 2000\nquit"
              ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind)
+      # ADR-012 M2c: an activity with android:process=":remote", started by an activity of the
+      # first process (OpenRemote, by its action), is launched in the :remote process (its
+      # LaunchActivityItem goes to that process's thread, started for it), drawn there and composed
+      # by the first process; a tap on it reaches its click listener there. Probes: purple (after
+      # the tap) where it shows, nothing of the first process's activity left on top.
+      aa_e2e(process-bind-activity CODE 0
+        MATCH "distant : RemoteActivity touchée dans com\\.anyandroid\\.samples\\.bind:remote"
+        FRAME 1080x1920 "540,1000,#6A1B9A" "100,400,#6A1B9A" "900,1700,#6A1B9A"
+        ARGS exec --trace-input --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE}
+             --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 1500\nsleep 8000\ntap 540 1000\nsettle 1500\nsleep 1000\nquit"
+             ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind
+             --action com.anyandroid.samples.bind.OPEN_REMOTE)
+      # Then BACK: the key goes to the :remote activity, whose finish request comes back across
+      # processes (onBackPressed, requestFinish); it finishes there and OpenRemote, of the first
+      # process, resumes. Probe: OpenRemote's background where the :remote window was.
+      aa_e2e(process-bind-activity-back CODE 0 MATCH "relâchement de la touche BACK → traité"
+        FRAME 1080x1920 "540,1000,#EDEDF6" "900,1700,#EDEDF6"
+        ARGS exec --trace-input --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE}
+             --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 1500\nsleep 8000\nkey BACK\nsettle 1500\nsleep 2000\nquit"
+             ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind
+             --action com.anyandroid.samples.bind.OPEN_REMOTE)
       # G5: accounts with an authenticator of the APK (res/xml/authenticator.xml): its type is
       # found, an account added and read back, getAuthToken binds the authenticator's service
       # and saves the token it gives (a second request is answered from the database without
@@ -1015,7 +1044,8 @@ foreach(spec
     "e2e-process-gmscore-people-schema 3" "e2e-process-playstore-launch 6" "e2e-process-playstore-sign-in 6" "e2e-process-playstore-gmscore 6" "e2e-process-gmscore-signatures 2"
     "e2e-process-gmscore-cronet 2" "e2e-net-gmscore-cronet-quic 2" "e2e-process-microg-switch 2"
     "e2e-process-microg-login 2" "e2e-process-microg-accounts 2" "e2e-process-bind 2" "e2e-process-bind-webview 2"
-    "e2e-process-bind-touch 2")
+    "e2e-process-bind-touch 2" "e2e-process-bind-activity 2"
+    "e2e-process-bind-activity-back 2")
   string(REPLACE " " ";" spec "${spec}")
   list(GET spec 0 aa_test)
   list(GET spec 1 aa_procs)

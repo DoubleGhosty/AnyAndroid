@@ -636,7 +636,13 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    l'enfant s'attache (le canal lu d'un `Parcel` d'un autre processus garde son `owner`), EVENT
    avec le numéro de séquence du répartiteur, FINISHED en retour, DETACH ; identifiants de
    connexion préfixés du pid. Preuves : `process-bind` (fenêtre de `:remote` sondée),
-   `process-bind-touch` (appui reçu par `:remote`, fenêtre repeinte). Suite : M2c.
+   `process-bind-touch` (appui reçu par `:remote`, fenêtre repeinte). M2c (22 décembre) :
+   `ActivityRecord.thread`, `threadOf(rec)` (l'activité initiale et celles du processus principal :
+   `sApplicationThread`), `launchWhenAttached` ; les enfants enregistrent `LifecycleLog` par
+   `Looper.setObserver` et publient `ViewTexts` (`aa.texts:<processus>`) pour les sondes ;
+   `InputService` : écouteurs par pid. Preuves : `process-bind-activity`,
+   `process-bind-activity-back`, et GmsCore (`.ui`) dans `process-gmscore-settings`,
+   `process-gmscore-add-account`, `net-gmscore-fcm`. Suite : M2d.
 
 ## 10. Savoir-faire technique
 

@@ -56,6 +56,19 @@ public final class DevicePolicyService extends android.app.admin.IDevicePolicyMa
     return 0;
   }
 
+  /**
+   * getAccountTypesWithManagementDisabled: the account types an admin forbids to add or remove
+   * (DevicePolicyManagerService, accountTypesWithManagementDisabled of each admin): none, as no
+   * admin is active.
+   */
+  public String[] getAccountTypesWithManagementDisabled(String callerPackageName) {
+    return new String[0];
+  }
+
+  public String[] getAccountTypesWithManagementDisabledAsUser(int userId, String callerPackageName, boolean parent) {
+    return new String[0];
+  }
+
   public boolean isAdminActive(ComponentName policyReceiver, int userHandle) {
     return false;
   }

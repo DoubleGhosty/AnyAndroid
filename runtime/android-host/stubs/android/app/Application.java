@@ -6,6 +6,10 @@ import android.os.Bundle;
 public class Application extends ContextWrapper {
   public void registerActivityLifecycleCallbacks(ActivityLifecycleCallbacks callback) {}
 
+  public static String getProcessName() {
+    throw new RuntimeException("stub");
+  }
+
   public interface ActivityLifecycleCallbacks {
     void onActivityCreated(Activity activity, Bundle savedInstanceState);
 

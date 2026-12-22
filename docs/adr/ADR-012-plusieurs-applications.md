@@ -98,6 +98,25 @@
   - **M2c, activités d'un processus de l'application** : `ActivityTaskService` lance une
     activité dans le processus de son `android:process` (`LaunchActivityItem` vers le fil de ce
     processus). Preuve : une activité `:remote` de bind-demo affichée et touchée.
+    *Fait le 22 décembre : chaque `ActivityRecord` garde le fil (`IApplicationThread`) de son
+    processus ; une activité de l'application dont l'`android:process` diffère du processus
+    principal attend que ce processus soit démarré et attaché (`ProcessList.whenAttached`), puis
+    toutes ses transactions (lancement, pause, reprise, arrêt, destruction, résultats, nouvelles
+    intentions, configuration, relance) y vont ; la configuration globale va à chaque processus
+    qui a une activité ; la mort du processus retire ses activités de l'historique. L'activité
+    initiale reste dans le premier processus quel que soit son `android:process`. Chaque enfant
+    enregistre le journal du cycle de vie (`Looper.setObserver`, juste après `BIND_APPLICATION`)
+    et publie les textes de ses vues pour les sondes (`ViewTexts`, `aa.texts:<processus>`).
+    `InputManagerService` garde un écouteur de périphériques par pid, comme AOSP (une seconde
+    application dans un autre processus se tuait sur « already registered »). Preuves : e2e
+    `process-bind-activity` (`RemoteActivity` de `:remote`, sondée orange puis violette après un
+    appui reçu là-bas) et `process-bind-activity-back` (BACK la termine dans `:remote`, retour à
+    l'activité du premier processus) ; dans le vrai GmsCore, `GoogleSettingsActivity` et tout le
+    parcours d'ajout de compte (`AccountPickerActivity` jusqu'à `PreAddAccountActivity`) tournent
+    désormais dans `com.google.android.gms.ui`, comme sur un téléphone (`process-gmscore-settings`
+    et `process-gmscore-add-account` ; il a fallu `getAccountTypesWithManagementDisabledAsUser`
+    du service `device_policy`), et l'écran « FCM Diagnostics » y est lu (`net-gmscore-fcm`).
+    Les activités des autres paquets restent dans le premier processus (M2d).*
   - **M2d, activités des autres paquets** : idem dans le processus de leur paquet. Preuve :
     « Sign in » du Play Store mène à `MinuteMaidActivity` de GmsCore.
   - **M2e, `system_server` séparé** : l'application lancée devient un processus comme les

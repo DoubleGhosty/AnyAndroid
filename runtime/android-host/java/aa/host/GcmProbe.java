@@ -54,39 +54,24 @@ public final class GcmProbe {
       diag.addFlags(0x10000000 | 0x04000000);  // FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TOP
       app.getClass().getMethod("startActivity", Intent.class).invoke(app, diag);
       Thread.sleep(10000);
-      text = diagnosticsText();
+      text = diagnosticsText(app);
       if (text.contains("Server: Connected")) break;
     }
     for (String line : text) System.out.println("gcm : diagnostic " + line);
   }
 
-  /** The texts of the "FCM Diagnostics" activity's views, in order. */
-  private static java.util.List<String> diagnosticsText() throws Exception {
-    java.util.List<String> out = new java.util.ArrayList<>();
-    Object thread = Reflect.callStatic(Reflect.type("android.app.ActivityThread"), "currentActivityThread");
-    java.util.Map<?, ?> records = (java.util.Map<?, ?>) Reflect.get(thread, "mActivities");
-    for (Object record : records.values()) {
-      Object activity = Reflect.get(record, "activity");
-      if (activity == null || !activity.getClass().getName().endsWith("gcm.GcmDiagnostics")) continue;
-      Object decor = Reflect.call(Reflect.call(activity, "getWindow"), "getDecorView");
-      collect(decor, out);
-    }
-    return out;
-  }
-
-  private static void collect(Object view, java.util.List<String> out) throws Exception {
-    Class<?> textView = Reflect.type("android.widget.TextView");
-    if (textView.isInstance(view)) {
-      Object text = Reflect.call(view, "getText");
-      if (text != null) {
-        for (String line : text.toString().split("\n")) if (!line.isEmpty()) out.add(line);
-      }
-    }
-    Class<?> group = Reflect.type("android.view.ViewGroup");
-    if (group.isInstance(view)) {
-      int n = (Integer) Reflect.call(view, "getChildCount");
-      for (int i = 0; i < n; i++) collect(Reflect.call(view, "getChildAt", i), out);
-    }
+  /**
+   * The texts of the "FCM Diagnostics" activity's views, in order: in its own process, that of
+   * its android:process (ADR-012 M2c), or in this one.
+   */
+  private static java.util.List<String> diagnosticsText(Object app) throws Exception {
+    java.util.List<String> out = ViewTexts.local("gcm.GcmDiagnostics");
+    if (!out.isEmpty()) return out;
+    Object pm = app.getClass().getMethod("getPackageManager").invoke(app);
+    android.content.pm.ActivityInfo info = (android.content.pm.ActivityInfo) pm.getClass()
+        .getMethod("getActivityInfo", android.content.ComponentName.class, int.class)
+        .invoke(pm, new android.content.ComponentName("com.google.android.gms", "com.google.android.gms.gcm.GcmDiagnostics"), 0);
+    return ViewTexts.remote(info.processName, "gcm.GcmDiagnostics");
   }
 
   /** A value of GSF's Gservices, as Gservices.getString reads it (null when absent). */
