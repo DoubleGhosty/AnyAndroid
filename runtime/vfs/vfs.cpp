@@ -416,7 +416,9 @@ bool reserved_device_name(std::string_view name) {
 
 class HostFile final : public OpenFile {
  public:
-  HostFile(void* handle, bool readable, bool writable) : h_(handle), readable_(readable), writable_(writable) {}
+  // `ino`: the inode number the mount's lstat gives the file's path (0: the host's file index).
+  HostFile(void* handle, bool readable, bool writable, uint64_t ino = 0)
+      : h_(handle), readable_(readable), writable_(writable), ino_(ino) {}
   ~HostFile() override {
 #ifdef _WIN32
     if (h_) CloseHandle(static_cast<HANDLE>(h_));
@@ -428,7 +430,7 @@ class HostFile final : public OpenFile {
     BY_HANDLE_FILE_INFORMATION info;
     if (!GetFileInformationByHandle(static_cast<HANDLE>(h_), &info)) throw VfsError{kEIO, "fstat"};
     v.size = (uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
-    v.ino = (uint64_t(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+    v.ino = ino_ ? ino_ : (uint64_t(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
     uint64_t t = (uint64_t(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
     v.mtime = int64_t((t - 116444736000000000ull) / 10000000);
     v.type = NodeType::kFile;
@@ -490,6 +492,7 @@ class HostFile final : public OpenFile {
  private:
   void* h_;
   bool readable_, writable_;
+  uint64_t ino_;
 };
 
 // Linux lets a program delete or replace a file that is still open: the name
@@ -765,7 +768,8 @@ class HostMount final : public Mount {
       DWORD e = GetLastError();
       throw VfsError{e == ERROR_FILE_EXISTS ? kEEXIST : e == ERROR_ACCESS_DENIED ? kEACCES : kENOENT, rel};
     }
-    return std::make_unique<HostFile>(h, acc != kO_WRONLY, acc != kO_RDONLY);
+    // fstat and stat of the path agree on st_ino (lstat below).
+    return std::make_unique<HostFile>(h, acc != kO_WRONLY, acc != kO_RDONLY, std::hash<std::string>{}(rel));
 #else
     (void)mode;
     throw VfsError{kEIO, rel};
