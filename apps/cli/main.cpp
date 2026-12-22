@@ -672,6 +672,11 @@ int cmd_exec(const Args& a) {
       image::OpenedImage img = image::open_image(path_from_utf8(a.get("--system-image")));
       auto fsys = image::open_filesystem(img.source);
       bytes = read_device_file(std::move(fsys), file.substr(6));
+    } else if (text::starts_with(file, "data:/data/app/")) {
+      // An application installed at run time (PackageInstallerService): its APK in the shared
+      // /data/app of the data directory (vfs::make_android_vfs), "data:<device path>".
+      if (!a.has("--data-dir")) throw std::runtime_error("data: demande --data-dir");
+      bytes = read_file(path_from_utf8(a.get("--data-dir")) / "app" / path_from_utf8(file.substr(15)), 512u << 20);
     } else {
       bytes = read_file(path_from_utf8(file), 512u << 20);
     }

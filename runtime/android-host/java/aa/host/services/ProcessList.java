@@ -118,10 +118,12 @@ final class ProcessList {
           System.err.println("I/ActivityManager: Start proc " + name + " for service");
           pid = aa.host.Processes.start(name, null);
         } else {
-          // startProcessLocked for another package: its APK (from the image) and its uid.
+          // startProcessLocked for another package: its APK (from the image, or installed) and its uid.
           android.content.pm.ApplicationInfo ai = packages.getApplicationInfo(owner, 0, 0);
           System.err.println("I/ActivityManager: Start proc " + name + " for " + owner + " (uid " + ai.uid + ")");
-          pid = aa.host.Processes.start(name, null, "image:" + ai.sourceDir, ai.uid);
+          // An application installed at run time: its APK in the shared /data/app (data:).
+          String source = packages.isInstalled(owner) ? "data:" + ai.sourceDir : "image:" + ai.sourceDir;
+          pid = aa.host.Processes.start(name, null, source, ai.uid);
         }
         // Its pid is known from now on: a death before it attaches is seen too.
         synchronized (this) {

@@ -193,10 +193,94 @@ public final class PackageService extends IPackageManager.Stub {
   private synchronized String[][] systemIndex() {
     if (systemIndex == null) {
       String[] lines = nativeSystemPackages();
-      systemIndex = new String[lines.length][];
+      List<String> installed = readInstalled();
+      systemIndex = new String[lines.length + installed.size()][];
       for (int i = 0; i < lines.length; i++) systemIndex[i] = lines[i].split("\t", -1);
+      for (int i = 0; i < installed.size(); i++) systemIndex[lines.length + i] = installed.get(i).split("\t", -1);
     }
     return systemIndex;
+  }
+
+  // --- Applications installed at run time (PackageInstallerService) ------------------------
+
+  /**
+   * The applications installed after the image's, one line each in the shared /data/app, in the
+   * index's format ("package\tAPK\tauthorities\tactivity actions\tservice actions"): they follow
+   * the image's packages in the index, so their uids (10001 + position) stay the same from one run
+   * to the next, and every query of the image's packages sees them.
+   */
+  static final String INSTALLED_LIST = "/data/app/packages.list";
+
+  private static List<String> readInstalled() {
+    List<String> out = new ArrayList<>();
+    File list = new File(INSTALLED_LIST);
+    if (!list.isFile()) return out;
+    try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(list))) {
+      for (String line; (line = r.readLine()) != null; ) if (!line.isEmpty()) out.add(line);
+    } catch (java.io.IOException e) {
+      System.err.println("W/PackageManager: [AnyAndroid] liste des paquets installés illisible : " + e);
+    }
+    return out;
+  }
+
+  /** Whether the package was installed at run time (not the application's nor the image's). */
+  synchronized boolean isInstalled(String packageName) {
+    int i = packageName == null ? -1 : systemIndexOf(packageName);
+    return i >= 0 && systemIndex()[i][1].startsWith("/data/app/");
+  }
+
+  /**
+   * installPackageLI, reduced: `apk` (already checked by PackageInstallerService) becomes
+   * /data/app/&lt;package&gt;-1/base.apk; a new package is added to the index, an update replaces
+   * its APK and keeps its uid. Returns the parsed package, or throws with a PackageManager
+   * INSTALL_FAILED_* message.
+   */
+  synchronized PackageParser.Package install(File apk) throws java.io.IOException {
+    PackageParser.Package parsed;
+    try {
+      parsed = new PackageParser().parsePackage(apk, 0);
+    } catch (PackageParser.PackageParserException e) {
+      throw new java.io.IOException("INSTALL_PARSE_FAILED_NOT_APK: Failed to parse " + apk + ": " + e);
+    }
+    String name = parsed.packageName;
+    if (ours(name) || (systemIndexOf(name) >= 0 && !isInstalled(name))) {
+      // A package of the image or the launched application: updating a system package is not
+      // done here.
+      throw new java.io.IOException("INSTALL_FAILED_DUPLICATE_PACKAGE: Package " + name + " is a system package");
+    }
+    File dir = new File("/data/app/" + name + "-1");
+    if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("INSTALL_FAILED_INSUFFICIENT_STORAGE: " + dir);
+    File target = new File(dir, "base.apk");
+    if (target.exists()) target.setWritable(true);  // an update replaces it
+    try (java.io.InputStream in = new java.io.FileInputStream(apk);
+         java.io.OutputStream out = new java.io.FileOutputStream(target)) {
+      byte[] buf = new byte[65536];
+      for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+    }
+    // Read-only for the application, as installd leaves base.apk (system's, 0644): ART refuses
+    // code from a file its process can write ("Writable dex file … is not allowed").
+    target.setReadOnly();
+    if (!isInstalled(name)) {
+      StringBuilder authorities = new StringBuilder();
+      for (PackageParser.Provider pr : parsed.providers) {
+        if (pr.info.authority != null) authorities.append(authorities.length() > 0 ? ";" : "").append(pr.info.authority);
+      }
+      java.util.Set<String> actions = new java.util.LinkedHashSet<>(), serviceActions = new java.util.LinkedHashSet<>();
+      for (PackageParser.Activity a : parsed.activities) {
+        for (PackageParser.ActivityIntentInfo f : a.intents) for (int i = 0; i < f.countActions(); i++) actions.add(f.getAction(i));
+      }
+      for (PackageParser.Service sv : parsed.services) {
+        for (PackageParser.ServiceIntentInfo f : sv.intents) for (int i = 0; i < f.countActions(); i++) serviceActions.add(f.getAction(i));
+      }
+      String line = name + "\t" + target.getPath() + "\t" + authorities + "\t" + String.join(";", actions) + "\t"
+          + String.join(";", serviceActions) + "\n";
+      try (java.io.FileWriter w = new java.io.FileWriter(INSTALLED_LIST, true)) {
+        w.write(line);
+      }
+      systemIndex = null;  // read again with the new line
+    }
+    systemPackages.remove(name);
+    return systemPackage(name);
   }
 
   private int systemIndexOf(String packageName) {
@@ -256,7 +340,8 @@ public final class PackageService extends IPackageManager.Stub {
       if (withApplication) nativeMountPackageData(p.packageName);
       ai.sourceDir = apk;
       ai.publicSourceDir = apk;
-      // Its own process (ADR-012: exec image:<APK>) serves the APK's x86_64 libraries at
+      boolean installed = apk.startsWith("/data/app/");
+      // Its own process (ADR-012: exec image:<APK>, or data:<APK> for an installed one) serves the APK's x86_64 libraries at
       // /data/app/<package>/lib/x86_64, as for the application: GmsCore's NativeHotLoader loads
       // libgmscore from there (the image has no lib directory beside the APK).
       ai.nativeLibraryDir = "/data/app/" + p.packageName + "/lib/x86_64";
@@ -264,7 +349,7 @@ public final class PackageService extends IPackageManager.Stub {
       // system application keeps its libraries uncompressed (GmsCore's conscrypt), in its own
       // process and in another that loads its code (ADR-012).
       Reflect.set(ai, "primaryCpuAbi", "x86_64");
-      ai.flags |= FLAG_SYSTEM;
+      if (!installed) ai.flags |= FLAG_SYSTEM;
       if (apk.contains("/priv-app/")) Reflect.set(ai, "privateFlags", (Integer) Reflect.get(ai, "privateFlags") | PRIVATE_FLAG_PRIVILEGED);
       if (ai.processName == null) ai.processName = p.packageName;
       for (PackageParser.Activity a : p.activities) if (a.info.processName == null) a.info.processName = ai.processName;
@@ -983,9 +1068,9 @@ public final class PackageService extends IPackageManager.Stub {
     return modules().get(name);
   }
 
-  private final PackageInstallerService installer = new PackageInstallerService();
+  private final PackageInstallerService installer = new PackageInstallerService(this);
 
-  /** getPackageInstaller: the installer service (no session on this device). */
+  /** getPackageInstaller: the installer service (sessions, PackageInstallerService). */
   public android.content.pm.IPackageInstaller getPackageInstaller() {
     return installer;
   }

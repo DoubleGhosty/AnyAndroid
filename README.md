@@ -8,7 +8,7 @@
 Pas d'émulateur, pas de machine virtuelle, pas de Linux caché : AnyAndroid lit l'APK et exécute
 directement son code, avec le vrai framework d'Android 17.
 
-> **Avancement : ≈ 87 % vers « Android natif sur Windows »** · détail dans
+> **Avancement : ≈ 88 % vers « Android natif sur Windows »** · détail dans
 > [docs/STATUS.md](docs/STATUS.md).
 >
 > **Prototype de recherche.** Plusieurs applications d'Android 17 fonctionnent déjà, mais
@@ -196,8 +196,8 @@ le code d'un APK, `run` demande une confirmation.
 | G1 | La machine virtuelle : fils, mémoire, réflexion, JNI | terminée |
 | G2 | La vraie bibliothèque Java d'Android (libcore) | terminée |
 | G3 | Le vrai framework : activités, fenêtres, dessin, texte, son | terminée |
-| G4 | Le code natif des applications (`.so`) | 88 % |
-| G5 | Les services Google : microG, puis les GApps | 50 % |
+| G4 | Le code natif des applications (`.so`) | 89 % |
+| G5 | Les services Google : microG, puis les GApps | 52 % |
 
 Chaque avancée est prouvée par des tests automatiques sur les vraies applications d'Android ; le
 détail, jour après jour, est dans [docs/STATUS.md](docs/STATUS.md).

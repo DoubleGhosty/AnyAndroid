@@ -73,6 +73,7 @@ public final class SystemServer {
     NotificationService notifications = new NotificationService(packages);
     ServiceManager.addService("notification", notifications);
     ActivityService activity = new ActivityService(packages, alarms, notifications);
+    aa.host.services.PackageInstallerService.activity = activity;
     ServiceManager.addService("activity", activity);
     aa.host.services.SystemBroadcasts.start(activity);
     aa.host.services.DisplayService.startSensor();

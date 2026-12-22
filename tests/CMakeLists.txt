@@ -449,6 +449,16 @@ if(AA_LIBCORE_DIR)
       # SCM_RIGHTS, SOCK_SEQPACKET records; "AF_UNIX : 0" when all pass.
       # Probes: the action bar, strokes of the "4" and of the "2" of "42" (add(40, 2)), the
       # background after the text and below it.
+      # Installation at run time (PackageInstallerService): installer-demo installs basic-activity
+      # (pushed to /sdcard) through PackageInstaller sessions as a store does, gets the status
+      # through its PendingIntent, sees the new package and starts it: basic-activity runs in its
+      # own process, its APK read from the shared /data/app.
+      aa_e2e(process-install CODE 0
+        MATCH "installation : statut 0 \\(INSTALL_SUCCEEDED\\), paquet com.anyandroid.samples.basic.*installation : com.anyandroid.samples.basic version 1.0, uid [0-9]+, système false, /data/app/com.anyandroid.samples.basic-1/base.apk.*installation : lancement trouvé.*processus attaché : com.anyandroid.samples.basic \\(un autre processus Windows : true\\).*cycle : MainActivity.onResume\nactivité au premier plan"
+        ERROR_MATCH "I/PackageManager: \\[AnyAndroid\\] installé : com.anyandroid.samples.basic \\(uid [0-9]+\\).*I/ActivityManager: Start proc com.anyandroid.samples.basic"
+        ARGS exec --push ${S}/basic-activity.apk=/sdcard/install-me.apk
+             --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/installer-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.installer --probe aa.host.InstallProbe)
       # ADR-013 A5: a real application whose native code exists only for arm64-v8a, MuPDF viewer
       # (F-Droid, com.artifex.mupdf.viewer.app 1.28.5a, versionCode 270; libmupdf_java.so for
       # arm64-v8a, armeabi-v7a and x86, no x86_64), given as AA_MUPDF_APK (outside the repository,

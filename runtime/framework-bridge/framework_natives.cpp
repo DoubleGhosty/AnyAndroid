@@ -455,7 +455,10 @@ PropertyStore& properties() {
         {"ro.product.cpu.abi", "x86_64"}, {"ro.product.cpu.abilist", kAbiList},
         {"ro.product.cpu.abilist64", kAbiList}, {"ro.product.cpu.abilist32", ""},
         {"ro.debuggable", "0"}, {"ro.secure", "1"}, {"ro.boot.hardware", "anyandroid"},
-        {"ro.serialno", "unknown"}, {"ro.build.characteristics", "default"}};
+        {"ro.serialno", "unknown"}, {"ro.build.characteristics", "default"},
+        // PackageInstaller.Session writes into the descriptor openWrite returns (as with
+        // fw.revocable_fd), not through a FileBridge socket: see PackageInstallerService.
+        {"fw.revocable_fd", "true"}};
     for (const auto& [k, v] : device) store.values[k] = v;  // the device is AnyAndroid, whatever the image says
     // The display's density, as a device's vendor properties give it (DisplayMetrics.DENSITY_DEVICE).
     store.values["ro.sf.lcd_density"] = std::to_string(kDisplayDensityDpi);

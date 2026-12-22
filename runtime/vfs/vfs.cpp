@@ -1742,6 +1742,13 @@ std::shared_ptr<Vfs> make_android_vfs(const LayoutOptions& o) {
     vfs->mount("/", host_mount(o.data_root / "root", true));
   }
   std::filesystem::path app = o.data_root / encode_host_name(o.package);
+  // /data/app: the applications installed at run time (PackageInstallerService), shared by every
+  // process of the device; the launched application's own files are a mount of their own below.
+  {
+    std::error_code ec;
+    std::filesystem::create_directories(o.data_root / "app", ec);
+  }
+  vfs->mount("/data/app", host_mount(o.data_root / "app", false));
   if (!o.app_files.empty()) vfs->mount("/data/app/" + o.package, memory_mount(o.app_files));
   if (!o.native_libs.empty()) vfs->mount("/data/app/" + o.package + "/lib/" + o.native_abi_dir, memory_mount(o.native_libs));
   vfs->mount("/data/data/" + o.package, host_mount(app / "data", false));
