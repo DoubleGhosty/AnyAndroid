@@ -126,11 +126,39 @@ void to_linux(const sockaddr* sa, int sa_len, void* addr, uint32_t* len) {
   *len = uint32_t(sa_len);
 }
 
+// --- AF_UNIX: the libcore's sockets (Process::unix_sockets) -------------------------------------
+
+const UnixSockets& ux() { return process().unix_sockets; }
+bool is_unix_fd(int fd) { return fd > 2 && ux().is_unix && ux().is_unix(fd); }
+// A hook's result: itself, or -1 with errno for a negative one.
+int64_t unix_result(int64_t r) { return r < 0 ? fail(int(-r)) : r; }
+
+// sockaddr_un (family AF_UNIX, then sun_path): the name as Linux reports it, its length 2 plus
+// the name's (a path keeps its terminating NUL, an abstract name its leading one).
+std::string sun_path_of(const void* addr, uint32_t len) {
+  if (!addr || len <= 2) return {};
+  return std::string(static_cast<const char*>(addr) + 2, std::min<size_t>(len - 2, 108));
+}
+void write_sun(const std::string& name, void* addr, uint32_t* len) {
+  if (!addr || !len) return;
+  uint8_t buf[110] = {};
+  uint16_t family = uint16_t(lx::kAfUnix);
+  std::memcpy(buf, &family, 2);
+  size_t n = std::min<size_t>(name.size(), 108);
+  std::memcpy(buf + 2, name.data(), n);
+  std::memcpy(addr, buf, std::min<size_t>(*len, 2 + n));
+  *len = uint32_t(2 + n);
+}
+
 // --- Sockets -------------------------------------------------------------------------------------
 
 int AA_SYSV bi_socket(int domain, int type, int protocol) {
   int flags = type & (kONonblock | 02000000);
   type &= ~(kONonblock | 02000000);
+  if (domain == lx::kAfUnix && ux().socket) {  // no INTERNET permission needed
+    if (protocol != 0 && protocol != lx::kAfUnix) return fail(lx::kEPROTONOSUPPORT);
+    return int(unix_result(ux().socket(type, flags)));
+  }
   if (domain != lx::kAfInet && domain != lx::kAfInet6) return fail(lx::kEAFNOSUPPORT);
   if (!process().internet) return fail(kEACCES);
   if (type != lx::kSockStream && type != lx::kSockDgram && type != lx::kSockRaw) return fail(lx::kEPROTONOSUPPORT);
@@ -141,6 +169,7 @@ int AA_SYSV bi_socket(int domain, int type, int protocol) {
 }
 
 int AA_SYSV bi_bind(int fd, const void* addr, uint32_t len) {
+  if (is_unix_fd(fd)) return int(unix_result(ux().bind(fd, sun_path_of(addr, len))));
   Held h;
   if (!hold(fd, h)) return -1;
   sockaddr_storage ss;
@@ -150,6 +179,7 @@ int AA_SYSV bi_bind(int fd, const void* addr, uint32_t len) {
 }
 
 int AA_SYSV bi_connect(int fd, const void* addr, uint32_t len) {
+  if (is_unix_fd(fd)) return int(unix_result(ux().connect(fd, sun_path_of(addr, len))));
   Held h;
   if (!hold(fd, h)) return -1;
   sockaddr_storage ss;
@@ -163,12 +193,19 @@ int AA_SYSV bi_connect(int fd, const void* addr, uint32_t len) {
 }
 
 int AA_SYSV bi_listen(int fd, int backlog) {
+  if (is_unix_fd(fd)) return int(unix_result(ux().listen(fd, backlog)));
   Held h;
   if (!hold(fd, h)) return -1;
   return ::listen(h.s, backlog) == SOCKET_ERROR ? wsa_fail() : 0;
 }
 
 int AA_SYSV bi_accept4(int fd, void* addr, uint32_t* len, int flags) {
+  if (is_unix_fd(fd)) {
+    std::string peer;
+    int r = int(unix_result(ux().accept(fd, flags, &peer)));
+    if (r >= 0) write_sun(peer, addr, len);
+    return r;
+  }
   Held h;
   if (!hold(fd, h)) return -1;
   sockaddr_storage ss{};
@@ -207,6 +244,10 @@ int win_flags(int flags) {
 }
 
 int64_t AA_SYSV bi_sendto(int fd, const void* buf, size_t n, int flags, const void* addr, uint32_t len) {
+  if (is_unix_fd(fd)) {
+    std::string to = sun_path_of(addr, len);
+    return unix_result(ux().send(fd, {{buf, n}}, addr ? &to : nullptr, {}, flags));
+  }
   Held h;
   if (!hold(fd, h)) return -1;
   DontWait dw(h.s, flags, h);
@@ -220,6 +261,12 @@ int64_t AA_SYSV bi_sendto(int fd, const void* buf, size_t n, int flags, const vo
 int64_t AA_SYSV bi_send(int fd, const void* buf, size_t n, int flags) { return bi_sendto(fd, buf, n, flags, nullptr, 0); }
 
 int64_t AA_SYSV bi_recvfrom(int fd, void* buf, size_t n, int flags, void* addr, uint32_t* len) {
+  if (is_unix_fd(fd)) {
+    std::string from;
+    int64_t r = unix_result(ux().receive(fd, {{buf, n}}, &from, nullptr, nullptr, flags));
+    if (r >= 0) write_sun(from, addr, len);
+    return r;
+  }
   Held h;
   if (!hold(fd, h)) return -1;
   DontWait dw(h.s, flags, h);
@@ -237,7 +284,8 @@ int64_t AA_SYSV bi_recvfrom(int fd, void* buf, size_t n, int flags, void* addr, 
 }
 int64_t AA_SYSV bi_recv(int fd, void* buf, size_t n, int flags) { return bi_recvfrom(fd, buf, n, flags, nullptr, nullptr); }
 
-// bionic's struct msghdr and iovec on LP64. No ancillary data is sent or received.
+// bionic's struct msghdr and iovec on LP64; for AF_UNIX, SCM_RIGHTS in the control data (struct
+// cmsghdr: size_t cmsg_len, int level, int type, then the data at 8 bytes).
 struct Iovec {
   void* base;
   size_t len;
@@ -256,7 +304,33 @@ std::vector<WSABUF> buffers(const Msghdr* m) {
   for (size_t i = 0; i < m->iovlen; ++i) b.push_back(WSABUF{ULONG(m->iov[i].len), static_cast<char*>(m->iov[i].base)});
   return b;
 }
+constexpr size_t kCmsgHeader = 16;
+size_t cmsg_align(size_t n) { return (n + 7) & ~size_t(7); }
 int64_t AA_SYSV bi_sendmsg(int fd, const Msghdr* m, int flags) {
+  if (is_unix_fd(fd)) {
+    UnixSockets::In data;
+    for (size_t i = 0; i < m->iovlen; ++i) data.emplace_back(m->iov[i].base, m->iov[i].len);
+    std::vector<int> fds;
+    const uint8_t* c = static_cast<const uint8_t*>(m->control);
+    for (size_t at = 0; c && at + kCmsgHeader <= m->controllen;) {
+      uint64_t clen;
+      int32_t level, type;
+      std::memcpy(&clen, c + at, 8);
+      std::memcpy(&level, c + at + 8, 4);
+      std::memcpy(&type, c + at + 12, 4);
+      if (clen < kCmsgHeader || at + clen > m->controllen) return fail(kEINVAL);
+      if (level == 1 && type == 1) {  // SOL_SOCKET, SCM_RIGHTS
+        for (size_t k = 0; k < (clen - kCmsgHeader) / 4; ++k) {
+          int32_t f;
+          std::memcpy(&f, c + at + kCmsgHeader + 4 * k, 4);
+          fds.push_back(f);
+        }
+      }
+      at += cmsg_align(size_t(clen));
+    }
+    std::string to = sun_path_of(m->name, m->namelen);
+    return unix_result(ux().send(fd, data, m->name ? &to : nullptr, fds, flags));
+  }
   Held h;
   if (!hold(fd, h)) return -1;
   DontWait dw(h.s, flags, h);
@@ -272,6 +346,36 @@ int64_t AA_SYSV bi_sendmsg(int fd, const Msghdr* m, int flags) {
   return int64_t(sent);
 }
 int64_t AA_SYSV bi_recvmsg(int fd, Msghdr* m, int flags) {
+  if (is_unix_fd(fd)) {
+    UnixSockets::Out data;
+    for (size_t i = 0; i < m->iovlen; ++i) data.emplace_back(m->iov[i].base, m->iov[i].len);
+    std::string from;
+    std::vector<int> fds;
+    bool truncated = false;
+    int64_t r = unix_result(ux().receive(fd, data, &from, &fds, &truncated, flags));
+    if (r < 0) return r;
+    m->flags = truncated ? kMsgTrunc : 0;
+    if (m->name) write_sun(from, m->name, &m->namelen);
+    // The descriptors received in one SCM_RIGHTS message, as many as fit (MSG_CTRUNC, the others
+    // closed, as Linux does).
+    size_t fit = 0;
+    if (!fds.empty() && m->control && m->controllen >= kCmsgHeader) fit = std::min(fds.size(), (m->controllen - kCmsgHeader) / 4);
+    for (size_t k = fit; k < fds.size(); ++k) on_vfs(0, [&](vfs::Vfs& v) { v.close(fds[k]); return 0; });
+    if (fit < fds.size()) m->flags |= 8;  // MSG_CTRUNC
+    if (fit > 0) {
+      uint8_t* c = static_cast<uint8_t*>(m->control);
+      uint64_t clen = kCmsgHeader + 4 * fit;
+      int32_t level = 1, type = 1;
+      std::memcpy(c, &clen, 8);
+      std::memcpy(c + 8, &level, 4);
+      std::memcpy(c + 12, &type, 4);
+      for (size_t k = 0; k < fit; ++k) std::memcpy(c + kCmsgHeader + 4 * k, &fds[k], 4);
+      m->controllen = std::min(m->controllen, cmsg_align(size_t(clen)));
+    } else {
+      m->controllen = 0;
+    }
+    return r;
+  }
   Held h;
   if (!hold(fd, h)) return -1;
   DontWait dw(h.s, flags, h);
@@ -300,6 +404,12 @@ int AA_SYSV bi_shutdown(int fd, int how) {
 }
 
 int name_of(int fd, void* addr, uint32_t* len, bool peer) {
+  if (is_unix_fd(fd)) {
+    std::string name;
+    int r = int(unix_result(ux().name(fd, peer, &name)));
+    if (r == 0) write_sun(name, addr, len);
+    return r;
+  }
   Held h;
   if (!hold(fd, h)) return -1;
   sockaddr_storage ss{};
@@ -514,6 +624,11 @@ int make_pair(int type, int flags, int fds[2], bool pipe, int family) {
   return 0;
 }
 int AA_SYSV bi_socketpair(int domain, int type, int protocol, int fds[2]) {
+  if (domain == lx::kAfUnix && ux().socketpair) {
+    if (protocol != 0 && protocol != lx::kAfUnix) return fail(lx::kEPROTONOSUPPORT);
+    int flags = type & kONonblock;
+    return int(unix_result(ux().socketpair(type & ~(kONonblock | 02000000), flags, fds)));
+  }
   int flags = type & (kONonblock | 02000000);
   type &= ~(kONonblock | 02000000);
   if (domain != lx::kAfUnix) return fail(lx::kEAFNOSUPPORT);  // AF_UNIX only, as on Linux

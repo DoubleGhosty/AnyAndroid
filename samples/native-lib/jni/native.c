@@ -8,7 +8,8 @@
 // (its local arrays are guarded by %fs:0x28) and a __thread counter of its calls (ELF TLS).
 // JNI_OnLoad also makes a direct ByteBuffer over a static array (NewDirectByteBuffer 229,
 // GetDirectBufferAddress 230, GetDirectBufferCapacity 231) and reads it from Java (FindClass,
-// GetMethodID 33, CallIntMethodA 51: ByteBuffer.getInt, big-endian).
+// GetMethodID 33, CallIntMethodA 51: ByteBuffer.getInt, big-endian). It then checks AF_UNIX from
+// native code (unix_check, logged: 0 when every check passed).
 #include <stddef.h>
 #include <stdint.h>
 
@@ -39,6 +40,33 @@ extern int unlink(const char*);
 #define O_CREAT 0100
 #define O_TRUNC 01000
 #define ANDROID_LOG_INFO 4
+
+// AF_UNIX (G4): bionic's declarations, LP64.
+struct sockaddr_un { unsigned short sun_family; char sun_path[108]; };
+struct iovec { void* iov_base; size_t iov_len; };
+struct msghdr { void* msg_name; unsigned msg_namelen; struct iovec* msg_iov; size_t msg_iovlen; void* msg_control;
+                size_t msg_controllen; int msg_flags; };
+extern int socket(int, int, int);
+extern int socketpair(int, int, int, int[2]);
+extern int bind(int, const void*, unsigned);
+extern int listen(int, int);
+extern int accept(int, void*, unsigned*);
+extern int connect(int, const void*, unsigned);
+extern int getsockname(int, void*, unsigned*);
+extern long send(int, const void*, size_t, int);
+extern long recv(int, void*, size_t, int);
+extern long sendto(int, const void*, size_t, int, const void*, unsigned);
+extern long recvfrom(int, void*, size_t, int, void*, unsigned*);
+extern long sendmsg(int, const struct msghdr*, int);
+extern long recvmsg(int, struct msghdr*, int);
+extern int memcmp(const void*, const void*, size_t);
+extern void* memcpy(void*, const void*, size_t);
+extern size_t strlen(const char*);
+#define AF_UNIX 1
+#define SOCK_STREAM 1
+#define SOCK_DGRAM 2
+#define SOCK_SEQPACKET 5
+#define MSG_TRUNC 0x20
 
 typedef jint (*GetEnvFn)(JavaVM*, void**, jint);
 typedef jclass (*FindClassFn)(JNIEnv*, const char*);
@@ -78,6 +106,80 @@ jstring Java_com_anyandroid_samples_nativelib_MainActivity_stringFromJNI(JNIEnv*
   return s;
 }
 
+// AF_UNIX from native code: 0, or the number of the first check that failed. A connected pair,
+// a socket named by a path (bind, listen, connect, accept, the names Linux reports), a datagram to
+// an abstract name from an autobound socket, a descriptor passed with SCM_RIGHTS, and the
+// records of SOCK_SEQPACKET.
+static int unix_check(void) {
+  char buf[64];
+  int pair[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) return 1;
+  if (send(pair[0], "ping", 4, 0) != 4 || recv(pair[1], buf, sizeof buf, 0) != 4 || memcmp(buf, "ping", 4) != 0) return 2;
+  // A path: the socket node is in the data directory.
+  const char* path = "/data/data/com.anyandroid.samples.nativelib/sock";
+  unlink(path);
+  struct sockaddr_un addr = {AF_UNIX, {0}};
+  memcpy(addr.sun_path, path, strlen(path) + 1);
+  unsigned len = (unsigned)(2 + strlen(path) + 1);
+  int server = socket(AF_UNIX, SOCK_STREAM, 0), client = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (server < 0 || client < 0 || bind(server, &addr, len) != 0 || listen(server, 4) != 0) return 3;
+  if (connect(client, &addr, len) != 0) return 4;
+  struct sockaddr_un peer;
+  unsigned peer_len = sizeof peer;
+  int conn = accept(server, &peer, &peer_len);
+  if (conn < 0 || peer.sun_family != AF_UNIX || peer_len != 2) return 5;  // an unnamed client
+  struct sockaddr_un name;
+  unsigned name_len = sizeof name;
+  if (getsockname(server, &name, &name_len) != 0 || name_len != len || memcmp(name.sun_path, path, strlen(path) + 1) != 0) return 6;
+  if (send(client, "pong", 4, 0) != 4 || recv(conn, buf, sizeof buf, 0) != 4 || memcmp(buf, "pong", 4) != 0) return 7;
+  // SCM_RIGHTS: a file's descriptor sent over the pair; the one received reads the same file.
+  const char* file = "/data/data/com.anyandroid.samples.nativelib/passed.txt";
+  int fd = open(file, O_RDWR | O_CREAT | O_TRUNC, 0600);
+  if (fd < 0 || write(fd, "fichier", 7) != 7) return 8;
+  char x = 'x';
+  struct iovec iov = {&x, 1};
+  union { char bytes[24]; size_t align; } control = {{0}};
+  size_t clen = 16 + 4;
+  int level = 1, type = 1;  // SOL_SOCKET, SCM_RIGHTS
+  memcpy(control.bytes, &clen, 8);
+  memcpy(control.bytes + 8, &level, 4);
+  memcpy(control.bytes + 12, &type, 4);
+  memcpy(control.bytes + 16, &fd, 4);
+  struct msghdr out = {0, 0, &iov, 1, control.bytes, 24, 0};
+  if (sendmsg(pair[0], &out, 0) != 1) return 9;
+  union { char bytes[24]; size_t align; } got = {{0}};
+  struct msghdr in = {0, 0, &iov, 1, got.bytes, sizeof got.bytes, 0};
+  x = 0;
+  if (recvmsg(pair[1], &in, 0) != 1 || x != 'x' || in.msg_controllen < 20) return 10;
+  int received;
+  memcpy(&received, got.bytes + 16, 4);
+  if (received == fd || received < 0 || pread(received, buf, 7, 0) != 7 || memcmp(buf, "fichier", 7) != 0) return 11;
+  close(received);
+  close(fd);
+  unlink(file);
+  // An abstract name and an autobound sender ("\0" and five hex digits).
+  struct sockaddr_un abs = {AF_UNIX, {0}};
+  memcpy(abs.sun_path, "\0aa-native", 10);
+  int d1 = socket(AF_UNIX, SOCK_DGRAM, 0), d2 = socket(AF_UNIX, SOCK_DGRAM, 0);
+  if (d1 < 0 || d2 < 0 || bind(d1, &abs, 2 + 10) != 0 || bind(d2, &abs, 2) != 0) return 12;
+  if (sendto(d2, "data", 4, 0, &abs, 2 + 10) != 4) return 13;
+  struct sockaddr_un from;
+  unsigned from_len = sizeof from;
+  if (recvfrom(d1, buf, sizeof buf, 0, &from, &from_len) != 4 || from_len != 2 + 6 || from.sun_path[0] != 0) return 14;
+  // SOCK_SEQPACKET: records kept whole, one cut short reported (MSG_TRUNC).
+  int seq[2];
+  if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, seq) != 0) return 15;
+  if (send(seq[0], "un", 2, 0) != 2 || send(seq[0], "deux", 4, 0) != 4) return 16;
+  if (recv(seq[1], buf, sizeof buf, 0) != 2) return 17;
+  struct iovec small = {buf, 2};
+  struct msghdr cut = {0, 0, &small, 1, 0, 0, 0};
+  if (recvmsg(seq[1], &cut, 0) != 2 || !(cut.msg_flags & MSG_TRUNC)) return 18;
+  int fds[] = {pair[0], pair[1], server, client, conn, d1, d2, seq[0], seq[1]};
+  for (int i = 0; i < 9; ++i) close(fds[i]);
+  unlink(path);
+  return 0;
+}
+
 jint JNI_OnLoad(JavaVM* vm, void* reserved) {
   JNIEnv* env = NULL;
   if (((GetEnvFn)(*vm)[6])(vm, (void**)&env, JNI_VERSION_1_6) != 0) return JNI_ERR;
@@ -97,5 +199,6 @@ jint JNI_OnLoad(JavaVM* vm, void* reserved) {
     __android_log_print(ANDROID_LOG_INFO, "native-lib", "tampon direct : même adresse %d, capacité %ld, getInt(0) 0x%x",
                         address == direct_bytes, (long)capacity, (unsigned)value);
   }
+  __android_log_print(ANDROID_LOG_INFO, "native-lib", "AF_UNIX : %d", unix_check());
   return JNI_VERSION_1_6;
 }

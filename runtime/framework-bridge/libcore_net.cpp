@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "bionic/bionic.h"
+#include "dex-engine/jni.h"
 #include "common/linux_net.h"
 #include "common/text.h"
 #include "framework-bridge/internal.h"
@@ -1927,7 +1928,240 @@ int32_t recv_message(Runtime& rt, Handle java_fd, Handle msg, int32_t flags, boo
   return int32_t(n);
 }
 
+// --- AF_UNIX for native code (bionic's shims) ---------------------------------------------------
+//
+// The same sockets as the Java side's, through bionic::UnixSockets: called without the GIL by
+// native code, they take it (rt::NativeAccess) for the VFS and the socket table only, and wait
+// for their socket outside it, the blocking ones in WSAPoll (the loopback sockets themselves are
+// non-blocking, as the libcore's).
+
+// The AF_UNIX socket behind a descriptor (under the GIL), null for any other.
+std::shared_ptr<NetSocket> unix_socket_at(int32_t fd) {
+  if (fd < 0) return nullptr;
+  std::shared_ptr<vfs::OpenFile> f;
+  try {
+    f = libcore_vfs().open_file(fd);
+  } catch (const vfs::VfsError&) {
+    return nullptr;
+  }
+  auto s = std::dynamic_pointer_cast<NetSocket>(f);
+  return s && s->family == lx::kAfUnix && s->pipe == NetSocket::Pipe::kNone ? s : nullptr;
+}
+
+// Waits until `s` is ready for `events` (POLLRDNORM, POLLWRNORM), at most `ms` (-1: always).
+bool wait_ready(const NetSocket& s, int16_t events, int ms) {
+  WSAPOLLFD p{};
+  p.fd = s.handle();
+  p.events = events;
+  return WSAPoll(&p, 1, ms) > 0;
+}
+
 }  // namespace
+
+bionic::UnixSockets unix_socket_hooks(Runtime& rt) {
+  bionic::UnixSockets h;
+  auto locked = [&rt](auto&& f) {
+    rt::NativeAccess access(rt);
+    return f();
+  };
+  auto socket_of = [locked](int fd) { return locked([&] { return unix_socket_at(fd); }); };
+  h.is_unix = [socket_of](int fd) { return socket_of(fd) != nullptr; };
+  h.socket = [locked](int type, int flags) -> int {
+    if (type == lx::kSockRaw) type = lx::kSockDgram;
+    if (type != lx::kSockStream && type != lx::kSockDgram && type != lx::kSockSeqpacket) return -lx::kESOCKTNOSUPPORT;
+    SOCKET handle = new_unix_socket(type);
+    if (handle == INVALID_SOCKET) return -linux_errno(WSAGetLastError());
+    auto sock = std::make_shared<NetSocket>(handle, lx::kAfUnix, type, 0, AF_INET);
+    sock->nonblocking = (flags & lx::kSockNonblock) != 0;
+    int32_t fd = -1;
+    int32_t err = locked([&] { return install_fd(std::move(sock), fd); });
+    return err ? -err : fd;
+  };
+  h.socketpair = [locked](int type, int flags, int fds[2]) -> int {
+    if (type == lx::kSockRaw) type = lx::kSockDgram;
+    if (type != lx::kSockStream && type != lx::kSockDgram && type != lx::kSockSeqpacket) return -lx::kESOCKTNOSUPPORT;
+    ensure_winsock();
+    auto [one, two] = loopback_pair(type == lx::kSockDgram ? SOCK_DGRAM : SOCK_STREAM);
+    if (one == INVALID_SOCKET) return -linux_errno(WSAGetLastError());
+    auto first = std::make_shared<NetSocket>(one, lx::kAfUnix, type, 0, AF_INET);
+    auto second = std::make_shared<NetSocket>(two, lx::kAfUnix, type, 0, AF_INET);
+    first->unix_peer_socket = second;
+    second->unix_peer_socket = first;
+    for (const auto& sock : {first, second}) {
+      unix_attach(sock);
+      sock->nonblocking = (flags & lx::kSockNonblock) != 0;
+      sock->unix_connected = true;
+      int size = kUnixBuffer;
+      setsockopt(sock->handle(), SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&size), sizeof size);
+      setsockopt(sock->handle(), SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&size), sizeof size);
+    }
+    return locked([&]() -> int {
+      int32_t a = -1, b = -1;
+      if (int32_t err = install_fd(first, a)) return -err;
+      if (int32_t err = install_fd(second, b)) {
+        libcore_vfs().close(a);
+        return -err;
+      }
+      fds[0] = a;
+      fds[1] = b;
+      return 0;
+    });
+  };
+  h.bind = [locked](int fd, const std::string& sun_path) -> int {
+    return locked([&]() -> int {
+      auto s = unix_socket_at(fd);
+      if (!s) return -lx::kENOTSOCK;
+      return -unix_bind(s, sun_path.size() > kSunPathMax ? sun_path.substr(0, kSunPathMax) : sun_path);
+    });
+  };
+  h.connect = [locked](int fd, const std::string& sun_path) -> int {
+    std::shared_ptr<NetSocket> s, target;
+    int32_t err = locked([&]() -> int32_t {
+      s = unix_socket_at(fd);
+      if (!s) return lx::kENOTSOCK;
+      int32_t e = 0;
+      target = unix_lookup(sun_path, e);
+      return target ? 0 : e;
+    });
+    if (err) return -err;
+    if (target->type != s->type) return -lx::kEPROTOTYPE;
+    bool stream = s->type != lx::kSockDgram;
+    if (stream && s->unix_connected) return -lx::kEISCONN;
+    if (stream && !target->unix_listening) return -lx::kECONNREFUSED;
+    if (int32_t e = unix_attach(s)) return -e;
+    Endpoint to = unix_endpoint(*target);
+    if (::connect(s->handle(), reinterpret_cast<const sockaddr*>(&to.ss), to.len) == SOCKET_ERROR) {
+      int wsa = WSAGetLastError();
+      if (wsa != WSAEWOULDBLOCK) return -linux_errno(wsa);
+      // A connection to a listening socket of the process is made at once, as Linux makes it.
+      if (!wait_ready(*s, POLLWRNORM, s->nonblocking ? 1000 : -1)) return -lx::kEAGAIN;
+      if (int failed = pending_error(s->handle())) return -linux_errno(failed);
+    }
+    s->unix_peer = target->unix_name;
+    s->unix_connected = true;
+    return 0;
+  };
+  h.listen = [socket_of](int fd, int backlog) -> int {
+    auto s = socket_of(fd);
+    if (!s) return -lx::kENOTSOCK;
+    if (s->type == lx::kSockDgram) return -lx::kEOPNOTSUPP;
+    if (s->unix_name.empty()) return -lx::kEINVAL;
+    if (::listen(s->handle(), std::max(backlog, 0)) == SOCKET_ERROR) return -linux_errno(WSAGetLastError());
+    s->unix_listening = true;
+    return 0;
+  };
+  h.accept = [socket_of, locked](int fd, int flags, std::string* peer) -> int {
+    auto s = socket_of(fd);
+    if (!s) return -lx::kENOTSOCK;
+    if (!s->unix_listening) return -lx::kEINVAL;
+    std::shared_ptr<NetSocket> client;
+    SOCKET c;
+    for (;;) {
+      c = unix_accept(*s, client);
+      if (c != INVALID_SOCKET) break;
+      int wsa = WSAGetLastError();
+      if (wsa != WSAEWOULDBLOCK) return -linux_errno(wsa);
+      if (s->nonblocking) return -lx::kEAGAIN;
+      wait_ready(*s, POLLRDNORM, 50);
+    }
+    auto sock = unix_accepted(c, *s, client);
+    sock->nonblocking = (flags & lx::kSockNonblock) != 0;
+    if (peer) *peer = sock->unix_peer;
+    int32_t out = -1;
+    int32_t err = locked([&] { return install_fd(std::move(sock), out); });
+    return err ? -err : out;
+  };
+  h.name = [socket_of](int fd, bool peer, std::string* name) -> int {
+    auto s = socket_of(fd);
+    if (!s) return -lx::kENOTSOCK;
+    if (peer && !s->unix_connected) return -lx::kENOTCONN;
+    *name = peer ? s->unix_peer : s->unix_name;
+    return 0;
+  };
+  h.send = [socket_of, locked](int fd, const bionic::UnixSockets::In& data, const std::string* to,
+                               const std::vector<int>& fds, int flags) -> int64_t {
+    auto s = socket_of(fd);
+    if (!s) return -lx::kENOTSOCK;
+    // SCM_RIGHTS: the open file descriptions of the descriptors (EBADF for a closed one).
+    std::vector<std::shared_ptr<void>> files;
+    if (!fds.empty()) {
+      if (fds.size() > 253) return -lx::kEINVAL;  // SCM_MAX_FD
+      int32_t err = locked([&]() -> int32_t {
+        for (int f : fds) {
+          std::shared_ptr<void> d;
+          try {
+            d = libcore_vfs().description(f);
+          } catch (const vfs::VfsError&) {
+          }
+          if (!d) return lx::kEBADF;
+          files.push_back(std::move(d));
+        }
+        return 0;
+      });
+      if (err) return -err;
+    }
+    Endpoint dest;
+    bool has_dest = false;
+    if (to) {
+      if (s->type == lx::kSockSeqpacket) {
+        if (!s->unix_connected) return -lx::kENOTCONN;
+      } else if (s->type != lx::kSockDgram) {
+        return -(s->unix_connected ? lx::kEISCONN : lx::kEOPNOTSUPP);
+      } else {
+        int32_t e = 0;
+        auto target = locked([&] { return unix_lookup(*to, e); });
+        if (!target) return -e;
+        if (target->type != lx::kSockDgram) return -lx::kEPROTOTYPE;
+        if (int32_t a = unix_attach(s)) return -a;
+        dest = unix_endpoint(*target);
+        has_dest = true;
+      }
+    } else if (s->type != lx::kSockDgram && !s->unix_connected) {
+      return -lx::kENOTCONN;
+    }
+    std::vector<WSABUF> bufs;
+    for (const auto& [p, n] : data) bufs.push_back(WSABUF{ULONG(n), static_cast<char*>(const_cast<void*>(p))});
+    bool dont_wait = s->nonblocking || (flags & lx::kMsgDontwait);
+    for (;;) {
+      int64_t n = send_from(nullptr, *s, bufs.data(), DWORD(bufs.size()), 0, has_dest ? &dest : nullptr,
+                            files.empty() ? nullptr : &files);
+      if (n >= 0) return n;
+      int wsa = WSAGetLastError();
+      if (wsa != WSAEWOULDBLOCK) return -linux_errno(wsa, true);
+      if (dont_wait) return -lx::kEAGAIN;
+      wait_ready(*s, POLLWRNORM, 50);
+    }
+  };
+  h.receive = [socket_of, locked](int fd, const bionic::UnixSockets::Out& data, std::string* from, std::vector<int>* fds,
+                                  bool* truncated, int flags) -> int64_t {
+    auto s = socket_of(fd);
+    if (!s) return -lx::kENOTSOCK;
+    std::vector<WSABUF> bufs;
+    for (const auto& [p, n] : data) bufs.push_back(WSABUF{ULONG(n), static_cast<char*>(p)});
+    bool dont_wait = s->nonblocking || (flags & lx::kMsgDontwait);
+    std::vector<std::shared_ptr<void>> passed;
+    bool cut = false;
+    int64_t n;
+    for (;;) {
+      n = recv_into(*s, bufs.data(), DWORD(bufs.size()), (flags & lx::kMsgPeek) ? MSG_PEEK : 0, nullptr, nullptr, cut,
+                    from, fds ? &passed : nullptr);
+      if (n >= 0) break;
+      int wsa = WSAGetLastError();
+      if (wsa != WSAEWOULDBLOCK) return -linux_errno(wsa);
+      if (dont_wait) return -lx::kEAGAIN;
+      wait_ready(*s, POLLRDNORM, 50);
+    }
+    if (truncated) *truncated = cut;
+    if (fds && !passed.empty()) {
+      locked([&] {
+        for (auto& d : passed) fds->push_back(libcore_vfs().install_description(std::move(d)));
+        return 0;
+      });
+    }
+    return n;
+  };
+  return h;
+}
 
 // A socket or pipe end for another process of the application (ADR-011, process_ipc.cpp): the
 // Winsock socket duplicated for `target_pid` (WSADuplicateSocketW: the two processes share it,

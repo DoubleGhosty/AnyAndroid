@@ -45,6 +45,31 @@ struct NetInterface {
   std::vector<Address> addresses;
 };
 
+// AF_UNIX sockets, as the libcore makes them (its emulation over loopback sockets, socket nodes
+// in the VFS, SCM_RIGHTS within the process), for native code: the same sockets, so that a
+// descriptor goes either way between Java and native code. Each returns its result or -errno;
+// they wait without the VFS's lock and take it themselves.
+struct UnixSockets {
+  using In = std::vector<std::pair<const void*, size_t>>;
+  using Out = std::vector<std::pair<void*, size_t>>;
+  // SOCK_STREAM, SOCK_DGRAM, SOCK_SEQPACKET; flags: SOCK_NONBLOCK. A descriptor.
+  std::function<int(int type, int flags)> socket;
+  std::function<int(int type, int flags, int fds[2])> socketpair;
+  std::function<bool(int fd)> is_unix;
+  // sun_path as given (a leading NUL: the abstract namespace; empty: autobind).
+  std::function<int(int fd, const std::string& sun_path)> bind;
+  std::function<int(int fd, const std::string& sun_path)> connect;
+  std::function<int(int fd, int backlog)> listen;
+  std::function<int(int fd, int flags, std::string* peer)> accept;
+  std::function<int(int fd, bool peer, std::string* name)> name;
+  // Bytes sent with `fds` passed along (SCM_RIGHTS), to `to` (a datagram's destination) if any.
+  std::function<int64_t(int fd, const In& data, const std::string* to, const std::vector<int>& fds, int flags)> send;
+  // Bytes received; `from` the sender's name, `fds` the descriptors that came (installed),
+  // `truncated` a datagram or record cut short. flags: MSG_PEEK, MSG_DONTWAIT.
+  std::function<int64_t(int fd, const Out& data, std::string* from, std::vector<int>* fds, bool* truncated, int flags)>
+      receive;
+};
+
 // The process the shims serve. Every field is optional: without a VFS, file functions fail with
 // ENOENT/EBADF; without a Linker, dlopen fails.
 struct Process {
@@ -77,6 +102,9 @@ struct Process {
   // as native code runs); false when that queue no longer exists. Default: no Java Looper.
   std::function<intptr_t()> current_looper;
   std::function<bool(intptr_t queue, std::function<void()> work)> post_to_looper;
+  // AF_UNIX (socket(AF_UNIX), socketpair, SCM_RIGHTS): the libcore's. Default: none
+  // (EAFNOSUPPORT, socketpair as a pair of plain loopback sockets).
+  UnixSockets unix_sockets;
 };
 
 // The process's name as native code sees it (__progname, getprogname): "app_process64" until

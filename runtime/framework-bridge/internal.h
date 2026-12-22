@@ -402,4 +402,7 @@ rt::Handle string_array(rt::Runtime& rt, const std::vector<std::string>& items);
 // pointers, and applyFreeFunction(id, ptr) calls the matching function.
 int64_t register_free_function(std::function<void(int64_t)> fn);
 
+// AF_UNIX for native code (libcore_net.cpp): the libcore's sockets through bionic's shims.
+bionic::UnixSockets unix_socket_hooks(rt::Runtime& rt);
+
 }  // namespace aa::bridge

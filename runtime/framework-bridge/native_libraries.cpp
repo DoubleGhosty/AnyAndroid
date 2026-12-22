@@ -115,6 +115,7 @@ elf::Linker& linker(rt::Runtime& rt) {
         return false;
       }
     };
+    p.unix_sockets = unix_socket_hooks(rt);  // AF_UNIX: the libcore's sockets (libcore_net.cpp)
     p.linker = l.linker.get();
     // The GIL guards the VFS and the Linker; native code runs without it (invoke_jni). No C++
     // exception may cross the native frames that called the shim, as for a JNI function

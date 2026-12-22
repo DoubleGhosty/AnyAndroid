@@ -146,6 +146,18 @@ Preuve : test unitaire `bionic_signals` sur du code compilé pour Android (`liba
 Écarts restants : pas de signal né d'une faute du processeur (`SIGSEGV`…), d'un autre processus ou
 d'une minuterie (`timer_create`, `alarm`), pas de `sigaltstack`.
 
+AF_UNIX natif le même jour : les sockets AF_UNIX de la libcore (émulées sur des sockets de la
+boucle locale, nœuds de socket dans le VFS, noms abstraits, `SCM_RIGHTS` dans le processus) servent
+aussi le code natif, par les crochets `bionic::UnixSockets` que le pont remplit
+(`unix_socket_hooks`, `libcore_net.cpp`) : `socket`, `socketpair`, `bind`, `connect`, `listen`,
+`accept`, `getsockname`/`getpeername` (`sockaddr_un` comme Linux les rend), `send*`/`recv*` et les
+messages de contrôle `SCM_RIGHTS` (`MSG_CTRUNC` et descripteurs en trop fermés). Un descripteur
+passe donc du code natif au code Java et inversement. Les crochets prennent le verrou global pour
+le VFS et attendent sans lui. Preuve : e2e `process-native-lib`, « AF_UNIX : 0 » (paire, nom de
+chemin, nom abstrait et expéditeur nommé automatiquement, descripteur de fichier passé et relu,
+enregistrements `SOCK_SEQPACKET` et `MSG_TRUNC`). Écarts : pas de `SO_PEERCRED` ni de
+`SCM_CREDENTIALS` côté natif, pas de passage entre processus, AF_NETLINK toujours refusé.
+
 - **G4-J1** : Parseur ELF-64 et validation de structure (`elf_types.h`, `elf_reader.h`/`.cpp`).
 - **G4-J2** : Projection mémoire et gestion des segments `PT_LOAD` (`elf_image.h`/`.cpp`).
 - **G4-J3** : Moteur de réallocations dynamiques x86_64 (`elf_reloc.h`/`.cpp`).

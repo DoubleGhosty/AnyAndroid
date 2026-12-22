@@ -473,7 +473,7 @@ int sockets(void) {
   if (inet_pton(10 /* AF_INET6 */, "::1", a6) != 1 || !inet_ntop(10, a6, text, sizeof text) || strcmp(text, "::1") != 0) return 25;
   if (strcmp(gai_strerror(8), "hostname nor servname provided, or not known") != 0) return 26;
   errno = 0;
-  if (socket(1 /* AF_UNIX */, 1, 0) != -1 || errno != 97) return 27;  // EAFNOSUPPORT (not yet)
+  if (socket(1 /* AF_UNIX */, 1, 0) != -1 || errno != 97) return 27;  // EAFNOSUPPORT: no runtime's AF_UNIX hooks here
   return 0;
 }
 
