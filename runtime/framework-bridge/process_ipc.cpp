@@ -49,7 +49,7 @@ using rt::kNull;
 using rt::NativeArgs;
 using rt::Runtime;
 
-enum FrameType : uint8_t { kHello = 1, kExit = 4, kTransaction = 5, kReply = 6 };
+enum FrameType : uint8_t { kHello = 1, kExit = 4, kTransaction = 5, kReply = 6, kSurface = 7 };
 enum Status : int32_t { kOk = 0, kUnknownTransaction = 1, kDeadObject = 2, kFailed = 3 };
 constexpr uint32_t kFlagOneway = 1;                    // IBinder.FLAG_ONEWAY
 constexpr uint32_t kPingTransaction = 0x5f504e47;      // '_PNG'
@@ -289,6 +289,26 @@ bool send(DWORD to, uint8_t type, const Message& m) {
   return write_frame(l->pipe, type, payload);
 }
 
+}  // namespace
+
+// A child's message for the compositor of the first process, in order with its transactions.
+bool surface_send_to_parent(const std::string& payload) {
+  State& s = state();
+  std::shared_ptr<Link> l;
+  {
+    std::lock_guard<std::mutex> guard(s.lock);
+    if (s.parent == 0) return false;
+    auto it = s.links.find(s.parent);
+    if (it == s.links.end()) return false;
+    l = it->second;
+  }
+  if (!l || l->dead) return false;
+  std::lock_guard<std::mutex> guard(l->write);
+  return write_frame(l->pipe, kSurface, payload);
+}
+
+namespace {
+
 void reply_status(const Message& t, int32_t status) {
   if (t.flags & kFlagOneway) return;
   Message r;
@@ -349,6 +369,10 @@ void reader(std::shared_ptr<Link> l) {
   std::string payload;
   while (read_frame(l->pipe, type, payload)) {
     if (type == kExit) end_child(0);
+    if (type == kSurface) {  // a child's layers, for the compositor (ADR-012 M2a)
+      surface_message(uint32_t(l->peer), payload);
+      continue;
+    }
     Message m;
     if ((type != kTransaction && type != kReply) || !decode(payload, m)) continue;
     if (m.target_pid != self_pid()) {  // the parent relays between children
@@ -370,6 +394,7 @@ void reader(std::shared_ptr<Link> l) {
   }
   log::info("process", "lien avec " + l->name + " (pid " + std::to_string(l->peer) + ") fermé");
   if (is_child()) end_child(0);  // system_server is gone: so is every application process
+  surface_child_died(uint32_t(l->peer));
   on_link_death(l);
 }
 

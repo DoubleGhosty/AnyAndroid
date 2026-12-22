@@ -5,6 +5,7 @@
 #     private final PingReceiver ping = new PingReceiver();
 #     @Override public void onCreate() {
 #       registerReceiver(ping, new IntentFilter("com.anyandroid.samples.bind.PING"), RECEIVER_NOT_EXPORTED);
+#       new Handler(Looper.getMainLooper()).post(new RemoteWindow(this));  // une fenêtre de « :remote »
 #     }
 #     @Override public void onDestroy() { unregisterReceiver(ping); }
 #     @Override public IBinder onBind(Intent intent) { return new WaitBinder(); }
@@ -33,6 +34,13 @@
     iget-object v1, p0, Lcom/anyandroid/samples/bind/RemoteService;->ping:Lcom/anyandroid/samples/bind/PingReceiver;
     const/4 v2, 0x4
     invoke-virtual {p0, v1, v0, v2}, Lcom/anyandroid/samples/bind/RemoteService;->registerReceiver(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;I)Landroid/content/Intent;
+    new-instance v0, Landroid/os/Handler;
+    invoke-static {}, Landroid/os/Looper;->getMainLooper()Landroid/os/Looper;
+    move-result-object v1
+    invoke-direct {v0, v1}, Landroid/os/Handler;-><init>(Landroid/os/Looper;)V
+    new-instance v1, Lcom/anyandroid/samples/bind/RemoteWindow;
+    invoke-direct {v1, p0}, Lcom/anyandroid/samples/bind/RemoteWindow;-><init>(Landroid/content/Context;)V
+    invoke-virtual {v0, v1}, Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
     return-void
 .end method
 

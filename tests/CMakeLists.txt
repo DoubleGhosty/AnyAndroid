@@ -491,8 +491,12 @@ if(AA_LIBCORE_DIR)
       # on a binder thread, and its wait for a message of the main thread (Volley's case) is
       # served while the caller waits (ProcessBinder; without it, a deadlock).
       # Its :remote service runs in a process of its own (ADR-011, the default): the wait covers
-      # that process's start-up.
+      # that process's start-up. That service adds a window (WindowManager.addView, 800x400 at the
+      # centre, green): drawn by the :remote process, composed by the first one (ADR-012 M2a).
+      # Probes: the window's green inside its bounds, the activity's background around it.
       aa_e2e(process-bind CODE 0 GOLDEN process-bind.txt
+        FRAME 1080x1920 "540,1000,#2E7D32" "300,1100,#2E7D32" "900,800,#2E7D32" "540,600,#EDEDF6" "100,1000,#EDEDF6"
+              "540,1300,#EDEDF6"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nsettle 1500\nsleep 30000\nquit"
              ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind)

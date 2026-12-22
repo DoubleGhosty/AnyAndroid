@@ -76,6 +76,14 @@
     processus par un service de composition. Preuve : une fenêtre ajoutée par un processus
     enfant (`WindowManager.addView` depuis le service `:remote` de bind-demo) visible à l'écran,
     sondée au pixel.
+    *Fait le 22 décembre : les changements d'une transaction deviennent des opérations
+    (`LayerOp` : setter, couche, valeurs) appliquées par une seule fonction ; un enfant crée ses
+    couches dans une plage d'identifiants à lui, les annonce au premier processus, lui envoie
+    les opérations de ses transactions et chaque image (pixels dans deux mappings nommés en
+    alternance) par une trame `kSurface` du canal ; `SurfaceControl` et `Transaction` passent
+    dans un `Parcel` (identifiant, opérations) ; à la mort d'un enfant ses couches quittent
+    l'arbre ; un `InputChannel` reçu d'un autre processus est valide mais muet jusqu'à M2b.
+    Preuve : e2e `process-bind`, fenêtre verte du service `:remote` sondée au pixel.*
   - **M2b, entrées** : `InputChannel` entre processus (paire de sockets, comme sur Android).
     Preuve : un toucher sur cette fenêtre reçu par l'enfant.
   - **M2c, activités d'un processus de l'application** : `ActivityTaskService` lance une

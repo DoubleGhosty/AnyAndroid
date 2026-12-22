@@ -172,6 +172,11 @@ std::optional<AnimatorSetInfo> animator_set_info(int64_t handle);
 bool vector_drawable_tree_alive(int64_t handle);
 // SurfaceControl, its Transaction and Surface (framework_surface.cpp), registered by register_framework_graphics.
 void register_framework_surface(rt::NativeRegistry& r);
+// The display composed across processes (ADR-012 M2a): a child sends its layers' messages to the
+// first process (process_ipc.cpp), which hands them to the compositor (framework_surface.cpp).
+bool surface_send_to_parent(const std::string& payload);
+void surface_message(uint32_t from, const std::string& payload);
+void surface_child_died(uint32_t pid);
 // android.graphics.Interpolator (framework_interpolator.cpp), registered by register_framework_graphics.
 void register_framework_interpolator(rt::NativeRegistry& r);
 // HWUI's uirenderer::Interpolator handles of NativeInterpolatorFactory (framework_interpolator.cpp):
