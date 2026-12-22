@@ -266,7 +266,8 @@ final class BroadcastQueue {
     // packages yet) goes to that package's process when it runs one (ADR-012 M1, as for its
     // providers); otherwise it is delivered here as before.
     if (!packages.ours(info.packageName)) return processes.runsPackage(info.packageName);
-    return !info.processName.equals(info.applicationInfo.processName);
+    // With a system_server of its own (ADR-012 M2e), the main process is a child like the others.
+    return aa.host.Processes.systemServer() || !info.processName.equals(info.applicationInfo.processName);
   }
 
   private boolean isSystem(int uid) {

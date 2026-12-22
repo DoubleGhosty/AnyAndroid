@@ -83,6 +83,10 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     Object thread;
     /** Its process is being started: the launch waits for it to attach (ADR-012 M2c). */
     boolean awaitingProcess;
+    /** Deaths of its process in a row before it came back (a crash loop past three). */
+    int processDeaths;
+    /** Its client reported it resumed since it was last launched (activityResumed). */
+    boolean reportedResumed;
 
     ActivityRecord(IBinder token, Intent intent, ActivityInfo info) {
       this.token = token;
@@ -128,7 +132,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
    * the home screen's part. Static: a public instance method of a binder service must override
    * the framework's interface (ServicesProbe).
    */
-  public static void recordInitialActivity(IBinder token, Intent intent, ActivityInfo info) {
+  public static void recordInitialActivity(IBinder token, Intent intent, ActivityInfo info, Object thread) {
     ActivityTaskService service = sInstance;
     if (service == null) return;
     synchronized (service) {
@@ -137,8 +141,9 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       // sets it when it schedules the resume (not when the client reports it).
       rec.state = STATE_RESUMED;
       rec.launchedFromHome = true;
-      // The launcher runs it in the first process, whatever its android:process (ADR-012 M2c).
-      rec.thread = sApplicationThread;
+      // The launcher runs it in the process it launched it in: the first one whatever its
+      // android:process (ADR-012 M2c), or the application's main process (M2e).
+      rec.thread = thread;
       rec.task = service.new Task(affinityOf(info), info.launchMode == LAUNCH_SINGLE_INSTANCE);
       service.stack.push(rec);
       service.activities.put(token, rec);
@@ -631,6 +636,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     synchronized (this) {
       ActivityRecord rec = activities.get(token);
       if (rec != null && !rec.finishing) rec.state = STATE_RESUMED;
+      if (rec != null) rec.reportedResumed = true;
       // An activity finishing before it was ever shown (finish() in onCreate) hides nothing:
       // the activities under it are not stopped (they only stop once another one is visible).
       for (ActivityRecord r : rec != null && rec.finishing ? new ArrayDeque<ActivityRecord>() : stack) {
@@ -749,13 +755,25 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     if (as == null || !aa.host.Processes.enabled() || info.processName == null || info.applicationInfo == null) {
       return false;
     }
-    return as.ownsPackage(info.packageName) && !info.processName.equals(info.applicationInfo.processName);
+    if (!as.ownsPackage(info.packageName)) return false;
+    // With a system_server of its own (M2e), the main process is a child like the others.
+    return aa.host.Processes.systemServer() || !info.processName.equals(info.applicationInfo.processName);
+  }
+
+  /** Runs `work` once the process `name` of `packageName` is attached (started if needed). */
+  public static void whenProcessAttached(String name, String packageName, Runnable work, Runnable failed) {
+    sActivityService.processes().whenAttached(name, packageName, work, failed);
+  }
+
+  /** The IApplicationThread of the process `name`, null if it is not attached. */
+  public static Object processThread(String name) {
+    return sActivityService.processes().thread(name);
   }
 
   /** The IApplicationThread of the activity's process (ActivityRecord.app.getThread); null: not attached. */
   private static Object threadOf(ActivityRecord rec) {
     if (rec.thread != null) return rec.thread;
-    if (rec.launchedFromHome || !inOwnProcess(rec.info)) return sApplicationThread;
+    if ((rec.launchedFromHome && !aa.host.Processes.systemServer()) || !inOwnProcess(rec.info)) return sApplicationThread;
     return sActivityService.processes().thread(rec.info.processName);
   }
 
@@ -809,9 +827,32 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       for (ActivityRecord r : service.stack) {
         if (r.thread != null && r.thread != sApplicationThread && process.equals(r.info.processName)) dead.add(r);
       }
+      // appDiedLocked / handleAppDied: the activities stay in the history without a process
+      // (ActivityRecord.app null) and the top one is started again in a new one. An application
+      // that restarts itself (GmsCore when its modules change) is no crash: only deaths before
+      // the activity came back count, and one whose process dies so three times in a row is
+      // removed, as a crash loop is ended.
+      ActivityRecord top = service.stack.peek();
       for (ActivityRecord r : dead) {
-        System.err.println("I/ActivityTaskManager: [AnyAndroid] " + r.info.name + " : processus " + process + " mort");
-        service.removeDead(r);
+        boolean cameBack = r.reportedResumed;
+        r.reportedResumed = false;
+        r.processDeaths = cameBack ? 1 : r.processDeaths + 1;
+        if (r.processDeaths > 3 || r.finishing) {
+          System.err.println("I/ActivityTaskManager: [AnyAndroid] " + r.info.name + " : processus " + process
+              + " mort, activité retirée");
+          service.removeDead(r);
+          continue;
+        }
+        System.err.println("I/ActivityTaskManager: [AnyAndroid] " + r.info.name + " : processus " + process
+            + " mort, activité relancée dans un nouveau");
+        r.thread = null;
+        r.state = STATE_INITIALIZING;
+        r.pausing = false;
+        r.lastConfig = null;
+      }
+      ActivityRecord now = service.stack.peek();
+      if (now != null && now.state == STATE_INITIALIZING && (now == top || dead.contains(now))) {
+        service.launchAndResume(now);
       }
     }
   }

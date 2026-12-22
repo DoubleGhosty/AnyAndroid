@@ -259,10 +259,12 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
            ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --probe aa.host.GcmProbe
            --action com.android.settings.action.EXTRA_SETTINGS)
   endif()
+  # With a system_server of its own (ADR-012 M2e): GmsCore restarting itself ("Module config
+  # changed, forcing restart") no longer ends the run.
   aa_e2e(process-gmscore-settings CODE 0 MATCH "cycle : googlesettings.ui.GoogleSettingsActivity.onResume"
     FRAME 1080x1920 "116,74,#5D5F68" "1006,74,#4C5E8B" "100,185,#4C5E8B" "900,185,#FAF8FE" "540,560,#FAF8FE"
           "97,390,#30323A" "540,1400,#EDEDF6"
-    ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+    ARGS exec --system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
          --input "after-frames 1\nsleep 40000\nsettle 5000\nquit"
          ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --action com.android.settings.action.EXTRA_SETTINGS)
   # "Sign in" opens Google's own add-account flow: AccountPickerActivity (getAccountsByFeatures
@@ -273,12 +275,11 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
   # device's checkin succeeds, Google's sign-in page in a WebView (MinuteMaidActivity), which
   # GmsCore cannot do without (WebView2, ADR-010).
   if(AA_WEBVIEW2_LOADER)
-    # Its activities run in GmsCore's ".ui" process (ADR-012 M2c), as on a phone. GmsCore then
-    # often restarts its main process once the screen is up ("Module config changed, forcing
-    # restart"): that process is also system_server here, so the run ends with code 137 (fixed
-    # by a separate system_server, ADR-012 M2e). The proof is the screen reached.
-    aa_e2e(process-gmscore-add-account CODE ANY MATCH "cycle : auth.uiflows.addaccount.PreAddAccountActivity.onResume"
-      ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+    # Its activities run in GmsCore's ".ui" process (ADR-012 M2c), as on a phone, and GmsCore's
+    # main process is a child of a system_server of its own (exec --system-server, M2e): when
+    # GmsCore restarts itself ("Module config changed, forcing restart"), the run goes on.
+    aa_e2e(process-gmscore-add-account CODE 0 MATCH "cycle : auth.uiflows.addaccount.PreAddAccountActivity.onResume"
+      ARGS exec --system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
            --input "after-frames 1\nsleep 70000\nsettle 3000\ntap 910 600\nsleep 60000\nquit"
            ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --action com.android.settings.action.EXTRA_SETTINGS)
     set_tests_properties(e2e-process-gmscore-add-account PROPERTIES ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
@@ -528,6 +529,22 @@ if(AA_LIBCORE_DIR)
              --input "after-frames 1\nsettle 1500\nsleep 8000\ntap 540 1000\nsettle 1500\nsleep 1000\nquit"
              ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind
              --action com.anyandroid.samples.bind.OPEN_REMOTE)
+      # ADR-012 M2e: with a system_server of its own (exec --system-server), the application's
+      # main process is a child: the whole scenario above runs there and in :remote.
+      aa_e2e(process-bind-system-server CODE 0
+        MATCH "tube distant : message de com\\.anyandroid\\.samples\\.bind:remote"
+        ARGS exec --system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE}
+             --host-dex ${AA_HOST_DEX} --input "after-frames 1\nsettle 1500\nsleep 30000\nquit"
+             ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind)
+      # An activity that kills its process at its first creation (Process.killProcess, as GmsCore
+      # restarts itself): the run goes on, the process is started again and the activity
+      # recreated there (appDiedLocked). Probe: its teal background.
+      aa_e2e(process-bind-self-restart CODE 0 MATCH "principal : processus relancé, activité recréée"
+        FRAME 1080x1920 "540,1000,#00838F" "900,1700,#00838F"
+        ARGS exec --system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE}
+             --host-dex ${AA_HOST_DEX} --input "after-frames 1\nsettle 2000\nsleep 3000\nquit"
+             ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind
+             --action com.anyandroid.samples.bind.SELF_RESTART)
       # Then BACK: the key goes to the :remote activity, whose finish request comes back across
       # processes (onBackPressed, requestFinish); it finishes there and OpenRemote, of the first
       # process, resumes. Probe: OpenRemote's background where the :remote window was.
@@ -1045,7 +1062,7 @@ foreach(spec
     "e2e-process-gmscore-cronet 2" "e2e-net-gmscore-cronet-quic 2" "e2e-process-microg-switch 2"
     "e2e-process-microg-login 2" "e2e-process-microg-accounts 2" "e2e-process-bind 2" "e2e-process-bind-webview 2"
     "e2e-process-bind-touch 2" "e2e-process-bind-activity 2"
-    "e2e-process-bind-activity-back 2")
+    "e2e-process-bind-activity-back 2" "e2e-process-bind-system-server 3" "e2e-process-bind-self-restart 2")
   string(REPLACE " " ";" spec "${spec}")
   list(GET spec 0 aa_test)
   list(GET spec 1 aa_procs)

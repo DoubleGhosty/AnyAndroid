@@ -912,6 +912,9 @@ void register_process_natives(rt::NativeRegistry& r) {
   r.bind(processes, "nativeEnabled", "()Z", [](Runtime&, NativeArgs&) -> uint64_t {
     return rt::ret_bool(libcore_config().processes);
   });
+  r.bind(processes, "nativeSystemServer", "()Z", [](Runtime&, NativeArgs&) -> uint64_t {
+    return rt::ret_bool(libcore_config().processes && libcore_config().system_server);
+  });
   r.bind(processes, "nativeNameOf", "(I)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string name;
     {

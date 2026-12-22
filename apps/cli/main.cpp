@@ -105,6 +105,8 @@ void usage() {
       "      --system-image <system.img> : sert /system et /apex depuis l'image (ADR-005) ;\n"
       "      chaque android:process de l'application est un processus Windows, comme sur un téléphone\n"
       "        (ADR-011) ; --single-process : un seul processus pour tous (comportement d'avant) ;\n"
+      "      --system-server : le premier processus n'est que system_server, le processus principal de\n"
+      "        l'application est un autre, relancé s'il meurt (ADR-012 M2e) ;\n"
       "      --data-dir <dossier> : bac à sable des zones inscriptibles (/data, /sdcard) ;\n"
       "      --profile : à la fin, les méthodes les plus coûteuses (instructions, appels) sur stderr.\n"
       "      --trace-services : écrit sur stdout chaque appel du framework aux services de l'hôte.\n"
@@ -844,6 +846,11 @@ int cmd_exec(const Args& a) {
       // ADR-011: one Windows process per android:process unless --single-process (--processes,
       // the option before it became the default, is still accepted).
       cfg.processes = !a.has("--single-process");
+      cfg.system_server = a.has("--system-server");
+      if (cfg.system_server && !cfg.processes) {
+        err("--system-server et --single-process s'excluent");
+        return kUsage;
+      }
       cfg.binder_pipe = a.get("--binder-pipe");
     } catch (const std::exception& e) {
       err("système de fichiers de l'application : " + std::string(e.what()));

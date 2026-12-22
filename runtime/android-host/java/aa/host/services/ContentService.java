@@ -88,7 +88,7 @@ public final class ContentService extends IContentService.Stub {
     }
     Object app = aa.host.Reflect.callStatic(aa.host.Reflect.type("android.app.ActivityThread"), "currentApplication");
     if (app == null) return out;
-    Object res = aa.host.Reflect.call(app, "getResources");
+    Object appRes = aa.host.Reflect.call(app, "getResources");
     Object system = aa.host.Reflect.callStatic(aa.host.Reflect.type("android.content.res.Resources"), "getSystem");
     // com.android.internal.R.styleable.SyncAdapter, read by attribute id.
     String[] names = {"contentAuthority", "accountType", "userVisible", "supportsUploading", "isAlwaysSyncable",
@@ -103,6 +103,18 @@ public final class ContentService extends IContentService.Stub {
       if (si.metaData == null || !si.metaData.containsKey(SYNC_ADAPTER_META_DATA)) continue;
       int xml = si.metaData.getInt(SYNC_ADAPTER_META_DATA);
       if (xml == 0) continue;
+      // RegisteredServicesCache reads each package's resources: another package than the
+      // Application of this process (ADR-012 M2e: the platform's), its own.
+      Object pkgRes = appRes;
+      if (!si.packageName.equals(aa.host.Reflect.call(app, "getPackageName"))) {
+        try {
+          pkgRes = aa.host.Reflect.call(aa.host.Reflect.call(app, "createPackageContext", si.packageName, 0), "getResources");
+        } catch (RuntimeException e) {
+          System.err.println("W/SyncAdapters: Unable to load resources for package " + si.packageName + ": " + e);
+          continue;
+        }
+      }
+      final Object res = pkgRes;
       org.xmlpull.v1.XmlPullParser parser = (org.xmlpull.v1.XmlPullParser) aa.host.Reflect.call(res, "getXml", xml);
       try {
         int event = parser.next();

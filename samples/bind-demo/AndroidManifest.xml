@@ -21,6 +21,13 @@
       </intent-filter>
     </activity>
     <activity android:name=".RemoteActivity" android:process=":remote" android:exported="false"/>
+    <!-- Une activité qui tue son processus la première fois (ADR-012 M2e). -->
+    <activity android:name=".SelfRestart" android:exported="false">
+      <intent-filter>
+        <action android:name="com.anyandroid.samples.bind.SELF_RESTART"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+      </intent-filter>
+    </activity>
     <!-- Un service d'un autre processus : ses appels arrivent sur un fil de liaison. -->
     <service android:name=".RemoteService" android:process=":remote" android:exported="false">
       <intent-filter>

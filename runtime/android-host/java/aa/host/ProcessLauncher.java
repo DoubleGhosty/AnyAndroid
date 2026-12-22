@@ -166,6 +166,10 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     try {
       IPackageManager pm = ActivityThread.getPackageManager();
       ApplicationInfo ai = pm.getApplicationInfo(pkg, 0, 0);
+      if (Processes.systemServer()) {
+        attachedAsSystemServer(thread, ai, pm);
+        return;
+      }
       Launcher.log("processus attaché : " + ai.processName);
       ActivityTaskService.sApplicationThread = thread;
       ActivityTaskService.sPackageName = pkg;
@@ -180,6 +184,36 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     } catch (Exception e) {
       throw e instanceof RuntimeException ? (RuntimeException) e : new IllegalStateException(e);
     }
+  }
+
+  /**
+   * exec --system-server (ADR-012 M2e): this process is system_server alone, bound as the
+   * platform package ("android", process "system") as ActivityThread.systemMain makes it; the
+   * application's main process is started as a child, its initial activity launched there once
+   * it attaches. If it dies (an application that restarts itself), the run goes on and its
+   * activities are relaunched in a new one (ActivityTaskService.processDied).
+   */
+  private void attachedAsSystemServer(android.app.IApplicationThread thread, ApplicationInfo app, IPackageManager pm)
+      throws Exception {
+    ApplicationInfo system = pm.getApplicationInfo("android", 0, 0);
+    Launcher.log("processus attaché : " + system.processName + " (system_server seul)");
+    ActivityTaskService.sApplicationThread = thread;
+    ActivityTaskService.sPackageName = pkg;
+    ActivityTaskService.sPackageService = (aa.host.services.PackageService) android.os.ServiceManager.getService("package");
+    bindApplication(thread, system, system.processName, pm, true);
+    // The initial activity's process: its android:process, else the application's main one.
+    ActivityInfo initial = launchIntent(pm).info;
+    String main = initial.processName != null ? initial.processName : app.processName;
+    ActivityTaskService.whenProcessAttached(main, pkg, () -> {
+      try {
+        launch(ActivityTaskService.processThread(main), pm);
+      } catch (Exception e) {
+        throw e instanceof RuntimeException ? (RuntimeException) e : new IllegalStateException(e);
+      }
+    }, () -> {
+      Launcher.log("processus principal " + main + " non démarré");
+      endFromProbe();
+    });
   }
 
   private static Object systemSharedMemoryFd;
@@ -230,7 +264,14 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
   }
 
   /** LaunchActivityItem then ResumeActivityItem, in one ClientTransaction. */
-  private void launch(Object thread, IPackageManager pm) throws Exception {
+  /** The launch intent and its activity. */
+  private static final class LaunchIntent {
+    Intent intent;
+    ActivityInfo info;
+  }
+
+  /** The launch intent (MAIN and LAUNCHER, or --action, and --data) and its activity. */
+  private LaunchIntent launchIntent(IPackageManager pm) throws Exception {
     Intent intent = new Intent(launchAction != null ? launchAction : "android.intent.action.MAIN");
     if (launchAction == null) intent.addCategory("android.intent.category.LAUNCHER");
     intent.setPackage(pkg);
@@ -239,6 +280,16 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     ActivityInfo info = ri.activityInfo;
     intent.setComponent(new ComponentName(pkg, info.name));
     if (launchData != null) Reflect.call(intent, "setData", android.net.Uri.parse(launchData));
+    LaunchIntent out = new LaunchIntent();
+    out.intent = intent;
+    out.info = info;
+    return out;
+  }
+
+  private void launch(Object thread, IPackageManager pm) throws Exception {
+    LaunchIntent launch0 = launchIntent(pm);
+    Intent intent = launch0.intent;
+    ActivityInfo info = launch0.info;
     IBinder token = new Binder();
     Object client = Reflect.call(Reflect.callStatic(Reflect.type("android.app.ActivityTaskManager"), "getService"),
         "getActivityClientController");
@@ -249,7 +300,7 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
         Reflect.newInstance(Reflect.type("android.window.ActivityWindowInfo")), 0);
     Object resume = Reflect.newInstance(Reflect.type("android.app.servertransaction.ResumeActivityItem"),
         token, PROCESS_STATE_TOP, true, false);
-    ActivityTaskService.recordInitialActivity(token, intent, info);
+    ActivityTaskService.recordInitialActivity(token, intent, info, thread);
     Object transaction = Reflect.newInstance(Reflect.type("android.app.servertransaction.ClientTransaction"), thread);
     Reflect.call(transaction, "addTransactionItem", launch);
     Reflect.call(transaction, "addTransactionItem", resume);

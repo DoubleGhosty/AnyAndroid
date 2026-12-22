@@ -642,7 +642,14 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `Looper.setObserver` et publient `ViewTexts` (`aa.texts:<processus>`) pour les sondes ;
    `InputService` : écouteurs par pid. Preuves : `process-bind-activity`,
    `process-bind-activity-back`, et GmsCore (`.ui`) dans `process-gmscore-settings`,
-   `process-gmscore-add-account`, `net-gmscore-fcm`. Suite : M2d.
+   `process-gmscore-add-account`, `net-gmscore-fcm`. M2e (22 décembre, option
+   `exec --system-server`, `Processes.systemServer()`) : `ProcessLauncher.attachedAsSystemServer`
+   lie le premier processus comme `android`/`system` et lance l'activité initiale dans un enfant ;
+   `inOwnProcess` (ATS, `ActiveServices`, `BroadcastQueue`) vrai pour tout le paquet ;
+   `ActivityTaskService.processDied` relance au lieu de retirer (`reportedResumed`,
+   `processDeaths`). Ne pas lire les ressources de l'`Application` du premier processus pour un
+   autre paquet : comparer à son `getPackageName()`. Suite : M2d, puis `--system-server` par
+   défaut (sondes à déplacer dans le processus de l'application).
 
 ## 10. Savoir-faire technique
 

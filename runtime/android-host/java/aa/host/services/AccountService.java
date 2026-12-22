@@ -239,7 +239,9 @@ public final class AccountService extends IAccountManager.Stub {
       // RegisteredServicesCache reads each package's resources (ADR-012: another package's
       // authenticator, its own APK's resources).
       Object pkgRes = res;
-      if (!packages.ours(si.packageName)) {
+      // Another package than the Application of this process (the application's, or the
+      // platform's with a system_server of its own, ADR-012 M2e): that package's resources.
+      if (!si.packageName.equals(Reflect.call(app, "getPackageName"))) {
         try {
           pkgRes = Reflect.call(Reflect.call(app, "createPackageContext", si.packageName, 0), "getResources");
         } catch (RuntimeException e) {

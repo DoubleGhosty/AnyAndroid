@@ -30,6 +30,14 @@ public final class Processes {
     return nativeEnabled();
   }
 
+  /**
+   * exec --system-server (ADR-012 M2e): this first process is system_server alone; the
+   * application's main process is a child like its others.
+   */
+  public static boolean systemServer() {
+    return nativeSystemServer();
+  }
+
   /** The name of a child process of this one (null for any other pid). */
   public static String nameOf(int pid) {
     return nativeNameOf(pid);
@@ -56,4 +64,6 @@ public final class Processes {
   private static native String nativeNameOf(int pid);
 
   private static native boolean nativeEnabled();
+
+  private static native boolean nativeSystemServer();
 }

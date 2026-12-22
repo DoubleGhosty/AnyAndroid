@@ -133,6 +133,9 @@ struct LibcoreConfig {
   // Each android:process of the application is a process of its own (ADR-011); with
   // exec --single-process, they all run in the first one.
   bool processes = false;
+  // exec --system-server (ADR-012 M2e): the first process is system_server alone, the
+  // application's main process one of the others (started, and restarted, as they are).
+  bool system_server = false;
 };
 // The uid of one of the system's shared users (Process.*_UID), -1 for any other name.
 int32_t shared_user_uid(const std::string& shared_user_id);

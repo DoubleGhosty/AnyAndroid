@@ -645,7 +645,10 @@ public final class ActivityService extends IActivityManager.Stub {
   private String callerProcess() {
     int pid = Binder.getCallingPid();
     String child = pid != android.os.Process.myPid() ? aa.host.Processes.nameOf(pid) : null;
-    return child != null ? child : packages.processName();
+    if (child != null) return child;
+    // This process: system_server alone with --system-server (ADR-012 M2e), else also the
+    // application's main process.
+    return aa.host.Processes.systemServer() ? "system" : packages.processName();
   }
 
   /**
@@ -663,7 +666,9 @@ public final class ActivityService extends IActivityManager.Stub {
   private ContentProviderHolder remoteProvider(String name, ProviderInfo info, String process, String first) {
     // Another package's provider (ADR-012): its process, even its first one, is started here.
     boolean foreign = !info.packageName.equals(packages.packageName());
-    if (foreign || !process.equals(first)) processes.whenAttached(process, info.packageName, () -> {}, null);
+    if (foreign || !process.equals(first) || aa.host.Processes.systemServer()) {
+      processes.whenAttached(process, info.packageName, () -> {}, null);
+    }
     long until = System.currentTimeMillis() + CONTENT_PROVIDER_WAIT_TIMEOUT;
     synchronized (publishedProviders) {
       while (!publishedProviders.containsKey(name)) {

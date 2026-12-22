@@ -121,6 +121,21 @@
     « Sign in » du Play Store mène à `MinuteMaidActivity` de GmsCore.
   - **M2e, `system_server` séparé** : l'application lancée devient un processus comme les
     autres ; une application qui se relance ne termine plus l'exécution.
+    *Fait le 22 décembre, sur option (`exec --system-server`) : le premier processus est lié
+    comme le paquet de la plateforme (`android`, processus `system`, comme `systemMain`) et
+    n'exécute aucun code de l'application ; son processus principal est un enfant démarré par
+    `ProcessList`, où l'activité initiale est lancée (dans son propre `android:process`) ; ses
+    services, récepteurs et fournisseurs y passent comme ceux des autres processus. À la mort d'un
+    processus, ses activités restent dans l'historique et celle du dessus est relancée dans un
+    nouveau (`appDiedLocked`) ; seules trois morts de suite avant qu'elle soit revenue
+    (`activityResumed`) la retirent, comme une boucle de plantages. Les services qui lisaient les
+    ressources de l'`Application` du premier processus (authentificateurs, adaptateurs de
+    synchronisation) prennent celles du paquet concerné. Preuves : e2e `process-bind-system-server`
+    (tout le scénario de bind-demo dans des enfants), `process-bind-self-restart` (une activité qui
+    tue son processus à sa première création est recréée dans un nouveau, sondée) et
+    `process-gmscore-add-account` en `--system-server`, revenu à CODE 0 ; vu à la main, le parcours
+    va jusqu'à `MinuteMaidActivity` sans une mort de processus. Pas encore par défaut : les sondes
+    (`--probe`) reçoivent l'`Application` du premier processus.*
 - **M3** : le Play Store connecté à un compte Google (vérifié à la main, identifiants et réseau
   requis).
 

@@ -209,7 +209,9 @@ final class ActiveServices {
       return false;
     }
     // Another package's service runs in that package's process (ADR-012).
-    return !packages.ours(si.packageName) || !si.processName.equals(si.applicationInfo.processName);
+    // With a system_server of its own (ADR-012 M2e), the main process is a child like the others.
+    return !packages.ours(si.packageName) || aa.host.Processes.systemServer()
+        || !si.processName.equals(si.applicationInfo.processName);
   }
 
   /** The IApplicationThread of the service's process (null: that process is not attached yet). */
