@@ -313,3 +313,80 @@ TEST(bionic_posix_threads_mappings_sockets) {
   CHECK_EQ(fn<int(AA_SYSV*)(const char*)>(lib, "mappings")("/data"), 0);
   CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "sockets")(), 0);
 }
+
+namespace {
+int g_nftw_files = 0, g_nftw_dirs = 0;
+int AA_SYSV count_nftw(const char*, const void*, int type, void*) {
+  if (type == 0) ++g_nftw_files;   // FTW_F
+  if (type == 5) ++g_nftw_dirs;    // FTW_DP (FTW_DEPTH)
+  return 0;
+}
+}  // namespace
+
+// The imports of MediaProvider's libraries (ADR-012 M1 bis: its own process loads its libc++,
+// leveldb and libfuse against the shims): basename, the *_l variants of the C.UTF-8 locale,
+// semaphores, writev, nftw, the unwinder of an NDK libc++_shared, fdsan tags, liblog's minimum
+// priority; and the VFS's extended attributes (MediaProvider keeps its database's UUID in one).
+TEST(bionic_media_provider_imports) {
+  Fixture f;
+  using Basename = char*(AA_SYSV*)(const char*);
+  auto base = shim<Basename>("basename");
+  CHECK_EQ(std::string(base("/usr/lib/")), std::string("lib"));
+  CHECK_EQ(std::string(base("/")), std::string("/"));
+  CHECK_EQ(std::string(base("")), std::string("."));
+  CHECK_EQ(std::string(base("leveldb.so")), std::string("leveldb.so"));
+  CHECK(bionic::lookup("strtoll_l") == bionic::lookup("strtoll"));
+  CHECK(bionic::lookup("towlower_l") == bionic::lookup("towlower"));
+  CHECK(bionic::lookup("strftime_l") == bionic::lookup("strftime"));
+
+  alignas(8) unsigned char sem[16];
+  CHECK_EQ(shim<int(AA_SYSV*)(void*, int, unsigned)>("sem_init")(sem, 0, 1), 0);
+  CHECK_EQ(shim<int(AA_SYSV*)(void*)>("sem_trywait")(sem), 0);
+  CHECK_EQ(shim<int(AA_SYSV*)(void*)>("sem_trywait")(sem), -1);
+  CHECK_EQ(shim<int(AA_SYSV*)(void*)>("sem_post")(sem), 0);
+  int value = -1;
+  CHECK_EQ(shim<int(AA_SYSV*)(void*, int*)>("sem_getvalue")(sem, &value), 0);
+  CHECK_EQ(value, 1);
+  CHECK_EQ(shim<int(AA_SYSV*)(void*)>("sem_wait")(sem), 0);
+
+  struct Iov {
+    const void* base;
+    size_t len;
+  } iov[2] = {{"lev", 3}, {"eldb", 4}};
+  int fd = f.vfs.open("/data/writev.txt", vfs::kO_WRONLY | vfs::kO_CREAT, 0600);
+  CHECK_EQ(shim<long long(AA_SYSV*)(int, const Iov*, int)>("writev")(fd, iov, 2), 7LL);
+  f.vfs.close(fd);
+  auto written = f.vfs.read_file("/data/writev.txt");
+  CHECK_EQ(std::string(written.begin(), written.end()), std::string("leveldb"));
+
+  f.vfs.mkdir("/data/tree", 0700);
+  f.vfs.mkdir("/data/tree/sub", 0700);
+  f.vfs.write_file("/data/tree/a", std::vector<uint8_t>{1});
+  f.vfs.write_file("/data/tree/sub/b", std::vector<uint8_t>{2});
+  using Nftw = int(AA_SYSV*)(const char*, int(AA_SYSV*)(const char*, const void*, int, void*), int, int);
+  CHECK_EQ(shim<Nftw>("nftw")("/data/tree", &count_nftw, 8, 1 | 4), 0);  // FTW_PHYS | FTW_DEPTH
+  CHECK_EQ(g_nftw_files, 2);
+  CHECK_EQ(g_nftw_dirs, 2);
+
+  CHECK_EQ(shim<int(AA_SYSV*)(void*, void*)>("_Unwind_Backtrace")(nullptr, nullptr), 5);  // _URC_END_OF_STACK
+  CHECK_EQ(shim<uint64_t(AA_SYSV*)(int, uint64_t)>("android_fdsan_create_owner_tag")(2, 0x1234),
+           (uint64_t(2) << 56) | 0x1234);
+  auto set_min = shim<int32_t(AA_SYSV*)(int32_t)>("__android_log_set_minimum_priority");
+  int32_t before = set_min(4);
+  CHECK_EQ(shim<int32_t(AA_SYSV*)()>("__android_log_get_minimum_priority")(), 4);
+  set_min(before);
+  CHECK(bionic::lookup("__cxa_thread_atexit_impl") != nullptr);
+  CHECK(bionic::is_system_library("libstatssocket.so"));
+
+  // Extended attributes of the writable areas: user.* kept (create, replace), listed, removed.
+  std::vector<uint8_t> uuid{'u', 'u', 'i', 'd'};
+  f.vfs.setxattr("/data/tree", "user.uuid", uuid, 1);  // XATTR_CREATE
+  CHECK(f.vfs.getxattr("/data/tree", "user.uuid") == uuid);
+  CHECK_THROWS(f.vfs.setxattr("/data/tree", "user.uuid", uuid, 1), vfs::VfsError);    // EEXIST
+  CHECK_THROWS(f.vfs.setxattr("/data/tree/a", "user.none", uuid, 2), vfs::VfsError);  // ENODATA
+  CHECK_THROWS(f.vfs.setxattr("/data/tree", "trusted.x", uuid, 0), vfs::VfsError);    // EPERM
+  auto names = f.vfs.listxattr("/data/tree");
+  CHECK(names.size() == 1 && names[0] == "user.uuid");
+  f.vfs.removexattr("/data/tree", "user.uuid");
+  CHECK_THROWS(f.vfs.getxattr("/data/tree", "user.uuid"), vfs::VfsError);
+}

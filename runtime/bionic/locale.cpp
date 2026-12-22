@@ -608,9 +608,30 @@ constexpr char kCtypeTable[1 + 256] = {
 };
 const char* g_ctype = kCtypeTable;
 
+// nl_langinfo (bionic's langinfo.cpp): CODESET (1) is "UTF-8" in bionic's C.UTF-8 locale; the
+// other items' texts (days, months, formats) are not kept here: "" (bionic gives the C ones).
+const char* AA_SYSV bi_nl_langinfo(int item) { return item == 1 ? "UTF-8" : ""; }
+
+// iconv (API 28): bionic converts between UTF-8, UTF-16 and UTF-32 variants, ASCII and
+// ISO-8859-1. Not here: iconv_open fails with EINVAL ("conversion not supported"), as for a pair
+// it does not know.
+void* AA_SYSV bi_iconv_open(const char*, const char*) {
+  set_errno(kEINVAL);
+  return reinterpret_cast<void*>(intptr_t(-1));
+}
+size_t AA_SYSV bi_iconv(void*, char**, size_t*, char**, size_t*) {
+  set_errno(kEBADF);
+  return size_t(-1);
+}
+int AA_SYSV bi_iconv_close(void*) { return fail(kEBADF); }
+
 }  // namespace
 
 void add_locale(Table& t) {
+  t["nl_langinfo"] = addr(&bi_nl_langinfo);
+  t["iconv_open"] = addr(&bi_iconv_open);
+  t["iconv"] = addr(&bi_iconv);
+  t["iconv_close"] = addr(&bi_iconv_close);
   t["_ctype_"] = &g_ctype;
   t["setlocale"] = addr(&bi_setlocale);
   t["newlocale"] = addr(&bi_newlocale);

@@ -99,6 +99,10 @@ int AA_SYSV bi_openat_2(int dirfd, const char* path, int flags) {
 void AA_SYSV bi_fdsan_exchange_owner_tag(int, uint64_t, uint64_t) {}
 int AA_SYSV bi_fdsan_close_with_tag(int fd, uint64_t) { return fd_close(fd); }
 uint64_t AA_SYSV bi_fdsan_get_owner_tag(int) { return 0; }
+// android_fdsan_create_owner_tag: the type in the top byte, the tag below (bionic's fdsan.cpp).
+uint64_t AA_SYSV bi_fdsan_create_owner_tag(int type, uint64_t tag) {
+  return (uint64_t(uint8_t(type)) << 56) | (tag & ((uint64_t(1) << 56) - 1));
+}
 int AA_SYSV bi_fdsan_get_error_level() { return 0; }
 int AA_SYSV bi_fdsan_set_error_level(int) { return 0; }
 
@@ -697,9 +701,165 @@ int AA_SYSV bi_fcntl(int fd, int cmd, ...) {
   }
 }
 
+// writev: the buffers one after the other, as one write each (no atomicity between them).
+struct LinuxIovec {
+  const void* base;
+  size_t len;
+};
+int64_t AA_SYSV bi_writev(int fd, const LinuxIovec* iov, int count) {
+  if (count < 0 || count > 1024) return fail(kEINVAL);
+  int64_t total = 0;
+  for (int i = 0; i < count; ++i) {
+    if (iov[i].len == 0) continue;
+    int64_t n = fd_write(fd, iov[i].base, iov[i].len);
+    if (n < 0) return total > 0 ? total : n;
+    total += n;
+    if (size_t(n) < iov[i].len) break;
+  }
+  return total;
+}
+
+// __pwrite_chk (FORTIFY): pwrite once the buffer's known size covers the count.
+int64_t AA_SYSV bi_pwrite_chk(int fd, const void* buf, size_t n, int64_t offset, size_t buf_size) {
+  if (n > buf_size) fortify_fatal("pwrite: prevented " + std::to_string(n) + "-byte read from " + std::to_string(buf_size) + "-byte buffer");
+  return bi_pwrite(fd, buf, n, offset);
+}
+
+// fallocate (mode 0 only): the file grows to offset + len if shorter.
+int AA_SYSV bi_fallocate(int fd, int mode, int64_t offset, int64_t len) {
+  if (mode != 0) return fail(95);  // EOPNOTSUPP
+  if (offset < 0 || len <= 0) return fail(kEINVAL);
+  LinuxStat st;
+  if (bi_fstat(fd, &st) != 0) return -1;
+  if (st.st_size >= offset + len) return 0;
+  return bi_ftruncate(fd, offset + len);
+}
+
+// posix_fadvise: advice only, ignored (returns the error, not -1).
+int AA_SYSV bi_posix_fadvise(int, int64_t, int64_t, int) { return 0; }
+
+// fchown: owners are fixed in the virtual file system (as chown in libcore): nothing changes.
+int AA_SYSV bi_fchown(int, uint32_t, uint32_t) { return 0; }
+
+// futimens: utimensat on the descriptor (its path).
+int AA_SYSV bi_futimens(int fd, const int64_t* times) {
+  if (is_std(fd)) return fail(kEBADF);
+  std::string path = on_vfs<std::string>(std::string(), [&](vfs::Vfs& v) { return v.fd_path(fd); });
+  if (path.empty()) return -1;
+  return bi_utimensat(kAtFdCwd, path.c_str(), times, 0);
+}
+
+// mkdtemp: like mkstemp, a new directory (0700).
+char* AA_SYSV bi_mkdtemp(char* tmpl) {
+  if (!tmpl) return set_errno(kEINVAL), nullptr;
+  size_t len = std::strlen(tmpl);
+  if (len < 6 || std::strcmp(tmpl + len - 6, "XXXXXX") != 0) return set_errno(kEINVAL), nullptr;
+  static const char kChars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  for (int attempt = 0; attempt < 1000; ++attempt) {
+    uint8_t random[6];
+    BCryptGenRandom(nullptr, random, sizeof random, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    for (int i = 0; i < 6; ++i) tmpl[len - 6 + i] = kChars[random[i] % 62];
+    if (bi_mkdir(tmpl, 0700) == 0) return tmpl;
+    if (error_number() != kEEXIST) return nullptr;
+  }
+  return set_errno(kEEXIST), nullptr;
+}
+
+// mknod: a regular file or a FIFO (S_IFREG, S_IFIFO); devices need privileges (EPERM).
+int AA_SYSV bi_mknod(const char* path, uint32_t mode, uint64_t) {
+  constexpr uint32_t kIfmt = 0170000, kIfreg = 0100000, kIfifo = 0010000;
+  uint32_t type = mode & kIfmt;
+  if (type == 0 || type == kIfreg) {
+    int fd = fd_open(path, vfs::kO_WRONLY | vfs::kO_CREAT | vfs::kO_EXCL, mode & 07777);
+    if (fd < 0) return -1;
+    fd_close(fd);
+    return 0;
+  }
+  if (type != kIfifo) return fail(kEPERM);
+  return on_vfs(-1, [&](vfs::Vfs& v) {
+    v.mknod(absolute(path), vfs::NodeType::kFifo, "");
+    return 0;
+  });
+}
+
+// nftw: the tree under `path`, each entry given to `fn` with its stat and type (FTW_F, FTW_D,
+// FTW_DNR, FTW_NS, FTW_SL, FTW_DP with FTW_DEPTH); a non-zero return stops the walk and is
+// returned. FTW_PHYS: links are not followed. FTW_CHDIR and FTW_MOUNT are not supported (EINVAL).
+struct LinuxFtw {
+  int base, level;
+};
+using NftwFn = int(AA_SYSV*)(const char*, const LinuxStat*, int, LinuxFtw*);
+int nftw_walk(const std::string& path, NftwFn fn, int flags, int level) {
+  constexpr int kF = 0, kD = 1, kDnr = 2, kNs = 3, kSl = 4, kDp = 5, kSln = 6;
+  constexpr uint32_t kIfmt = 0170000, kIfdir = 0040000, kIflnk = 0120000;
+  bool phys = (flags & 1) != 0, depth = (flags & 4) != 0;
+  LinuxStat st;
+  int type;
+  if ((phys ? bi_lstat(path.c_str(), &st) : bi_stat(path.c_str(), &st)) != 0) {
+    type = (!phys && bi_lstat(path.c_str(), &st) == 0) ? kSln : kNs;
+  } else if ((st.st_mode & kIfmt) == kIflnk) {
+    type = kSl;
+  } else if ((st.st_mode & kIfmt) == kIfdir) {
+    type = depth ? kDp : kD;
+  } else {
+    type = kF;
+  }
+  size_t slash = path.find_last_of('/');
+  LinuxFtw ftw{int(slash == std::string::npos ? 0 : slash + 1), level};
+  if (type != kD && type != kDp) return fn(path.c_str(), &st, type, &ftw);
+  if (!depth) {
+    if (int r = fn(path.c_str(), &st, kD, &ftw)) return r;
+  }
+  Dir* d = bi_opendir(path.c_str());
+  if (!d) {
+    return fn(path.c_str(), &st, kDnr, &ftw);
+  }
+  std::vector<std::string> names;
+  while (LinuxDirent* e = bi_readdir(d)) {
+    std::string n = e->d_name;
+    if (n != "." && n != "..") names.push_back(n);
+  }
+  bi_closedir(d);
+  for (const std::string& n : names) {
+    std::string child = path == "/" ? "/" + n : path + "/" + n;
+    if (int r = nftw_walk(child, fn, flags, level + 1)) return r;
+  }
+  if (depth) return fn(path.c_str(), &st, kDp, &ftw);
+  return 0;
+}
+int AA_SYSV bi_nftw(const char* path, NftwFn fn, int, int flags) {
+  if (!path || !fn) return fail(kEINVAL);
+  if (flags & (2 | 8)) return fail(kEINVAL);  // FTW_MOUNT, FTW_CHDIR
+  return nftw_walk(path, fn, flags, 0);
+}
+
+// splice, vmsplice: pipes of the kernel's page cache, none here (ENOSYS: libfuse then copies).
+int64_t AA_SYSV bi_splice(int, int64_t*, int, int64_t*, size_t, unsigned) { return fail(kENOSYS); }
+int64_t AA_SYSV bi_vmsplice(int, const void*, size_t, unsigned) { return fail(kENOSYS); }
+
+// mount, umount2: an application has no CAP_SYS_ADMIN (EPERM).
+int AA_SYSV bi_mount(const char*, const char*, const char*, unsigned long, const void*) { return fail(kEPERM); }
+int AA_SYSV bi_umount2(const char*, int) { return fail(kEPERM); }
+
 }  // namespace
 
 void add_files(Table& t) {
+  t["writev"] = addr(&bi_writev);
+  t["__pwrite_chk"] = addr(&bi_pwrite_chk);
+  t["fallocate"] = addr(&bi_fallocate);
+  t["fallocate64"] = addr(&bi_fallocate);
+  t["posix_fadvise"] = addr(&bi_posix_fadvise);
+  t["posix_fadvise64"] = addr(&bi_posix_fadvise);
+  t["fchown"] = addr(&bi_fchown);
+  t["futimens"] = addr(&bi_futimens);
+  t["mkdtemp"] = addr(&bi_mkdtemp);
+  t["mknod"] = addr(&bi_mknod);
+  t["nftw"] = addr(&bi_nftw);
+  t["nftw64"] = addr(&bi_nftw);
+  t["splice"] = addr(&bi_splice);
+  t["vmsplice"] = addr(&bi_vmsplice);
+  t["mount"] = addr(&bi_mount);
+  t["umount2"] = addr(&bi_umount2);
   t["open"] = addr(&bi_open);
   t["open64"] = addr(&bi_open);
   t["__open_2"] = addr(&bi_open_2);
@@ -707,6 +867,7 @@ void add_files(Table& t) {
   t["android_fdsan_exchange_owner_tag"] = addr(&bi_fdsan_exchange_owner_tag);
   t["android_fdsan_close_with_tag"] = addr(&bi_fdsan_close_with_tag);
   t["android_fdsan_get_owner_tag"] = addr(&bi_fdsan_get_owner_tag);
+  t["android_fdsan_create_owner_tag"] = addr(&bi_fdsan_create_owner_tag);
   t["android_fdsan_get_error_level"] = addr(&bi_fdsan_get_error_level);
   t["android_fdsan_set_error_level"] = addr(&bi_fdsan_set_error_level);
   t["openat"] = addr(&bi_openat);

@@ -352,6 +352,10 @@ int AA_SYSV bi_setvbuf(Stream* f, char*, int mode, size_t) {
   return 0;
 }
 
+// setbuf (bionic's stdio.cpp): setvbuf with the buffer given, full buffering, BUFSIZ (1024); or
+// none without a buffer.
+void AA_SYSV bi_setbuf(Stream* f, char* buf) { bi_setvbuf(f, buf, buf != nullptr ? 0 : 2, 1024); }
+
 // --- printf ---------------------------------------------------------------------------------------
 
 // The number of characters, or -1 with EOVERFLOW past INT_MAX (bionic's __vfprintf).
@@ -529,6 +533,7 @@ void add_stdio(Table& t) {
   t["ftello64"] = addr(&bi_ftell);
   t["rewind"] = addr(&bi_rewind);
   t["setvbuf"] = addr(&bi_setvbuf);
+  t["setbuf"] = addr(&bi_setbuf);
   t["vsnprintf"] = addr(&bi_vsnprintf);
   t["snprintf"] = addr(&bi_snprintf);
   t["vsprintf"] = addr(&bi_vsprintf);

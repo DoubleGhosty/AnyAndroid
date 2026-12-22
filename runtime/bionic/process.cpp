@@ -332,6 +332,32 @@ void AA_SYSV bi_system_property_read_callback(const PropInfo* pi,
 uint32_t AA_SYSV bi_system_property_serial(const PropInfo*) { return 0; }
 uint32_t AA_SYSV bi_system_property_area_serial() { return 0; }
 
+// __system_property_set: the properties are the process's own, read-only here, as for an
+// application without the right to set them (the property service refuses: -1).
+int AA_SYSV bi_system_property_set(const char*, const char*) { return -1; }
+
+// __system_property_wait: the serial never changes here (0), so the wait lasts its timeout and
+// reports none; without a timeout it never ends, as bionic's.
+bool AA_SYSV bi_system_property_wait(const PropInfo*, uint32_t, uint32_t* new_serial, const int64_t* timeout) {
+  if (!timeout) {
+    for (;;) Sleep(INFINITE);
+  }
+  int64_t ms = timeout[0] * 1000 + timeout[1] / 1000000;
+  if (ms > 0) Sleep(DWORD(std::min<int64_t>(ms, 0x7fffffff)));
+  if (new_serial) *new_serial = 0;
+  return false;
+}
+
+// setsid: no sessions here: the process already leads its own (its pid).
+int AA_SYSV bi_setsid() { return int(GetCurrentProcessId()); }
+
+// posix_spawn: no process of the application's own making (fork, exec): ENOSYS, returned as
+// the error (not -1); the file actions are kept nowhere.
+int AA_SYSV bi_posix_spawn(int*, const char*, const void*, const void*, char* const*, char* const*) { return 38; }
+int AA_SYSV bi_spawn_file_actions_init(void*) { return 0; }
+int AA_SYSV bi_spawn_file_actions_destroy(void*) { return 0; }
+int AA_SYSV bi_spawn_file_actions_addclose(void*, int) { return 0; }
+
 }  // namespace
 
 void set_program_name(std::string_view name) {
@@ -341,6 +367,14 @@ void set_program_name(std::string_view name) {
 }
 
 void add_process(Table& t) {
+  t["__system_property_set"] = addr(&bi_system_property_set);
+  t["__system_property_wait"] = addr(&bi_system_property_wait);
+  t["setsid"] = addr(&bi_setsid);
+  t["posix_spawn"] = addr(&bi_posix_spawn);
+  t["posix_spawnp"] = addr(&bi_posix_spawn);
+  t["posix_spawn_file_actions_init"] = addr(&bi_spawn_file_actions_init);
+  t["posix_spawn_file_actions_destroy"] = addr(&bi_spawn_file_actions_destroy);
+  t["posix_spawn_file_actions_addclose"] = addr(&bi_spawn_file_actions_addclose);
   t["__system_property_find"] = addr(&bi_system_property_find);
   t["__system_property_get"] = addr(&bi_system_property_get);
   t["__system_property_read"] = addr(&bi_system_property_read);

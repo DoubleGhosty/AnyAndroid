@@ -7,6 +7,7 @@
 
 #include <cerrno>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -230,6 +231,26 @@ void AA_SYSV bi_cxa_finalize(void* dso) {
 }
 [[noreturn]] void AA_SYSV bi_stack_chk_fail() { fatal("stack corruption detected (-fstack-protector)"); }
 
+// The unwinder API (<unwind.h>, LLVM libunwind) that an NDK library linked against
+// libc++_shared expects from it (MediaProvider's leveldb.so). There is no ELF unwinder here: a
+// C++ exception thrown in native code ends the process with a message (it would otherwise call
+// std::terminate); the accessors are only called while unwinding. _Unwind_Backtrace finds no
+// frame (_URC_END_OF_STACK), as an unwinder without unwind tables would.
+[[noreturn]] void unwind_unsupported(const char* fn) {
+  fatal(std::string(fn) + " : exception C++ propagée dans du code natif (pas de dérouleur ELF)");
+}
+[[noreturn]] void AA_SYSV bi_unwind_resume(void*) { unwind_unsupported("_Unwind_Resume"); }
+[[noreturn]] int AA_SYSV bi_unwind_raise(void*) { unwind_unsupported("_Unwind_RaiseException"); }
+[[noreturn]] int AA_SYSV bi_unwind_forced(void*, void*, void*) { unwind_unsupported("_Unwind_ForcedUnwind"); }
+[[noreturn]] int AA_SYSV bi_unwind_rethrow(void*) { unwind_unsupported("_Unwind_Resume_or_Rethrow"); }
+[[noreturn]] uintptr_t AA_SYSV bi_unwind_get(void*) { unwind_unsupported("_Unwind_Get*"); }
+[[noreturn]] uintptr_t AA_SYSV bi_unwind_get_ip_info(void*, int*) { unwind_unsupported("_Unwind_GetIPInfo"); }
+[[noreturn]] void AA_SYSV bi_unwind_set(void*, int, uintptr_t) { unwind_unsupported("_Unwind_SetGR"); }
+[[noreturn]] void AA_SYSV bi_unwind_set_ip(void*, uintptr_t) { unwind_unsupported("_Unwind_SetIP"); }
+void AA_SYSV bi_unwind_delete(void*) {}
+int AA_SYSV bi_unwind_backtrace(void*, void*) { return 5; }  // _URC_END_OF_STACK
+void* AA_SYSV bi_unwind_find_enclosing(void*) { return nullptr; }
+
 }  // namespace
 
 void add_stdlib(Table& t) {
@@ -267,6 +288,20 @@ void add_stdlib(Table& t) {
   t["__assert2"] = addr(&bi_assert2);
   t["__assert"] = addr(&bi_assert);
   t["__stack_chk_fail"] = addr(&bi_stack_chk_fail);
+  t["_Unwind_Resume"] = addr(&bi_unwind_resume);
+  t["_Unwind_RaiseException"] = addr(&bi_unwind_raise);
+  t["_Unwind_ForcedUnwind"] = addr(&bi_unwind_forced);
+  t["_Unwind_Resume_or_Rethrow"] = addr(&bi_unwind_rethrow);
+  t["_Unwind_DeleteException"] = addr(&bi_unwind_delete);
+  t["_Unwind_Backtrace"] = addr(&bi_unwind_backtrace);
+  t["_Unwind_FindEnclosingFunction"] = addr(&bi_unwind_find_enclosing);
+  for (const char* get : {"_Unwind_GetGR", "_Unwind_GetIP", "_Unwind_GetCFA", "_Unwind_GetLanguageSpecificData",
+                          "_Unwind_GetRegionStart", "_Unwind_GetDataRelBase", "_Unwind_GetTextRelBase"}) {
+    t[get] = addr(&bi_unwind_get);
+  }
+  t["_Unwind_GetIPInfo"] = addr(&bi_unwind_get_ip_info);
+  t["_Unwind_SetGR"] = addr(&bi_unwind_set);
+  t["_Unwind_SetIP"] = addr(&bi_unwind_set_ip);
 }
 
 void run_exit_handlers() { bi_cxa_finalize(nullptr); }

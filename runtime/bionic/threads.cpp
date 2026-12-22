@@ -11,7 +11,9 @@
 #include <bcrypt.h>
 
 #include <atomic>
+#include <cstring>
 #include <mutex>
+#include <vector>
 
 #include "common/clock.h"
 #include "bionic/internal.h"
@@ -440,12 +442,81 @@ int AA_SYSV bi_sched_yield() {
   return 0;
 }
 
+// sem_t (semaphore.h): 16 bytes on LP64, opaque to its users; here its first word is the count,
+// waited on as the futex words above. pshared is accepted, the semaphore staying local to the
+// process (no memory shared with another one holds it here).
+std::atomic<uint32_t>& sem_count(void* sem) { return *reinterpret_cast<std::atomic<uint32_t>*>(sem); }
+
+int AA_SYSV bi_sem_init(void* sem, int, unsigned value) {
+  if (value > 0x7fffffff) return fail(kEINVAL);  // SEM_VALUE_MAX
+  std::memset(sem, 0, 16);
+  sem_count(sem).store(value);
+  return 0;
+}
+int AA_SYSV bi_sem_destroy(void*) { return 0; }
+int AA_SYSV bi_sem_post(void* sem) {
+  sem_count(sem).fetch_add(1);
+  wake_one(sem_count(sem));
+  return 0;
+}
+int AA_SYSV bi_sem_wait(void* sem) {
+  auto& count = sem_count(sem);
+  for (;;) {
+    uint32_t c = count.load();
+    if (c > 0) {
+      if (count.compare_exchange_weak(c, c - 1)) return 0;
+      continue;
+    }
+    wait_on(count, 0);
+  }
+}
+int AA_SYSV bi_sem_trywait(void* sem) {
+  auto& count = sem_count(sem);
+  uint32_t c = count.load();
+  while (c > 0) {
+    if (count.compare_exchange_weak(c, c - 1)) return 0;
+  }
+  return fail(kEAGAIN);
+}
+int AA_SYSV bi_sem_getvalue(void* sem, int* value) {
+  *value = int(sem_count(sem).load());
+  return 0;
+}
+
+// __cxa_thread_atexit_impl (bionic's __cxa_thread_atexit_impl.cpp): the destructors of the
+// calling thread's thread_local objects (libc++ registers them), run in reverse order by
+// __cxa_thread_finalize when the thread ends, before the keys' destructors.
+struct ThreadAtExit {
+  void(AA_SYSV* fn)(void*);
+  void* arg;
+};
+std::vector<ThreadAtExit>& thread_at_exit() {
+  thread_local std::vector<ThreadAtExit> v;
+  return v;
+}
+
+int AA_SYSV bi_cxa_thread_atexit_impl(void(AA_SYSV* fn)(void*), void* arg, void*) {
+  thread_at_exit().push_back({fn, arg});
+  return 0;
+}
+
+// __cxa_thread_finalize: the last registered first; a destructor may register more.
+void run_thread_at_exit() {
+  auto& list = thread_at_exit();
+  while (!list.empty()) {
+    ThreadAtExit e = list.back();
+    list.pop_back();
+    e.fn(e.arg);
+  }
+}
+
 }  // namespace
 
 // bionic's pthread_key_clean_all: up to PTHREAD_DESTRUCTOR_ITERATIONS (4) passes over the
 // calling thread's non-null values of keys with a destructor, each value cleared before its
 // destructor runs.
 void run_key_destructors() {
+  run_thread_at_exit();  // pthread_exit: __cxa_thread_finalize, then the keys
   for (int pass = 0; pass < 4; ++pass) {
     bool called = false;
     for (uint32_t i = 0; i < kKeysMax; ++i) {
@@ -465,6 +536,13 @@ void run_key_destructors() {
 }
 
 void add_threads(Table& t) {
+  t["sem_init"] = addr(&bi_sem_init);
+  t["sem_destroy"] = addr(&bi_sem_destroy);
+  t["sem_post"] = addr(&bi_sem_post);
+  t["sem_wait"] = addr(&bi_sem_wait);
+  t["sem_trywait"] = addr(&bi_sem_trywait);
+  t["sem_getvalue"] = addr(&bi_sem_getvalue);
+  t["__cxa_thread_atexit_impl"] = addr(&bi_cxa_thread_atexit_impl);
   t["pthread_mutex_init"] = addr(&bi_mutex_init);
   t["pthread_mutex_destroy"] = addr(&bi_mutex_destroy);
   t["pthread_mutex_lock"] = addr(&bi_mutex_lock);

@@ -419,9 +419,27 @@ int AA_SYSV bi_fnmatch(const char* pattern, const char* string, int flags) {
   return match(pattern, string, string, flags);
 }
 
+// basename (bionic's libgen.cpp, POSIX): the last component without trailing slashes, in a
+// thread's own buffer: "/usr/lib/" gives "lib", "/" gives "/", null or "" gives ".".
+char* AA_SYSV bi_basename(const char* path) {
+  thread_local char buffer[4096];  // PATH_MAX
+  if (!path || !*path) return std::strcpy(buffer, ".");
+  size_t end = std::strlen(path);
+  while (end > 1 && path[end - 1] == '/') --end;
+  size_t start = end;
+  while (start > 0 && path[start - 1] != '/') --start;
+  if (end == 1 && path[0] == '/') start = 0;
+  size_t n = end - start;
+  if (n >= sizeof buffer) return set_errno(kENAMETOOLONG), nullptr;
+  std::memcpy(buffer, path + start, n);
+  buffer[n] = 0;
+  return buffer;
+}
+
 }  // namespace
 
 void add_string(Table& t) {
+  t["basename"] = addr(&bi_basename);
   t["fnmatch"] = addr(&bi_fnmatch);
   t["memcpy"] = WRAP(&std::memcpy);
   t["memmove"] = WRAP(&std::memmove);

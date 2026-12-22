@@ -5,7 +5,11 @@
 // caller's default (VERBOSE for the write functions: -EPERM below it, as liblog).
 // __android_log_assert writes the message to stderr then aborts with it.
 
+#include <atomic>
+#include <cstdint>
 #include <cstdio>
+#include <mutex>
+#include <string>
 
 #include "bionic/internal.h"
 
@@ -130,9 +134,91 @@ void AA_SYSV bi_atrace_end_section() {}
 void AA_SYSV bi_atrace_async_section(const char*, int32_t) {}
 void AA_SYSV bi_atrace_set_counter(const char*, int64_t) {}
 
+// --- liblog's API of Android 11 (android/log.h: __android_log_message, the logger and aborter)
+struct LogMessage {  // __android_log_message
+  size_t struct_size;
+  int32_t buffer_id;
+  int32_t priority;
+  const char* tag;
+  const char* file;
+  uint32_t line;
+  const char* message;
+};
+using LogFn = void(AA_SYSV*)(const LogMessage*);
+using AbortFn = void(AA_SYSV*)(const char*);
+std::atomic<LogFn> g_logger{nullptr};
+std::atomic<AbortFn> g_aborter{nullptr};
+std::atomic<int32_t> g_minimum_priority{1};  // ANDROID_LOG_DEFAULT
+std::mutex g_default_tag_lock;
+std::string& default_tag() {
+  static std::string tag;
+  return tag;
+}
+
+void AA_SYSV bi_log_logd_logger(const LogMessage* m) {
+  if (!m) return;
+  std::string tag;
+  if (m->tag) {
+    tag = m->tag;
+  } else {
+    std::lock_guard<std::mutex> guard(g_default_tag_lock);
+    tag = default_tag();
+  }
+  bi_log_buf_write(m->buffer_id, m->priority, tag.c_str(), m->message);
+}
+void AA_SYSV bi_log_write_log_message(LogMessage* m) {
+  if (!m || m->priority < g_minimum_priority.load()) return;
+  LogFn logger = g_logger.load();
+  (logger ? logger : &bi_log_logd_logger)(m);
+}
+void AA_SYSV bi_log_set_logger(LogFn logger) { g_logger.store(logger); }
+void AA_SYSV bi_log_default_aborter(const char* message) { fatal(message ? message : "abort"); }
+void AA_SYSV bi_log_set_aborter(AbortFn aborter) { g_aborter.store(aborter); }
+void AA_SYSV bi_log_call_aborter(const char* message) {
+  AbortFn aborter = g_aborter.load();
+  (aborter ? aborter : &bi_log_default_aborter)(message);
+}
+int32_t AA_SYSV bi_log_set_minimum_priority(int32_t priority) { return g_minimum_priority.exchange(priority); }
+int32_t AA_SYSV bi_log_get_minimum_priority() { return g_minimum_priority.load(); }
+void AA_SYSV bi_log_set_default_tag(const char* tag) {
+  std::lock_guard<std::mutex> guard(g_default_tag_lock);
+  default_tag() = tag ? tag : "";
+}
+
+// --- libstatssocket (stats/stats_event.h): no statsd here, the events are built and dropped.
+struct StatsEvent {
+  uint32_t atom_id = 0;
+};
+StatsEvent* AA_SYSV bi_stats_event_obtain() { return new StatsEvent; }
+void AA_SYSV bi_stats_event_release(StatsEvent* e) { delete e; }
+void AA_SYSV bi_stats_event_set_atom_id(StatsEvent* e, uint32_t id) {
+  if (e) e->atom_id = id;
+}
+void AA_SYSV bi_stats_event_ignore() {}
+int AA_SYSV bi_stats_event_write(StatsEvent*) { return 0; }
+
 }  // namespace
 
 void add_log(Table& t) {
+  t["__android_log_write_log_message"] = addr(&bi_log_write_log_message);
+  t["__android_log_logd_logger"] = addr(&bi_log_logd_logger);
+  t["__android_log_stderr_logger"] = addr(&bi_log_logd_logger);
+  t["__android_log_set_logger"] = addr(&bi_log_set_logger);
+  t["__android_log_default_aborter"] = addr(&bi_log_default_aborter);
+  t["__android_log_set_aborter"] = addr(&bi_log_set_aborter);
+  t["__android_log_call_aborter"] = addr(&bi_log_call_aborter);
+  t["__android_log_set_minimum_priority"] = addr(&bi_log_set_minimum_priority);
+  t["__android_log_get_minimum_priority"] = addr(&bi_log_get_minimum_priority);
+  t["__android_log_set_default_tag"] = addr(&bi_log_set_default_tag);
+  t["AStatsEvent_obtain"] = addr(&bi_stats_event_obtain);
+  t["AStatsEvent_release"] = addr(&bi_stats_event_release);
+  t["AStatsEvent_setAtomId"] = addr(&bi_stats_event_set_atom_id);
+  t["AStatsEvent_write"] = addr(&bi_stats_event_write);
+  for (const char* ignored : {"AStatsEvent_writeInt32", "AStatsEvent_writeInt64", "AStatsEvent_writeFloat",
+                              "AStatsEvent_writeBool", "AStatsEvent_writeString", "AStatsEvent_writeByteArray",
+                              "AStatsEvent_addBoolAnnotation", "AStatsEvent_addInt32Annotation", "AStatsEvent_build"}) {
+    t[ignored] = addr(&bi_stats_event_ignore);
+  }
   t["ATrace_isEnabled"] = addr(&bi_atrace_is_enabled);
   t["ATrace_beginSection"] = addr(&bi_atrace_begin_section);
   t["ATrace_endSection"] = addr(&bi_atrace_end_section);
