@@ -831,6 +831,90 @@ class HostMount final : public Mount {
         std::chrono::system_clock::time_point(std::chrono::seconds(seconds)));
     std::filesystem::last_write_time(host(rel), t, ec);
   }
+  // Extended attributes: an NTFS alternate data stream per attribute ("aa.xattr." and the name
+  // in hex: a stream name cannot hold every byte an attribute name can), on files and
+  // directories alike, kept with them as ext4 keeps them. Like ext4 for an application: user.*
+  // only (trusted.* and security.*: EPERM; other namespaces: EOPNOTSUPP), values of 64 KiB at
+  // most (XATTR_SIZE_MAX).
+  std::vector<uint8_t> getxattr(const std::string& rel, const std::string& name) override {
+    if (!lstat(rel)) throw VfsError{kENOENT, rel};
+    std::vector<uint8_t> value;
+#ifdef _WIN32
+    std::wstring stream = host(rel).wstring() + L":" + xattr_stream(name);
+    HANDLE h = CreateFileW(stream.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) throw VfsError{kENODATA, rel};
+    LARGE_INTEGER size{};
+    GetFileSizeEx(h, &size);
+    value.resize(size_t(std::min<LONGLONG>(size.QuadPart, 65536)));
+    DWORD got = 0;
+    bool ok = value.empty() || ReadFile(h, value.data(), DWORD(value.size()), &got, nullptr);
+    CloseHandle(h);
+    if (!ok) throw VfsError{kEIO, rel};
+    value.resize(got);
+#else
+    throw VfsError{kENODATA, rel};
+#endif
+    return value;
+  }
+  void setxattr(const std::string& rel, const std::string& name, std::span<const uint8_t> value, int flags) override {
+    check_xattr_name(rel, name);
+    if (read_only_) throw VfsError{kEROFS, rel};
+    if (!lstat(rel)) throw VfsError{kENOENT, rel};
+    if (value.size() > 65536) throw VfsError{kE2BIG, rel};
+#ifdef _WIN32
+    std::wstring stream = host(rel).wstring() + L":" + xattr_stream(name);
+    bool exists = GetFileAttributesW(stream.c_str()) != INVALID_FILE_ATTRIBUTES;
+    if ((flags & 1) && exists) throw VfsError{kEEXIST, rel};
+    if ((flags & 2) && !exists) throw VfsError{kENODATA, rel};
+    HANDLE h = CreateFileW(stream.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, CREATE_ALWAYS, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) throw VfsError{host_errno(GetLastError()), rel};
+    DWORD done = 0;
+    bool ok = value.empty() || (WriteFile(h, value.data(), DWORD(value.size()), &done, nullptr) && done == value.size());
+    CloseHandle(h);
+    if (!ok) throw VfsError{kENOSPC, rel};
+#else
+    (void)value;
+    (void)flags;
+    throw VfsError{kEOPNOTSUPP, rel};
+#endif
+  }
+  std::vector<std::string> listxattr(const std::string& rel) override {
+    if (!lstat(rel)) throw VfsError{kENOENT, rel};
+    std::vector<std::string> names;
+#ifdef _WIN32
+    WIN32_FIND_STREAM_DATA data;
+    HANDLE f = FindFirstStreamW(host(rel).c_str(), FindStreamInfoStandard, &data, 0);
+    if (f == INVALID_HANDLE_VALUE) return names;
+    do {
+      std::wstring s = data.cStreamName;  // ":aa.xattr.<hex>:$DATA"
+      const std::wstring prefix = L":aa.xattr.", suffix = L":$DATA";
+      if (s.size() > prefix.size() + suffix.size() && s.compare(0, prefix.size(), prefix) == 0) {
+        std::wstring hex = s.substr(prefix.size(), s.size() - prefix.size() - suffix.size());
+        std::string name;
+        for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+          name.push_back(char(std::stoi(std::string(hex.begin() + long(i), hex.begin() + long(i) + 2), nullptr, 16)));
+        }
+        names.push_back(name);
+      }
+    } while (FindNextStreamW(f, &data));
+    FindClose(f);
+#endif
+    return names;
+  }
+  void removexattr(const std::string& rel, const std::string& name) override {
+    check_xattr_name(rel, name);
+    if (read_only_) throw VfsError{kEROFS, rel};
+    if (!lstat(rel)) throw VfsError{kENOENT, rel};
+#ifdef _WIN32
+    std::wstring stream = host(rel).wstring() + L":" + xattr_stream(name);
+    if (!DeleteFileW(stream.c_str())) throw VfsError{kENODATA, rel};
+#else
+    throw VfsError{kENODATA, rel};
+#endif
+  }
+
   void mknod(const std::string& rel, NodeType type, const std::string& data) override {
     if (read_only_) throw VfsError{kEROFS, rel};
     const NodeMarker* marker = nullptr;
@@ -864,6 +948,21 @@ class HostMount final : public Mount {
     auto node = host_node(host(rel));
     if (!node) throw VfsError{kENOENT, rel};  // replaced in between
     return *node;
+  }
+  static std::wstring xattr_stream(const std::string& name) {
+    static const char kHex[] = "0123456789abcdef";
+    std::wstring s = L"aa.xattr.";
+    for (unsigned char c : name) {
+      s.push_back(wchar_t(kHex[c >> 4]));
+      s.push_back(wchar_t(kHex[c & 15]));
+    }
+    return s;
+  }
+  static void check_xattr_name(const std::string& rel, const std::string& name) {
+    if (name.empty() || name.size() > 255) throw VfsError{kERANGE, rel};
+    if (name.rfind("user.", 0) == 0) return;
+    if (name.rfind("trusted.", 0) == 0 || name.rfind("security.", 0) == 0) throw VfsError{kEPERM, rel};
+    throw VfsError{kEOPNOTSUPP, rel};
   }
   std::filesystem::path host(const std::string& rel) const {
     std::filesystem::path p = root_;
@@ -1294,6 +1393,32 @@ void Vfs::set_mtime(std::string_view path, int64_t seconds) {
   std::string p = resolve(path);
   Located l = locate(p);
   l.mount->set_mtime(l.rel, seconds);
+  notify(p, kInAttrib, is_directory(p));
+}
+
+std::vector<uint8_t> Vfs::getxattr(std::string_view path, const std::string& name) {
+  std::string p = resolve(path);
+  Located l = locate(p);
+  return l.mount->getxattr(l.rel, name);
+}
+
+void Vfs::setxattr(std::string_view path, const std::string& name, std::span<const uint8_t> value, int flags) {
+  std::string p = resolve(path);
+  Located l = locate(p);
+  l.mount->setxattr(l.rel, name, value, flags);
+  notify(p, kInAttrib, is_directory(p));
+}
+
+std::vector<std::string> Vfs::listxattr(std::string_view path) {
+  std::string p = resolve(path);
+  Located l = locate(p);
+  return l.mount->listxattr(l.rel);
+}
+
+void Vfs::removexattr(std::string_view path, const std::string& name) {
+  std::string p = resolve(path);
+  Located l = locate(p);
+  l.mount->removexattr(l.rel, name);
   notify(p, kInAttrib, is_directory(p));
 }
 

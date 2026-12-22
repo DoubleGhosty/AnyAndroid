@@ -39,9 +39,9 @@ inline uint32_t& owner_uid() {
 
 // Linux errno values used by the VFS.
 enum : int32_t {
-  kEPERM = 1, kENOENT = 2, kEIO = 5, kENXIO = 6, kEBADF = 9, kEAGAIN = 11, kENOMEM = 12, kEACCES = 13, kEBUSY = 16, kEEXIST = 17, kEXDEV = 18, kENOTDIR = 20,
+  kEPERM = 1, kENOENT = 2, kEIO = 5, kENXIO = 6, kE2BIG = 7, kEBADF = 9, kEAGAIN = 11, kENOMEM = 12, kEACCES = 13, kEBUSY = 16, kEEXIST = 17, kEXDEV = 18, kENOTDIR = 20,
   kEISDIR = 21, kEINVAL = 22, kEMFILE = 24, kENOTTY = 25, kEFBIG = 27, kENOSPC = 28, kESPIPE = 29,
-  kEROFS = 30, kENAMETOOLONG = 36, kENOTEMPTY = 39, kELOOP = 40, kENODATA = 61, kEOPNOTSUPP = 95,
+  kEROFS = 30, kERANGE = 34, kENAMETOOLONG = 36, kENOTEMPTY = 39, kELOOP = 40, kENODATA = 61, kEOPNOTSUPP = 95,
 };
 
 struct VfsError {
@@ -113,6 +113,16 @@ class Mount {
   // A symbolic link, socket or FIFO node at `rel` (a free name, the caller
   // checked) holding `data`: the link's target, an identity for the others.
   virtual void mknod(const std::string& rel, NodeType type, const std::string& data) { throw VfsError{kEROFS, rel}; }
+  // Extended attributes (getxattr(2)…): none by default, as a file system without them
+  // (ENODATA to read, EOPNOTSUPP to write). `flags`: XATTR_CREATE 1, XATTR_REPLACE 2.
+  virtual std::vector<uint8_t> getxattr(const std::string& rel, const std::string& name) {
+    throw VfsError{kENODATA, rel};
+  }
+  virtual void setxattr(const std::string& rel, const std::string& name, std::span<const uint8_t> value, int flags) {
+    throw VfsError{kEOPNOTSUPP, rel};
+  }
+  virtual std::vector<std::string> listxattr(const std::string& rel) { return {}; }
+  virtual void removexattr(const std::string& rel, const std::string& name) { throw VfsError{kENODATA, rel}; }
   // The data of a socket or FIFO node (EINVAL for any other node).
   virtual std::string node_data(const std::string& rel) { throw VfsError{kEINVAL, rel}; }
   virtual bool writable() const { return false; }
@@ -180,6 +190,12 @@ class Vfs {
   // grants applications no `link` permission on their files.
   void link(std::string_view from, std::string_view to);
   void set_mtime(std::string_view path, int64_t seconds);
+  // Extended attributes of `path` (links followed): those of the writable areas are kept (an
+  // application's user.* attributes, as ext4 keeps them).
+  std::vector<uint8_t> getxattr(std::string_view path, const std::string& name);
+  void setxattr(std::string_view path, const std::string& name, std::span<const uint8_t> value, int flags);
+  std::vector<std::string> listxattr(std::string_view path);
+  void removexattr(std::string_view path, const std::string& name);
   // chmod(2) and fchmod(2). Of the permission bits only the owner's write bit is kept, for
   // files of the writable areas (the host's read-only attribute): the process is the owner
   // of its files, and a file it cannot write is one it made read-only. Directories keep

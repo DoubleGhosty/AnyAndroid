@@ -706,35 +706,44 @@ void register_linux(rt::NativeRegistry& r) {
     guarded(rt, "link", [&] { the_vfs().link(from, to); });
     return 0;
   });
+  // Extended attributes: those of the writable areas are kept (the user.* ones an application
+  // may set, as ext4 keeps them: MediaProvider's database UUID), none elsewhere.
   r.bind(lx, "getxattr", "(Ljava/lang/String;Ljava/lang/String;)[B", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string path = path_arg(rt, a.h(1));
-    guarded(rt, "getxattr", [&] {
-      the_vfs().stat(path);
-      throw vfs::VfsError{vfs::kENODATA, path};
-    });
-    return kNull;
+    if (a.h(2) == kNull) rt.throw_npe("name");
+    std::string name = rt.string_utf8(a.h(2));
+    std::vector<uint8_t> value;
+    if (!guarded(rt, "getxattr", [&] {
+          value = the_vfs().getxattr(path, name);
+          return true;
+        })) {
+      return kNull;
+    }
+    Handle out = rt.new_array("[B", int32_t(value.size()));
+    if (!value.empty()) std::memcpy(rt.array(out, "byte[]").data.data(), value.data(), value.size());
+    return out;
   });
   r.bind(lx, "listxattr", "(Ljava/lang/String;)[Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string path = path_arg(rt, a.h(1));
-    guarded(rt, "listxattr", [&] { the_vfs().stat(path); });
-    return string_array(rt, {});
+    std::vector<std::string> names = guarded(rt, "listxattr", [&] { return the_vfs().listxattr(path); });
+    return string_array(rt, names);
   });
-  // The host areas (NTFS) keep no Linux extended attributes: writing one fails
-  // as on a file system without xattr support.
   r.bind(lx, "setxattr", "(Ljava/lang/String;Ljava/lang/String;[BI)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string path = path_arg(rt, a.h(1));
-    guarded(rt, "setxattr", [&] {
-      the_vfs().stat(path);
-      throw vfs::VfsError{vfs::kEOPNOTSUPP, path};
-    });
+    if (a.h(2) == kNull) rt.throw_npe("name");
+    if (a.h(3) == kNull) rt.throw_npe("value");
+    std::string name = rt.string_utf8(a.h(2));
+    rt::ArrayObject& bytes = rt.array(a.h(3), "byte[]");
+    std::vector<uint8_t> value(bytes.data.begin(), bytes.data.begin() + ptrdiff_t(bytes.length));
+    int32_t flags = a.i32(4);
+    guarded(rt, "setxattr", [&] { the_vfs().setxattr(path, name, value, flags); });
     return 0;
-  }, S::kUnsupported, "pas d'attributs étendus dans le bac à sable (EOPNOTSUPP)");
+  });
   r.bind(lx, "removexattr", "(Ljava/lang/String;Ljava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string path = path_arg(rt, a.h(1));
-    guarded(rt, "removexattr", [&] {
-      the_vfs().stat(path);
-      throw vfs::VfsError{vfs::kENODATA, path};
-    });
+    if (a.h(2) == kNull) rt.throw_npe("name");
+    std::string name = rt.string_utf8(a.h(2));
+    guarded(rt, "removexattr", [&] { the_vfs().removexattr(path, name); });
     return 0;
   });
   r.bind(lx, "statvfs", "(Ljava/lang/String;)Landroid/system/StructStatVfs;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
