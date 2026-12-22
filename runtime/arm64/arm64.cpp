@@ -6,7 +6,9 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstddef>
+#include <deque>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -386,6 +388,31 @@ bool lse_op(unsigned op, bool swap, uint64_t address, uint64_t source, uint64_t&
   return true;
 }
 
+// --- Invalidation ------------------------------------------------------------------------------
+
+// Code that changes under the translators: a library mapped or unmapped (another may later be
+// mapped at the same addresses), IC IVAU (guest code writing code). Each change is a range in a
+// log numbered by epoch; every translator applies the ranges it has not seen before it runs and
+// after each host call (the host may have loaded or unloaded a library meanwhile).
+struct CodeLog {
+  std::mutex lock;
+  std::atomic<uint64_t> epoch{0};
+  std::deque<std::pair<uint64_t, std::pair<uint64_t, uint64_t>>> ranges;  // epoch, [begin, end)
+};
+constexpr size_t kCodeLogSize = 4096;
+CodeLog& code_log() {
+  static auto* l = new CodeLog();
+  return *l;
+}
+void code_changed(uint64_t begin, uint64_t end) {
+  CodeLog& l = code_log();
+  std::lock_guard<std::mutex> guard(l.lock);
+  uint64_t e = l.epoch.load() + 1;
+  l.ranges.emplace_back(e, std::make_pair(begin, end));
+  if (l.ranges.size() > kCodeLogSize) l.ranges.pop_front();
+  l.epoch.store(e);
+}
+
 // The guest's registers at a call (from the host) and its results.
 struct GuestRegs {
   uint64_t x[8] = {};
@@ -472,6 +499,15 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
     if (host_code(vaddr)) return std::nullopt;
     return load<uint32_t>(vaddr);
   }
+  // IC IVAU: the cache line (64 bytes, CTR_EL0 below) for every translator.
+  void InstructionCacheOperationRaised(Dynarmic::A64::InstructionCacheOperation op, Dynarmic::A64::VAddr value) override {
+    if (op != Dynarmic::A64::InstructionCacheOperation::InvalidateByVAToPoU) {  // IC IALLU, IALLUIS
+      code_changed(0, ~uint64_t(0));
+    } else {
+      code_changed(value & ~uint64_t(63), (value & ~uint64_t(63)) + 64);
+    }
+    sync_code();
+  }
   void AddTicks(std::uint64_t) override {}
   std::uint64_t GetTicksRemaining() override { return 1u << 20; }
   std::uint64_t GetCNTPCT() override {
@@ -488,6 +524,25 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
   }
   void call_host(const Import& im);
   void tls_descriptor();
+  // Applies the code log's ranges not seen yet (a full clear when the log no longer has them).
+  void sync_code() {
+    CodeLog& l = code_log();
+    if (seen_epoch_ == l.epoch.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> guard(l.lock);
+    if (l.ranges.empty() || l.ranges.front().first > seen_epoch_ + 1) {
+      jit_->ClearCache();
+    } else {
+      for (const auto& [e, r] : l.ranges) {
+        if (e <= seen_epoch_) continue;
+        if (r.second - r.first > (uint64_t(1) << 40)) {
+          jit_->ClearCache();
+        } else {
+          jit_->InvalidateCacheRange(r.first, size_t(r.second - r.first));
+        }
+      }
+    }
+    seen_epoch_ = l.epoch.load();
+  }
   bool emulate(uint64_t pc);
   uint64_t reg(unsigned n) const { return n == 31 ? 0 : jit_->GetRegister(n); }  // XZR
   uint64_t base(unsigned n) const { return n == 31 ? jit_->GetSP() : jit_->GetRegister(n); }
@@ -498,6 +553,7 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
   Thread& thread_;
   uint64_t* tpidr_el0_;
   size_t processor_ = acquire_processor();
+  uint64_t seen_epoch_ = code_log().epoch.load();
   uint64_t tpidrro_el0_ = 0;
   std::unique_ptr<Dynarmic::A64::Jit> jit_;
   bool returned_ = false;
@@ -634,6 +690,7 @@ bool Translator::emulate(uint64_t pc) {
 }
 
 void Translator::run(uintptr_t fn, uint64_t sp, GuestRegs& r) {
+  sync_code();
   for (size_t i = 0; i < 8; ++i) jit_->SetRegister(i, r.x[i]);
   for (size_t i = 0; i < 8; ++i) jit_->SetVector(i, r.v[i]);
   jit_->SetRegister(30, sentinel());  // LR: the sentinel
@@ -714,6 +771,7 @@ void Translator::call_host(const Import& im) {
   c.stack = stack;
   c.count = 2 + kExtraStackWords;
   aa_arm64_host_call(&c);
+  sync_code();
   jit_->SetRegister(0, c.rax);
   jit_->SetRegister(1, c.rdx);
   jit_->SetVector(0, {c.xmm0[0], c.xmm0[1]});
@@ -748,6 +806,7 @@ void note_code(uintptr_t begin, uintptr_t end, bool added) {
   } else {
     std::erase(c.ranges, std::pair<uintptr_t, uintptr_t>(begin, end));
   }
+  code_changed(begin, end);
 }
 
 // A host function called an AArch64 function as System V code: an execute fault at the function's

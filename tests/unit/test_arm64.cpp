@@ -237,4 +237,9 @@ TEST(arm64_atomics_and_host_pointers) {
   CHECK(scale != nullptr);
   const uint64_t args[] = {reinterpret_cast<uintptr_t>(&table)};
   CHECK_EQ(arm64::call_double(reinterpret_cast<uintptr_t>(scale), args), 10.0);  // a double through D0 and XMM0
+
+  // Guest code rewritten by the guest: IC IVAU drops the stale translation.
+  alignas(64) uint32_t code[16] = {0x52800020u /* MOV W0, #1 */, 0xD65F03C0u /* RET */};
+  CHECK_EQ(call(*lib, "rewrite_code", {reinterpret_cast<uintptr_t>(code)}), uint64_t(12));
 }
+

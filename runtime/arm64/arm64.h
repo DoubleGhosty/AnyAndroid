@@ -16,7 +16,8 @@
 // translator to the ELF TLS blocks of elf_tls.h.
 // A4 (part): LDXR/STXR through dynarmic's global monitor (STXR as a host compare-and-swap), the
 // LSE atomics dynarmic does not decode emulated with host atomics, and branches into host code
-// (function pointers of the host: JNI tables, dlsym) turned into host calls.
+// (function pointers of the host: JNI tables, dlsym) turned into host calls; a log of changed code
+// ranges (libraries mapped and unmapped, IC IVAU) invalidates every translator's stale translations.
 #pragma once
 
 #include <cstdint>

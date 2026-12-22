@@ -48,3 +48,13 @@ struct Table {
 };
 long table_add(const struct Table* t, long a, long b) { return t->add(a, b); }
 double table_scale_fixed(const struct Table* t) { return t->scale(2.5, 4); }
+
+// Code written by the guest (a JIT): runs `code`, rewrites its first instruction to
+// MOV W0, #2, cleans and invalidates the line (DC CVAU, IC IVAU, DSB, ISB), runs it again.
+long rewrite_code(unsigned* code) {
+  long (*fn)(void) = (long (*)(void))code;
+  long first = fn();
+  code[0] = 0x52800040u;  // MOV W0, #2
+  __asm__ volatile("dc cvau, %0\n dsb ish\n ic ivau, %0\n dsb ish\n isb" : : "r"(code) : "memory");
+  return first * 10 + fn();
+}
