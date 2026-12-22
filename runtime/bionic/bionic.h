@@ -56,6 +56,8 @@ struct UnixSockets {
   std::function<int(int type, int flags)> socket;
   std::function<int(int type, int flags, int fds[2])> socketpair;
   std::function<bool(int fd)> is_unix;
+  // The socket's type (SOCK_STREAM, SOCK_DGRAM, SOCK_SEQPACKET).
+  std::function<int(int fd)> type;
   // sun_path as given (a leading NUL: the abstract namespace; empty: autobind).
   std::function<int(int fd, const std::string& sun_path)> bind;
   std::function<int(int fd, const std::string& sun_path)> connect;

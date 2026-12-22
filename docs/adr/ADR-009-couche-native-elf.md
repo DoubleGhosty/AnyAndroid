@@ -155,8 +155,9 @@ messages de contrôle `SCM_RIGHTS` (`MSG_CTRUNC` et descripteurs en trop fermés
 passe donc du code natif au code Java et inversement. Les crochets prennent le verrou global pour
 le VFS et attendent sans lui. Preuve : e2e `process-native-lib`, « AF_UNIX : 0 » (paire, nom de
 chemin, nom abstrait et expéditeur nommé automatiquement, descripteur de fichier passé et relu,
-enregistrements `SOCK_SEQPACKET` et `MSG_TRUNC`). Écarts : pas de `SO_PEERCRED` ni de
-`SCM_CREDENTIALS` côté natif, pas de passage entre processus, AF_NETLINK toujours refusé.
+enregistrements `SOCK_SEQPACKET` et `MSG_TRUNC`, `SO_TYPE` et `SO_PEERCRED` : l'identité du
+processus une fois connecté, pid 0 et les identifiants de débordement sinon, comme Linux). Écarts :
+pas de `SCM_CREDENTIALS` côté natif, pas de passage entre processus, AF_NETLINK toujours refusé.
 
 - **G4-J1** : Parseur ELF-64 et validation de structure (`elf_types.h`, `elf_reader.h`/`.cpp`).
 - **G4-J2** : Projection mémoire et gestion des segments `PT_LOAD` (`elf_image.h`/`.cpp`).

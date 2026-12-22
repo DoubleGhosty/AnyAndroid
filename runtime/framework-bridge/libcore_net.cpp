@@ -1966,6 +1966,10 @@ bionic::UnixSockets unix_socket_hooks(Runtime& rt) {
   };
   auto socket_of = [locked](int fd) { return locked([&] { return unix_socket_at(fd); }); };
   h.is_unix = [socket_of](int fd) { return socket_of(fd) != nullptr; };
+  h.type = [socket_of](int fd) -> int {
+    auto s = socket_of(fd);
+    return s ? s->type : -lx::kENOTSOCK;
+  };
   h.socket = [locked](int type, int flags) -> int {
     if (type == lx::kSockRaw) type = lx::kSockDgram;
     if (type != lx::kSockStream && type != lx::kSockDgram && type != lx::kSockSeqpacket) return -lx::kESOCKTNOSUPPORT;

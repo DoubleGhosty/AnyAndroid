@@ -497,6 +497,28 @@ int AA_SYSV bi_getsockopt(int fd, int level, int option, void* value, uint32_t* 
     *len = 4;
     return 0;
   };
+  // AF_UNIX: its own type, family and protocol; SO_PEERCRED, the peer being a socket of this
+  // process: the process's pid and uid once connected, else pid 0 and the overflow ids (65534),
+  // as Linux reports an unconnected socket.
+  if (level == lx::kSolSocket && is_unix_fd(fd)) {
+    constexpr int kSoPeercred = 17;
+    switch (option) {
+      case lx::kSoType: return put_int(int32_t(unix_result(ux().type(fd))));
+      case lx::kSoDomain: return put_int(lx::kAfUnix);
+      case lx::kSoProtocol: return put_int(0);
+      case kSoPeercred: {
+        if (*len < 12) return fail(kEINVAL);
+        std::string peer;
+        bool connected = ux().name(fd, true, &peer) == 0;
+        int32_t cred[3] = {connected ? int32_t(GetCurrentProcessId()) : 0, connected ? process().uid : 65534,
+                           connected ? process().uid : 65534};
+        std::memcpy(value, cred, 12);
+        *len = 12;
+        return 0;
+      }
+      default: break;  // the others through the loopback socket
+    }
+  }
   if (level == lx::kSolSocket) {
     switch (option) {
       case lx::kSoType: {

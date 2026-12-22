@@ -53,6 +53,8 @@ extern int listen(int, int);
 extern int accept(int, void*, unsigned*);
 extern int connect(int, const void*, unsigned);
 extern int getsockname(int, void*, unsigned*);
+extern int getsockopt(int, int, int, void*, unsigned*);
+extern int getpid(void);
 extern long send(int, const void*, size_t, int);
 extern long recv(int, void*, size_t, int);
 extern long sendto(int, const void*, size_t, int, const void*, unsigned);
@@ -109,7 +111,7 @@ jstring Java_com_anyandroid_samples_nativelib_MainActivity_stringFromJNI(JNIEnv*
 // AF_UNIX from native code: 0, or the number of the first check that failed. A connected pair,
 // a socket named by a path (bind, listen, connect, accept, the names Linux reports), a datagram to
 // an abstract name from an autobound socket, a descriptor passed with SCM_RIGHTS, and the
-// records of SOCK_SEQPACKET.
+// records of SOCK_SEQPACKET, SO_TYPE and SO_PEERCRED.
 static int unix_check(void) {
   char buf[64];
   int pair[2];
@@ -174,6 +176,13 @@ static int unix_check(void) {
   struct iovec small = {buf, 2};
   struct msghdr cut = {0, 0, &small, 1, 0, 0, 0};
   if (recvmsg(seq[1], &cut, 0) != 2 || !(cut.msg_flags & MSG_TRUNC)) return 18;
+  // SO_TYPE of the record socket; SO_PEERCRED of a connected one: this process.
+  int sock_type = 0;
+  unsigned type_len = sizeof sock_type;
+  if (getsockopt(seq[0], 1, 3 /* SO_TYPE */, &sock_type, &type_len) != 0 || sock_type != SOCK_SEQPACKET) return 19;
+  int cred[3] = {0, 0, 0};
+  unsigned cred_len = sizeof cred;
+  if (getsockopt(conn, 1, 17 /* SO_PEERCRED */, cred, &cred_len) != 0 || cred_len != 12 || cred[0] != getpid()) return 20;
   int fds[] = {pair[0], pair[1], server, client, conn, d1, d2, seq[0], seq[1]};
   for (int i = 0; i < 9; ++i) close(fds[i]);
   unlink(path);
