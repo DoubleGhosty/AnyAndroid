@@ -240,7 +240,7 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
         MATCH "cycle : auth.uiflows.addaccount.PreAddAccountActivity.onResume"
         ARGS exec --system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE}
              --host-dex ${AA_HOST_DEX}
-             --input "after-frames 1\nsleep 55000\nsettle 3000\ntap 540 1342\nsleep 90000\nquit"
+             --input "after-frames 1\nsleep 55000\nsettle 3000\ntap 540 1342\nsleep 120000\nquit"
              ${AA_GAPPS_DIR}/Phonesky.apk aa.host.ProcessLauncher com.android.vending)
       set_tests_properties(e2e-process-playstore-add-account PROPERTIES ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
     endif()
@@ -665,11 +665,14 @@ quit"
       # setDataSource asks for MediaProvider's uid (FileUtils.getMediaProviderAppId): the index of
       # the image's packages is built then (about 3 s, the APEX modules being read whole), hence
       # the wait.
+      # Its ringtone comes from MediaProvider, in its own process (ADR-012 M1 bis), as on a phone,
+      # where it is already up: the wait covers its start (its runtime, then its database).
       # Audio summary (--audio-summary) of the first process: the application's main process stays
       # there (--app-in-system-server, ADR-012 M2e), its sound with it.
       aa_e2e(process-sound CODE 0 GOLDEN process-sound.txt
         ARGS exec --app-in-system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --audio-summary --input "after-frames 1
+sleep 40000
 settle 9000
 quit"
              ${S}/sound-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.sound)
@@ -962,7 +965,7 @@ quit"
               "540,1000,#1A237E" "950,322,#B9B9B9" "990,322,#5F65A5" "1030,322,#1A237E"
               "525,1805,#FFFFFF" "540,1790,#FFFFFF" "540,1820,#FFFFFF" "530,1795,#DA4336" "515,1805,#DA4336"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-             --input "after-frames 1\nsettle 2000\ntap 120 100\nsettle 3000\nquit"
+             --input "after-frames 1\nsettle 2000\ntap 120 100\nsleep 20000\nsettle 3000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)
       set_tests_properties(e2e-process-deskclock-alarms PROPERTIES FIXTURES_REQUIRED gsi-apps)
       # J10, usage: a new alarm. A tap on "+" opens the TimePickerDialog of the framework; 7 on
@@ -973,15 +976,17 @@ quit"
       # the separator under a third alarm, the background below. The clock is fixed
       # (--wall-clock, 10:30 UTC): the 7:00 alarm is tomorrow's; within two hours of it DeskClock
       # adds a "Dismiss" row that moves what follows. The trace of the services
-      # shows the pending intent created then handed to AlarmManager.set. The waits cover the
-      # dial's animations (hours to minutes), longer under ctest -j: a tap during one was lost.
+      # shows the pending intent created then handed to AlarmManager.set (other processes'
+      # calls, MediaProvider's, may come in between). The waits cover the
+      # dial's animations (hours to minutes), longer under ctest -j: a tap during one was lost;
+      # a fixed pause after each tap too, MediaProvider starting in its own process meanwhile.
       aa_e2e(process-deskclock-new-alarm CODE 0
-        MATCH "ActivityService.getIntentSenderWithFeature\nservice : AlarmService.set"
+        MATCH "ActivityService.getIntentSenderWithFeature.*service : AlarmService.set"
         FRAME 1080x1920 "80,279,#FFFFFF" "1002,322,#D54135" "960,322,#542C68" "950,680,#B9B9B9"
               "300,1261,#3D4592" "540,1500,#1A237E" "540,1805,#FFFFFF" "515,1805,#DA4336"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --trace-services --wall-clock 2026-03-04T10:30:00Z
-             --input "after-frames 1\nsettle 4000\ntap 120 100\nsettle 4000\ntap 540 1805\nsettle 4000\ntap 420 1233\nsettle 3500\ntap 540 793\nsettle 3500\ntap 795 533\nsettle 2500\ntap 800 1405\nsettle 4000\nquit"
+             --input "after-frames 1\nsettle 4000\ntap 120 100\nsleep 20000\nsettle 4000\ntap 540 1805\nsleep 2000\nsettle 4000\ntap 420 1233\nsleep 2000\nsettle 3500\ntap 540 793\nsleep 2000\nsettle 3500\ntap 795 533\nsleep 2000\nsettle 2500\ntap 800 1405\nsleep 2000\nsettle 4000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)
       set_tests_properties(e2e-process-deskclock-new-alarm PROPERTIES FIXTURES_REQUIRED gsi-apps)
       # J10, usage: the chevron of the 8:30 alarm unfolds it. Binding the ringtone line builds a
@@ -992,12 +997,14 @@ quit"
       # 9:00 alarm moved down (its grey thumb). MediaPlayer first asks the settings provider
       # for the cached alarm ringtone: the provider, attached with the system context, answers
       # as SettingsProvider.openFile does when nothing is cached (the log of the application).
+      # The ringtone's title also asks MediaProvider, in its own process (ADR-012 M1 bis): the wait
+      # covers its start under a loaded ctest.
       aa_e2e(process-deskclock-expand-alarm CODE 0
         ERROR_MATCH "FileNotFoundException: /data/system_de/0/ringtones/alarm_alert_cache: open failed: ENOENT"
         FRAME 1080x1920 "70,470,#FFFFFF" "220,590,#FFFFFF" "105,560,#2E3689" "75,736,#FFFFFF" "84,1022,#FFFFFF"
               "540,1050,#2E3689" "540,1150,#1A237E" "950,1265,#BABABA"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-             --input "after-frames 1\nsettle 2000\ntap 120 100\nsettle 3000\ntap 973 485\nsettle 3000\nquit"
+             --input "after-frames 1\nsettle 2000\ntap 120 100\nsleep 20000\nsettle 3000\ntap 973 485\nsleep 15000\nsettle 3000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)
       set_tests_properties(e2e-process-deskclock-expand-alarm PROPERTIES FIXTURES_REQUIRED gsi-apps)
       # J10, usage: the stopwatch runs. STOPWATCH, then its start button; 2.5 s later (sleep:
@@ -1086,7 +1093,9 @@ foreach(spec
     "e2e-process-microg-login 2" "e2e-process-microg-accounts 2" "e2e-process-bind 2" "e2e-process-bind-webview 2"
     "e2e-process-bind-touch 2" "e2e-process-bind-activity 2"
     "e2e-process-bind-activity-back 2" "e2e-process-bind-system-server 3" "e2e-process-bind-self-restart 2"
-    "e2e-process-playstore-add-account 6")
+    "e2e-process-playstore-add-account 6"
+    # MediaProvider in its own process (ADR-012 M1 bis) for DeskClock's ringtones and the sound sample.
+    "e2e-process-deskclock 3" "e2e-process-deskclock-alarms 3" "e2e-process-deskclock-expand-alarm 3" "e2e-process-deskclock-new-alarm 3" "e2e-process-deskclock-stopwatch 3" "e2e-process-deskclock-timer 3" "e2e-process-deskclock-timer-expired 3" "e2e-process-sound 3")
   string(REPLACE " " ";" spec "${spec}")
   list(GET spec 0 aa_test)
   list(GET spec 1 aa_procs)

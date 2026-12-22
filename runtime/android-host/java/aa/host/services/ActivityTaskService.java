@@ -786,7 +786,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     sActivityService.processes().whenAttached(name, packageName, work, failed);
   }
 
-  /** The IApplicationThread of the process `name`, null if it is not attached. */
+  /** The IApplicationThread of the application's process `name`, null if it is not attached. */
   public static Object processThread(String name) {
     return sActivityService.processes().thread(name);
   }
@@ -795,7 +795,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   private static Object threadOf(ActivityRecord rec) {
     if (rec.thread != null) return rec.thread;
     if ((rec.launchedFromHome && !aa.host.Processes.systemServer()) || !inOwnProcess(rec.info)) return sApplicationThread;
-    return sActivityService.processes().thread(rec.info.processName);
+    return sActivityService.processes().thread(rec.info.processName, rec.info.packageName);
   }
 
   /**
@@ -840,13 +840,17 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   }
 
   /** appDiedLocked for activities: those of the dead process leave the history. */
-  static void processDied(String process) {
+  static void processDied(String key) {
     ActivityTaskService service = sInstance;
     if (service == null) return;
+    String process = ProcessList.nameOf(key);
     synchronized (service) {
       java.util.List<ActivityRecord> dead = new java.util.ArrayList<>();
       for (ActivityRecord r : service.stack) {
-        if (r.thread != null && r.thread != sApplicationThread && process.equals(r.info.processName)) dead.add(r);
+        if (r.thread != null && r.thread != sApplicationThread
+            && key.equals(ProcessList.key(r.info.processName, r.info.applicationInfo.uid))) {
+          dead.add(r);
+        }
       }
       // appDiedLocked / handleAppDied: the activities stay in the history without a process
       // (ActivityRecord.app null) and the top one is started again in a new one. An application

@@ -229,10 +229,11 @@ final class BroadcastQueue {
    * BroadcastQueue.onApplicationCleanupLocked): its registered receivers go; a delivery waiting
    * on it is finished.
    */
-  private void processDied(String process) {
+  private void processDied(String key) {
     boolean advance = false;
+    String process = ProcessList.nameOf(key);
     synchronized (this) {
-      registered.values().removeIf(rl -> rl.app != null && process.equals(rl.app.process));
+      registered.values().removeIf(rl -> rl.app != null && key.equals(ProcessList.key(rl.app.process, rl.uid)));
       if (active != null && awaitingFinish && active.nextReceiver > 0
           && process.equals(processOf(active.receivers.get(active.nextReceiver - 1)))) {
         awaitingFinish = false;
@@ -307,7 +308,8 @@ final class BroadcastQueue {
     // first process's (the application and the system providers it hosts), or (ADR-012) the
     // package of the child process that calls.
     boolean ofCaller = callerPackage == null || (callerApp != null && processes != null
-        ? callerPackage.equals(processes.packageOf(callerApp.process)) : packages.isRunningHere(callerPackage));
+        ? callerPackage.equals(processes.packageOf(ProcessList.key(callerApp.process, callingUid)))
+        : packages.isRunningHere(callerPackage));
     if (!isSystem(callingUid) && !ofCaller) {
       throw new SecurityException("Given caller package " + callerPackage + " is not running in process "
           + android.os.Process.myPid());
@@ -693,7 +695,7 @@ final class BroadcastQueue {
           // (BroadcastQueueImpl's startProcessLocked, then the delivery once attached).
           processes.whenAttached(info.processName, info.packageName, () -> {
             startDeliveryTimeout(record, number, process);
-            Reflect.call(processes.thread(info.processName), "scheduleReceiver", receiverIntent, info, null,
+            Reflect.call(processes.thread(info.processName, info.packageName), "scheduleReceiver", receiverIntent, info, null,
                 record.resultCode, record.resultData, record.resultExtras, record.ordered, false, 0, PROCESS_STATE_TOP,
                 INVALID_UID, null);
           }, () -> deliveryFailed(record, number, "startProcessLocked failed"));

@@ -216,15 +216,18 @@ final class ActiveServices {
 
   /** The IApplicationThread of the service's process (null: that process is not attached yet). */
   private Object threadOf(ServiceRecord r) {
-    return inOwnProcess(r) ? processes.thread(r.serviceInfo.processName) : thread();
+    return inOwnProcess(r) ? processes.thread(r.serviceInfo.processName, r.serviceInfo.packageName) : thread();
   }
 
   /** appDiedLocked for services: those of the dead process are no longer created; clients are told. */
-  private void processDied(String process) {
+  private void processDied(String key) {
     List<ServiceRecord> dead = new ArrayList<>();
     synchronized (byName) {
       for (ServiceRecord r : byName.values()) {
-        if (r.created && process.equals(r.serviceInfo.processName) && inOwnProcess(r)) dead.add(r);
+        if (r.created && inOwnProcess(r)
+            && key.equals(ProcessList.key(r.serviceInfo.processName, r.serviceInfo.applicationInfo.uid))) {
+          dead.add(r);
+        }
       }
     }
     for (ServiceRecord r : dead) {
@@ -340,7 +343,7 @@ final class ActiveServices {
   private void bringUp(ServiceRecord r) {
     // A service of another process of the application: that process first (startProcessLocked),
     // then this again once it is attached.
-    if (inOwnProcess(r) && processes.thread(r.serviceInfo.processName) == null) {
+    if (inOwnProcess(r) && processes.thread(r.serviceInfo.processName, r.serviceInfo.packageName) == null) {
       processes.whenAttached(r.serviceInfo.processName, r.serviceInfo.packageName, () -> {
         bringUp(r);
         sendServiceArgs(r);

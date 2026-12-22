@@ -11,9 +11,11 @@ marqueur atteint : tête à 5512
 flux : 19200 échantillons écrits
 flux joué : tête à 9600, état 1
 fin du son
+processus attaché : com.android.providers.media.module (un autre processus Windows : true)
 préparé : 250 ms, en lecture false
 déplacé à 100 ms
 en lecture true
+application : com.android.providers.media.MediaApplication
 lecture terminée à 250 ms
 erreur : 1, -1010
 fin du lecteur

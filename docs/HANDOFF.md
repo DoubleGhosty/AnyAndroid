@@ -654,8 +654,13 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `--system-server` par défaut (même jour ; `--app-in-system-server` pour l'ancien mode) :
    sondes par `ProcessDebug` (PROBE, DRAWN) et `aa.launcher`, `--wall-clock-offset` vers les
    enfants. Une référence e2e montre désormais « processus attaché : system (system_server
-   seul) » puis le processus de l'application « (un autre processus Windows : true) ». Suite :
-   M3, M1 bis.
+   seul) » puis le processus de l'application « (un autre processus Windows : true) ». M1 bis
+   (22 décembre) : clé `ProcessList.key(nom, uid)` partout (`thread(nom, paquet)`,
+   `whenAttached`, écouteurs de mort qui reçoivent la clé) ; tous les fournisseurs étrangers
+   dans leur processus ; `exec image:/apex/…` et `image cat` lisent un APK de module APEX ;
+   attributs étendus du VFS (`Mount::getxattr`…, flux NTFS `aa.xattr.<hex>`). Démarrer
+   MediaProvider coûte ≈ 20 s : les tests qui l'utilisent attendent. Suite : M3, récepteurs
+   déclarés des autres paquets.
 
 ## 10. Savoir-faire technique
 

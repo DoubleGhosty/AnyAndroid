@@ -14,14 +14,19 @@ import java.util.Set;
  * (attachApplicationLocked); the work waiting for it then runs. A process that dies is forgotten:
  * the next request starts it again. A process of another package (ADR-012: a system application
  * of the image) is started with that package's APK, read from the image, and its uid.
+ *
+ * <p>A process is known by its name and uid (ProcessRecord, ADR-012 M1 bis): two packages may
+ * use the same process name under different uids (Contacts and ContactsProvider:
+ * android.process.acore), and each then gets its own. Its key here is {@link #key}; its name is
+ * still the Android one (Application.getProcessName).
  */
 final class ProcessList {
   private final PackageService packages;
-  /** The package of each process started for another package (absent: the application's). */
+  /** The package of each process (by key). */
   private final Map<String, String> packageOf = new HashMap<>();
 
   private final Map<String, Object> threads = new HashMap<>();
-  private final Map<Integer, String> names = new HashMap<>();
+  private final Map<Integer, String> keys = new HashMap<>();
   private final Map<String, List<Runnable>> waiting = new HashMap<>();
   private final Map<String, List<Runnable>> failures = new HashMap<>();
   private final Set<String> starting = new HashSet<>();
@@ -32,28 +37,54 @@ final class ProcessList {
     aa.host.Processes.onDeath = this::died;
   }
 
+  /** The key of the process `name` of the uid `uid` (ProcessRecord: process name and uid). */
+  static String key(String name, int uid) {
+    return name + "#" + (uid % 100000);
+  }
+
+  /** The Android name of the process of `key`. */
+  static String nameOf(String key) {
+    return key.substring(0, key.lastIndexOf('#'));
+  }
+
+  /** The key of the process `name` of the package `packageName` (null: the application's). */
+  String keyOf(String name, String packageName) {
+    String pkg = packageName != null ? packageName : packages.packageName();
+    android.content.pm.ApplicationInfo ai = packages.getApplicationInfo(pkg, 0, 0);
+    return key(name, ai != null ? ai.uid : 0);
+  }
+
   /** Whether a process of that package (not the application's) is attached or starting. */
   synchronized boolean runsPackage(String packageName) {
     for (Map.Entry<String, String> e : packageOf.entrySet()) {
-      if (e.getValue().equals(packageName) && (threads.containsKey(e.getKey()) || starting.contains(e.getKey()))) {
+      if (e.getValue().equals(packageName) && !packages.ours(packageName)
+          && (threads.containsKey(e.getKey()) || starting.contains(e.getKey()))) {
         return true;
       }
     }
     return false;
   }
 
-  /** The package whose process `name` is (the application's when none was given). */
-  synchronized String packageOf(String name) {
-    String p = packageOf.get(name);
+  /** The package whose process `key` is (the application's when none was recorded). */
+  synchronized String packageOf(String key) {
+    String p = packageOf.get(key);
     return p != null ? p : packages.packageName();
   }
 
-  /** The IApplicationThread of the process `name`, null if it is not attached. */
-  synchronized Object thread(String name) {
-    return threads.get(name);
+  /** The IApplicationThread of the application's process `name`, null if it is not attached. */
+  Object thread(String name) {
+    return thread(name, null);
   }
 
-  /** Runs `work` once the process `name` is attached, starting it if needed. */
+  /** The IApplicationThread of the process `name` of `packageName`, null if it is not attached. */
+  Object thread(String name, String packageName) {
+    String key = keyOf(name, packageName);
+    synchronized (this) {
+      return threads.get(key);
+    }
+  }
+
+  /** Runs `work` once the application's process `name` is attached, starting it if needed. */
   void whenAttached(String name, Runnable work) {
     whenAttached(name, work, null);
   }
@@ -65,13 +96,15 @@ final class ProcessList {
 
   /** The same for a process of the package `packageName` (null: the application's). */
   void whenAttached(String name, String packageName, Runnable work, Runnable failed) {
+    String pkg = packageName != null ? packageName : packages.packageName();
+    String key = keyOf(name, pkg);
     boolean launch;
     synchronized (this) {
-      if (packageName != null && !packages.ours(packageName)) packageOf.put(name, packageName);
-      if (!threads.containsKey(name)) {
-        waiting.computeIfAbsent(name, n -> new ArrayList<>()).add(work);
-        if (failed != null) failures.computeIfAbsent(name, n -> new ArrayList<>()).add(failed);
-        launch = starting.add(name);
+      packageOf.putIfAbsent(key, pkg);
+      if (!threads.containsKey(key)) {
+        waiting.computeIfAbsent(key, n -> new ArrayList<>()).add(work);
+        if (failed != null) failures.computeIfAbsent(key, n -> new ArrayList<>()).add(failed);
+        launch = starting.add(key);
         work = null;
       } else {
         launch = false;
@@ -82,14 +115,15 @@ final class ProcessList {
       return;
     }
     if (!launch) return;
-    launch(name);
+    launch(key);
   }
 
   /** startProcessLocked, on a thread of its own (the start waits for the new process's link). */
-  private void launch(String name) {
+  private void launch(String key) {
+    String name = nameOf(key);
     Thread t = new Thread(() -> {
       try {
-        String owner = packageOf(name);
+        String owner = packageOf(key);
         int pid;
         if (packages.ours(owner)) {
           System.err.println("I/ActivityManager: Start proc " + name + " for service");
@@ -102,15 +136,15 @@ final class ProcessList {
         }
         // Its pid is known from now on: a death before it attaches is seen too.
         synchronized (this) {
-          names.put(pid, name);
+          keys.put(pid, key);
         }
       } catch (RuntimeException e) {
         System.err.println("W/ActivityManager: [AnyAndroid] processus " + name + " non démarré : " + e.getMessage());
         List<Runnable> onFailure;
         synchronized (this) {
-          starting.remove(name);
-          waiting.remove(name);
-          onFailure = failures.remove(name);
+          starting.remove(key);
+          waiting.remove(key);
+          onFailure = failures.remove(key);
         }
         if (onFailure != null) for (Runnable r : onFailure) r.run();
       }
@@ -119,45 +153,46 @@ final class ProcessList {
     t.start();
   }
 
-  /** attachApplicationLocked: the process `name` (pid) is attached; its waiting work runs. */
-  void attached(int pid, String name, Object thread) {
+  /** attachApplicationLocked: the process `key` (pid) is attached; its waiting work runs. */
+  void attached(int pid, String key, Object thread) {
     List<Runnable> run;
     synchronized (this) {
-      threads.put(name, thread);
-      names.put(pid, name);
-      starting.remove(name);
-      run = waiting.remove(name);
-      failures.remove(name);
+      threads.put(key, thread);
+      keys.put(pid, key);
+      starting.remove(key);
+      run = waiting.remove(key);
+      failures.remove(key);
     }
     if (run != null) for (Runnable r : run) r.run();
   }
 
+  /** Listeners of process deaths: they get the process's key ({@link #key}). */
   synchronized void addDeathListener(java.util.function.Consumer<String> listener) {
     deathListeners.add(listener);
   }
 
   /** appDiedLocked: the process is forgotten, its components' records are told. */
   private void died(int pid) {
-    String name;
+    String key;
     boolean wasAttached;
     boolean relaunch = false;
     List<java.util.function.Consumer<String>> listeners;
     synchronized (this) {
-      name = names.remove(pid);
-      if (name == null) return;
-      wasAttached = threads.remove(name) != null;
-      if (!wasAttached && starting.contains(name)) {
+      key = keys.remove(pid);
+      if (key == null) return;
+      wasAttached = threads.remove(key) != null;
+      if (!wasAttached && starting.contains(key)) {
         // Died while starting (before attachApplication), as GmsCore does when it restarts
         // itself: the work waiting for it would wait forever; the process is started again.
-        List<Runnable> pending = waiting.get(name);
+        List<Runnable> pending = waiting.get(key);
         relaunch = pending != null && !pending.isEmpty();
-        if (!relaunch) starting.remove(name);
+        if (!relaunch) starting.remove(key);
       }
       listeners = new ArrayList<>(deathListeners);
     }
-    System.err.println("I/ActivityManager: Process " + name + " (pid " + pid + ") has died"
+    System.err.println("I/ActivityManager: Process " + nameOf(key) + " (pid " + pid + ") has died"
         + (wasAttached ? "" : " before attaching"));
-    if (relaunch) launch(name);
-    if (wasAttached) for (java.util.function.Consumer<String> l : listeners) l.accept(name);
+    if (relaunch) launch(key);
+    if (wasAttached) for (java.util.function.Consumer<String> l : listeners) l.accept(key);
   }
 }

@@ -611,6 +611,31 @@ void print_audio_summary() {
   ExitProcess(UINT(code));
 }
 
+// A file of the device from a system image: a path of the system partition (with /system before
+// it for a system-as-root image: /product is /system/product), or of an APEX module under /apex
+// (MediaProvider of com.android.mediaprovider), read through the module's payload as /apex
+// serves it.
+std::vector<uint8_t> read_device_file(std::unique_ptr<image::FileSystem> fsys, const std::string& device) {
+  if (text::starts_with(device, "/apex/")) {
+    auto apexes = vfs::apex_mount(std::make_shared<image::SystemImage>(std::move(fsys)));
+    auto f = apexes->open(device.substr(5), 0, 0);
+    std::vector<uint8_t> bytes(size_t(f->stat().size));
+    size_t got = 0;
+    while (got < bytes.size()) {
+      size_t n = f->read(got, std::span<uint8_t>(bytes.data() + got, bytes.size() - got));
+      if (n == 0) break;
+      got += n;
+    }
+    bytes.resize(got);
+    return bytes;
+  }
+  try {
+    return fsys->read_file(device, 2ull << 30);
+  } catch (const std::exception&) {
+    return fsys->read_file("/system" + device, 2ull << 30);
+  }
+}
+
 int cmd_exec(const Args& a) {
   if (a.positional.size() < 2) {
     usage();
@@ -643,12 +668,7 @@ int cmd_exec(const Args& a) {
       if (!a.has("--system-image")) throw std::runtime_error("image: demande --system-image");
       image::OpenedImage img = image::open_image(path_from_utf8(a.get("--system-image")));
       auto fsys = image::open_filesystem(img.source);
-      std::string device = file.substr(6);
-      try {
-        bytes = fsys->read_file(device, 1ull << 30);
-      } catch (const std::exception&) {
-        bytes = fsys->read_file("/system" + device, 1ull << 30);  // system-as-root: /product is /system/product
-      }
+      bytes = read_device_file(std::move(fsys), file.substr(6));
     } else {
       bytes = read_file(path_from_utf8(file), 512u << 20);
     }
@@ -1055,7 +1075,7 @@ int cmd_image(const Args& a) {
         err("usage : anyandroid image cat <image> <chemin> --output <fichier>");
         return kUsage;
       }
-      auto data = fsys->read_file(a.positional[2], 2ull << 30);
+      auto data = read_device_file(std::move(fsys), a.positional[2]);
       write_file(path_from_utf8(a.get("--output")), data);
       out(std::to_string(data.size()) + " octets écrits dans " + a.get("--output") + "\n");
       return kOk;

@@ -86,16 +86,18 @@ public final class ActivityService extends IActivityManager.Stub {
     int pid = Binder.getCallingPid();
     String child = pid != android.os.Process.myPid() ? aa.host.Processes.nameOf(pid) : null;
     if (child != null) {
+      // Known by its name and uid (ADR-012 M1 bis).
+      String key = ProcessList.key(child, Binder.getCallingUid());
       try {
         // Its package's (ADR-012: another package's process is bound with that package).
-        android.content.pm.ApplicationInfo ai = packages.getApplicationInfo(processes.packageOf(child), 0, 0);
+        android.content.pm.ApplicationInfo ai = packages.getApplicationInfo(processes.packageOf(key), 0, 0);
         aa.host.ProcessLauncher.bindApplication(app, ai, child, android.app.ActivityThread.getPackageManager(), false);
       } catch (android.os.RemoteException e) {
         throw new IllegalStateException(e);
       }
       aa.host.Launcher.log("processus attaché : " + child + " (un autre processus Windows : "
           + (pid != android.os.Process.myPid()) + ")");
-      processes.attached(pid, child, app);
+      processes.attached(pid, key, app);
       return;
     }
     if (attachHandler == null) throw new IllegalStateException("[AnyAndroid] processus attaché sans lanceur");
@@ -696,12 +698,10 @@ public final class ActivityService extends IActivityManager.Stub {
     String first = info.applicationInfo == null ? packages.processName() : info.applicationInfo.processName;
     String process = info.processName != null ? info.processName : first;
     if (!info.packageName.equals(packages.packageName())) {
-      // Another package's provider (ADR-012, M1): published by that package's process when the
-      // package already runs one (started for a service: GmsCore's for the Play Store), unless
-      // the caller is that process (ContentProviderRecord.canRunHere: same process and uid);
-      // otherwise hosted here as before (processes are still told apart by name alone, and the
-      // image's applications share names with the one launched: android.process.acore). With
-      // --single-process, always hosted here.
+      // Another package's provider (ADR-012 M1 bis): published by that package's process,
+      // started if needed (processes are known by name and uid), unless the caller is that
+      // process (ContentProviderRecord.canRunHere: same process and uid). With --single-process,
+      // hosted here.
       if (!aa.host.Processes.enabled()) return systemProvider(info);
       int callerUid = Binder.getCallingUid();
       if (process.equals(callerProcess()) && info.applicationInfo != null
@@ -711,7 +711,6 @@ public final class ActivityService extends IActivityManager.Stub {
         aa.host.Reflect.set(holder, "mLocal", true);
         return holder;
       }
-      if (!processes.runsPackage(info.packageName)) return systemProvider(info);
       return remoteProvider(name, info, process, first);
     }
     if (aa.host.Processes.enabled()) {

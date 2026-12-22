@@ -61,6 +61,24 @@
   de tous les paquets, permissions d'un uid partagé, `getPkgList` du processus appelant.*
 - **M1 bis** : processus identifiés par nom et uid ; tous les fournisseurs des autres paquets
   dans leurs processus ; récepteurs déclarés des autres paquets.
+  *Fait le 22 décembre pour les processus et les fournisseurs : `ProcessList` connaît un
+  processus par sa clé `nom#uid` (`ProcessRecord`) ; Contacts et ContactsProvider, de même nom
+  `android.process.acore`, ne se confondent plus. Tout fournisseur d'un autre paquet est publié
+  par le processus de ce paquet, démarré au besoin (plus d'hébergement dans le premier
+  processus). Les huit tests cassés le 20 décembre passent, après ce qu'il a fallu pour faire
+  tourner MediaProvider (module APEX) dans son propre processus : son APK lu dans l'APEX
+  (`exec image:/apex/…`, aussi `image cat`), les imports de ses bibliothèques (libc++ du
+  module, leveldb, libfuse : variantes `*_l`, sémaphores, `writev`, `nftw`, `basename`,
+  `__cxa_thread_atexit_impl`, API de liblog d'Android 11, `libstatssocket`, déroulement C++ qui
+  termine le processus faute de dérouleur ELF, `splice` et `posix_spawn` refusés), les
+  attributs étendus `user.*` (flux NTFS de remplacement, MediaProvider y garde l'UUID de sa
+  base) et `Class.getFields`/`getField`, qui ignoraient les champs des interfaces (les colonnes
+  `@Column` de `MediaStore` lues par `ProjectionHelper`), et la fonction SQL `REGEXP` de
+  l'extension ICU de SQLite, intégrée à celle d'Android (MediaProvider exclut avec elle ses
+  fichiers en attente ; « no such function: REGEXP » sinon). Preuves : test unitaire
+  `bionic_media_provider_imports`, e2e `host-sqlite` (REGEXP : correspondance entière, motif de
+  MediaProvider, NULL), DeskClock (alarmes, sonnerie) et `process-sound` avec MediaProvider dans
+  son processus. Restent les récepteurs déclarés des autres paquets.*
 - **M2** : activités dans un autre processus (fenêtres d'un enfant composées par le premier
   processus : mémoire graphique partagée entre processus). Preuve : « Sign in » du Play Store
   ouvre le parcours d'ajout de compte de GmsCore (e2e avec sondes de pixels).
