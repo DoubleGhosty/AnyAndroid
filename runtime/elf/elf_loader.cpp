@@ -63,6 +63,7 @@ constexpr uint64_t kPage = 4096;
 
 // The AArch64 translator (ADR-013), when the arm64 module installed it.
 AArch64Runner g_aarch64 = nullptr;
+AArch64Import g_aarch64_import = nullptr;
 
 uint64_t page_floor(uint64_t v) { return v & ~(kPage - 1); }
 uint64_t page_ceil(uint64_t v) { return (v + kPage - 1) & ~(kPage - 1); }
@@ -336,19 +337,11 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
       if (type == kSttGnuIfunc) v = call_resolver(lib->aarch64_, v);
     } else {
       std::string sym = str(s.name);
-      if (lib->aarch64_) {
-        // The host's exports are x86_64 code: the imports of AArch64 code go through trampolines
-        // of the translator (ADR-013, A2).
-        if (bind == kStbWeak) {
-          if (index >= resolved.size()) resolved.resize(index + 1);
-          resolved[index] = {true, 0};
-          return 0;
-        }
-        fail(name, "symbole importé \"" + sym + "\" : les imports du code AArch64 ne sont pas encore traduits");
-      }
       void* found = resolve ? resolve(sym) : nullptr;
       if (found) {
         v = reinterpret_cast<uintptr_t>(found);
+        // The host's functions are x86_64 code: AArch64 code calls them through trampolines.
+        if (lib->aarch64_) v = g_aarch64_import(v, sym);
       } else if (bind != kStbWeak) {
         fail(name, "cannot locate symbol \"" + sym + "\" referenced by \"" + name + "\"");
       }
@@ -602,7 +595,10 @@ void Library::run_initializers() {
   }
 }
 
-void set_aarch64_runner(AArch64Runner run) { g_aarch64 = run; }
+void set_aarch64_runner(AArch64Runner run, AArch64Import import) {
+  g_aarch64 = run;
+  g_aarch64_import = import;
+}
 AArch64Runner aarch64_runner() { return g_aarch64; }
 
 const void* Library::find_sym(std::string_view name) const {

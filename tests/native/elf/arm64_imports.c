@@ -1,0 +1,58 @@
+// AArch64 code calling the host (runtime/arm64, ADR-013, A2): bionic's shims through the
+// translator's trampolines, AAPCS64 arguments converted to System V (integers, pointers, doubles,
+// stack arguments, variadic calls), a va_list passed on to vsnprintf, results in X0 and D0, errno.
+typedef unsigned long size_t;
+typedef __builtin_va_list va_list;
+
+int snprintf(char* out, size_t n, const char* fmt, ...);
+int vsnprintf(char* out, size_t n, const char* fmt, va_list ap);
+int sscanf(const char* s, const char* fmt, ...);
+size_t strlen(const char* s);
+void* malloc(size_t n);
+void free(void* p);
+long strtol(const char* s, char** end, int base);
+double strtod(const char* s, char** end);
+int* __errno(void);
+double host_mix(long a, double b, long c, double d, long e, long f, long g, long h, long i, double j);
+
+int formatted(char* out, size_t n, const char* fmt, ...) {
+  va_list ap;
+  __builtin_va_start(ap, fmt);
+  int r = vsnprintf(out, n, fmt, ap);
+  __builtin_va_end(ap);
+  return r;
+}
+
+// Thirteen arguments: X0-X7, three on the stack, two doubles in D0 and D1.
+int direct(char* out, size_t n) {
+  return snprintf(out, n, "%d|%s|%.2f|%ld|%c|%x|%.1f|%d|%d|%d", 42, "abc", 3.14159, -7L, 'z', 255, 2.5, 1, 2, 3);
+}
+
+// Through a va_list: integers past the registers, doubles, a width from `*`.
+int through_va_list(char* out, size_t n) {
+  return formatted(out, n, "%s=%*d %.3f %lld %g %u %d %d %d %d", "v", 5, 12, 0.125, -9000000000LL, 1e-3, 7u, 1, 2, 3, 4);
+}
+
+long count(const char* s) { return (long)strlen(s); }
+
+long heap(void) {
+  unsigned char* p = malloc(1000);
+  if (!p) return -1;
+  long s = 0;
+  for (int i = 0; i < 1000; ++i) p[i] = (unsigned char)i;
+  for (int i = 0; i < 1000; ++i) s += p[i];
+  free(p);
+  return s;
+}
+
+int range_errno(void) {
+  *__errno() = 0;
+  strtol("999999999999999999999999", 0, 10);
+  return *__errno();
+}
+
+double parse(const char* s) { return strtod(s, 0); }
+
+double mix(void) { return host_mix(1, 2.5, 3, 4.5, 5, 6, 7, 8, 9, 10.5); }
+
+int scan(const char* s, int* a, char* word, double* d) { return sscanf(s, "%d %15s %lf", a, word, d); }

@@ -3,7 +3,12 @@
 // live at their host addresses (the ELF loader maps the AArch64 objects as it maps the x86_64
 // ones); a guest call runs on a stack of its thread and ends when it returns to a sentinel.
 //
-// A1 (this module so far): calls of AArch64 functions with integer arguments and result.
+// A1: calls of AArch64 functions with integer arguments and result. A2: imports of the host's
+// functions through trampolines (SVC #1 then RET; the entry's index follows), AAPCS64 converted to
+// System V by host_call.S: X0-X5 to the six integer registers, X6, X7 and eight words of the
+// guest's stack to the host's stack, V0-V7 to XMM0-7 (%al = 8 for variadic callees); a va_list of
+// the printf and scanf families is rebuilt from its format; RAX, RDX, XMM0, XMM1 go back to X0, X1,
+// V0, V1.
 #pragma once
 
 #include <cstdint>
@@ -18,5 +23,7 @@ void install();
 // Calls the AArch64 function at `fn` with up to eight integer or pointer arguments (X0-X7, as
 // AAPCS64 passes them) and returns X0.
 uint64_t call(uintptr_t fn, std::span<const uint64_t> args);
+// The same for a function whose result is a double (D0).
+double call_double(uintptr_t fn, std::span<const uint64_t> args);
 
 }  // namespace aa::arm64

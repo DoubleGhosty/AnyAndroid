@@ -100,4 +100,11 @@ add_custom_command(OUTPUT ${arm_calc}
   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/arm64_calc.c
   COMMENT "clang : libaa_arm64calc.so"
   VERBATIM)
-add_custom_target(aa_elf_test_libs ALL DEPENDS ${outputs} ${arm} ${arm_calc})
+set(arm_imports ${CMAKE_CURRENT_BINARY_DIR}/libaa_arm64imports.so)
+add_custom_command(OUTPUT ${arm_imports}
+  COMMAND ${AA_CLANG} --target=aarch64-linux-android26 -fPIC -O2 -nostdlib -shared -fuse-ld=lld
+          -fno-builtin -Wl,-soname,libaa_arm64imports.so ${CMAKE_CURRENT_SOURCE_DIR}/arm64_imports.c -o ${arm_imports}
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/arm64_imports.c
+  COMMENT "clang : libaa_arm64imports.so"
+  VERBATIM)
+add_custom_target(aa_elf_test_libs ALL DEPENDS ${outputs} ${arm} ${arm_calc} ${arm_imports})

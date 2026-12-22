@@ -1,10 +1,13 @@
-// AArch64 libraries by translation (runtime/arm64, ADR-013, A1): a library built by clang for
+// AArch64 libraries by translation (runtime/arm64, ADR-013). A1: a library built by clang for
 // aarch64-linux-android26 is loaded by the ELF loader (AArch64 relocations, pages not executable
 // for the host), its constructor runs through the translator, and its functions are called with
-// integer and pointer arguments, reading and writing the host's memory.
+// integer and pointer arguments, reading and writing the host's memory. A2: its imports of
+// bionic's shims go through trampolines (AAPCS64 to System V, variadic calls, va_list, doubles).
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -12,6 +15,7 @@
 #include <vector>
 
 #include "arm64/arm64.h"
+#include "bionic/bionic.h"
 #include "elf/elf_loader.h"
 #include "test.h"
 
@@ -80,4 +84,67 @@ TEST(arm64_runs_aarch64_library) {
   }
   CHECK(faulted);
   CHECK_EQ(call(*lib, "fib", {10}), uint64_t(55));
+}
+
+namespace {
+
+// A host function with mixed arguments: seven integers (the last on the stack in System V) and
+// three doubles.
+double AA_SYSV host_mix(long long a, double b, long long c, double d, long long e, long long f, long long g, long long h,
+                        long long i, double j) {
+  return double(a) + 2 * b + 3 * double(c) + 4 * d + 5 * double(e) + 6 * double(f) + 7 * double(g) + 8 * double(h) +
+         9 * double(i) + 10 * j;
+}
+
+}  // namespace
+
+TEST(arm64_calls_the_host) {
+  arm64::install();
+  bionic::attach({});
+  std::vector<uint8_t> file = arm64_lib("libaa_arm64imports.so");
+  CHECK(file.size() > 1000);
+  auto lib = elf::Library::load(file, "libaa_arm64imports.so", [](std::string_view sym) -> void* {
+    if (sym == "host_mix") return reinterpret_cast<void*>(&host_mix);
+    return bionic::lookup(sym);
+  });
+  lib->run_initializers();
+
+  char out[256] = {};
+  auto text = [&](const char* fn) {
+    std::fill(std::begin(out), std::end(out), '\0');
+    uint64_t n = call(*lib, fn, {reinterpret_cast<uintptr_t>(out), sizeof out});
+    CHECK_EQ(n, uint64_t(std::strlen(out)));
+    return std::string(out);
+  };
+  // A variadic import with thirteen arguments (three on the guest's stack, two doubles).
+  CHECK_EQ(text("direct"), std::string("42|abc|3.14|-7|z|ff|2.5|1|2|3"));
+  // An AAPCS64 va_list passed on to vsnprintf.
+  CHECK_EQ(text("through_va_list"), std::string("v=   12 0.125 -9000000000 0.001 7 1 2 3 4"));
+
+  const char* word = "translation";
+  CHECK_EQ(call(*lib, "count", {reinterpret_cast<uintptr_t>(word)}), uint64_t(11));
+  CHECK_EQ(call(*lib, "heap"), uint64_t(3 * 32640 + 231 * 232 / 2));  // the bytes i & 0xff, i < 1000
+  CHECK_EQ(call(*lib, "range_errno"), uint64_t(34));  // ERANGE
+
+  // Doubles: D0 of the guest from XMM0 of the host.
+  auto as_double = [](const elf::Library& l, const char* fn, std::initializer_list<uint64_t> args) {
+    void* f = l.symbol(fn);
+    CHECK(f != nullptr);
+    return arm64::call_double(reinterpret_cast<uintptr_t>(f), std::span<const uint64_t>(args.begin(), args.size()));
+  };
+  const char* number = "6.25e2";
+  CHECK_EQ(as_double(*lib, "parse", {reinterpret_cast<uintptr_t>(number)}), 625.0);
+  CHECK_EQ(as_double(*lib, "mix", {}), host_mix(1, 2.5, 3, 4.5, 5, 6, 7, 8, 9, 10.5));
+
+  // A variadic import with pointers only.
+  int a = 0;
+  char w[16] = {};
+  double d = 0;
+  const char* input = "17 words 0.5";
+  CHECK_EQ(call(*lib, "scan", {reinterpret_cast<uintptr_t>(input), reinterpret_cast<uintptr_t>(&a),
+                               reinterpret_cast<uintptr_t>(w), reinterpret_cast<uintptr_t>(&d)}),
+           uint64_t(3));
+  CHECK_EQ(a, 17);
+  CHECK_EQ(std::string(w), std::string("words"));
+  CHECK_EQ(d, 0.5);
 }

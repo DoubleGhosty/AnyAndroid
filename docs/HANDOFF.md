@@ -179,7 +179,8 @@ Windows (27 suites) ne démarrait plus le 23 octobre : toutes les exécutions é
 secondes sans journal, un problème du compte GitHub Actions et non du code.
 Avec `-DAA_ARM64=ON` (activé par la CI Windows), dynarmic et le module `runtime/arm64` sont
 construits et le chargeur ELF exécute les `.so` AArch64 par traduction
-([ADR-013](adr/ADR-013-bibliotheques-arm64.md) ; test unitaire `arm64_runs_aarch64_library`).
+([ADR-013](adr/ADR-013-bibliotheques-arm64.md) ; tests unitaires `arm64_runs_aarch64_library` et
+`arm64_calls_the_host`).
 Avec `-DAA_R8_JAR` le code d'hôte Java est construit et les suites `host-probe`,
 `host-services` et `launch` s'ajoutent (elles exigent aussi `AA_SYSTEM_IMAGE`).
 

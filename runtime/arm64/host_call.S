@@ -1,0 +1,54 @@
+// A call of a host function (System V AMD64) for AArch64 code (arm64.cpp, ADR-013): arguments
+// already converted from AAPCS64 into a HostCall, results written back into it.
+//
+//   void aa_arm64_host_call(HostCall* c)   (System V: c in %rdi)
+//
+// HostCall: 0 fn, 8 gpr[6] (%rdi %rsi %rdx %rcx %r8 %r9), 64 xmm[8] (16 bytes each), 192 stack
+// (pointer to the 8-byte stack arguments), 200 count, 208 rax, 216 rdx, 224 xmm0, 240 xmm1.
+// %al = 8: a variadic callee may read every vector register.
+        .text
+        .globl  aa_arm64_host_call
+        .p2align 4
+aa_arm64_host_call:
+        push    %rbp
+        mov     %rsp, %rbp
+        push    %rbx
+        push    %r12                    // %rsp is 16-byte aligned again
+        mov     %rdi, %rbx
+        mov     200(%rbx), %rcx
+        lea     15(,%rcx,8), %rax
+        and     $-16, %rax
+        sub     %rax, %rsp
+        mov     192(%rbx), %rsi
+        xor     %edx, %edx
+1:      cmp     %rcx, %rdx
+        jae     2f
+        mov     (%rsi,%rdx,8), %rax
+        mov     %rax, (%rsp,%rdx,8)
+        inc     %rdx
+        jmp     1b
+2:      movdqu  64(%rbx), %xmm0
+        movdqu  80(%rbx), %xmm1
+        movdqu  96(%rbx), %xmm2
+        movdqu  112(%rbx), %xmm3
+        movdqu  128(%rbx), %xmm4
+        movdqu  144(%rbx), %xmm5
+        movdqu  160(%rbx), %xmm6
+        movdqu  176(%rbx), %xmm7
+        mov     8(%rbx), %rdi
+        mov     16(%rbx), %rsi
+        mov     24(%rbx), %rdx
+        mov     32(%rbx), %rcx
+        mov     40(%rbx), %r8
+        mov     48(%rbx), %r9
+        mov     $8, %eax
+        call    *(%rbx)
+        mov     %rax, 208(%rbx)
+        mov     %rdx, 216(%rbx)
+        movdqu  %xmm0, 224(%rbx)
+        movdqu  %xmm1, 240(%rbx)
+        lea     -16(%rbp), %rsp
+        pop     %r12
+        pop     %rbx
+        pop     %rbp
+        ret
