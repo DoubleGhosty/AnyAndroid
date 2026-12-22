@@ -52,3 +52,39 @@ aa_arm64_host_call:
         pop     %rbx
         pop     %rbp
         ret
+
+// A host function calling an AArch64 function (arm64.cpp, on_guest_call): entered as that
+// function would be, System V arguments in place, the guest function in %r11. The registers go
+// into a HostCall on this stack (the caller's stack arguments after the return address), the
+// translator runs it (aa_arm64_guest_call), and the results come back in %rax, %rdx, %xmm0, %xmm1.
+        .globl  aa_arm64_guest_entry
+        .p2align 4
+aa_arm64_guest_entry:
+        push    %rbp
+        mov     %rsp, %rbp
+        sub     $256, %rsp              // a HostCall, 16-byte aligned
+        mov     %r11, 0(%rsp)
+        mov     %rdi, 8(%rsp)
+        mov     %rsi, 16(%rsp)
+        mov     %rdx, 24(%rsp)
+        mov     %rcx, 32(%rsp)
+        mov     %r8, 40(%rsp)
+        mov     %r9, 48(%rsp)
+        movdqu  %xmm0, 64(%rsp)
+        movdqu  %xmm1, 80(%rsp)
+        movdqu  %xmm2, 96(%rsp)
+        movdqu  %xmm3, 112(%rsp)
+        movdqu  %xmm4, 128(%rsp)
+        movdqu  %xmm5, 144(%rsp)
+        movdqu  %xmm6, 160(%rsp)
+        movdqu  %xmm7, 176(%rsp)
+        lea     16(%rbp), %rax          // the caller's stack arguments
+        mov     %rax, 192(%rsp)
+        mov     %rsp, %rdi
+        call    aa_arm64_guest_call
+        mov     208(%rsp), %rax
+        mov     216(%rsp), %rdx
+        movdqu  224(%rsp), %xmm0
+        movdqu  240(%rsp), %xmm1
+        leave
+        ret

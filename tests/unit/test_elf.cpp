@@ -130,7 +130,7 @@ TEST(elf_refuses_what_bionic_refuses) {
   CHECK_EQ(load_error("libaa_elftls_ie.so"),
            std::string("\"libaa_elftls_ie.so\" : TLS symbol \"ie\" in dlopened \"libaa_elftls_ie.so\" referenced from "
                        "\"libaa_elftls_ie.so\" using IE access model"));
-  if (!elf::aarch64_runner()) {  // without the translator (runtime/arm64, ADR-013)
+  if (!elf::aarch64_translator()) {  // without the translator (runtime/arm64, ADR-013)
     CHECK(load_error("libaa_elfarm64.so").find("machine ELF 183") != std::string::npos);
   }
   CHECK_EQ(load_error("libabsente.so"), std::string("library \"libabsente.so\" not found"));

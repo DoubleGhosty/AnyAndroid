@@ -192,7 +192,7 @@ le code d'un APK, `run` demande une confirmation.
 | G1 | La machine virtuelle : fils, mémoire, réflexion, JNI | terminée |
 | G2 | La vraie bibliothèque Java d'Android (libcore) | terminée |
 | G3 | Le vrai framework : activités, fenêtres, dessin, texte, son | terminée |
-| G4 | Le code natif des applications (`.so`) | 78 % |
+| G4 | Le code natif des applications (`.so`) | 80 % |
 | G5 | Les services Google : microG, puis les GApps | 47 % |
 
 Chaque avancée est prouvée par des tests automatiques sur les vraies applications d'Android ; le

@@ -107,4 +107,12 @@ add_custom_command(OUTPUT ${arm_imports}
   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/arm64_imports.c
   COMMENT "clang : libaa_arm64imports.so"
   VERBATIM)
-add_custom_target(aa_elf_test_libs ALL DEPENDS ${outputs} ${arm} ${arm_calc} ${arm_imports})
+set(arm_callbacks ${CMAKE_CURRENT_BINARY_DIR}/libaa_arm64callbacks.so)
+add_custom_command(OUTPUT ${arm_callbacks}
+  COMMAND ${AA_CLANG} --target=aarch64-linux-android29 -fPIC -O2 -nostdlib -shared -fuse-ld=lld
+          -fno-builtin -fstack-protector-all -Wl,-soname,libaa_arm64callbacks.so
+          ${CMAKE_CURRENT_SOURCE_DIR}/arm64_callbacks.c -o ${arm_callbacks}
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/arm64_callbacks.c
+  COMMENT "clang : libaa_arm64callbacks.so"
+  VERBATIM)
+add_custom_target(aa_elf_test_libs ALL DEPENDS ${outputs} ${arm} ${arm_calc} ${arm_imports} ${arm_callbacks})

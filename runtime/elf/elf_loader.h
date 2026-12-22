@@ -26,7 +26,8 @@
 //    (set_aarch64_runner, runtime/arm64, ADR-013): same mapping and relocations under their AArch64
 //    numbers; their code pages are not executable for the host, and their initializers,
 //    finalizers and IFUNC resolvers run through the translator; their imports of host functions
-//    go through its trampolines (AArch64Import). Not yet: their TLS.
+//    go through its trampolines; their code ranges are given to it (the host calling a function
+//    of theirs faults there); their TLS relocations are AArch64's, TLSDESC included.
 // Not yet: symbol versions (names only), DT_SYMBOLIC lookup order.
 
 #include <cstdint>
@@ -69,14 +70,22 @@ struct DynamicInfo {
 };
 DynamicInfo read_dynamic_info(std::span<const uint8_t> file);
 
-// Runs the AArch64 function at `fn` with integer arguments (X0-X7) and returns X0.
-using AArch64Runner = uint64_t (*)(uintptr_t fn, std::span<const uint64_t> args);
-// The address AArch64 code uses for a symbol of the host found at `host`: a trampoline into the
-// translator for a function, the object itself for data or AArch64 code.
-using AArch64Import = uintptr_t (*)(uintptr_t host, std::string_view name);
-// Installs the translator (runtime/arm64): AArch64 objects are refused without it.
-void set_aarch64_runner(AArch64Runner run, AArch64Import import);
-AArch64Runner aarch64_runner();
+// The AArch64 translator (runtime/arm64, ADR-013).
+struct AArch64Translator {
+  // Runs the AArch64 function at `fn` with integer arguments (X0-X7) and returns X0.
+  uint64_t (*run)(uintptr_t fn, std::span<const uint64_t> args) = nullptr;
+  // The address AArch64 code uses for a symbol of the host found at `host`: a trampoline into the
+  // translator for a function, the object itself for data or AArch64 code.
+  uintptr_t (*import)(uintptr_t host, std::string_view name) = nullptr;
+  // The guest resolver of R_AARCH64_TLSDESC (the descriptor's first word; its second is a
+  // TlsIndex*).
+  uintptr_t tls_descriptor = 0;
+  // An AArch64 library's code mapped (added) or unmapped.
+  void (*code)(uintptr_t begin, uintptr_t end, bool added) = nullptr;
+};
+// Installs the translator: AArch64 objects are refused without it.
+void set_aarch64_translator(const AArch64Translator* translator);
+const AArch64Translator* aarch64_translator();
 
 class Library {
  public:
@@ -130,6 +139,7 @@ class Library {
   size_t init_array_count_ = 0, fini_array_count_ = 0;
   bool initialized_ = false;
   bool aarch64_ = false;
+  std::vector<std::unique_ptr<std::pair<uint64_t, uint64_t>>> tls_descriptors_;  // TlsIndex of each TLSDESC
   size_t tls_module_ = 0;  // ELF TLS module id (elf_tls.h), 0 without PT_TLS
   const void* phdr_ = nullptr;
   uint16_t phnum_ = 0;

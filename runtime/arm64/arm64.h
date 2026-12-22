@@ -9,6 +9,11 @@
 // guest's stack to the host's stack, V0-V7 to XMM0-7 (%al = 8 for variadic callees); a va_list of
 // the printf and scanf families is rebuilt from its format; RAX, RDX, XMM0, XMM1 go back to X0, X1,
 // V0, V1.
+// A3: the host calls AArch64 functions (callbacks such as qsort's comparator, pthread_create's
+// routine) as System V code: their pages are not executable, the fault resumes in a stub that runs
+// the translator; each thread has a translator per nesting level (guest -> host -> guest) and a
+// TLS block for TPIDR_EL0 (stack guard at slot 5); R_AARCH64_TLSDESC resolves through the
+// translator to the ELF TLS blocks of elf_tls.h.
 #pragma once
 
 #include <cstdint>
@@ -25,5 +30,7 @@ void install();
 uint64_t call(uintptr_t fn, std::span<const uint64_t> args);
 // The same for a function whose result is a double (D0).
 double call_double(uintptr_t fn, std::span<const uint64_t> args);
+// The calling thread's TPIDR_EL0: its block of bionic's arm64 TLS slots.
+uint64_t thread_pointer();
 
 }  // namespace aa::arm64

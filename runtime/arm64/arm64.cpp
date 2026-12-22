@@ -2,6 +2,7 @@
 #include "arm64/arm64.h"
 
 #include "elf/elf_loader.h"
+#include "elf/elf_tls.h"
 
 #include <windows.h>
 
@@ -21,6 +22,7 @@
 #include <dynarmic/interface/A64/config.h>
 
 extern "C" __attribute__((sysv_abi)) void aa_arm64_host_call(void* call);
+extern "C" void aa_arm64_guest_entry();
 
 namespace aa::arm64 {
 
@@ -31,6 +33,8 @@ constexpr uint32_t kReturnSvc = 0xFFFF;
 constexpr uint32_t kSvcReturn = 0xD4000001u | (kReturnSvc << 5);  // SVC #imm16: 0xD4000001 | imm16 << 5
 // An import: SVC #1, then the entry's index in the word after the RET that follows.
 constexpr uint32_t kImportSvc = 1;
+// R_AARCH64_TLSDESC's resolver: SVC #2 then RET.
+constexpr uint32_t kTlsDescriptorSvc = 2;
 constexpr uint32_t kRet = 0xD65F03C0u;
 constexpr size_t kStackSize = 8u << 20;  // 8 MiB, a thread's default
 // Room kept above the guest's first frame: an import copies a few words beyond the guest's SP as
@@ -270,18 +274,22 @@ struct HostCall {
 static_assert(offsetof(HostCall, xmm) == 64 && offsetof(HostCall, stack) == 192 && offsetof(HostCall, rax) == 208 &&
               offsetof(HostCall, xmm0) == 224 && sizeof(HostCall) == 256);
 
-// The sentinel's page, shared by every thread (read by the translator only).
-uintptr_t sentinel() {
+// The guest code of the translator itself, shared by every thread (read by the translator only):
+// the sentinel at 0, the TLS descriptor resolver at 16.
+uintptr_t own_code() {
   static const uintptr_t at = [] {
     void* page = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    if (!page) throw std::runtime_error("arm64 : page sentinelle impossible");
-    std::memcpy(page, &kSvcReturn, 4);
+    if (!page) throw std::runtime_error("arm64 : page de code du traducteur impossible");
+    const uint32_t code[] = {kSvcReturn, 0, 0, 0, 0xD4000001u | (kTlsDescriptorSvc << 5), kRet};
+    std::memcpy(page, code, sizeof code);
     DWORD old;
     VirtualProtect(page, 4096, PAGE_READONLY, &old);
     return reinterpret_cast<uintptr_t>(page);
   }();
   return at;
 }
+uintptr_t sentinel() { return own_code(); }
+uintptr_t tls_descriptor_code() { return own_code() + 16; }
 
 template <typename T>
 T load(uint64_t at) {
@@ -294,43 +302,28 @@ void store(uint64_t at, T v) {
   std::memcpy(reinterpret_cast<void*>(uintptr_t(at)), &v, sizeof v);
 }
 
-// A thread's translator: guest memory is the host's (same addresses).
-class Thread final : public Dynarmic::A64::UserCallbacks {
- public:
-  Thread() {
-    stack_ = static_cast<uint8_t*>(VirtualAlloc(nullptr, kStackSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    if (!stack_) throw std::runtime_error("arm64 : pile de l'invité impossible");
-    Dynarmic::A64::UserConfig config;
-    config.callbacks = this;
-    config.tpidr_el0 = &tpidr_el0_;
-    config.tpidrro_el0 = &tpidrro_el0_;
-    config.enable_cycle_counting = false;
-    jit_ = std::make_unique<Dynarmic::A64::Jit>(config);
-  }
-  ~Thread() override {
-    jit_.reset();
-    VirtualFree(stack_, 0, MEM_RELEASE);
-  }
+// The guest's registers at a call (from the host) and its results.
+struct GuestRegs {
+  uint64_t x[8] = {};
+  Dynarmic::A64::Vector v[8] = {};
+  const uint64_t* stack = nullptr;  // words passed on the guest's stack
+  size_t stack_words = 0;
+  uint64_t x0 = 0, x1 = 0;
+  Dynarmic::A64::Vector v0 = {}, v1 = {};
+};
 
-  uint64_t call(uintptr_t fn, std::span<const uint64_t> args) {
-    if (args.size() > 8) throw std::invalid_argument("arm64 : plus de huit arguments");
-    for (size_t i = 0; i < args.size(); ++i) jit_->SetRegister(i, args[i]);
-    jit_->SetRegister(30, sentinel());                                   // LR: the sentinel
-    jit_->SetSP((reinterpret_cast<uintptr_t>(stack_) + kStackSize - kStackTopRoom) & ~uintptr_t(15));
-    jit_->SetPC(fn);
-    returned_ = false;
-    while (!returned_) {
-      jit_->Run();
-      if (fault_) {
-        std::string why = std::move(*fault_);
-        fault_.reset();
-        throw std::runtime_error(why);
-      }
-    }
-    d0_ = jit_->GetVector(0)[0];
-    return jit_->GetRegister(0);
-  }
-  uint64_t d0() const { return d0_; }
+class Thread;
+
+// One translator of a thread, for one nesting level (guest -> host -> guest runs the inner call
+// on the next level: a Jit is not re-entrant). Guest memory is the host's, at the same addresses.
+class Translator final : public Dynarmic::A64::UserCallbacks {
+ public:
+  explicit Translator(Thread& thread, uint64_t* tpidr_el0);
+  ~Translator() override = default;
+
+  // Runs `fn` from `sp` until it returns to the sentinel.
+  void run(uintptr_t fn, uint64_t sp, GuestRegs& r);
+  uint64_t sp() const { return jit_->GetSP(); }
 
   // Memory: the host's, at the same address.
   std::optional<std::uint32_t> MemoryReadCode(Dynarmic::A64::VAddr vaddr) override { return load<uint32_t>(vaddr); }
@@ -354,57 +347,7 @@ class Thread final : public Dynarmic::A64::UserCallbacks {
     fault_ = "arm64 : instruction non traduite à 0x" + hex(pc);
     jit_->HaltExecution();
   }
-  void CallSVC(std::uint32_t swi) override {
-    if (swi == kImportSvc) {
-      try {
-        call_host(import_at(load<uint64_t>(jit_->GetPC() + 4)));  // PC: the RET after the SVC
-        return;
-      } catch (const std::exception& e) {
-        fault_ = e.what();
-      }
-    } else if (swi == kReturnSvc) {
-      returned_ = true;
-    } else {
-      fault_ = "arm64 : SVC #" + std::to_string(swi) + " non pris en charge";
-    }
-    jit_->HaltExecution();
-  }
-
-  // An import: AAPCS64 (X0-X7, V0-V7, then the stack) to System V (six integer registers, eight
-  // vector registers, then the stack, in the same order: X6, X7, then the guest's stack words), the
-  // results back (RAX, RDX to X0, X1; XMM0, XMM1 to V0, V1). A va_list argument is converted.
-  void call_host(const Import& im) {
-    HostCall c{};
-    c.fn = im.host;
-    uint64_t x[8];
-    for (size_t i = 0; i < 8; ++i) x[i] = jit_->GetRegister(i);
-    for (size_t i = 0; i < 6; ++i) c.gpr[i] = x[i];
-    for (size_t i = 0; i < 8; ++i) {
-      Dynarmic::A64::Vector v = jit_->GetVector(i);
-      c.xmm[i][0] = v[0];
-      c.xmm[i][1] = v[1];
-    }
-    uint64_t stack[2 + kExtraStackWords];
-    stack[0] = x[6];
-    stack[1] = x[7];
-    std::memcpy(stack + 2, reinterpret_cast<const void*>(uintptr_t(jit_->GetSP())), kExtraStackWords * 8);
-    std::optional<VaConverter> va;
-    if (im.va != VaKind::kNone) {
-      // Both indexes are below 6 for every function of kVaFunctions: registers.
-      va.emplace(x[im.va_arg]);
-      if (im.va == VaKind::kPrintf) va->printf_format(reinterpret_cast<const char*>(uintptr_t(x[im.format_arg])));
-      if (im.va == VaKind::kWidePrintf) va->printf_format(reinterpret_cast<const char32_t*>(uintptr_t(x[im.format_arg])));
-      if (im.va == VaKind::kScanf) va->scanf_format(reinterpret_cast<const char*>(uintptr_t(x[im.format_arg])));
-      c.gpr[im.va_arg] = reinterpret_cast<uintptr_t>(va->list());
-    }
-    c.stack = stack;
-    c.count = 2 + kExtraStackWords;
-    aa_arm64_host_call(&c);
-    jit_->SetRegister(0, c.rax);
-    jit_->SetRegister(1, c.rdx);
-    jit_->SetVector(0, {c.xmm0[0], c.xmm0[1]});
-    jit_->SetVector(1, {c.xmm1[0], c.xmm1[1]});
-  }
+  void CallSVC(std::uint32_t swi) override;
   void ExceptionRaised(Dynarmic::A64::VAddr pc, Dynarmic::A64::Exception exception) override {
     fault_ = "arm64 : exception " + std::to_string(int(exception)) + " à 0x" + hex(pc);
     jit_->HaltExecution();
@@ -423,12 +366,61 @@ class Thread final : public Dynarmic::A64::UserCallbacks {
     std::snprintf(buf, sizeof buf, "%llx", static_cast<unsigned long long>(v));
     return buf;
   }
+  void call_host(const Import& im);
+  void tls_descriptor();
 
+  Thread& thread_;
+  uint64_t* tpidr_el0_;
+  uint64_t tpidrro_el0_ = 0;
   std::unique_ptr<Dynarmic::A64::Jit> jit_;
-  uint8_t* stack_ = nullptr;
-  uint64_t tpidr_el0_ = 0, tpidrro_el0_ = 0, d0_ = 0;
   bool returned_ = false;
   std::optional<std::string> fault_;
+};
+
+// A thread's guest state: its stack, its thread pointer block (bionic's TLS slots for arm64:
+// TPIDR_EL0 points to them, the stack guard at slot 5, [TPIDR_EL0 + 40]), its translators.
+class Thread {
+ public:
+  Thread() {
+    stack_ = static_cast<uint8_t*>(VirtualAlloc(nullptr, kStackSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!stack_) throw std::runtime_error("arm64 : pile de l'invité impossible");
+    slots_[kSlotThreadId] = reinterpret_cast<uintptr_t>(this);
+    slots_[kSlotStackGuard] = elf::stack_guard();
+    tpidr_el0_ = reinterpret_cast<uintptr_t>(slots_);
+  }
+  ~Thread() {
+    translators_.clear();
+    VirtualFree(stack_, 0, MEM_RELEASE);
+  }
+
+  // Calls `fn` on the next level: below the guest frames of the levels running (their SP), or
+  // from the top of the stack. Stack arguments are copied at the new SP.
+  void enter(uintptr_t fn, GuestRegs& r) {
+    if (depth_ == translators_.size()) translators_.push_back(std::make_unique<Translator>(*this, &tpidr_el0_));
+    uint64_t top = depth_ ? translators_[depth_ - 1]->sp() : reinterpret_cast<uintptr_t>(stack_) + kStackSize;
+    uint64_t sp = (top - kStackTopRoom - r.stack_words * 8) & ~uint64_t(15);
+    if (sp < reinterpret_cast<uintptr_t>(stack_) + 64 * 1024) throw std::runtime_error("arm64 : pile de l'invité épuisée");
+    if (r.stack_words) std::memcpy(reinterpret_cast<void*>(uintptr_t(sp)), r.stack, r.stack_words * 8);
+    Translator& t = *translators_[depth_];
+    ++depth_;
+    try {
+      t.run(fn, sp, r);
+    } catch (...) {
+      --depth_;
+      throw;
+    }
+    --depth_;
+  }
+  uint64_t tpidr_el0() const { return tpidr_el0_; }
+
+ private:
+  static constexpr size_t kSlotThreadId = 1, kSlotStackGuard = 5;  // tls_defines.h, arm64
+
+  uint8_t* stack_ = nullptr;
+  alignas(16) uint64_t slots_[16] = {};
+  uint64_t tpidr_el0_ = 0;
+  std::vector<std::unique_ptr<Translator>> translators_;
+  size_t depth_ = 0;
 };
 
 Thread& thread() {
@@ -436,19 +428,205 @@ Thread& thread() {
   return t;
 }
 
+Translator::Translator(Thread& thread, uint64_t* tpidr_el0) : thread_(thread), tpidr_el0_(tpidr_el0) {
+  Dynarmic::A64::UserConfig config;
+  config.callbacks = this;
+  config.tpidr_el0 = tpidr_el0_;
+  config.tpidrro_el0 = &tpidrro_el0_;
+  config.enable_cycle_counting = false;
+  jit_ = std::make_unique<Dynarmic::A64::Jit>(config);
+}
+
+void Translator::run(uintptr_t fn, uint64_t sp, GuestRegs& r) {
+  for (size_t i = 0; i < 8; ++i) jit_->SetRegister(i, r.x[i]);
+  for (size_t i = 0; i < 8; ++i) jit_->SetVector(i, r.v[i]);
+  jit_->SetRegister(30, sentinel());  // LR: the sentinel
+  jit_->SetSP(sp);
+  jit_->SetPC(fn);
+  returned_ = false;
+  while (!returned_) {
+    jit_->Run();
+    if (fault_) {
+      std::string why = std::move(*fault_);
+      fault_.reset();
+      throw std::runtime_error(why);
+    }
+  }
+  r.x0 = jit_->GetRegister(0);
+  r.x1 = jit_->GetRegister(1);
+  r.v0 = jit_->GetVector(0);
+  r.v1 = jit_->GetVector(1);
+}
+
+void Translator::CallSVC(std::uint32_t swi) {
+  try {
+    if (swi == kImportSvc) {
+      call_host(import_at(load<uint64_t>(jit_->GetPC() + 4)));  // PC: the RET after the SVC
+      return;
+    }
+    if (swi == kTlsDescriptorSvc) {
+      tls_descriptor();
+      return;
+    }
+    if (swi == kReturnSvc) {
+      returned_ = true;
+    } else {
+      fault_ = "arm64 : SVC #" + std::to_string(swi) + " non pris en charge";
+    }
+  } catch (const std::exception& e) {
+    fault_ = e.what();
+  }
+  jit_->HaltExecution();
+}
+
+// R_AARCH64_TLSDESC's resolver (bionic's tlsdesc_resolver_dynamic): X0 is the descriptor, whose
+// second word is the variable's TlsIndex; X0 becomes the variable's offset from TPIDR_EL0 (the
+// block is allocated anywhere: 64-bit arithmetic). Every other register is preserved.
+void Translator::tls_descriptor() {
+  const auto* index = reinterpret_cast<const elf::TlsIndex*>(uintptr_t(load<uint64_t>(jit_->GetRegister(0) + 8)));
+  uint64_t address = index->module ? reinterpret_cast<uintptr_t>(elf::tls_get_addr(index)) : index->offset;
+  jit_->SetRegister(0, address - *tpidr_el0_);
+}
+
+// An import: AAPCS64 (X0-X7, V0-V7, then the stack) to System V (six integer registers, eight
+// vector registers, then the stack, in the same order: X6, X7, then the guest's stack words), the
+// results back (RAX, RDX to X0, X1; XMM0, XMM1 to V0, V1). A va_list argument is converted.
+void Translator::call_host(const Import& im) {
+  HostCall c{};
+  c.fn = im.host;
+  uint64_t x[8];
+  for (size_t i = 0; i < 8; ++i) x[i] = jit_->GetRegister(i);
+  for (size_t i = 0; i < 6; ++i) c.gpr[i] = x[i];
+  for (size_t i = 0; i < 8; ++i) {
+    Dynarmic::A64::Vector v = jit_->GetVector(i);
+    c.xmm[i][0] = v[0];
+    c.xmm[i][1] = v[1];
+  }
+  uint64_t stack[2 + kExtraStackWords];
+  stack[0] = x[6];
+  stack[1] = x[7];
+  std::memcpy(stack + 2, reinterpret_cast<const void*>(uintptr_t(jit_->GetSP())), kExtraStackWords * 8);
+  std::optional<VaConverter> va;
+  if (im.va != VaKind::kNone) {
+    // Both indexes are below 6 for every function of kVaFunctions: registers.
+    va.emplace(x[im.va_arg]);
+    if (im.va == VaKind::kPrintf) va->printf_format(reinterpret_cast<const char*>(uintptr_t(x[im.format_arg])));
+    if (im.va == VaKind::kWidePrintf) va->printf_format(reinterpret_cast<const char32_t*>(uintptr_t(x[im.format_arg])));
+    if (im.va == VaKind::kScanf) va->scanf_format(reinterpret_cast<const char*>(uintptr_t(x[im.format_arg])));
+    c.gpr[im.va_arg] = reinterpret_cast<uintptr_t>(va->list());
+  }
+  c.stack = stack;
+  c.count = 2 + kExtraStackWords;
+  aa_arm64_host_call(&c);
+  jit_->SetRegister(0, c.rax);
+  jit_->SetRegister(1, c.rdx);
+  jit_->SetVector(0, {c.xmm0[0], c.xmm0[1]});
+  jit_->SetVector(1, {c.xmm1[0], c.xmm1[1]});
+}
+
+// --- Host -> guest --------------------------------------------------------------------------------
+
+// The AArch64 code of the loaded libraries: the host calling into it faults (its pages are not
+// executable), and the fault is turned into a call of the translator.
+struct CodeRanges {
+  std::mutex lock;
+  std::vector<std::pair<uintptr_t, uintptr_t>> ranges;
+};
+CodeRanges& code_ranges() {
+  static CodeRanges* r = new CodeRanges();
+  return *r;
+}
+bool guest_code(uintptr_t address) {
+  CodeRanges& c = code_ranges();
+  std::lock_guard<std::mutex> guard(c.lock);
+  for (const auto& [from, to] : c.ranges) {
+    if (address >= from && address < to) return true;
+  }
+  return false;
+}
+void note_code(uintptr_t begin, uintptr_t end, bool added) {
+  CodeRanges& c = code_ranges();
+  std::lock_guard<std::mutex> guard(c.lock);
+  if (added) {
+    c.ranges.emplace_back(begin, end);
+  } else {
+    std::erase(c.ranges, std::pair<uintptr_t, uintptr_t>(begin, end));
+  }
+}
+
+// A host function called an AArch64 function as System V code: an execute fault at the function's
+// own address. The fault resumes in aa_arm64_guest_entry (host_call.S), the function in R11.
+LONG CALLBACK on_guest_call(EXCEPTION_POINTERS* e) {
+  const EXCEPTION_RECORD* r = e->ExceptionRecord;
+  if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || r->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
+  const uintptr_t rip = uintptr_t(e->ContextRecord->Rip);
+  if (r->ExceptionInformation[0] != 8 || uintptr_t(r->ExceptionInformation[1]) != rip || !guest_code(rip)) {
+    return EXCEPTION_CONTINUE_SEARCH;
+  }
+  e->ContextRecord->R11 = rip;
+  e->ContextRecord->Rip = reinterpret_cast<uintptr_t>(&aa_arm64_guest_entry);
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+
 }  // namespace
 
-uint64_t call(uintptr_t fn, std::span<const uint64_t> args) { return thread().call(fn, args); }
+// From aa_arm64_guest_entry: System V (six integer registers, eight vector registers, then the
+// stack) to AAPCS64, results back. A fault of the guest here has no caller to report to (the host
+// function called a plain function pointer): it ends the process, as SIGSEGV would.
+extern "C" __attribute__((sysv_abi)) void aa_arm64_guest_call(HostCall* c) {
+  GuestRegs r;
+  for (size_t i = 0; i < 6; ++i) r.x[i] = c->gpr[i];
+  r.x[6] = c->stack[0];
+  r.x[7] = c->stack[1];
+  for (size_t i = 0; i < 8; ++i) r.v[i] = {c->xmm[i][0], c->xmm[i][1]};
+  r.stack = c->stack + 2;
+  r.stack_words = kExtraStackWords;
+  try {
+    thread().enter(uintptr_t(c->fn), r);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "[AnyAndroid] code AArch64 appelé par l'hôte : %s\n", e.what());
+    std::fflush(stderr);
+    std::abort();
+  }
+  c->rax = r.x0;
+  c->rdx = r.x1;
+  c->xmm0[0] = r.v0[0];
+  c->xmm0[1] = r.v0[1];
+  c->xmm1[0] = r.v1[0];
+  c->xmm1[1] = r.v1[1];
+}
+
+uint64_t call(uintptr_t fn, std::span<const uint64_t> args) {
+  if (args.size() > 8) throw std::invalid_argument("arm64 : plus de huit arguments");
+  GuestRegs r;
+  for (size_t i = 0; i < args.size(); ++i) r.x[i] = args[i];
+  thread().enter(fn, r);
+  return r.x0;
+}
 
 double call_double(uintptr_t fn, std::span<const uint64_t> args) {
-  Thread& t = thread();
-  t.call(fn, args);
-  uint64_t bits = t.d0();
+  if (args.size() > 8) throw std::invalid_argument("arm64 : plus de huit arguments");
+  GuestRegs r;
+  for (size_t i = 0; i < args.size(); ++i) r.x[i] = args[i];
+  thread().enter(fn, r);
   double d;
-  std::memcpy(&d, &bits, sizeof d);
+  std::memcpy(&d, &r.v0[0], sizeof d);
   return d;
 }
 
-void install() { elf::set_aarch64_runner(&call, &import_symbol); }
+uint64_t thread_pointer() { return thread().tpidr_el0(); }
+
+void install() {
+  static const elf::AArch64Translator translator = [] {
+    AddVectoredExceptionHandler(1, on_guest_call);
+    elf::AArch64Translator t;
+    t.run = &call;
+    t.import = &import_symbol;
+    t.tls_descriptor = tls_descriptor_code();
+    t.code = &note_code;
+    return t;
+  }();
+  elf::set_aarch64_translator(&translator);
+}
 
 }  // namespace aa::arm64

@@ -3,6 +3,8 @@
 // for the host), its constructor runs through the translator, and its functions are called with
 // integer and pointer arguments, reading and writing the host's memory. A2: its imports of
 // bionic's shims go through trampolines (AAPCS64 to System V, variadic calls, va_list, doubles).
+// A3: the host calls guest functions back (qsort, pthread_create), nested; __thread variables
+// (TLSDESC) and the stack guard (TPIDR_EL0).
 #include <windows.h>
 
 #include <algorithm>
@@ -17,6 +19,7 @@
 #include "arm64/arm64.h"
 #include "bionic/bionic.h"
 #include "elf/elf_loader.h"
+#include "elf/elf_tls.h"
 #include "test.h"
 
 using namespace aa;
@@ -38,7 +41,7 @@ uint64_t call(const elf::Library& lib, const char* name, std::initializer_list<u
 
 TEST(arm64_runs_aarch64_library) {
   arm64::install();
-  CHECK(elf::aarch64_runner() != nullptr);
+  CHECK(elf::aarch64_translator() != nullptr);
   std::vector<uint8_t> file = arm64_lib("libaa_arm64calc.so");
   CHECK(file.size() > 1000);
   auto lib = elf::Library::load(file, "libaa_arm64calc.so", nullptr);
@@ -147,4 +150,39 @@ TEST(arm64_calls_the_host) {
   CHECK_EQ(a, 17);
   CHECK_EQ(std::string(w), std::string("words"));
   CHECK_EQ(d, 0.5);
+}
+
+TEST(arm64_is_called_back_by_the_host) {
+  arm64::install();
+  bionic::attach({});
+  std::vector<uint8_t> file = arm64_lib("libaa_arm64callbacks.so");
+  CHECK(file.size() > 1000);
+  auto lib = elf::Library::load(file, "libaa_arm64callbacks.so", [](std::string_view sym) { return bionic::lookup(sym); });
+  lib->run_initializers();
+
+  // qsort (the host's) calls the guest's comparator.
+  long long numbers[] = {42, -3, 17, 1000, 0, 5, 99, -250};
+  call(*lib, "sort_numbers", {reinterpret_cast<uintptr_t>(numbers), 8});
+  const long long sorted[] = {-250, -3, 0, 5, 17, 42, 99, 1000};
+  CHECK(std::equal(std::begin(numbers), std::end(numbers), std::begin(sorted)));
+  // Nested: the comparator calls snprintf and strcmp (host -> guest -> host, on the next level).
+  call(*lib, "sort_text", {reinterpret_cast<uintptr_t>(numbers), 8});
+  const long long textual[] = {-250, -3, 0, 1000, 17, 42, 5, 99};
+  CHECK(std::equal(std::begin(numbers), std::end(numbers), std::begin(textual)));
+
+  // __thread through TLSDESC, per thread; a guest routine started by pthread_create.
+  CHECK_EQ(call(*lib, "bump", {2}), uint64_t(2));
+  CHECK_EQ(call(*lib, "bump", {3}), uint64_t(5));
+  CHECK_EQ(call(*lib, "threads"), uint64_t(50 * 1000 + 7 * 100 + 7));
+  CHECK_EQ(call(*lib, "bump", {1}), uint64_t(6));
+  uint64_t other = 0;
+  std::thread t([&] { other = call(*lib, "bump", {10}); });
+  t.join();
+  CHECK_EQ(other, uint64_t(10));
+
+  // The stack protector reads the guard at [TPIDR_EL0 + 40].
+  const uint64_t* slots = reinterpret_cast<const uint64_t*>(uintptr_t(arm64::thread_pointer()));
+  CHECK_EQ(slots[5], uint64_t(elf::stack_guard()));
+  const char* text = "abc";
+  CHECK_EQ(call(*lib, "guarded", {reinterpret_cast<uintptr_t>(text)}), uint64_t(('a' * 31 + 'b') * 31 + 'c'));
 }
