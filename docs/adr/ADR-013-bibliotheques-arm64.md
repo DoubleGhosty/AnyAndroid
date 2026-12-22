@@ -1,6 +1,6 @@
 # ADR-013 : bibliothèques natives ARM64 par traduction
 
-- **Statut** : proposé (22 décembre 2026)
+- **Statut** : accepté, en cours (22 décembre 2026 ; A1 fait le même jour)
 - **Étape** : G4 (≈ 25 % de l'étape)
 
 ## Contexte

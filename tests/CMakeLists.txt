@@ -27,6 +27,10 @@ target_link_libraries(aa_unit_tests PRIVATE aa_tooling aa_bridge aa_dex aa_apk a
                       aa_backend_headless aa_elf aa_bionic)
 target_compile_definitions(aa_unit_tests PRIVATE AA_ELF_TEST_DIR="${AA_ELF_TEST_DIR}")
 add_dependencies(aa_unit_tests aa_elf_test_libs)
+if(AA_ARM64)
+  target_sources(aa_unit_tests PRIVATE unit/test_arm64.cpp)
+  target_link_libraries(aa_unit_tests PRIVATE aa_arm64)
+endif()
 add_test(NAME unit COMMAND aa_unit_tests)
 # Every HandleTable has its own kind tag (framework-bridge/handles.h).
 add_test(NAME handle-kinds COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}

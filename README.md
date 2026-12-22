@@ -8,7 +8,7 @@
 Pas d'émulateur, pas de machine virtuelle, pas de Linux caché : AnyAndroid lit l'APK et exécute
 directement son code, avec le vrai framework d'Android 17.
 
-> **Avancement : ≈ 82 % vers « Android natif sur Windows »** · détail dans
+> **Avancement : ≈ 83 % vers « Android natif sur Windows »** · détail dans
 > [docs/STATUS.md](docs/STATUS.md).
 >
 > **Prototype de recherche.** Plusieurs applications d'Android 17 fonctionnent déjà, mais
@@ -192,7 +192,7 @@ le code d'un APK, `run` demande une confirmation.
 | G1 | La machine virtuelle : fils, mémoire, réflexion, JNI | terminée |
 | G2 | La vraie bibliothèque Java d'Android (libcore) | terminée |
 | G3 | Le vrai framework : activités, fenêtres, dessin, texte, son | terminée |
-| G4 | Le code natif des applications (`.so`) | 74 % |
+| G4 | Le code natif des applications (`.so`) | 76 % |
 | G5 | Les services Google : microG, puis les GApps | 47 % |
 
 Chaque avancée est prouvée par des tests automatiques sur les vraies applications d'Android ; le
@@ -243,7 +243,9 @@ reste hors du dépôt), [miniz](runtime/third_party/miniz/README.md) (MIT),
 [Tremolo](runtime/third_party/tremolo/README.md) (BSD),
 [mp3dec](runtime/third_party/mp3dec/README.md) (Apache 2.0),
 [BoringSSL](runtime/third_party/boringssl/README.md) (Apache 2.0, OpenSSL, ISC) et
-[conscrypt](runtime/third_party/conscrypt/README.md) (Apache 2.0). Les versions et sources
+[conscrypt](runtime/third_party/conscrypt/README.md) (Apache 2.0), et pour l'option `AA_ARM64`
+[dynarmic](runtime/third_party/dynarmic/README.aa.md) (0BSD, avec fmt, mcl, tsl-robin-map, xbyak,
+Zycore et Zydis) et les en-têtes de [Boost](runtime/third_party/boost/README.md) (Boost 1.0). Les versions et sources
 exactes sont dans le README de chacun.
 
 ## Licence et marques

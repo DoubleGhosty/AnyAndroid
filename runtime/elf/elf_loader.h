@@ -22,6 +22,10 @@
 //    stack guard...): elf_tls.h. As bionic's linker (linker_relocate.cpp), the initial-exec
 //    model (R_X86_64_TPOFF64) is refused for a TLS variable of a dlopened library, which every
 //    library loaded here is, and the same malformed TLS relocations are refused.
+//  - AArch64 objects (EM_AARCH64, lib/arm64-v8a) once the translator is installed
+//    (set_aarch64_runner, runtime/arm64, ADR-013): same mapping and relocations under their AArch64
+//    numbers; their code pages are not executable for the host, and their initializers,
+//    finalizers and IFUNC resolvers run through the translator. Not yet: their imports and TLS.
 // Not yet: symbol versions (names only), DT_SYMBOLIC lookup order.
 
 #include <cstdint>
@@ -64,6 +68,12 @@ struct DynamicInfo {
 };
 DynamicInfo read_dynamic_info(std::span<const uint8_t> file);
 
+// Runs the AArch64 function at `fn` with integer arguments (X0-X7) and returns X0.
+using AArch64Runner = uint64_t (*)(uintptr_t fn, std::span<const uint64_t> args);
+// Installs the translator (runtime/arm64): AArch64 objects are refused without it.
+void set_aarch64_runner(AArch64Runner run);
+AArch64Runner aarch64_runner();
+
 class Library {
  public:
   // Maps and relocates `file` (its bytes are copied); `name` is used in messages.
@@ -84,6 +94,8 @@ class Library {
   const std::string& soname() const { return soname_; }
   const std::vector<std::string>& needed() const { return needed_; }
   uintptr_t base() const { return base_; }
+  // Whether the library is AArch64 code (run by the translator).
+  bool aarch64() const { return aarch64_; }
   size_t size() const { return size_; }
   // The program headers in memory (dl_iterate_phdr): inside the mapping when a segment holds them.
   const void* phdrs() const { return phdr_; }
@@ -113,6 +125,7 @@ class Library {
   uintptr_t init_array_ = 0, fini_array_ = 0;
   size_t init_array_count_ = 0, fini_array_count_ = 0;
   bool initialized_ = false;
+  bool aarch64_ = false;
   size_t tls_module_ = 0;  // ELF TLS module id (elf_tls.h), 0 without PT_TLS
   const void* phdr_ = nullptr;
   uint16_t phnum_ = 0;

@@ -43,7 +43,7 @@ struct Rela {
 };
 static_assert(sizeof(Ehdr) == 64 && sizeof(Phdr) == 56 && sizeof(Dyn) == 16 && sizeof(ElfSym) == 24 && sizeof(Rela) == 24);
 
-constexpr uint16_t kEtDyn = 3, kEmX8664 = 62;
+constexpr uint16_t kEtDyn = 3, kEmX8664 = 62, kEmAArch64 = 183;
 constexpr uint32_t kPtLoad = 1, kPtDynamic = 2, kPtTls = 7, kPtGnuRelro = 0x6474e552;
 constexpr uint32_t kPfX = 1, kPfW = 2;
 constexpr int64_t kDtNull = 0, kDtNeeded = 1, kDtPltRelSz = 2, kDtHash = 4, kDtStrTab = 5, kDtSymTab = 6, kDtRela = 7,
@@ -54,8 +54,15 @@ constexpr int64_t kDtNull = 0, kDtNeeded = 1, kDtPltRelSz = 2, kDtHash = 4, kDtS
                   kDtAndroidRelaSz = 0x60000012, kDtAndroidRelr = 0x6fffe000, kDtAndroidRelrSz = 0x6fffe001;
 constexpr uint32_t kRNone = 0, kR64 = 1, kRCopy = 5, kRGlobDat = 6, kRJumpSlot = 7, kRRelative = 8,
                    kRDtpMod64 = 16, kRDtpOff64 = 17, kRTpOff64 = 18, kRIRelative = 37;
+// AArch64 (ELF for the Arm 64-bit Architecture, "Dynamic relocations").
+constexpr uint32_t kRA64Abs64 = 257, kRA64GlobDat = 1025, kRA64JumpSlot = 1026, kRA64Relative = 1027,
+                   kRA64TlsDtpMod = 1028, kRA64TlsDtpRel = 1029, kRA64TlsTpRel = 1030, kRA64TlsDesc = 1031,
+                   kRA64IRelative = 1032;
 constexpr uint8_t kStbLocal = 0, kStbGlobal = 1, kStbWeak = 2, kSttTls = 6, kSttGnuIfunc = 10;
 constexpr uint64_t kPage = 4096;
+
+// The AArch64 translator (ADR-013), when the arm64 module installed it.
+AArch64Runner g_aarch64 = nullptr;
 
 uint64_t page_floor(uint64_t v) { return v & ~(kPage - 1); }
 uint64_t page_ceil(uint64_t v) { return (v + kPage - 1) & ~(kPage - 1); }
@@ -86,7 +93,7 @@ Parsed parse(const FileView& f) {
   p.eh = f.read<Ehdr>(0);
   if (p.eh.ident[4] != 2) fail(f.name, "ELF 32 bits (classe " + std::to_string(p.eh.ident[4]) + "), ELF 64 bits attendu");
   if (p.eh.ident[5] != 1) fail(f.name, "ELF gros-boutiste, petit-boutiste attendu");
-  if (p.eh.machine != kEmX8664) {
+  if (p.eh.machine != kEmX8664 && !(p.eh.machine == kEmAArch64 && g_aarch64)) {
     fail(f.name, "machine ELF " + std::to_string(p.eh.machine) + " (x86_64, 62, attendue : ARM et AArch64 ne sont pas exécutés)");
   }
   if (p.eh.type != kEtDyn) fail(f.name, "type ELF " + std::to_string(p.eh.type) + ", bibliothèque partagée (ET_DYN) attendue");
@@ -144,6 +151,14 @@ using IfuncResolver = uintptr_t(AA_SYSV*)();
 using InitFn = void(AA_SYSV*)(int, char**, char**);
 using FiniFn = void(AA_SYSV*)();
 
+// An IFUNC resolver, in the code of the library: x86_64 (System V) or AArch64 (the translator,
+// with AT_HWCAP in X0 as bionic's call_ifunc_resolver passes it; 0: no optional feature).
+uintptr_t call_resolver(bool aarch64, uintptr_t fn) {
+  if (!aarch64) return reinterpret_cast<IfuncResolver>(fn)();
+  const uint64_t hwcap = 0;
+  return uintptr_t(g_aarch64(fn, std::span<const uint64_t>(&hwcap, 1)));
+}
+
 }  // namespace
 
 // --- read_dynamic_info --------------------------------------------------------------------------
@@ -192,6 +207,7 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
   FileView f{file, name};
   Parsed p = parse(f);
   std::unique_ptr<Library> lib(new Library());
+  lib->aarch64_ = p.eh.machine == kEmAArch64;
   lib->name_ = name;
 
   uint64_t lo = UINT64_MAX, hi = 0;
@@ -317,9 +333,19 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
     uintptr_t v = 0;
     if (s.shndx != 0) {  // defined here
       v = base + s.value;
-      if (type == kSttGnuIfunc) v = reinterpret_cast<IfuncResolver>(v)();
+      if (type == kSttGnuIfunc) v = call_resolver(lib->aarch64_, v);
     } else {
       std::string sym = str(s.name);
+      if (lib->aarch64_) {
+        // The host's exports are x86_64 code: the imports of AArch64 code go through trampolines
+        // of the translator (ADR-013, A2).
+        if (bind == kStbWeak) {
+          if (index >= resolved.size()) resolved.resize(index + 1);
+          resolved[index] = {true, 0};
+          return 0;
+        }
+        fail(name, "symbole importé \"" + sym + "\" : les imports du code AArch64 ne sont pas encore traduits");
+      }
       void* found = resolve ? resolve(sym) : nullptr;
       if (found) {
         v = reinterpret_cast<uintptr_t>(found);
@@ -392,12 +418,25 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
   auto apply = [&](uint64_t offset, uint64_t info, int64_t addend) {
     uint32_t type = uint32_t(info), index = uint32_t(info >> 32);
     if (type == kRNone) return;
+    if (lib->aarch64_) {
+      // The same relocations under their AArch64 numbers; TLS ones come with the translator's TLS.
+      switch (type) {
+        case kRA64Relative: type = kRRelative; break;
+        case kRA64Abs64: type = kR64; break;
+        case kRA64GlobDat: type = kRGlobDat; break;
+        case kRA64JumpSlot: type = kRJumpSlot; break;
+        case kRA64IRelative: type = kRIRelative; break;
+        case kRA64TlsDtpMod: case kRA64TlsDtpRel: case kRA64TlsTpRel: case kRA64TlsDesc:
+          fail(name, "relocation TLS AArch64 " + std::to_string(type) + " : TLS du code AArch64 pas encore prise en charge");
+        default: fail(name, "type de relocation AArch64 non pris en charge : " + std::to_string(type));
+      }
+    }
     uintptr_t where = in_map(offset, 8);
     uint64_t value;
     switch (type) {
       case kRRelative: value = base + uint64_t(addend); break;
       case kR64: case kRGlobDat: case kRJumpSlot: value = symbol_value(index) + uint64_t(addend); break;
-      case kRIRelative: value = reinterpret_cast<IfuncResolver>(base + uint64_t(addend))(); break;
+      case kRIRelative: value = call_resolver(lib->aarch64_, base + uint64_t(addend)); break;
       case kRCopy: fail(name, "relocation R_X86_64_COPY dans une bibliothèque partagée");
       case kRDtpMod64: value = tls_target(index, type).module; break;
       case kRDtpOff64: value = tls_target(index, type).value + uint64_t(addend); break;  // TLS_DTV_OFFSET 0
@@ -500,6 +539,7 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
     size_t j = i;
     while (j < pages && page_flags[j] == page_flags[i]) ++j;
     uint32_t fl = page_flags[i];
+    if (lib->aarch64_) fl &= ~kPfX;  // AArch64 code is read by the translator, never run by the host
     DWORD prot = !fl ? PAGE_NOACCESS
                  : (fl & kPfX) ? ((fl & kPfW) ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ)
                  : (fl & kPfW) ? PAGE_READWRITE
@@ -512,7 +552,7 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
   }
   FlushInstructionCache(GetCurrentProcess(), lib->mapping_, lib->size_);
   // Executable ranges, where %fs accesses are patched on their first run (elf_tls.h).
-  for (size_t i = 0; i < pages;) {
+  for (size_t i = 0; i < pages && !lib->aarch64_;) {
     if (!(page_flags[i] & kPfX)) {
       ++i;
       continue;
@@ -528,12 +568,16 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
 }
 
 Library::~Library() {
+  auto call_fini = [&](uintptr_t fn) {
+    if (!aarch64_) return reinterpret_cast<FiniFn>(fn)();
+    g_aarch64(fn, {});
+  };
   if (initialized_) {
     for (size_t i = fini_array_count_; i-- > 0;) {
       uintptr_t fn = reinterpret_cast<const uintptr_t*>(fini_array_)[i];
-      if (fn && fn != uintptr_t(-1)) reinterpret_cast<FiniFn>(fn)();
+      if (fn && fn != uintptr_t(-1)) call_fini(fn);
     }
-    if (fini_) reinterpret_cast<FiniFn>(fini_)();
+    if (fini_) call_fini(fini_);
   }
   for (const auto& [from, to] : code_) unregister_code(from, to);
   if (tls_module_) unregister_tls_module(tls_module_);
@@ -546,12 +590,20 @@ void Library::run_initializers() {
   attach_thread();
   static char* argv[] = {const_cast<char*>("app_process64"), nullptr};
   static char* envp[] = {nullptr};
-  if (init_) reinterpret_cast<InitFn>(init_)(1, argv, envp);
+  auto call_init = [&](uintptr_t fn) {
+    if (!aarch64_) return reinterpret_cast<InitFn>(fn)(1, argv, envp);
+    const uint64_t args[] = {1, reinterpret_cast<uintptr_t>(argv), reinterpret_cast<uintptr_t>(envp)};
+    g_aarch64(fn, std::span<const uint64_t>(args, 3));
+  };
+  if (init_) call_init(init_);
   for (size_t i = 0; i < init_array_count_; ++i) {
     uintptr_t fn = reinterpret_cast<const uintptr_t*>(init_array_)[i];
-    if (fn && fn != uintptr_t(-1)) reinterpret_cast<InitFn>(fn)(1, argv, envp);
+    if (fn && fn != uintptr_t(-1)) call_init(fn);
   }
 }
+
+void set_aarch64_runner(AArch64Runner run) { g_aarch64 = run; }
+AArch64Runner aarch64_runner() { return g_aarch64; }
 
 const void* Library::find_sym(std::string_view name) const {
   auto sym_at = [&](uint32_t i) { return reinterpret_cast<const ElfSym*>(symtab_ + size_t(i) * sizeof(ElfSym)); };

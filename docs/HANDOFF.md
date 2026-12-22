@@ -177,6 +177,9 @@ par 10 essais à froid à 33 s, 1,9 s après correction). Un serveur persistant 
 passe précédente est repris ; un autre est attendu jusqu'à 30 s. La CI
 Windows (27 suites) ne démarrait plus le 23 octobre : toutes les exécutions échouaient en quelques
 secondes sans journal, un problème du compte GitHub Actions et non du code.
+Avec `-DAA_ARM64=ON` (activé par la CI Windows), dynarmic et le module `runtime/arm64` sont
+construits et le chargeur ELF exécute les `.so` AArch64 par traduction
+([ADR-013](adr/ADR-013-bibliotheques-arm64.md) ; test unitaire `arm64_runs_aarch64_library`).
 Avec `-DAA_R8_JAR` le code d'hôte Java est construit et les suites `host-probe`,
 `host-services` et `launch` s'ajoutent (elles exigent aussi `AA_SYSTEM_IMAGE`).
 
