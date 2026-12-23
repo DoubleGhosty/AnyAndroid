@@ -247,18 +247,22 @@ entières d'applications.
 2. **Supprimer les dépassements de délai sous `ctest -j6`** (verrous de ressources, délais) (S).
    Sans utilisateur.
 3. **Sessions de `PackageInstaller` et installation à l'exécution**, avec un e2e qui installe un
-   APK local puis le lance (L). Sans utilisateur.
+   APK local puis le lance (L). Sans utilisateur. **Fait le 22 décembre** (e2e `process-install`).
 4. **Combler l'ABI ARM64** (structures par valeur, HFA, plus de huit flottants, `%n$`, `fenv`,
-   masque de `sigsetjmp`), avec des tests unitaires (M). Sans utilisateur.
+   masque de `sigsetjmp`), avec des tests unitaires (M). Sans utilisateur. **Fait le 22 décembre**.
 5. **Essayer trois ou quatre autres applications F-Droid ARM seulement** et corriger ce qu'elles
-   révèlent (M). Sans utilisateur.
+   révèlent (M). Sans utilisateur. **Fait le 23 décembre** : Vanilla, Square Chess, CrossWords,
+   GoDroid (e2e `process-*-arm64`) ; elles ont apporté `PathMeasure`, JPEG/WebP/GIF/BMP,
+   `Bitmap.getColorSpace` et `compress`, `Surface.copyFrom(BLASTBufferQueue)` et les exécutables
+   natifs lancés par `ProcessBuilder` (e2e `host-exec`, `host-exec-arm64`).
 6. **Signaux nés des fautes (x86_64 et invité ARM64), minuteries, gestionnaires de l'invité** (L).
-   Sans utilisateur.
+   Sans utilisateur. **Fait le 22 décembre** pour les fautes des bibliothèques x86_64.
 7. **Mémoire partagée** (`SharedMemory`, ashmem, `memfd`, blobs de `Parcel`) (L). Sans
-   utilisateur.
+   utilisateur. **Fait le 23 décembre** sauf les blobs de `Parcel`.
 8. **Diffusions implicites exemptées vers tous les paquets ; MediaProvider démarré en
    arrière-plan** (M). Sans utilisateur.
-9. **`clipboard` et notifications vers Windows** (M). Sans utilisateur.
+9. **`clipboard` et notifications vers Windows** (M). Sans utilisateur. `clipboard` fait le
+   22 décembre (e2e `process-clipboard`).
 10. **Demandes de permissions à l'exécution** par le `PermissionController` de l'image (M). Sans
     utilisateur.
 11. **ADR OpenGL ES** (ANGLE ou rendu logiciel), puis EGL et GLES2 jusqu'à Gallery2 (XL). Sans
