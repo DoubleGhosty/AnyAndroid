@@ -33,6 +33,18 @@ struct ComPtr {
   T* operator->() const { return p; }
 };
 
+std::string& last_error() {
+  static thread_local std::string error;
+  return error;
+}
+
+std::string hex32(uint32_t v) {
+  static const char digits[] = "0123456789ABCDEF";
+  std::string s(8, '0');
+  for (int i = 7; i >= 0; --i, v >>= 4) s[size_t(i)] = digits[v & 0xF];
+  return s;
+}
+
 // The MIME type BitmapFactory reports (SkCodec's encoded format); empty for a format Android
 // does not decode (TIFF, JPEG XR, DDS…).
 const char* mime_of(const GUID& container) {
@@ -61,20 +73,26 @@ bool decode_with_platform_codec(const uint8_t* data, size_t size, DecodedImage& 
     ComPtr<IWICBitmapSource> converted;
     GUID container{};
     UINT w = 0, h = 0;
-    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory,
-                                   reinterpret_cast<void**>(factory.out()))) &&
-        SUCCEEDED(factory->CreateStream(stream.out())) &&
-        SUCCEEDED(stream->InitializeFromMemory(const_cast<BYTE*>(data), DWORD(size))) &&
-        SUCCEEDED(factory->CreateDecoderFromStream(stream.p, nullptr, WICDecodeMetadataCacheOnDemand,
-                                                   decoder.out())) &&
-        SUCCEEDED(decoder->GetContainerFormat(&container)) && *mime_of(container) &&
-        SUCCEEDED(decoder->GetFrame(0, frame.out())) && SUCCEEDED(frame->GetSize(&w, &h)) && w > 0 && h > 0 &&
+    // The step that failed and its HRESULT, for platform_codec_last_error.
+    auto step = [](int n, HRESULT hr) {
+      if (FAILED(hr)) last_error() = "étape " + std::to_string(n) + " : HRESULT 0x" + hex32(uint32_t(hr));
+      return SUCCEEDED(hr);
+    };
+    last_error().clear();
+    if (step(1, CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory,
+                                 reinterpret_cast<void**>(factory.out()))) &&
+        step(2, factory->CreateStream(stream.out())) &&
+        step(3, stream->InitializeFromMemory(const_cast<BYTE*>(data), DWORD(size))) &&
+        step(4, factory->CreateDecoderFromStream(stream.p, nullptr, WICDecodeMetadataCacheOnDemand,
+                                                 decoder.out())) &&
+        step(5, decoder->GetContainerFormat(&container)) && *mime_of(container) &&
+        step(6, decoder->GetFrame(0, frame.out())) && step(7, frame->GetSize(&w, &h)) && w > 0 && h > 0 &&
         uint64_t(w) * h <= (uint64_t(1) << 28) &&
-        SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppBGRA, frame.p, converted.out()))) {
+        step(8, WICConvertBitmapSource(GUID_WICPixelFormat32bppBGRA, frame.p, converted.out()))) {
       out.pixels.assign(size_t(w) * h, 0);
       // BGRA bytes are 0xAARRGGBB little-endian words.
-      if (SUCCEEDED(converted->CopyPixels(nullptr, w * 4, UINT(out.pixels.size() * 4),
-                                          reinterpret_cast<BYTE*>(out.pixels.data())))) {
+      if (step(9, converted->CopyPixels(nullptr, w * 4, UINT(out.pixels.size() * 4),
+                                        reinterpret_cast<BYTE*>(out.pixels.data())))) {
         out.width = w, out.height = h, out.mime = mime_of(container);
         ok = true;
       }
@@ -83,6 +101,8 @@ bool decode_with_platform_codec(const uint8_t* data, size_t size, DecodedImage& 
   if (balance) CoUninitialize();
   return ok;
 }
+
+std::string platform_codec_last_error() { return last_error(); }
 
 bool platform_codec_available(const char* mime) {
   HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -179,6 +199,7 @@ std::vector<uint8_t> encode_with_platform_codec(EncodedFormat format, int32_t qu
 #else
 bool decode_with_platform_codec(const uint8_t*, size_t, DecodedImage&) { return false; }
 bool platform_codec_available(const char*) { return false; }
+std::string platform_codec_last_error() { return {}; }
 std::vector<uint8_t> encode_with_platform_codec(EncodedFormat, int32_t, uint32_t, uint32_t, const uint32_t*) {
   return {};
 }

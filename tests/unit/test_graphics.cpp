@@ -1,6 +1,7 @@
 // Graphics natives of framework.jar (G3): Path's SkPath model, Paint's
 // property store and the style rules of fonts and typefaces (HWUI, minikin).
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -1490,7 +1491,9 @@ TEST(graphics_platform_codecs_decode_other_formats) {
       CHECK(!bridge::decode_with_platform_codec(c.data, c.size, d));
       continue;
     }
-    CHECK(bridge::decode_with_platform_codec(c.data, c.size, d));
+    bool decoded = bridge::decode_with_platform_codec(c.data, c.size, d);
+    if (!decoded) std::fprintf(stderr, "%s : %s\n", c.mime, bridge::platform_codec_last_error().c_str());
+    CHECK(decoded);
     CHECK_EQ(d.mime, std::string(c.mime));
     CHECK_EQ(d.width, c.width);
     CHECK_EQ(d.height, c.height);

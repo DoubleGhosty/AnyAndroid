@@ -249,6 +249,8 @@ bool decode_with_platform_codec(const uint8_t* data, size_t size, DecodedImage& 
 // Whether this Windows has a decoder for the MIME type (WebP and HEIF are optional components:
 // Windows Server images lack WebP).
 bool platform_codec_available(const char* mime);
+// Why the last decode_with_platform_codec of this thread failed (the WIC step and its HRESULT).
+std::string platform_codec_last_error();
 // Bitmap.compress's JPEG (quality 0-100, opaque: the pixels composited on black as Skia's encoder
 // reads premultiplied colours) and PNG (straight alpha) by the platform's encoders; empty on failure.
 enum class EncodedFormat { kJpeg, kPng };
