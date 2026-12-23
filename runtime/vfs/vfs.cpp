@@ -16,6 +16,7 @@
 
 #include "common/bytes.h"
 #include "common/file_io.h"
+#include "common/log.h"
 #include "common/text.h"
 
 #ifdef _WIN32
@@ -379,7 +380,11 @@ class ApexMount final : public Mount {
           break;
         }
         if (!text::ends_with(e.name, ".apex") && !text::ends_with(e.name, ".capex")) continue;
+        const auto start = std::chrono::steady_clock::now();
         auto apex = std::make_shared<image::Apex>(image::open_apex(system_->fs().read_file(dir + "/" + e.name, 1ull << 30)));
+        log::debug("vfs", "module APEX ouvert : " + e.name + " en " +
+                              std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                 std::chrono::steady_clock::now() - start).count()) + " ms");
         if (apex->manifest.name != name) continue;
         found = image_mount(std::shared_ptr<image::FileSystem>(apex, apex->fs.get()), "/");
         break;
