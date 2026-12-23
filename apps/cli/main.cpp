@@ -26,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "apk-inspector/apk.h"
@@ -824,9 +825,19 @@ int cmd_exec(const Args& a) {
   auto frames = std::make_shared<FrameCounter>();
   if (a.has("--frame-out") || screen || input_steps) {
     fs::path frame_path = a.has("--frame-out") ? path_from_utf8(a.get("--frame-out")) : fs::path();
-    bridge::set_frame_listener([frame_path, window = screen, frames](const bridge::PostedFrame& f) {
-      if (!frame_path.empty()) write_frame_png(frame_path, f);
-      if (window && f.pixels) window->present(f.width, f.height, f.pixels->data());
+    // Frames are composed on the thread that presents them, several at once when two processes'
+    // changes arrive together: a frame composed before another one may reach here after it. The
+    // file and the window keep the latest frame (by its number), not the last one to arrive.
+    auto shown = std::make_shared<std::pair<std::mutex, int64_t>>();
+    bridge::set_frame_listener([frame_path, window = screen, frames, shown](const bridge::PostedFrame& f) {
+      {
+        std::lock_guard<std::mutex> guard(shown->first);
+        if (f.frame_number > shown->second) {
+          shown->second = f.frame_number;
+          if (!frame_path.empty()) write_frame_png(frame_path, f);
+          if (window && f.pixels) window->present(f.width, f.height, f.pixels->data());
+        }
+      }
       {
         std::lock_guard<std::mutex> guard(frames->lock);
         frames->count++;
