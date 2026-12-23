@@ -193,7 +193,7 @@ XL.
   : « Not done: everything SystemUI shows »). Il faut les toasts de Windows, ce qui demande un
   AppUserModelID, donc un paquet installé. *M*.
 - Fenêtres : une seule fenêtre Win32. Elle ne change pas de forme à la rotation, et redimensionner
-  ne change pas la configuration. Les activités translucides ne sont pas gérées, ni les tâches en
+  ne change pas la configuration. Les activités translucides sont gérées (23 décembre), pas les tâches en
   fenêtres séparées, ni `singleInstancePerTask`, ni les documents récents. *L*.
 
 **Permissions.** Les demandes à l'exécution passent par le vrai `PermissionController` de

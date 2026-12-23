@@ -14,11 +14,9 @@ cycle : permission.ui.GrantPermissionsActivity.onCreate
 cycle : permission.ui.GrantPermissionsActivity.onStart
 cycle : permission.ui.GrantPermissionsActivity.onResume
 activité au premier plan
-cycle : MainActivity.onStop
 entrée : appui 540,1286 → traité
 entrée : relâchement 540,1286 → traité
 cycle : permission.ui.GrantPermissionsActivity.onPause
-cycle : MainActivity.onStart
 demande 7 : android.permission.CAMERA refusée, checkSelfPermission refusée
 cycle : MainActivity.onResume
 activité au premier plan

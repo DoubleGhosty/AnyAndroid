@@ -614,8 +614,10 @@ nouvelle taille), les processus reçoivent `EVENT_DISPLAY_BASIC_CHANGED` et
 ses fenêtres leurs nouveaux cadres (`IWindow.resized`) ; une activité arrêtée reçoit les siens en
 revenant (relancée avec sa reprise). Preuves : e2e `process-rotation` (exemple `rotation-demo`),
 lancé trois fois ; test unitaire `input_scripts_are_parsed_up_front` (`rotate`, touchers dans
-l'écran tourné). Non faits : les activités translucides (seule celle du dessus est tenue pour
-visible), la fenêtre Windows qui ne change pas de forme (l'image paysage y est encadrée de
+l'écran tourné). Les activités translucides ou flottantes (thème `windowIsTranslucent`,
+`windowIsFloating`, `windowSwipeToDismiss`, comme `ActivityInfo.isTranslucentOrFloating`) laissent
+visible et en pause l'activité dessous depuis le 23 décembre (e2e `process-permission-dialog` :
+l'application assombrie derrière le dialogue des permissions, sans `onStop`). Non faits : la fenêtre Windows qui ne change pas de forme (l'image paysage y est encadrée de
 bandes), les autres changements (langue, taille de police, mode nuit).
 
 **À savoir pour la suite** :
@@ -793,8 +795,7 @@ dès le départ, rien n'est demandé), `process-permission-deny` (fenêtre rouge
 Non fait : les permissions restreintes (SMS, journal d'appels) ne sont pas exemptées par
 l'installateur ; ni « Only this time » à durée limitée (session ponctuelle non suivie), ni
 révocation qui tue l'application, ni permissions d'arrière-plan ou de position approximative
-vérifiées ; les modes d'`appops` ne survivent pas à un redémarrage ; l'activité derrière la boîte
-n'est pas visible (activités translucides non gérées) ; les octrois par défaut des paquets de
+vérifiées ; les modes d'`appops` ne survivent pas à un redémarrage ; les octrois par défaut des paquets de
 l'image ne suivent pas `default-permissions` ni les rôles.
 
 **Fournisseurs de l'application** : `getContentProvider` d'une autorité de l'application répond

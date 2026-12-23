@@ -14,4 +14,3 @@ cycle : permission.ui.GrantPermissionsActivity.onCreate
 cycle : permission.ui.GrantPermissionsActivity.onStart
 cycle : permission.ui.GrantPermissionsActivity.onResume
 activité au premier plan
-cycle : MainActivity.onStop

@@ -860,12 +860,12 @@ quit"
       # the PermissionController of the image's permission module (an APEX), whose package
       # getPermissionControllerPackageName finds, in its own process: its real
       # GrantPermissionsActivity shows the request over a dim layer of alpha 0.6 (its window's
-      # dimAmount; nothing behind it, translucent activities not being kept visible). Probes: the
-      # dim over the black display, the dialog's surface, the camera icon, the stem of the bold
+      # dimAmount) over the application, kept visible and paused under this translucent activity
+      # (no onStop). Probes: the dimmed application window and action bar, the dialog's surface, the camera icon, the stem of the bold
       # "P" of "Permissions" (the application's label), the "While using the app" and "Don't
       # allow" buttons.
       aa_e2e(process-permission-dialog CODE 0 GOLDEN process-permission-dialog.txt
-        FRAME 1080x1920 "540,200,#000000" "540,560,#EDEDF6" "508,622,#4B5D8B" "360,745,#30323A"
+        FRAME 1080x1920 "540,200,#333333" "540,60,#0A0A0C" "540,560,#EDEDF6" "508,622,#4B5D8B" "360,745,#30323A"
               "200,992,#4C5E8B" "200,1286,#4C5E8B"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nsleep 30000\nsettle 3000\nquit"

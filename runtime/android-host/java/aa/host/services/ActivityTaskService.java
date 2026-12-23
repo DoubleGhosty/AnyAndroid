@@ -92,6 +92,8 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
      * enter transition ended (scheduleEnterAnimationComplete).
      */
     boolean enteringAnimation = true;
+    /** ActivityRecord.mOccludesParent: false for a translucent or floating theme; null until read. */
+    Boolean occludesParent;
 
     ActivityRecord(IBinder token, Intent intent, ActivityInfo info) {
       this.token = token;
@@ -658,7 +660,14 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       }
       // An activity finishing before it was ever shown (finish() in onCreate) hides nothing:
       // the activities under it are not stopped (they only stop once another one is visible).
+      // Those above the topmost activity that occludes its parent stay visible, paused
+      // (TaskFragment.getVisibility: a translucent or floating activity lets the one under it show).
+      // The resumed activity is on top: when it occludes, every other one is hidden.
+      boolean covered = rec != null && occludesParent(rec);
       for (ActivityRecord r : rec != null && rec.finishing ? new ArrayDeque<ActivityRecord>() : stack) {
+        boolean hidden = covered;
+        if (!r.finishing && occludesParent(r)) covered = true;
+        if (!hidden) continue;
         if (r != rec && r.state == STATE_PAUSED && !r.finishing) {
           if (r.noHistory) {
             // TaskFragment: a no-history activity that stops is finished instead.
@@ -973,6 +982,45 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     } catch (Exception e) {
       throw new RuntimeException("[AnyAndroid] Échec de la reprise", e);
     }
+  }
+
+  /**
+   * ActivityRecord.mOccludesParent: !ActivityInfo.isTranslucentOrFloating of the activity's
+   * theme (its own, else its application's), read once from the package's resources.
+   */
+  static boolean occludesParent(ActivityRecord rec) {
+    if (rec.occludesParent != null) return rec.occludesParent;
+    boolean occludes = true;
+    try {
+      int theme = rec.info.getThemeResource();
+      Object app = Reflect.callStatic(Reflect.type("android.app.ActivityThread"), "currentApplication");
+      if (theme != 0 && app != null) {
+        Object context = Reflect.call(app, "createPackageContext", rec.info.packageName, 0);
+        Object resources = Reflect.call(context, "getResources");
+        Object t = Reflect.call(resources, "newTheme");
+        Reflect.call(t, "applyStyle", theme, true);
+        Class<?> attr = Reflect.type("android.R$attr");
+        int floating = (Integer) Reflect.getStatic(attr, "windowIsFloating");
+        int translucent = (Integer) Reflect.getStatic(attr, "windowIsTranslucent");
+        int swipe = (Integer) Reflect.getStatic(attr, "windowSwipeToDismiss");
+        int[] ids = {floating, translucent, swipe};
+        java.util.Arrays.sort(ids);
+        Object a = Reflect.call(t, "obtainStyledAttributes", (Object) ids);
+        int iFloating = java.util.Arrays.binarySearch(ids, floating);
+        int iTranslucent = java.util.Arrays.binarySearch(ids, translucent);
+        int iSwipe = java.util.Arrays.binarySearch(ids, swipe);
+        boolean isFloating = (Boolean) Reflect.call(a, "getBoolean", iFloating, false);
+        boolean isTranslucent = (Boolean) Reflect.call(a, "getBoolean", iTranslucent, false);
+        boolean isSwipe = !(Boolean) Reflect.call(a, "hasValue", iTranslucent)
+            && (Boolean) Reflect.call(a, "getBoolean", iSwipe, false);
+        Reflect.call(a, "recycle");
+        occludes = !(isFloating || isTranslucent || isSwipe);
+      }
+    } catch (RuntimeException e) {
+      System.err.println("W/ActivityTaskManager: [AnyAndroid] thème illisible pour " + rec.info.name + " : " + e);
+    }
+    rec.occludesParent = occludes;
+    return occludes;
   }
 
   private void stopActivity(ActivityRecord rec) {
