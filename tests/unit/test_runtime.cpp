@@ -919,3 +919,49 @@ TEST(invoke_virtual_selects_overrides_only) {
   // hook: Base's (Sub's is private); hidden: Base's (Sub is in another package); open: Sub's.
   CHECK_EQ(int32_t(vm.call("run", "(Lp/Base;)I", {s}, "Lp/Base;")), 123 - 3 + 9);
 }
+
+// The inline caches of invoke-virtual and invoke-interface (Insn::ic_*) hold the target of the
+// last receiver class only: a call site that sees another class selects again, then the first
+// class's target again; invoke-super keeps its single target.
+TEST(invoke_inline_caches_follow_the_receiver_class) {
+  const char* calls = R"SMALI(
+.class public LCalls;
+.super Ljava/lang/Object;
+.method public static newDog()LAnimal;
+    .registers 1
+    new-instance v0, LDog;
+    invoke-direct {v0}, LDog;-><init>()V
+    return-object v0
+.end method
+.method public static newAnimal()LAnimal;
+    .registers 1
+    new-instance v0, LAnimal;
+    invoke-direct {v0}, LAnimal;-><init>()V
+    return-object v0
+.end method
+.method public static viaInterface(LSpeaker;)I
+    .registers 2
+    invoke-interface {p0}, LSpeaker;->speak()I
+    move-result v0
+    return v0
+.end method
+.method public static viaVirtual(LAnimal;)I
+    .registers 2
+    invoke-virtual {p0}, LAnimal;->speak()I
+    move-result v0
+    return v0
+.end method
+)SMALI";
+  std::vector<tool::ClassDef> classes;
+  for (const char* s : {kT, kMyEx, kAnimals, kDog, kSpeaker, kCounter, calls}) classes.push_back(tool::assemble_smali(s, "t.smali"));
+  Vm vm(std::move(classes));
+  rt::Handle dog = rt::Handle(vm.call("newDog", "()LAnimal;", {}, "LCalls;"));
+  rt::Handle animal = rt::Handle(vm.call("newAnimal", "()LAnimal;", {}, "LCalls;"));
+  for (const char* site : {"viaInterface", "viaVirtual"}) {
+    const char* sig = site[3] == 'I' ? "(LSpeaker;)I" : "(LAnimal;)I";
+    for (int round = 0; round < 3; ++round) {
+      CHECK_EQ(int32_t(vm.call(site, sig, {dog}, "LCalls;")), 2);  // Dog.speak: invoke-super + 1
+      CHECK_EQ(int32_t(vm.call(site, sig, {animal}, "LCalls;")), 1);
+    }
+  }
+}

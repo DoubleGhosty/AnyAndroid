@@ -21,6 +21,12 @@ struct FramePop {
   ~FramePop() { frames.pop_back(); }
 };
 
+struct RegistersPop {
+  RegisterStack& stack;
+  RegisterStack::Mark mark;
+  ~RegistersPop() { stack.release(mark); }
+};
+
 inline float as_float(uint32_t b) {
   float f;
   std::memcpy(&f, &b, 4);
@@ -156,12 +162,15 @@ uint64_t Runtime::execute(Method* m, const uint32_t* args, uint32_t nargs) {
   DexCache& cache = *m->owner->dex_cache;
   const dex::DexFile& dex = *cache.dex;
 
+  VmThread* const t = running_;
   // One spare register so that a wide access to the last register stays in bounds.
-  std::vector<uint32_t> regs(size_t(code.registers) + 1, 0);
+  const uint32_t nregs = uint32_t(code.registers) + 1;
+  RegisterStack::Mark mark;
+  uint32_t* const regs = t->registers.take(nregs, mark);
+  RegistersPop regs_pop{t->registers, mark};
   if (nargs) std::memcpy(&regs[code.registers - code.ins], args, nargs * sizeof(uint32_t));
 
-  VmThread* const t = running_;
-  t->frames.push_back({m, 0, regs.data(), uint32_t(regs.size())});
+  t->frames.push_back({m, 0, regs, nregs});
   FramePop pop{t->frames};
   const size_t fi = t->frames.size() - 1;
   // Safepoint: collection, GIL hand-off to other threads, shutdown.
@@ -549,25 +558,37 @@ uint64_t Runtime::execute(Method* m, const uint32_t* args, uint32_t nargs) {
                   cache.methods[in.index] = target;
                 }
               } else if (kind == 1) {
-                Class* ref = resolve_type(cache, mid.class_idx);
-                Class* base = ref->is_interface() ? ref : m->owner->super;
-                if (!base) missing_method(ref, name, sig, false);
-                target = resolve_virtual(base, name, sig);
-                if (!target) missing_method(base, name, sig, false);
+                if (in.ic_method) {
+                  target = in.ic_method;  // the superclass is the caller's: one target per site
+                } else {
+                  Class* ref = resolve_type(cache, mid.class_idx);
+                  Class* base = ref->is_interface() ? ref : m->owner->super;
+                  if (!base) missing_method(ref, name, sig, false);
+                  target = resolve_virtual(base, name, sig);
+                  if (!target) missing_method(base, name, sig, false);
+                  in.ic_class = base;
+                  in.ic_method = target;
+                }
               } else {
                 Object& recv = nonnull(argbuf[0], "receveur");
-                if (kind == 4) {
-                  target = resolve_virtual(recv.klass, name, sig);
+                if (in.ic_class == recv.klass) {
+                  target = in.ic_method;
                 } else {
-                  // The method resolved in the referenced class, once per call site.
-                  Method*& resolved = cache.methods[in.index];
-                  if (!resolved) {
-                    Class* ref = resolve_type(cache, mid.class_idx);
-                    if (!ref->is_interface()) resolved = resolve_in_class(ref, name, sig);
+                  if (kind == 4) {
+                    target = resolve_virtual(recv.klass, name, sig);
+                  } else {
+                    // The method resolved in the referenced class, once per call site.
+                    Method*& resolved = cache.methods[in.index];
+                    if (!resolved) {
+                      Class* ref = resolve_type(cache, mid.class_idx);
+                      if (!ref->is_interface()) resolved = resolve_in_class(ref, name, sig);
+                    }
+                    target = select_override(recv.klass, resolved, name, sig);
                   }
-                  target = select_override(recv.klass, resolved, name, sig);
+                  if (!target) missing_method(resolve_type(cache, mid.class_idx), name, sig, false);
+                  in.ic_class = recv.klass;
+                  in.ic_method = target;
                 }
-                if (!target) missing_method(resolve_type(cache, mid.class_idx), name, sig, false);
               }
             }
             result = invoke(target, argbuf, n);

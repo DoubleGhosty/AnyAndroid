@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <csetjmp>
@@ -206,7 +207,7 @@ struct Field {
   std::function<uint64_t(Runtime&)> native_init;
   std::unique_ptr<FieldAnnotations> annotations_;
   bool is_static() const { return access & dex::kAccStatic; }
-  bool wide() const { return type == "J" || type == "D"; }
+  bool wide() const { return type.size() == 1 && (type[0] == 'J' || type[0] == 'D'); }
   bool is_reference() const { return !type.empty() && (type[0] == 'L' || type[0] == '['); }
   const FieldAnnotations& annotations();
 };
@@ -342,6 +343,48 @@ struct Monitor {
   std::vector<Waiter*> waiters;
 };
 
+// The register files of a thread's interpreted frames, taken and given back in stack order
+// (Runtime::execute) instead of one heap allocation per call. Chunks never move while frames
+// point into them (Frame::regs, the collector's roots); a chunk too small for a frame is
+// replaced only when no frame uses it.
+class RegisterStack {
+ public:
+  struct Mark {
+    size_t chunk, top;
+  };
+  // n zeroed registers; `mark` receives what release() needs to give them back.
+  uint32_t* take(size_t n, Mark& mark) {
+    mark = {chunk_, top_};
+    if (chunks_.empty() || top_ + n > sizes_[chunk_]) {
+      size_t next = chunks_.empty() ? 0 : chunk_ + 1;
+      if (next == chunks_.size()) {
+        chunks_.emplace_back();
+        sizes_.push_back(0);
+      }
+      if (sizes_[next] < n) {
+        sizes_[next] = std::max<size_t>(kChunkWords, n);
+        chunks_[next] = std::make_unique<uint32_t[]>(sizes_[next]);
+      }
+      chunk_ = next;
+      top_ = 0;
+    }
+    uint32_t* r = chunks_[chunk_].get() + top_;
+    top_ += n;
+    std::memset(r, 0, n * sizeof(uint32_t));
+    return r;
+  }
+  void release(const Mark& mark) {
+    chunk_ = mark.chunk;
+    top_ = mark.top;
+  }
+
+ private:
+  static constexpr size_t kChunkWords = size_t(1) << 15;
+  std::vector<std::unique_ptr<uint32_t[]>> chunks_;
+  std::vector<size_t> sizes_;
+  size_t chunk_ = 0, top_ = 0;
+};
+
 // A Java thread: either a Windows thread started by Thread.start(), or an
 // existing thread attached to the runtime (main, UI).
 struct VmThread {
@@ -356,6 +399,7 @@ struct VmThread {
   bool daemon = false;
   bool attached = false;
   std::vector<Frame> frames;
+  RegisterStack registers;  // the register files of the interpreted frames
   uint64_t budget_used = 0;
   uint32_t poll_count = 0;
   // GIL state.

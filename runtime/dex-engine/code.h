@@ -9,6 +9,9 @@
 
 namespace aa::rt {
 
+struct Class;
+struct Method;
+
 // One pre-decoded instruction. Branch targets are converted to instruction
 // indices so the interpreter never deals with raw code-unit offsets.
 struct Insn {
@@ -21,6 +24,11 @@ struct Insn {
   uint32_t args[5] = {};
   uint32_t pc = 0;      // address in code units, for diagnostics and try ranges
   int32_t target = -1;  // branch target index, or payload table index (31t)
+  // Inline cache of invoke-virtual/super/interface: the method the last receiver class
+  // (`ic_class`; the superclass for invoke-super) selected. Selection is a pure function of
+  // the receiver's class and the call site, and classes are never unloaded.
+  mutable const Class* ic_class = nullptr;
+  mutable Method* ic_method = nullptr;
 };
 
 struct SwitchTable {
