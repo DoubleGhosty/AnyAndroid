@@ -1,0 +1,316 @@
+package aa.host.services;
+
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.IOnPrimaryClipChangedListener;
+import android.os.Binder;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.RemoteCallbackList;
+import android.os.RemoteException;
+
+/**
+ * The "clipboard" service (ClipboardService of android-17.0.0_r1, its ClipboardImpl): the primary
+ * clip of the device's only user and display (user 0, DEVICE_ID_DEFAULT), the package and uid
+ * that set it, and the listeners of its changes.
+ *
+ * <p>Reproduced from AOSP:
+ * <ul>
+ *   <li>setPrimaryClip: IllegalArgumentException("No items") for a clip without item; the
+ *       description gets the time of the change (setTimestamp); the listeners are called
+ *       (dispatchPrimaryClipChanged through a RemoteCallbackList, the dead ones dropped) when
+ *       their package may read the clipboard; setting nothing over nothing calls no one;
+ *   <li>setPrimaryClipAsPackage and getPrimaryClipSource need SET_CLIP_SOURCE (signature):
+ *       the source package is the one given, else the caller's;
+ *   <li>clipboardAccessAllowed: the package must be the caller's (AppOpsManager.checkPackage:
+ *       SecurityException otherwise); writing is always allowed; reading (getPrimaryClip,
+ *       getPrimaryClipDescription, hasPrimaryClip, hasClipboardText, getPrimaryClipSource, and
+ *       the listeners' calls) only with READ_CLIPBOARD_IN_BACKGROUND or when the caller's uid
+ *       owns the focused window, here the application of the top activity (WindowManagerInternal
+ *       .isUidFocused); otherwise null or false, as on a device;
+ *   <li>the auto-clear after DEFAULT_CLIPBOARD_TIMEOUT_MILLIS (one hour, auto_clear_enabled is
+ *       true by default), rescheduled by every write and every read of the clip;
+ *   <li>areClipboardAccessNotificationsEnabledForUser and its setter need
+ *       MANAGE_CLIPBOARD_ACCESS_NOTIFICATION; the default is
+ *       ClipboardManager.DEVICE_CONFIG_DEFAULT_SHOW_ACCESS_NOTIFICATIONS (true).
+ * </ul>
+ *
+ * <p>Not done: the default IME's access (no IME here), content capture and augmented autofill
+ * services, virtual devices and related profiles (none here), the URI grants of clip items
+ * (checkDataOwner, addActiveOwnerLocked: content URIs are passed as they are, without
+ * permission granted to the reader), the "pasted from your clipboard" toast, the text
+ * classification of the clip, its statistics, and the keyguard (no lock screen: never locked).
+ * The access-notification setting is kept in memory, not in Settings.Secure. The Windows
+ * clipboard is not mirrored.
+ */
+public final class ClipboardService extends android.content.IClipboard.Stub {
+  /** ClipboardService.DEFAULT_CLIPBOARD_TIMEOUT_MILLIS. */
+  private static final long DEFAULT_CLIPBOARD_TIMEOUT_MILLIS = 3600000;
+  private static final int PER_USER_RANGE = 100000;  // UserHandle.PER_USER_RANGE
+  private static final int NOBODY_UID = 9999;        // Process.NOBODY_UID
+  private static final int PERMISSION_GRANTED = 0;
+  /** ClipboardService.ACCESS_NOTIFICATION_SUPPRESSION_TIMEOUT_MILLIS. */
+  private static final long ACCESS_NOTIFICATION_SUPPRESSION_TIMEOUT_MILLIS = 1000;
+
+  private final PackageService packages;
+  private final Object lock = new Object();
+
+  /** ClipboardService.Clipboard of user 0 on the default device. */
+  private final RemoteCallbackList<IOnPrimaryClipChangedListener> listeners = new RemoteCallbackList<>();
+  private ClipData primaryClip;
+  private int primaryClipUid = NOBODY_UID;
+  private String primaryClipPackage;
+
+  private boolean showAccessNotifications = true;
+  /** mUserAuthorizedClipAccesses: uid -> end of the suppression (elapsedRealtime). */
+  private final java.util.Map<Integer, Long> authorizedAccesses = new java.util.HashMap<>();
+
+  /** mWorkerHandler, started on the first clip; its clear runnable (ClipboardClearHandler.MSG_CLEAR). */
+  private Handler worker;
+  private final Runnable autoClear = this::autoClear;
+
+  /** ListenerInfo: who registered a listener. */
+  private static final class ListenerInfo {
+    final int uid;
+    final String packageName;
+
+    ListenerInfo(int uid, String packageName) {
+      this.uid = uid;
+      this.packageName = packageName;
+    }
+  }
+
+  public ClipboardService(PackageService packages) {
+    super(LocalPermissionEnforcer.INSTANCE);
+    this.packages = packages;
+  }
+
+  /**
+   * getIntendingUid: the caller's uid in the user it runs as. UserManager.supportsMultipleUsers()
+   * is false here (one user), so the userId given is not checked further, as in AOSP.
+   */
+  private static int intendingUid() {
+    return Binder.getCallingUid();
+  }
+
+  // --- IClipboard --------------------------------------------------------------------------
+
+  public void setPrimaryClip(ClipData clip, String callingPackage, String attributionTag, int userId, int deviceId) {
+    checkAndSetPrimaryClip(clip, callingPackage, callingPackage);
+  }
+
+  public void setPrimaryClipAsPackage(ClipData clip, String callingPackage, String attributionTag, int userId,
+      int deviceId, String sourcePackage) {
+    enforceSetClipSource();
+    checkAndSetPrimaryClip(clip, callingPackage, sourcePackage);
+  }
+
+  public void clearPrimaryClip(String callingPackage, String attributionTag, int userId, int deviceId) {
+    int uid = intendingUid();
+    if (!accessAllowed(false, callingPackage, uid)) return;
+    synchronized (lock) {
+      if (worker != null) worker.removeCallbacks(autoClear);
+      setPrimaryClipLocked(null, uid, callingPackage);
+    }
+  }
+
+  public ClipData getPrimaryClip(String pkg, String attributionTag, int userId, int deviceId) {
+    int uid = intendingUid();
+    if (!accessAllowed(true, pkg, uid)) return null;
+    synchronized (lock) {
+      if (primaryClip != null) scheduleAutoClearLocked();
+      return primaryClip;
+    }
+  }
+
+  public ClipDescription getPrimaryClipDescription(String callingPackage, String attributionTag, int userId,
+      int deviceId) {
+    if (!accessAllowed(true, callingPackage, intendingUid())) return null;
+    synchronized (lock) {
+      return primaryClip != null ? primaryClip.getDescription() : null;
+    }
+  }
+
+  public boolean hasPrimaryClip(String callingPackage, String attributionTag, int userId, int deviceId) {
+    if (!accessAllowed(true, callingPackage, intendingUid())) return false;
+    synchronized (lock) {
+      return primaryClip != null;
+    }
+  }
+
+  public void addPrimaryClipChangedListener(IOnPrimaryClipChangedListener listener, String callingPackage,
+      String attributionTag, int userId, int deviceId) {
+    int uid = intendingUid();
+    synchronized (lock) {
+      listeners.register(listener, new ListenerInfo(uid, callingPackage));
+    }
+  }
+
+  public void removePrimaryClipChangedListener(IOnPrimaryClipChangedListener listener, String callingPackage,
+      String attributionTag, int userId, int deviceId) {
+    synchronized (lock) {
+      listeners.unregister(listener);
+    }
+  }
+
+  public boolean hasClipboardText(String callingPackage, String attributionTag, int userId, int deviceId) {
+    if (!accessAllowed(true, callingPackage, intendingUid())) return false;
+    synchronized (lock) {
+      if (primaryClip == null) return false;
+      CharSequence text = primaryClip.getItemAt(0).getText();
+      return text != null && text.length() > 0;
+    }
+  }
+
+  public String getPrimaryClipSource(String callingPackage, String attributionTag, int userId, int deviceId) {
+    enforceSetClipSource();
+    if (!accessAllowed(true, callingPackage, intendingUid())) return null;
+    synchronized (lock) {
+      return primaryClip != null ? primaryClipPackage : null;
+    }
+  }
+
+  public boolean areClipboardAccessNotificationsEnabledForUser(int userId) {
+    enforceManageAccessNotification();
+    synchronized (lock) {
+      return showAccessNotifications;
+    }
+  }
+
+  public void setClipboardAccessNotificationsEnabledForUser(boolean enable, int userId) {
+    enforceManageAccessNotification();
+    synchronized (lock) {
+      showAccessNotifications = enable;
+    }
+  }
+
+  /**
+   * notifyUserAuthorizedClipAccess (ClipboardManagerInternal's at the AOSP tag, an AIDL method in
+   * the image's framework.jar, whose stub enforces MANAGE_CLIPBOARD_ACCESS_NOTIFICATION): the
+   * uid's reads show no access notification for a second. No notification is ever shown here;
+   * the suppression is only kept.
+   */
+  public void notifyUserAuthorizedClipAccess(int uid) {
+    enforce("android.permission.MANAGE_CLIPBOARD_ACCESS_NOTIFICATION", null);
+    long now = android.os.SystemClock.elapsedRealtime();
+    synchronized (lock) {
+      authorizedAccesses.values().removeIf(end -> end < now);
+      authorizedAccesses.put(uid, now + ACCESS_NOTIFICATION_SUPPRESSION_TIMEOUT_MILLIS);
+    }
+  }
+
+  // --- ClipboardService's internals --------------------------------------------------------
+
+  private void checkAndSetPrimaryClip(ClipData clip, String callingPackage, String sourcePackage) {
+    if (clip == null || clip.getItemCount() <= 0) throw new IllegalArgumentException("No items");
+    int uid = intendingUid();
+    if (!accessAllowed(false, callingPackage, uid)) return;
+    synchronized (lock) {
+      scheduleAutoClearLocked();
+      setPrimaryClipLocked(clip, uid, sourcePackage);
+    }
+  }
+
+  /** setPrimaryClipInternalNoClassifyLocked. */
+  private void setPrimaryClipLocked(ClipData clip, int uid, String sourcePackage) {
+    if (clip == null && primaryClip == null) return;
+    primaryClip = clip;
+    if (clip != null) {
+      primaryClipUid = uid;
+      primaryClipPackage = sourcePackage;
+      ClipDescription description = clip.getDescription();
+      if (description != null) description.setTimestamp(System.currentTimeMillis());
+    } else {
+      primaryClipUid = NOBODY_UID;
+      primaryClipPackage = null;
+    }
+    sendClipChangedBroadcastLocked();
+  }
+
+  /** sendClipChangedBroadcast: each listener whose package may read the clipboard. */
+  private void sendClipChangedBroadcastLocked() {
+    int n = listeners.beginBroadcast();
+    try {
+      for (int i = 0; i < n; i++) {
+        try {
+          ListenerInfo li = (ListenerInfo) listeners.getBroadcastCookie(i);
+          if (accessAllowed(true, li.packageName, li.uid)) listeners.getBroadcastItem(i).dispatchPrimaryClipChanged();
+        } catch (RemoteException | SecurityException e) {
+          // RemoteCallbackList drops the dead listeners itself.
+        }
+      }
+    } finally {
+      listeners.finishBroadcast();
+    }
+  }
+
+  /** scheduleAutoClear: the clip is cleared an hour after its last write or read. */
+  private void scheduleAutoClearLocked() {
+    if (worker == null) {
+      HandlerThread thread = new HandlerThread("ClipboardService");
+      thread.start();
+      worker = new Handler(thread.getLooper());
+    }
+    worker.removeCallbacks(autoClear);
+    worker.postDelayed(autoClear, DEFAULT_CLIPBOARD_TIMEOUT_MILLIS);
+  }
+
+  /** ClipboardClearHandler.MSG_CLEAR. */
+  private void autoClear() {
+    synchronized (lock) {
+      if (primaryClip != null) setPrimaryClipLocked(null, primaryClipUid, null);
+    }
+  }
+
+  /**
+   * clipboardAccessAllowed (OP_READ_CLIPBOARD and OP_WRITE_CLIPBOARD keep their default mode,
+   * allowed, AppOpsService): the package must be the uid's; writing is allowed; reading needs
+   * READ_CLIPBOARD_IN_BACKGROUND or the focus.
+   */
+  private boolean accessAllowed(boolean read, String callingPackage, int uid) {
+    checkPackage(uid, callingPackage);
+    if (!read) return true;
+    if (packages.checkUidPermission("android.permission.READ_CLIPBOARD_IN_BACKGROUND", uid) == PERMISSION_GRANTED) return true;
+    if (uid == focusedUid()) return true;
+    System.err.println("E/ClipboardService: Denying clipboard access to " + callingPackage
+        + ", application is not in focus nor is it a system service for user " + (uid / PER_USER_RANGE));
+    return false;
+  }
+
+  /** AppOpsManager.checkPackage. */
+  private void checkPackage(int uid, String packageName) {
+    if (packageName != null) {
+      if ((uid == 1000 || uid == 0) && "android".equals(packageName)) return;
+      if (packages.getPackageUid(packageName, 0, uid / PER_USER_RANGE) == uid) return;
+    }
+    throw new SecurityException("Package " + packageName + " does not belong to " + uid);
+  }
+
+  /**
+   * WindowManagerInternal.isUidFocused: the uid of the top activity's application (its process
+   * name up to ':' names its package), -1 with no activity.
+   */
+  private int focusedUid() {
+    String process = ActivityTaskService.topProcessName();
+    if (process == null) return -1;
+    int colon = process.indexOf(':');
+    return packages.getPackageUid(colon < 0 ? process : process.substring(0, colon), 0, 0);
+  }
+
+  /** @EnforcePermission(SET_CLIP_SOURCE), signature|privileged: the system only here. */
+  private void enforceSetClipSource() {
+    enforce("android.permission.SET_CLIP_SOURCE", null);
+  }
+
+  private void enforceManageAccessNotification() {
+    enforce("android.permission.MANAGE_CLIPBOARD_ACCESS_NOTIFICATION",
+        "areClipboardAccessNotificationsEnable requires permission MANAGE_CLIPBOARD_ACCESS_NOTIFICATION");
+  }
+
+  private void enforce(String permission, String message) {
+    int uid = Binder.getCallingUid();
+    if (uid == 0 || uid == 1000 || packages.checkUidPermission(permission, uid) == PERMISSION_GRANTED) return;
+    throw new SecurityException(message != null ? message
+        : "Access denied, requires: " + permission);
+  }
+}

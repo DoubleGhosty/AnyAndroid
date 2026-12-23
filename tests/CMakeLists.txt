@@ -418,6 +418,15 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-platform CODE 0 GOLDEN host-platform.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.PlatformProbe)
+      # The clipboard (ClipboardService) through the framework's ClipboardManager, from
+      # platform-demo in the foreground (ClipboardProbe): a text clip set, read back with its
+      # description, a clip without item refused ("No items"), the system-only methods and
+      # another package's name refused (SecurityException), the clip cleared; the listener
+      # called on the main Looper for both changes, then no more once removed.
+      aa_e2e(process-clipboard CODE 0
+        MATCH "presse-papiers : écouteur ajouté : oui\npresse-papiers : au départ : hasPrimaryClip false, getPrimaryClip null\npresse-papiers : copie : hasPrimaryClip true, hasText true\npresse-papiers : collage : « Bonjour du presse-papiers », 1 élément\npresse-papiers : description : étiquette « étiquette », type text/plain, text/\\* true, horodatée true\npresse-papiers : clip sans élément refusé : IllegalArgumentException \\(No items\\)\npresse-papiers : source \\(SET_CLIP_SOURCE\\) : SecurityException \\(Access denied, requires: android.permission.SET_CLIP_SOURCE\\)\npresse-papiers : notifications d'accès \\(MANAGE_CLIPBOARD_ACCESS_NOTIFICATION\\) : SecurityException \\(areClipboardAccessNotificationsEnable requires permission MANAGE_CLIPBOARD_ACCESS_NOTIFICATION\\)\npresse-papiers : paquet d'autrui : SecurityException \\(Package android does not belong to [0-9]+\\)\npresse-papiers : effacement : hasPrimaryClip false, hasText false, getPrimaryClip null\n.*presse-papiers : écouteur : 2 appels \\(copie et effacement\\), sur le fil principal true\n.*presse-papiers : écouteur retiré : 2 appels après une nouvelle copie"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.ClipboardProbe)
       # J3: local system services ("package" through the framework's PackageParser), and the
       # trace of the framework's calls to them.
       aa_e2e(host-services CODE 0 GOLDEN host-services.txt
