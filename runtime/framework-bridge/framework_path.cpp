@@ -28,6 +28,7 @@
 #include "framework-bridge/handles.h"
 #include "include/core/SkPath.h"
 #include "include/core/SkPathBuilder.h"
+#include "include/core/SkPathMeasure.h"
 #include "include/pathops/SkPathOps.h"
 
 namespace aa::bridge {
@@ -1224,7 +1225,140 @@ void register_path_parser(rt::NativeRegistry& r) {
 
 }  // namespace
 
+namespace {
+
+// android.graphics.PathMeasure (android_graphics_PathMeasure.cpp): a copy of the path and
+// Skia's SkPathMeasure over it, as HWUI's PathMeasurePair.
+struct PathMeasurePair {
+  std::mutex lock;
+  SkPath path;
+  SkPathMeasure measure;
+};
+
+// Kind tag: unique across the runtime (tests/check_handle_kinds.cmake).
+HandleTable<PathMeasurePair>& path_measures() {
+  static auto* t = new HandleTable<PathMeasurePair>(0x1139);  // never destroyed
+  return *t;
+}
+
+std::shared_ptr<PathMeasurePair> path_measure(Runtime& rt, int64_t h) {
+  auto m = path_measures().get(h);
+  if (!m) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] PathMeasure invalide");
+  return m;
+}
+
+// AutoJavaFloatArray(env, array, 2): two floats written, or ArrayIndexOutOfBoundsException.
+void write_two(Runtime& rt, rt::Handle array, SkPoint v) {
+  rt::ArrayObject& a = rt.array(array, "float[]");
+  if (a.width != 4 || a.length < 2) rt.throw_new("Ljava/lang/ArrayIndexOutOfBoundsException;", "tableau de float trop court");
+  float values[2] = {v.fX, v.fY};
+  std::memcpy(a.data.data(), values, sizeof values);
+}
+
+void register_path_measure(rt::NativeRegistry& r) {
+  const char* pm = "Landroid/graphics/PathMeasure;";
+  // create(path, forceClosed): the path copied (0: an empty path), measured.
+  r.bind(pm, "native_create", "(JZ)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto pair = std::make_shared<PathMeasurePair>();
+    if (int64_t h = a.i64(0)) {
+      auto src = path(rt, h);
+      std::lock_guard<std::mutex> guard(src->lock);
+      pair->path = to_skia(src->d);
+    }
+    pair->measure.setPath(&pair->path, a.z(2));
+    return uint64_t(path_measures().add(std::move(pair)));
+  });
+  r.bind(pm, "native_setPath", "(JJZ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto pair = path_measure(rt, a.i64(0));
+    SkPath copy;
+    if (int64_t h = a.i64(2)) {
+      auto src = path(rt, h);
+      std::lock_guard<std::mutex> guard(src->lock);
+      copy = to_skia(src->d);
+    }
+    std::lock_guard<std::mutex> guard(pair->lock);
+    pair->path = copy;
+    pair->measure.setPath(&pair->path, a.z(4));
+    return 0;
+  });
+  r.bind(pm, "native_getLength", "(J)F", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto pair = path_measure(rt, a.i64(0));
+    std::lock_guard<std::mutex> guard(pair->lock);
+    return rt::ret_float(pair->measure.getLength());
+  });
+  // getPosTan(distance, pos, tan): false when the path is empty; each array may be null.
+  r.bind(pm, "native_getPosTan", "(JF[F[F)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto pair = path_measure(rt, a.i64(0));
+    SkPoint pos, tan;
+    bool ok;
+    {
+      std::lock_guard<std::mutex> guard(pair->lock);
+      ok = pair->measure.getPosTan(a.f32(2), a.h(3) != rt::kNull ? &pos : nullptr, a.h(4) != rt::kNull ? &tan : nullptr);
+    }
+    if (!ok) return 0;
+    if (a.h(3) != rt::kNull) write_two(rt, a.h(3), pos);
+    if (a.h(4) != rt::kNull) write_two(rt, a.h(4), tan);
+    return 1;
+  });
+  // getMatrix(distance, matrix, flags): POSITION_MATRIX_FLAG 1, TANGENT_MATRIX_FLAG 2.
+  r.bind(pm, "native_getMatrix", "(JFJI)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto pair = path_measure(rt, a.i64(0));
+    SkMatrix m;
+    bool ok;
+    {
+      std::lock_guard<std::mutex> guard(pair->lock);
+      ok = pair->measure.getMatrix(a.f32(2), &m, SkPathMeasure::MatrixFlags(a.i32(5)));
+    }
+    if (!ok) return 0;
+    skmatrix::Values v;
+    m.get9(v.data());
+    skmatrix::assign(rt, a.i64(3), v);
+    return 1;
+  });
+  // getSegment(start, stop, dst, startWithMoveTo): appended to dst.
+  r.bind(pm, "native_getSegment", "(JFFJZ)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto pair = path_measure(rt, a.i64(0));
+    auto dst = path(rt, a.i64(4));
+    SkPath out;
+    {
+      std::lock_guard<std::mutex> guard(dst->lock);
+      out = to_skia(dst->d);
+    }
+    bool ok;
+    {
+      std::lock_guard<std::mutex> guard(pair->lock);
+      SkPathBuilder builder(out);
+      ok = pair->measure.getSegment(a.f32(2), a.f32(3), &builder, a.z(6));
+      out = builder.detach();
+    }
+    try {
+      std::lock_guard<std::mutex> guard(dst->lock);
+      from_skia(dst->d, out);
+    } catch (const TooBig&) {
+      rt.throw_new("Ljava/lang/OutOfMemoryError;", "Path : trop de points");
+    }
+    return ok ? 1 : 0;
+  });
+  r.bind(pm, "native_isClosed", "(J)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto pair = path_measure(rt, a.i64(0));
+    std::lock_guard<std::mutex> guard(pair->lock);
+    return pair->measure.isClosed() ? 1 : 0;
+  });
+  r.bind(pm, "native_nextContour", "(J)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto pair = path_measure(rt, a.i64(0));
+    std::lock_guard<std::mutex> guard(pair->lock);
+    return pair->measure.nextContour() ? 1 : 0;
+  });
+  r.bind(pm, "native_destroy", "(J)V", [](Runtime&, NativeArgs& a) -> uint64_t {
+    path_measures().remove(a.i64(0));
+    return 0;
+  });
+}
+
+}  // namespace
+
 void register_framework_path(rt::NativeRegistry& r) {
+  register_path_measure(r);
   const char* p = "Landroid/graphics/Path;";
   static const int64_t path_free = register_free_function([](int64_t h) { paths().remove(h); });
   r.bind(p, "nGetFinalizer", "()J", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_long(path_free); });
