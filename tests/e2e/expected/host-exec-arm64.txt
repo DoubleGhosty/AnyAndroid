@@ -1,0 +1,20 @@
+/system/bin/sh : Cannot run program "/system/bin/sh": error=13, Permission denied
+sh : Cannot run program "sh": error=13, Permission denied
+/data/local/tmp/absent : Cannot run program "/data/local/tmp/absent": error=2, No such file or directory
+1 : prêt arm64 argc=2 argv1=un argument constructeur=7 env=oui
+« bonjour moteur » → « = BONJOUR MOTEUR » puis «  »
+« cwd » → « = /data/local/tmp » puis «  »
+sortie : fini
+erreur : au revoir sur stderr
+code : 42, exitValue 42
+fusionnée : prêt arm64 argc=1 argv1=- constructeur=7 env=(absent)
+fusionnée : au revoir sur stderr
+fusionnée : fini
+erreur fusionnée : -1
+code : 5
+fin : prêt arm64 argc=2 argv1=fin constructeur=7 env=(absent)
+fin, code : 9
+exit, code : 3
+détruit : prêt arm64 argc=1 argv1=- constructeur=7 env=(absent)
+détruit, code : 137
+terminé

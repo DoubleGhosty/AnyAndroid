@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <fcntl.h>
 #include <io.h>
 #include <iostream>
 #include <iterator>
@@ -40,6 +41,9 @@
 #include "dex-engine/runtime.h"
 #include "elf/elf_loader.h"
 #include "elf/elf_tls.h"
+#ifdef AA_HAVE_ARM64
+#include "arm64/arm64.h"
+#endif
 #include "framework-bridge/audio_flinger.h"
 #include "framework-bridge/bridge.h"
 #include "headless/headless_backend.h"
@@ -176,7 +180,8 @@ bool parse_args(const std::vector<std::string>& argv, Args& a) {
                                                    "--partition", "--bootclasspath", "--system-image", "--data-dir", "--host-dex",
                                                    "--get",       "--locale",   "--density", "--frame-out", "--title",
                                                    "--input", "--wall-clock", "--lib", "--call", "--process", "--binder-pipe",
-                                                   "--uid", "--wall-clock-offset", "--push"};
+                                                   "--uid", "--wall-clock-offset", "--push", "--apk", "--argv-hex",
+                                                   "--env-hex", "--dir"};
   for (size_t i = 1; i < argv.size(); ++i) {
     const std::string& s = argv[i];
     if (a.command.empty() && !text::starts_with(s, "--")) {
@@ -638,6 +643,49 @@ std::vector<uint8_t> read_device_file(std::unique_ptr<image::FileSystem> fsys, c
   }
 }
 
+// The bytes of the APK an exec names: a file of the host, "image:<device path>" (a system
+// application of --system-image, ADR-012) or "data:/data/app/..." (an application installed at
+// run time, in the shared /data/app of --data-dir). Throws.
+std::vector<uint8_t> read_app_file(const Args& a, const std::string& file) {
+  if (text::starts_with(file, "image:")) {
+    if (!a.has("--system-image")) throw std::runtime_error("image: demande --system-image");
+    image::OpenedImage img = image::open_image(path_from_utf8(a.get("--system-image")));
+    auto fsys = image::open_filesystem(img.source);
+    return read_device_file(std::move(fsys), file.substr(6));
+  }
+  if (text::starts_with(file, "data:/data/app/")) {
+    // An application installed at run time (PackageInstallerService): its APK in the shared
+    // /data/app of the data directory (vfs::make_android_vfs), "data:<device path>".
+    if (!a.has("--data-dir")) throw std::runtime_error("data: demande --data-dir");
+    return read_file(path_from_utf8(a.get("--data-dir")) / "app" / path_from_utf8(file.substr(15)), 512u << 20);
+  }
+  return read_file(path_from_utf8(file), 512u << 20);
+}
+
+// The x86_64 libraries are served at /data/app/<package>/lib/x86_64 (G4); an APK without them has
+// its arm64-v8a ones served at lib/arm64 when the AArch64 translator is built (ADR-013), as
+// PackageManagerService picks the first ABI of the device's list the APK has (x86_64, then
+// arm64-v8a with a native bridge). armeabi-v7a and x86 cannot run. Returns the lib directory's ABI.
+std::string collect_native_libs(const apk::LoadedApk& apk,
+                                std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>>& native_libs) {
+  auto collect = [&](const std::string& abi) {
+    for (const auto& lib : apk.native_libs) {
+      std::string name = lib.path.substr(lib.path.rfind('/') + 1);
+      if (lib.abi == abi && lib.path == "lib/" + abi + "/" + name && apk.zip) {
+        native_libs[name] = std::make_shared<const std::vector<uint8_t>>(apk.zip->read(lib.path));
+      }
+    }
+  };
+  collect("x86_64");
+#ifdef AA_HAVE_ARM64
+  if (native_libs.empty()) {
+    collect("arm64-v8a");
+    if (!native_libs.empty()) return "arm64";
+  }
+#endif
+  return "x86_64";
+}
+
 int cmd_exec(const Args& a) {
   if (a.positional.size() < 2) {
     usage();
@@ -666,20 +714,7 @@ int cmd_exec(const Args& a) {
   try {
     // ADR-012: an APK of the system image (a system application's process, started by the first
     // process), "image:<device path>", read from --system-image.
-    std::vector<uint8_t> bytes;
-    if (text::starts_with(file, "image:")) {
-      if (!a.has("--system-image")) throw std::runtime_error("image: demande --system-image");
-      image::OpenedImage img = image::open_image(path_from_utf8(a.get("--system-image")));
-      auto fsys = image::open_filesystem(img.source);
-      bytes = read_device_file(std::move(fsys), file.substr(6));
-    } else if (text::starts_with(file, "data:/data/app/")) {
-      // An application installed at run time (PackageInstallerService): its APK in the shared
-      // /data/app of the data directory (vfs::make_android_vfs), "data:<device path>".
-      if (!a.has("--data-dir")) throw std::runtime_error("data: demande --data-dir");
-      bytes = read_file(path_from_utf8(a.get("--data-dir")) / "app" / path_from_utf8(file.substr(15)), 512u << 20);
-    } else {
-      bytes = read_file(path_from_utf8(file), 512u << 20);
-    }
+    std::vector<uint8_t> bytes = read_app_file(a, file);
     if (a.has("--bootclasspath")) app_bytes = std::make_shared<const std::vector<uint8_t>>(bytes);
     if (bytes.size() >= 4 && bytes[0] == 'd' && bytes[1] == 'e' && bytes[2] == 'x' && bytes[3] == '\n') {
       for (auto& d : dex::DexFile::open_all(std::move(bytes), file)) {
@@ -707,25 +742,7 @@ int cmd_exec(const Args& a) {
           vfs::owner_uid() = uint32_t(uid);
         }
       }
-      // The x86_64 libraries are served at /data/app/<package>/lib/x86_64 (G4); an APK without
-      // them has its arm64-v8a ones served at lib/arm64 when the AArch64 translator is built
-      // (ADR-013), as PackageManagerService picks the first ABI of the device's list the APK has
-      // (x86_64, then arm64-v8a with a native bridge). armeabi-v7a and x86 cannot run.
-      auto collect = [&](const std::string& abi) {
-        for (const auto& lib : apk->native_libs) {
-          std::string name = lib.path.substr(lib.path.rfind('/') + 1);
-          if (lib.abi == abi && lib.path == "lib/" + abi + "/" + name && apk->zip) {
-            native_libs[name] = std::make_shared<const std::vector<uint8_t>>(apk->zip->read(lib.path));
-          }
-        }
-      };
-      collect("x86_64");
-#ifdef AA_HAVE_ARM64
-      if (native_libs.empty()) {
-        collect("arm64-v8a");
-        if (!native_libs.empty()) native_abi_dir = "arm64";
-      }
-#endif
+      native_abi_dir = collect_native_libs(*apk, native_libs);
       if (!apk->native_libs.empty() && native_libs.empty()) {
         log::warn("compat", "bibliothèques natives présentes, aucune pour x86_64 : elles ne seront pas chargées");
       }
@@ -1629,6 +1646,165 @@ int cmd_native(const Args& a) {
   return failed ? kRefused : kOk;
 }
 
+// The strings of a block of NUL-terminated strings written as hexadecimal digits (elf-exec's
+// --argv-hex and --env-hex: any bytes pass through the command line).
+std::vector<std::string> hex_strings(const std::string& hex) {
+  std::vector<std::string> out;
+  std::string cur;
+  auto digit = [](char c) { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
+  for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+    char c = char(digit(hex[i]) << 4 | digit(hex[i + 1]));
+    if (c == 0) {
+      out.push_back(std::move(cur));
+      cur.clear();
+    } else {
+      cur += c;
+    }
+  }
+  if (!cur.empty()) out.push_back(std::move(cur));
+  return out;
+}
+
+// elf-exec (hidden, started by UNIXProcess.forkAndExec of an application's process): runs a
+// dynamic executable of the device (an ELF PIE of the application, x86_64, or AArch64 by
+// translation) as its own process, the way bionic's linker64 runs one after execve: the same file
+// system as the application's processes (--apk, --system-image, --data-dir), its DT_NEEDED
+// libraries loaded and their constructors and its own run, then its entry point, whose crtbegin
+// calls __libc_init, which calls main(argc, argv, envp) and exit() with its result. Standard
+// input, output and error are this process's (the pipes of its parent).
+int cmd_elf_exec(const Args& a) {
+  if (a.positional.empty()) {
+    err("usage : anyandroid elf-exec [--apk <apk>] [--system-image <img>] --data-dir <d> <chemin> ...");
+    return kUsage;
+  }
+  for (int fd : {0, 1, 2}) _setmode(fd, _O_BINARY);  // bytes as the program writes them, no CRLF
+  const std::string path = a.positional[0];
+  std::vector<std::string> argv = hex_strings(a.get("--argv-hex"));
+  if (argv.empty()) argv.push_back(path);
+  std::shared_ptr<vfs::Vfs> v;
+  std::string lib_dir;
+  try {
+    vfs::LayoutOptions lo;
+    if (a.has("--apk")) {
+      std::vector<uint8_t> bytes = read_app_file(a, a.get("--apk"));
+      auto app = std::make_shared<const std::vector<uint8_t>>(bytes);
+      auto apk = apk::load_apk_bytes(std::move(bytes), path_from_utf8(a.get("--apk")));
+      if (apk->manifest) lo.package = apk->manifest->package;
+      lo.app_files["base.apk"] = app;
+      lo.native_abi_dir = collect_native_libs(*apk, lo.native_libs);
+      lib_dir = "/data/app/" + lo.package + "/lib/" + lo.native_abi_dir;
+    }
+    fs::path bcp_dir = path_from_utf8(a.get("--bootclasspath"));
+    if (a.has("--system-image")) {
+      image::OpenedImage img = image::open_image(path_from_utf8(a.get("--system-image")));
+      lo.system = std::make_shared<image::SystemImage>(image::open_filesystem(img.source));
+    } else if (!bcp_dir.empty() && fs::is_directory(bcp_dir)) {
+      lo.base_dir = bcp_dir;
+    }
+    lo.data_root = a.has("--data-dir") ? path_from_utf8(a.get("--data-dir")) : fs::temp_directory_path() / "AnyAndroid" / "appdata";
+    if (a.has("--uid")) vfs::owner_uid() = uint32_t(std::stoi(a.get("--uid")));
+    v = vfs::make_android_vfs(lo);
+  } catch (const std::exception& e) {
+    err("elf-exec : " + std::string(e.what()));
+    return kUsage;
+  }
+  std::vector<uint8_t> exe;
+  try {
+    exe = v->read_file(path, 512u << 20);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "CANNOT LINK EXECUTABLE \"%s\": %s\n", argv[0].c_str(), e.what());
+    return 1;
+  }
+#ifdef AA_HAVE_ARM64
+  arm64::install();
+#endif
+  // DT_NEEDED names: the executable's directory, then the application's lib directory.
+  std::vector<std::string> dirs = {path.substr(0, path.rfind('/'))};
+  if (!lib_dir.empty() && lib_dir != dirs[0]) dirs.push_back(lib_dir);
+  elf::Linker linker(
+      [&](const std::string& name) -> std::vector<uint8_t> {
+        auto read = [&](const std::string& p) -> std::vector<uint8_t> {
+          try {
+            return v->read_file(p, 256u << 20);
+          } catch (const std::exception&) {
+            return {};
+          }
+        };
+        if (name == path) return exe;
+        if (name.find('/') != std::string::npos) return read(name);
+        for (const std::string& d : dirs) {
+          std::vector<uint8_t> bytes = read(d + "/" + name);
+          if (!bytes.empty()) return bytes;
+        }
+        return {};
+      },
+      [](std::string_view sym) { return bionic::lookup(sym); },
+      [](std::string_view name) { return bionic::is_system_library(name); });
+  bionic::Process p;
+  p.vfs = v.get();
+  p.linker = &linker;
+  if (a.has("--uid")) p.uid = std::stoi(a.get("--uid"));
+  for (const std::string& kv : hex_strings(a.get("--env-hex"))) {
+    size_t eq = kv.find('=');
+    if (eq != std::string::npos) p.environment.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
+  }
+  // abort(), FORTIFY: the message, then the end a SIGABRT gives (wait status 0x80 + 6 for Java).
+  p.fatal = [](const std::string& message) {
+    std::fprintf(stderr, "F/libc: %s\n", message.c_str());
+    std::fflush(stderr);
+    TerminateProcess(GetCurrentProcess(), 0x80 + 6);
+    for (;;) {
+    }
+  };
+  // The program's threads share the VFS: one at a time (an application's process uses the GIL).
+  p.locked = [](const std::function<void()>& work) {
+    static std::recursive_mutex lock;
+    std::lock_guard<std::recursive_mutex> guard(lock);
+    work();
+  };
+  bionic::attach(std::move(p));
+  bionic::set_main_arguments(argv);
+  struct Start {
+    elf::Linker* linker;
+    const std::string* path;
+    const std::vector<uint8_t>* exe;
+    std::string* dir;
+  };
+  std::vector<std::string> dirs_arg = hex_strings(a.get("--dir"));
+  std::string dir = dirs_arg.empty() ? std::string() : dirs_arg[0];
+  Start start{&linker, &path, &exe, &dir};
+  // On a thread of its own with a main thread's stack (8 MiB, Linux's default limit).
+  HANDLE thread = CreateThread(nullptr, 8u << 20, [](void* arg) -> DWORD {
+    Start& s = *static_cast<Start*>(arg);
+    elf::attach_thread();
+    if (!s.dir->empty()) {
+      using Chdir = int(AA_SYSV*)(const char*);
+      reinterpret_cast<Chdir>(bionic::lookup("chdir"))(s.dir->c_str());
+    }
+    uintptr_t entry = 0;
+    try {
+      elf::Library& lib = s.linker->load(*s.path);
+      uint64_t e_entry = 0;
+      std::memcpy(&e_entry, s.exe->data() + 24, 8);
+      entry = lib.base() + uintptr_t(e_entry);
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "CANNOT LINK EXECUTABLE \"%s\": %s\n", s.path->c_str(), e.what());
+      std::fflush(stderr);
+      return 1;
+    }
+    reinterpret_cast<void(AA_SYSV*)()>(entry)();  // crtbegin's _start: never returns (exit)
+    return 1;
+  }, &start, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+  if (!thread) {
+    err("elf-exec : CreateThread : erreur " + std::to_string(GetLastError()));
+    return kAppError;
+  }
+  WaitForSingleObject(thread, INFINITE);
+  DWORD code = 1;
+  GetExitCodeThread(thread, &code);
+  return int(code);
+}
+
 int cmd_compat(const Args& a) {
   StaticRegistry reg;
   if (a.has("--markdown")) {
@@ -1672,6 +1848,7 @@ int dispatch(const std::vector<std::string>& argv) {
   if (a.command == "libcore") return cmd_libcore(a);
   if (a.command == "resources") return cmd_resources(a);
   if (a.command == "native") return cmd_native(a);
+  if (a.command == "elf-exec") return cmd_elf_exec(a);
   for (const char* planned : {"install", "list", "launch", "stop", "logs", "uninstall"}) {
     if (a.command == planned) {
       err("« " + a.command + " » est prévue en phase 5 (gestionnaire de paquets) et n'est pas encore implémentée");

@@ -397,6 +397,22 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-processes CODE 0 GOLDEN host-processes.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/net-demo.apk aa.host.ProcessesProbe)
+      # Native executables of an application (UNIXProcess.forkAndExec, anyandroid elf-exec): a PIE
+      # of the device (exec_echo, pushed to /data/local/tmp) started with ProcessBuilder and
+      # Runtime.exec, spoken to line by line on its pipes (its constructor, arguments, environment
+      # and directory seen), its exit status, standard error separate and merged, end of input,
+      # exit(), destroy(); the system's tools and PATH names stay refused (EACCES).
+      aa_e2e(host-exec CODE 0 GOLDEN host-exec.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --push ${AA_ELF_TEST_DIR}/exec_echo_x86_64=/data/local/tmp/exec_echo
+             ${S}/net-demo.apk aa.host.ExecProbe /data/local/tmp/exec_echo)
+      if(AA_ARM64)
+        # The same executable for AArch64, run by translation (ADR-013).
+        aa_e2e(host-exec-arm64 CODE 0 GOLDEN host-exec-arm64.txt
+          ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               --push ${AA_ELF_TEST_DIR}/exec_echo_arm64=/data/local/tmp/exec_echo
+               ${S}/net-demo.apk aa.host.ExecProbe /data/local/tmp/exec_echo)
+      endif()
       # G2: libcore's NIO channels (pipes, socket and datagram channels, the poll selector).
       aa_e2e(host-nio CODE 0 GOLDEN host-nio.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

@@ -888,6 +888,9 @@ void register_file_input_stream(rt::NativeRegistry& r) {
   r.bind(fis, "available0", "()I", [stream_fd](Runtime& rt, NativeArgs& a) -> uint64_t {
     int32_t fd = stream_fd(rt, a.h(0));
     if (fd >= 0 && fd <= 2) return 0;
+    // A pipe or socket (a child process's output): ioctl(FIONREAD), as io_util_md.c's
+    // handleAvailable does for a FIFO or a socket.
+    if (auto n = socket_available(rt, fd)) return rt::ret_int(*n);
     int64_t left = guarded(rt, "available", [&] {
       int64_t pos = the_vfs().lseek(fd, 0, 1);
       return int64_t(the_vfs().fstat(fd).size) - pos;

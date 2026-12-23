@@ -2478,6 +2478,63 @@ int32_t make_pipe(bool nonblocking, int32_t fds[2]) {
   return 0;
 }
 
+}  // namespace
+
+// A pipe end whose other side is a Windows pipe handle (a child process's standard stream):
+// the descriptor is the end of a pipe as pipe2 makes it, and a thread relays its other end to
+// the handle, both owned by the thread, which closes them when either side ends: EOF or a
+// broken pipe passes from one to the other, as through a kernel pipe.
+int32_t install_host_pipe(void* handle, bool parent_reads, std::function<void()> on_end, int32_t& fd) {
+  ensure_winsock();
+  auto [one, two] = loopback_pair(SOCK_STREAM);
+  if (one == INVALID_SOCKET) {
+    int32_t err = linux_errno(WSAGetLastError());
+    CloseHandle(handle);
+    return err;
+  }
+  auto end = std::make_shared<NetSocket>(one, lx::kAfUnix, lx::kSockStream, 0, AF_INET,
+                                         parent_reads ? NetSocket::Pipe::kRead : NetSocket::Pipe::kWrite);
+  if (int32_t err = install_fd(std::move(end), fd)) {
+    closesocket(two);
+    CloseHandle(handle);
+    return err;
+  }
+  u_long blocking = 0;
+  ioctlsocket(two, FIONBIO, &blocking);  // the relay waits on both sides
+  std::thread([handle, two, parent_reads, on_end = std::move(on_end)] {
+    std::vector<char> buf(1 << 16);
+    if (parent_reads) {  // the child writes: its pipe to the socket
+      DWORD got = 0;
+      while (ReadFile(handle, buf.data(), DWORD(buf.size()), &got, nullptr) && got > 0) {
+        DWORD sent = 0;
+        while (sent < got) {
+          int n = send(two, buf.data() + sent, int(got - sent), 0);
+          if (n <= 0) break;
+          sent += DWORD(n);
+        }
+        if (sent < got) break;  // the reading end is closed
+      }
+      shutdown(two, SD_SEND);
+    } else {  // the parent writes: the socket to the child's pipe
+      for (;;) {
+        int n = recv(two, buf.data(), int(buf.size()), 0);
+        if (n <= 0) break;
+        DWORD written = 0, total = 0;
+        while (total < DWORD(n) && WriteFile(handle, buf.data() + total, DWORD(n) - total, &written, nullptr)) {
+          total += written;
+        }
+        if (total < DWORD(n)) break;  // the child's input is closed (it exited)
+      }
+    }
+    closesocket(two);
+    CloseHandle(handle);
+    if (on_end) on_end();
+  }).detach();
+  return 0;
+}
+
+namespace {
+
 // One read(2) or write(2) that never waits (IOUtil.drain, the selector's
 // wakeup byte): bytes, or -1 and the Linux errno.
 int64_t once(int32_t fd, std::span<uint8_t> data, bool sending, int32_t& err) {

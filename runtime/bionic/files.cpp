@@ -332,7 +332,13 @@ int fd_open(const char* path, int flags, uint32_t mode) {
 
 int64_t fd_read(int fd, void* buf, size_t n) {
   if (int64_t r = socket_read(fd, buf, n); r != -2) return r;
-  if (fd == 0) return int64_t(std::fread(buf, 1, n, stdin));
+  // The host's standard input, read as read(2) does: what is there (a line of a console, the
+  // bytes a pipe holds) without waiting for `n` bytes, which fread would, blocking a program
+  // that answers each line it reads (a GTP engine started by an application).
+  if (fd == 0) {
+    int got = _read(0, buf, unsigned(std::min<size_t>(n, 1u << 30)));
+    return got < 0 ? fail(kEIO) : int64_t(got);
+  }
   if (is_std(fd)) return fail(kEBADF);
   return on_vfs<int64_t>(-1, [&](vfs::Vfs& v) { return int64_t(v.read(fd, {static_cast<uint8_t*>(buf), n})); });
 }

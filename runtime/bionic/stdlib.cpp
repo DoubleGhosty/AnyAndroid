@@ -306,6 +306,13 @@ void add_stdlib(Table& t) {
 
 void run_exit_handlers() { bi_cxa_finalize(nullptr); }
 
+void add_exit_handler(void(AA_SYSV* fn)(void*), void* arg) { bi_cxa_atexit(fn, arg, nullptr); }
+
+char** current_environ() {
+  std::lock_guard<std::mutex> lock(g_env_lock);
+  return g_environ;
+}
+
 void seed_environment() {
   std::lock_guard<std::mutex> lock(g_env_lock);
   environment().clear();

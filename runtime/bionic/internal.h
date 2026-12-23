@@ -74,6 +74,9 @@ void add_jnigraphics(Table& t);
 void add_looper(Table& t);
 // __cxa_finalize(nullptr): every exit handler, before exit() ends the process (stdlib.cpp).
 void run_exit_handlers();
+// An exit handler of the whole process (__cxa_atexit with no DSO), and environ as it is now.
+void add_exit_handler(void(AA_SYSV* fn)(void*), void* arg);
+char** current_environ();
 // environ and getenv from Process::environment (attach).
 void seed_environment();
 void add_locale(Table& t);  // last: its *_l aliases name the other tables' functions

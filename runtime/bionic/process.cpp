@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -12,6 +13,9 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include "internal.h"
 
@@ -31,6 +35,43 @@ namespace {
 [[noreturn]] void AA_SYSV bi_exit(int status) {
   run_exit_handlers();
   bi__exit(status);
+}
+
+// The arguments of a program the process runs (set_main_arguments), kept for its whole life.
+std::vector<std::string>& main_arguments() {
+  static auto* v = new std::vector<std::string>();
+  return *v;
+}
+
+// __libc_fini (libc_init_common.cpp): the executable's DT_FINI_ARRAY as crtbegin hands it over,
+// -1 first and a null terminator, its destructors called last to first.
+void AA_SYSV bi_libc_fini(void* array) {
+  using Dtor = void(AA_SYSV*)();
+  auto* fini = static_cast<Dtor*>(array);
+  const auto minus1 = reinterpret_cast<Dtor>(~uintptr_t(0));
+  if (!fini || fini[0] != minus1) return;
+  ++fini;
+  size_t count = 0;
+  while (fini[count]) ++count;
+  while (count > 0) {
+    Dtor d = fini[--count];
+    if (d != minus1 && d) d();
+  }
+}
+
+// __libc_init of a dynamic executable (libc_init_dynamic.cpp at android-17.0.0_r1), called by
+// crtbegin's _start_main once the linker has run the executable's constructors: the destructors
+// registered, then exit(main(argc, argv, envp)). The arguments are those set_main_arguments gave,
+// not the kernel's block at `raw_args` (the host started the program, not execve), and envp is
+// environ. structors: {preinit_array, init_array, fini_array}.
+[[noreturn]] void AA_SYSV bi_libc_init(void*, void(AA_SYSV*)(), int(AA_SYSV* slingshot)(int, char**, char**),
+                                       void* const* structors) {
+  static std::vector<char*> argv;
+  argv.clear();
+  for (std::string& a : main_arguments()) argv.push_back(a.data());
+  argv.push_back(nullptr);
+  if (structors && structors[2]) add_exit_handler(&bi_libc_fini, structors[2]);
+  bi_exit(slingshot(int(argv.size() - 1), argv.data(), current_environ()));
 }
 
 int AA_SYSV bi_register_atfork(void(AA_SYSV*)(), void(AA_SYSV*)(), void(AA_SYSV*)(), void*) { return 0; }
@@ -291,6 +332,14 @@ int AA_SYSV bi_spawn_file_actions_addclose(void*, int) { return 0; }
 
 }  // namespace
 
+void set_main_arguments(std::vector<std::string> argv) {
+  main_arguments() = std::move(argv);
+  if (!main_arguments().empty()) {
+    const std::string& a0 = main_arguments()[0];
+    set_program_name(std::string_view(a0).substr(a0.rfind('/') + 1));
+  }
+}
+
 void set_program_name(std::string_view name) {
   size_t n = std::min(name.size(), sizeof(g_progname_buffer) - 1);
   std::memcpy(g_progname_buffer, name.data(), n);
@@ -331,6 +380,7 @@ void add_process(Table& t) {
   t["_exit"] = addr(&bi__exit);
   t["_Exit"] = addr(&bi__exit);
   t["exit"] = addr(&bi_exit);
+  t["__libc_init"] = addr(&bi_libc_init);
   t["__register_atfork"] = addr(&bi_register_atfork);
   t["prctl"] = addr(&bi_prctl);
   t["pthread_getschedparam"] = addr(&bi_pthread_getschedparam);

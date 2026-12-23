@@ -130,4 +130,34 @@ add_custom_command(OUTPUT ${arm_abi}
   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/arm64_abi.c
   COMMENT "clang : libaa_arm64abi.so"
   VERBATIM)
-add_custom_target(aa_elf_test_libs ALL DEPENDS ${outputs} ${arm} ${arm_calc} ${arm_imports} ${arm_callbacks} ${arm_atomics} ${arm_abi})
+# A dynamic executable (PIE with PT_INTERP, as the NDK links one) for UNIXProcess.forkAndExec and
+# elf-exec (e2e-host-exec, e2e-host-exec-arm64): exec_echo_<abi>, linked against a stand-in of
+# libc.so (exec_libc.c) of its ABI for its DT_NEEDED.
+set(exec_outputs)
+foreach(abi x86_64 arm64)
+  if(abi STREQUAL "x86_64")
+    set(target x86_64-linux-android26)
+  else()
+    set(target aarch64-linux-android26)
+  endif()
+  set(stub_dir ${CMAKE_CURRENT_BINARY_DIR}/exec-${abi})
+  set(stub ${stub_dir}/libc.so)
+  set(exe ${CMAKE_CURRENT_BINARY_DIR}/exec_echo_${abi})
+  add_custom_command(OUTPUT ${stub}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${stub_dir}
+    COMMAND ${AA_CLANG} --target=${target} -fPIC -O2 -nostdlib -shared -fuse-ld=lld -w -fno-builtin
+            -Wl,-soname,libc.so ${CMAKE_CURRENT_SOURCE_DIR}/exec_libc.c -o ${stub}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/exec_libc.c
+    COMMENT "clang : libc.so (${abi}, pour exec_echo)"
+    VERBATIM)
+  add_custom_command(OUTPUT ${exe}
+    COMMAND ${AA_CLANG} --target=${target} -fPIC -pie -O2 -nostdlib -fuse-ld=lld -fno-builtin
+            -Wl,--dynamic-linker=/system/bin/linker64 -Wl,-z,max-page-size=16384 -Wl,--no-as-needed
+            ${CMAKE_CURRENT_SOURCE_DIR}/exec_echo.c ${stub} -o ${exe}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/exec_echo.c ${stub}
+    COMMENT "clang : exec_echo_${abi}"
+    VERBATIM)
+  list(APPEND exec_outputs ${exe})
+endforeach()
+add_custom_target(aa_elf_test_libs ALL DEPENDS ${outputs} ${arm} ${arm_calc} ${arm_imports} ${arm_callbacks} ${arm_atomics} ${arm_abi}
+                  ${exec_outputs})

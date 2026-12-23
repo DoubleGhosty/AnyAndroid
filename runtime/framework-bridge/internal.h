@@ -342,6 +342,11 @@ std::optional<size_t> socket_write(rt::Runtime& rt, int32_t fd, std::span<const 
 std::optional<int64_t> socket_read_nothrow(rt::Runtime& rt, int32_t fd, std::span<uint8_t> out, int32_t& err);
 // ioctl(FIONREAD) of a socket.
 std::optional<int32_t> socket_available(rt::Runtime& rt, int32_t fd);
+// A descriptor of the process for a Windows pipe handle it takes over (a child process's
+// standard stream, UNIXProcess.forkAndExec): the read end of a pipe (parent_reads) or its write
+// end, relayed to the handle by a thread; `on_end` runs on that thread once the relay is over
+// (EOF or a closed side). 0, else a Linux errno (the handle is closed).
+int32_t install_host_pipe(void* handle, bool parent_reads, std::function<void()> on_end, int32_t& fd);
 // fcntl(F_SETFL) on a socket: its O_NONBLOCK.
 void socket_status_flags(int32_t fd, int32_t flags);
 // AsynchronousCloseMonitor.signalBlockedThreads: the threads blocked on the

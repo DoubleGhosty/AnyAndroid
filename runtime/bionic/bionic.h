@@ -127,6 +127,11 @@ struct Process {
 // the runtime names the process (Process.setArgV0, as zygote renames argv[0] for an app).
 void set_program_name(std::string_view name);
 
+// The arguments of the program the process runs (a dynamic executable started by the host,
+// anyandroid elf-exec): what __libc_init passes to its main, argv[0] first (its basename also
+// becomes the program name).
+void set_main_arguments(std::vector<std::string> argv);
+
 // Installs `process` for every shim (replaces the previous one). Not thread-safe against shims
 // running at the same time.
 void attach(Process process);
