@@ -188,28 +188,31 @@ std::string active(uint32_t program, uint32_t index, bool uniform, int32_t* size
   return name;
 }
 
+// glGetString (GLES10 and GLES20): what a GLES 3.0 driver answers (apps read the version), the
+// driver's vendor and renderer.
+uint64_t get_string(Runtime& rt, NativeArgs& a) {
+  if (!gl::current_context()) return no_context("glGetString"), rt::ret_obj(kNull);
+  using GetString = const char* (*)(uint32_t);
+  static GlProc<GetString> f("glGetString");
+  switch (uint32_t(a.i32(0))) {
+    case kGlVersion: return rt::ret_obj(rt.new_string_utf8("OpenGL ES 3.0 AnyAndroid"));
+    case kGlShadingLanguageVersion: return rt::ret_obj(rt.new_string_utf8("OpenGL ES GLSL ES 3.00"));
+    case kGlExtensions: return rt::ret_obj(rt.new_string_utf8(kExtensions));
+    case kGlVendor: case kGlRenderer: {
+      const char* s = f(uint32_t(a.i32(0)));
+      return rt::ret_obj(s ? rt.new_string_utf8(s) : kNull);
+    }
+    default: return rt::ret_obj(kNull);  // GL_INVALID_ENUM
+  }
+}
+
 }  // namespace
 
 void register_framework_gles(rt::NativeRegistry& r) {
   using S = rt::ApiStatus;
   const char* k = "Landroid/opengl/GLES20;";
   r.bind(k, "_nativeClassInit", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
-  // glGetString: what a GLES 3.0 driver answers (apps read the version), the driver's renderer.
-  r.bind(k, "glGetString", "(I)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    if (!gl::current_context()) return no_context("glGetString"), rt::ret_obj(kNull);
-    using GetString = const char* (*)(uint32_t);
-    static GlProc<GetString> f("glGetString");
-    switch (uint32_t(a.i32(0))) {
-      case kGlVersion: return rt::ret_obj(rt.new_string_utf8("OpenGL ES 3.0 AnyAndroid"));
-      case kGlShadingLanguageVersion: return rt::ret_obj(rt.new_string_utf8("OpenGL ES GLSL ES 3.00"));
-      case kGlExtensions: return rt::ret_obj(rt.new_string_utf8(kExtensions));
-      case kGlVendor: case kGlRenderer: {
-        const char* s = f(uint32_t(a.i32(0)));
-        return rt::ret_obj(s ? rt.new_string_utf8(s) : kNull);
-      }
-      default: return rt::ret_obj(kNull);  // GL_INVALID_ENUM
-    }
-  }, S::kPartial, "version et extensions d'un pilote GLES 3.0");
+  r.bind(k, "glGetString", "(I)Ljava/lang/String;", get_string, S::kPartial, "version et extensions d'un pilote GLES 3.0");
   r.bind(k, "glShaderSource", "(ILjava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!gl::current_context()) return no_context("glShaderSource");
     using ShaderSource = void (*)(uint32_t, int32_t, const char* const*, const int32_t*);
@@ -565,6 +568,50 @@ void register_framework_glutils(rt::NativeRegistry& r) {
       p.pixels ? p.pixels->data.data() : nullptr);
     return rt::ret_int(0);
   });
+}
+
+}  // namespace aa::bridge
+
+namespace aa::bridge {
+
+// The other android.opengl classes, all generated (ES 1.x runs on the compatibility profile;
+// a function the driver lacks throws UnsupportedOperationException when called): GLES10 with its
+// glGetString, GLES11, GLES10Ext, GLES11Ext, GLES31, GLES31Ext, GLES32. Their few natives left
+// out by the generator (debug callbacks, byte and short forms) stay unbound.
+void register_framework_gles_others(rt::NativeRegistry& r) {
+  const char* init_classes[] = {"Landroid/opengl/GLES10;", "Landroid/opengl/GLES11;", "Landroid/opengl/GLES10Ext;",
+                                "Landroid/opengl/GLES11Ext;", "Landroid/opengl/GLES31;", "Landroid/opengl/GLES31Ext;",
+                                "Landroid/opengl/GLES32;"};
+  for (const char* c : init_classes) r.bind(c, "_nativeClassInit", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
+  r.bind("Landroid/opengl/GLES10;", "glGetString", "(I)Ljava/lang/String;", get_string);
+  {
+    const char* k = "Landroid/opengl/GLES10;";
+#include "framework-bridge/gles10_generated.inc"
+  }
+  {
+    const char* k = "Landroid/opengl/GLES11;";
+#include "framework-bridge/gles11_generated.inc"
+  }
+  {
+    const char* k = "Landroid/opengl/GLES10Ext;";
+#include "framework-bridge/gles10ext_generated.inc"
+  }
+  {
+    const char* k = "Landroid/opengl/GLES11Ext;";
+#include "framework-bridge/gles11ext_generated.inc"
+  }
+  {
+    const char* k = "Landroid/opengl/GLES31;";
+#include "framework-bridge/gles31_generated.inc"
+  }
+  {
+    const char* k = "Landroid/opengl/GLES31Ext;";
+#include "framework-bridge/gles31ext_generated.inc"
+  }
+  {
+    const char* k = "Landroid/opengl/GLES32;";
+#include "framework-bridge/gles32_generated.inc"
+  }
 }
 
 }  // namespace aa::bridge

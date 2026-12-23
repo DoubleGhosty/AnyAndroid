@@ -1142,6 +1142,7 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_framework_gles(r);
   register_framework_gles30(r);
   register_framework_glutils(r);
+  register_framework_gles_others(r);
 }
 
 // The first process's service manager (process_ipc.cpp exports it as node 0, ADR-011).
