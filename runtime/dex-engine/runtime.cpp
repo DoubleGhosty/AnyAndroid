@@ -1011,6 +1011,13 @@ void Runtime::initialize_statics(Class* cls) {
 bool Runtime::is_assignable(const Class* from, const Class* to) const {
   if (!from || !to) return false;
   if (from == to) return true;
+  // The common case first (a field of a superclass, a cast to one): a superclass is assignable
+  // whatever the rest of the test would say.
+  if (!from->primitive && !to->primitive && !to->is_interface()) {
+    for (const Class* c = from->super; c; c = c->super) {
+      if (c == to) return true;
+    }
+  }
   if (from->primitive || to->primitive) return false;
   if (to->descriptor == "Ljava/lang/Object;") return true;
   if (from->is_array()) {
@@ -1057,10 +1064,8 @@ bool Runtime::is_valid_handle(Handle h) const {
   return idx != 0 && idx < slots_.size() && slots_[idx].obj && slots_[idx].gen == (h >> 24);
 }
 
-Object* Runtime::object(Handle h) {
-  if (h == kNull) return nullptr;
-  if (!is_valid_handle(h)) throw_new("Ljava/lang/VerifyError;", "référence invalide ou périmée " + hex(h));
-  return slots_[h & 0xFFFFFF].obj.get();
+void Runtime::invalid_handle(Handle h) {
+  throw_new("Ljava/lang/VerifyError;", "référence invalide ou périmée " + hex(h));
 }
 
 Handle Runtime::store(std::unique_ptr<Object> obj, size_t bytes) {
@@ -1089,12 +1094,6 @@ Handle Runtime::store(std::unique_ptr<Object> obj, size_t bytes) {
   gc_stats_.bytes_allocated += bytes;
   if (live_objects_ >= gc_object_threshold_ || heap_bytes_ >= gc_byte_threshold_) gc_requested_ = true;
   return (uint32_t(slots_[idx].gen) << 24) | idx;
-}
-
-Object& Runtime::nonnull(Handle h, std::string_view what) {
-  Object* o = object(h);
-  if (!o) throw_npe(what);
-  return *o;
 }
 
 Handle Runtime::alloc(Class* cls) {
@@ -1188,14 +1187,9 @@ Handle Runtime::new_array(Class* ac, int32_t length) {
 
 Handle Runtime::new_array(std::string_view descriptor, int32_t length) { return new_array(find_class(descriptor), length); }
 
-ArrayObject& Runtime::array(Handle h, std::string_view what) {
-  Object& o = nonnull(h, what);
-  auto* a = dynamic_cast<ArrayObject*>(&o);
-  if (!a) throw_new("Ljava/lang/ClassCastException;", o.klass->java_name() + " n'est pas un tableau");
-  return *a;
+void Runtime::not_an_array(const Object& o) {
+  throw_new("Ljava/lang/ClassCastException;", o.klass->java_name() + " n'est pas un tableau");
 }
-
-StringObject* Runtime::as_string(Handle h) { return dynamic_cast<StringObject*>(object(h)); }
 
 std::u16string Runtime::string_value(Handle h) {
   if (h == kNull) throw_npe("chaîne null");

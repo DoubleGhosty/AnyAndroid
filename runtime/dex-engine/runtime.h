@@ -602,8 +602,22 @@ class Runtime {
   std::vector<Class*> loaded_classes() const;
 
   // --- Objects -------------------------------------------------------------
-  Object* object(Handle h);                          // nullptr for null
-  Object& nonnull(Handle h, std::string_view what);  // NullPointerException
+  // nullptr for null; VerifyError for an invalid or stale handle. Inline: every field and
+  // array access and every invoke-virtual goes through it.
+  Object* object(Handle h) {
+    if (h == kNull) return nullptr;
+    const uint32_t idx = h & 0xFFFFFF;
+    if (idx != 0 && idx < slots_.size()) {
+      const Slot& s = slots_[idx];
+      if (s.obj && s.gen == (h >> 24)) return s.obj.get();
+    }
+    invalid_handle(h);
+  }
+  Object& nonnull(Handle h, std::string_view what) {  // NullPointerException
+    Object* o = object(h);
+    if (!o) throw_npe(what);
+    return *o;
+  }
   bool is_valid_handle(Handle h) const;
   template <typename P>
   P* peer(Handle h) {
@@ -622,8 +636,19 @@ class Runtime {
   Handle intern(const std::u16string& value);
   Handle new_array(Class* array_class, int32_t length);
   Handle new_array(std::string_view descriptor, int32_t length);
-  ArrayObject& array(Handle h, std::string_view what);
-  StringObject* as_string(Handle h);
+  // Only new_array creates objects of an array class, always ArrayObjects (alloc refuses array
+  // classes): the class says what the object is, without a dynamic_cast.
+  ArrayObject& array(Handle h, std::string_view what) {
+    Object& o = nonnull(h, what);
+    if (!o.klass->is_array()) not_an_array(o);
+    return static_cast<ArrayObject&>(o);
+  }
+  // A String object is a StringObject (alloc and new_string); other classes are checked.
+  StringObject* as_string(Handle h) {
+    Object* o = object(h);
+    if (o && string_class_ && o->klass == string_class_) return static_cast<StringObject*>(o);
+    return dynamic_cast<StringObject*>(o);
+  }
   std::u16string string_value(Handle h);  // toString() for non-strings, NPE for null
   std::string string_utf8(Handle h);
   Handle class_mirror(Class* cls);
@@ -749,6 +774,8 @@ class Runtime {
   [[noreturn]] void throw_new(std::string_view descriptor, std::u16string_view message);
   [[noreturn]] void throw_new(std::string_view descriptor, std::string_view utf8_message = {});
   [[noreturn]] void throw_npe(std::string_view what);
+  [[noreturn]] void invalid_handle(Handle h);
+  [[noreturn]] void not_an_array(const Object& o);
   // An Android/Java API the prototype does not implement was called. Logs it,
   // records it and raises java.lang.NoSuchMethodError with an explicit message.
   [[noreturn]] void throw_unsupported(std::string_view api, std::string_view reason = {});
