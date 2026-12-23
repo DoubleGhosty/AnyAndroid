@@ -46,7 +46,7 @@ constexpr int32_t kBufferSize = 0x3020, kAlphaSize = 0x3021, kBlueSize = 0x3022,
                   kRenderableType = 0x3040, kConformant = 0x3042, kRgbBuffer = 0x308E, kHeight = 0x3056,
                   kWidth = 0x3057, kContextClientVersion = 0x3098, kRenderBuffer = 0x3086,
                   kBackBuffer = 0x3084, kVendor = 0x3053, kVersion = 0x3054, kExtensions = 0x3055,
-                  kClientApis = 0x308D, kRecordableAndroid = 0x3142, kFramebufferTargetAndroid = 0x3147,
+                  kClientApis = 0x308D, kRead = 0x305A, kOpenGlEsApi = 0x30A0, kRecordableAndroid = 0x3142, kFramebufferTargetAndroid = 0x3147,
                   kDontCare = -1;
 constexpr int32_t kWindowBit = 0x4, kPbufferBit = 0x1, kOpenGlEsBit = 0x1, kOpenGlEs2Bit = 0x4,
                   kOpenGlEs3Bit = 0x40;
@@ -162,16 +162,10 @@ int32_t g_init_count = 0;  // eglInitialize calls not yet terminated (getInitCou
 
 constexpr int64_t kDisplay = 1;
 
-int64_t long_field_of(Runtime& rt, Handle object, const char* name) {
-  if (object == kNull) return 0;
-  rt::Object& o = rt.nonnull(object, "EGL");
-  rt::Field* f = find_field(o.klass, name, "J");
-  if (!f) return 0;
-  return int64_t(uint64_t(o.fields.at(f->slot)) | (uint64_t(o.fields.at(f->slot + 1)) << 32));
-}
+// --- The EGL core, shared by EGL10 (EGLImpl) and EGL14: handles are the values Java holds. ---
 
-bool display_ok(Runtime& rt, Handle display) {
-  if (long_field_of(rt, display, "mEGLDisplay") != kDisplay) {
+bool core_display_ok(int64_t display) {
+  if (display != kDisplay) {
     fail(kEglBadDisplay);
     return false;
   }
@@ -183,12 +177,186 @@ bool display_ok(Runtime& rt, Handle display) {
   return true;
 }
 
-// The (attribute, value) pairs of an attribute list ended by EGL_NONE; false if it is malformed.
-bool attributes(Runtime& rt, Handle list, std::vector<std::pair<int32_t, int32_t>>& out) {
+bool core_initialize(int64_t display) {
+  if (display != kDisplay || !gl::available()) return fail(kEglBadDisplay), false;
+  std::lock_guard<std::mutex> guard(g_display_lock);
+  ++g_init_count;
+  return true;
+}
+
+bool core_terminate(int64_t display) {
+  if (display != kDisplay) return fail(kEglBadDisplay), false;
+  std::lock_guard<std::mutex> guard(g_display_lock);
+  g_init_count = 0;
+  return true;
+}
+
+std::vector<const Config*> core_choose(const std::vector<std::pair<int32_t, int32_t>>& wanted) {
+  std::vector<const Config*> found;
+  for (const Config& c : kConfigs) {
+    if (matches(c, wanted)) found.push_back(&c);
+  }
+  return found;
+}
+
+std::vector<const Config*> core_all_configs() {
+  std::vector<const Config*> all;
+  for (const Config& c : kConfigs) all.push_back(&c);
+  return all;
+}
+
+int64_t core_create_context(int64_t config, int64_t share, const std::vector<std::pair<int32_t, int32_t>>& attribs) {
+  const Config* c = config_of(config);
+  if (!c) return fail_long(kEglBadConfig), 0;
+  auto e = std::make_shared<EglContext>();
+  e->config = c->id;
+  for (auto [k, v] : attribs) {
+    if (k == kContextClientVersion) e->client_version = v;
+  }
+  std::shared_ptr<gl::Context> shared;
+  if (share) {
+    auto s = contexts().get(share);
+    if (!s) return fail_long(kEglBadContext), 0;
+    shared = s->context;
+  }
+  e->context = gl::create_context(shared, e->client_version);
+  if (!e->context) return fail_long(kEglBadAlloc), 0;
+  return contexts().add(std::move(e));
+}
+
+int64_t core_create_window(int64_t config, int64_t native) {
+  const Config* c = config_of(config);
+  if (!c) return fail_long(kEglBadConfig), 0;
+  int32_t w = 0, h = 0;
+  if (!native || !native_surface_size(native, w, h)) return fail_long(kEglBadNativeWindow), 0;
+  auto s = std::make_shared<EglSurface>();
+  s->config = c->id;
+  s->window = true;
+  s->native_surface = native;
+  s->surface = gl::create_surface(w, h, c->depth > 0 || c->stencil > 0);
+  return egl_surfaces().add(std::move(s));
+}
+
+int64_t core_create_pbuffer(int64_t config, const std::vector<std::pair<int32_t, int32_t>>& attribs) {
+  const Config* c = config_of(config);
+  if (!c) return fail_long(kEglBadConfig), 0;
+  int32_t w = 0, h = 0;
+  for (auto [k, v] : attribs) {
+    if (k == kWidth) w = v;
+    if (k == kHeight) h = v;
+  }
+  auto s = std::make_shared<EglSurface>();
+  s->config = c->id;
+  s->surface = gl::create_surface(std::max(1, w), std::max(1, h), c->depth > 0 || c->stencil > 0);
+  return egl_surfaces().add(std::move(s));
+}
+
+bool core_make_current(int64_t draw, int64_t read, int64_t ctx) {
+  if (ctx == 0) {
+    if (draw || read) return fail(kEglBadMatch), false;
+    gl::make_current(nullptr, nullptr);
+    t_current_context = t_current_draw = t_current_read = 0;
+    return true;
+  }
+  auto c = contexts().get(ctx);
+  if (!c) return fail(kEglBadContext), false;
+  std::shared_ptr<gl::Surface> target;
+  if (draw) {
+    auto s = egl_surfaces().get(draw);
+    if (!s) return fail(kEglBadSurface), false;
+    target = s->surface;
+  }
+  if (!gl::make_current(c->context, target)) return fail(kEglBadContext), false;
+  t_current_context = ctx, t_current_draw = draw, t_current_read = read;
+  return true;
+}
+
+bool core_query_context(int64_t ctx, int32_t attribute, int32_t& out) {
+  auto c = contexts().get(ctx);
+  if (!c) return fail(kEglBadContext), false;
+  switch (attribute) {
+    case kConfigId: out = c->config; return true;
+    case kContextClientVersion: out = c->client_version; return true;
+    case kRenderBuffer: out = kBackBuffer; return true;
+    default: return fail(kEglBadAttribute), false;
+  }
+}
+
+bool core_query_surface(int64_t surface, int32_t attribute, int32_t& out) {
+  auto s = egl_surfaces().get(surface);
+  if (!s) return fail(kEglBadSurface), false;
+  switch (attribute) {
+    case kWidth: out = gl::surface_width(*s->surface); return true;
+    case kHeight: out = gl::surface_height(*s->surface); return true;
+    case kConfigId: out = s->config; return true;
+    case kRenderBuffer: out = kBackBuffer; return true;
+    default: return fail(kEglBadAttribute), false;
+  }
+}
+
+// eglSwapBuffers: the image read back into the Android Surface's buffer queue, which the
+// compositor shows; the framebuffer then follows the window's size (a resized SurfaceView).
+bool core_swap(Runtime& rt, int64_t handle) {
+  auto s = egl_surfaces().get(handle);
+  if (!s) return fail(kEglBadSurface), false;
+  if (!s->window) return true;  // a pbuffer has no back buffer to show
+  if (handle != t_current_draw) return fail(kEglBadSurface), false;
+  int32_t w = gl::surface_width(*s->surface), h = gl::surface_height(*s->surface);
+  std::vector<uint32_t> pixels = gl::read_back(*s->surface);
+  post_native_surface_frame(rt, s->native_surface, std::move(pixels), w, h);
+  int32_t now_w = 0, now_h = 0;
+  if (native_surface_size(s->native_surface, now_w, now_h) && (now_w != w || now_h != h)) {
+    gl::resize_surface(*s->surface, now_w, now_h);
+  }
+  return true;
+}
+
+bool core_destroy_context(int64_t h) {
+  if (!contexts().get(h)) return fail(kEglBadContext), false;
+  contexts().remove(h);  // a context current somewhere lives on (shared_ptr) until released
+  return true;
+}
+
+bool core_destroy_surface(int64_t h) {
+  if (!egl_surfaces().get(h)) return fail(kEglBadSurface), false;
+  egl_surfaces().remove(h);
+  return true;
+}
+
+void core_release_thread() {
+  gl::make_current(nullptr, nullptr);
+  t_current_context = t_current_draw = t_current_read = 0;
+}
+
+const char* core_query_string(int32_t name) {
+  switch (name) {
+    case kVendor: return "Android";
+    case kVersion: return "1.4 Android META-EGL";
+    case kExtensions:
+      return "EGL_KHR_create_context EGL_KHR_surfaceless_context EGL_KHR_fence_sync EGL_ANDROID_recordable "
+             "EGL_ANDROID_framebuffer_target EGL_ANDROID_presentation_time";
+    case kClientApis: return "OpenGL_ES";
+    default: fail(kEglBadParameter); return nullptr;
+  }
+}
+
+int64_t long_field_of(Runtime& rt, Handle object, const char* name) {
+  if (object == kNull) return 0;
+  rt::Object& o = rt.nonnull(object, "EGL");
+  rt::Field* f = find_field(o.klass, name, "J");
+  if (!f) return 0;
+  return int64_t(uint64_t(o.fields.at(f->slot)) | (uint64_t(o.fields.at(f->slot + 1)) << 32));
+}
+
+bool display_ok(Runtime& rt, Handle display) { return core_display_ok(long_field_of(rt, display, "mEGLDisplay")); }
+
+// The (attribute, value) pairs of an attribute list ended by EGL_NONE, from `offset`; false if
+// it is malformed.
+bool attributes(Runtime& rt, Handle list, std::vector<std::pair<int32_t, int32_t>>& out, int32_t offset = 0) {
   if (list == kNull) return true;
   rt::ArrayObject& a = rt.array(list, "int[]");
   const auto* v = reinterpret_cast<const int32_t*>(a.data.data());
-  for (uint32_t i = 0; i < a.length; i += 2) {
+  for (uint32_t i = uint32_t(std::max(0, offset)); i < a.length; i += 2) {
     if (v[i] == kNone) return true;
     if (i + 1 >= a.length) return false;
     out.emplace_back(v[i], v[i + 1]);
@@ -196,8 +364,8 @@ bool attributes(Runtime& rt, Handle list, std::vector<std::pair<int32_t, int32_t
   return false;
 }
 
-void require_attributes(Runtime& rt, Handle list, std::vector<std::pair<int32_t, int32_t>>& out) {
-  if (!attributes(rt, list, out)) rt.throw_new("Ljava/lang/IllegalArgumentException;", "attrib_list must contain EGL_NONE!");
+void require_attributes(Runtime& rt, Handle list, std::vector<std::pair<int32_t, int32_t>>& out, int32_t offset = 0) {
+  if (!attributes(rt, list, out, offset)) rt.throw_new("Ljava/lang/IllegalArgumentException;", "attrib_list must contain EGL_NONE!");
 }
 
 // The Android Surface behind the native window object (a Surface, a SurfaceHolder's surface),
@@ -216,26 +384,225 @@ Handle new_impl(Runtime& rt, const char* cls, int64_t value) {
   return construct(rt, cls, "(J)V", {uint32_t(uint64_t(value)), uint32_t(uint64_t(value) >> 32)});
 }
 
-void write_int(Runtime& rt, Handle array, int32_t value) {
+void write_int(Runtime& rt, Handle array, int32_t value, int32_t offset = 0) {
   if (array == kNull) return;
   rt::ArrayObject& a = rt.array(array, "int[]");
-  if (a.length < 1) rt.throw_new("Ljava/lang/IllegalArgumentException;", "length - offset < 1");
-  std::memcpy(a.data.data(), &value, sizeof value);
+  if (offset < 0) rt.throw_new("Ljava/lang/IllegalArgumentException;", "offset < 0");
+  if (uint32_t(offset) + 1 > a.length) rt.throw_new("Ljava/lang/IllegalArgumentException;", "length - offset < 1");
+  std::memcpy(a.data.data() + size_t(offset) * 4, &value, sizeof value);
 }
 
-// eglGetConfigs, eglChooseConfig: EGLConfigImpl objects into the array (null: only the count).
-void fill_configs(Runtime& rt, const std::vector<const Config*>& found, Handle configs, int32_t size, Handle count) {
+// eglGetConfigs, eglChooseConfig: config objects of `cls` into the array (null: only the count).
+void fill_configs(Runtime& rt, const std::vector<const Config*>& found, Handle configs, int32_t offset, int32_t size,
+                  Handle count, int32_t count_offset, const char* cls) {
   int32_t n = int32_t(found.size());
   if (configs != kNull) {
     uint32_t length = rt.array(configs, "EGLConfig[]").length;
-    if (size < 0 || uint32_t(size) > length) rt.throw_new("Ljava/lang/IllegalArgumentException;", "length - offset < config_size");
+    if (offset < 0 || size < 0 || uint32_t(offset) + uint32_t(size) > length) {
+      rt.throw_new("Ljava/lang/IllegalArgumentException;", "length - configsOffset < config_size < needed");
+    }
     n = std::min(n, size);
     for (int32_t i = 0; i < n; ++i) {
-      Handle c = new_impl(rt, "Lcom/google/android/gles_jni/EGLConfigImpl;", found[size_t(i)]->id);
-      std::memcpy(rt.array(configs, "EGLConfig[]").data.data() + size_t(i) * 4, &c, 4);
+      Handle c = new_impl(rt, cls, found[size_t(i)]->id);
+      std::memcpy(rt.array(configs, "EGLConfig[]").data.data() + size_t(offset + i) * 4, &c, 4);
     }
   }
-  write_int(rt, count, n);
+  write_int(rt, count, n, count_offset);
+}
+
+// android.opengl.EGL14 (android_opengl_EGL14.cpp) over the same core: its EGLDisplay, EGLConfig,
+// EGLContext and EGLSurface hold the handle in EGLObjectHandle.mHandle; EGL_NO_* are the objects
+// _nativeClassInit makes, given back for a null handle (toEGLHandle); arrays come with offsets.
+const char* const kEgl14 = "Landroid/opengl/EGL14;";
+const char* const kDisplayCls = "Landroid/opengl/EGLDisplay;";
+const char* const kConfigCls = "Landroid/opengl/EGLConfig;";
+const char* const kContextCls = "Landroid/opengl/EGLContext;";
+const char* const kSurfaceCls = "Landroid/opengl/EGLSurface;";
+
+int64_t handle_of(Runtime& rt, Handle object) { return long_field_of(rt, object, "mHandle"); }
+
+Handle egl14_static(Runtime& rt, const char* name, const char* type) {
+  rt::Class* c = rt.find_class(kEgl14);
+  rt::Field* f = c ? c->declared_field(name, type) : nullptr;
+  return f ? Handle(c->statics.at(f->slot)) : kNull;
+}
+
+// toEGLHandle: EGL_NO_* for a null handle, else a new object of the class.
+Handle to_handle(Runtime& rt, const char* cls, int64_t handle) {
+  if (handle == 0) {
+    if (cls == kDisplayCls) return egl14_static(rt, "EGL_NO_DISPLAY", kDisplayCls);
+    if (cls == kContextCls) return egl14_static(rt, "EGL_NO_CONTEXT", kContextCls);
+    if (cls == kSurfaceCls) return egl14_static(rt, "EGL_NO_SURFACE", kSurfaceCls);
+  }
+  return new_impl(rt, cls, handle);
+}
+
+bool display14_ok(Runtime& rt, Handle display) { return core_display_ok(handle_of(rt, display)); }
+
+void register_egl14(rt::NativeRegistry& r) {
+  using S = rt::ApiStatus;
+  const char* k = kEgl14;
+  auto sig = [](std::initializer_list<const char*> parts) {
+    std::string s;
+    for (const char* p : parts) s += p;
+    return s;
+  };
+  const char* D = kDisplayCls;
+  const char* C = kConfigCls;
+  const char* X = kContextCls;
+  const char* F = kSurfaceCls;
+  r.bind(k, "_nativeClassInit", "()V", [](Runtime& rt, NativeArgs&) -> uint64_t {
+    rt::Class* c = rt.find_class(kEgl14);
+    const std::pair<const char*, const char*> none[] = {
+        {"EGL_NO_CONTEXT", kContextCls}, {"EGL_NO_DISPLAY", kDisplayCls}, {"EGL_NO_SURFACE", kSurfaceCls}};
+    for (auto [name, cls] : none) {
+      Handle o = new_impl(rt, cls, 0);
+      if (rt::Field* f = c->declared_field(name, cls)) c->statics.at(f->slot) = o;
+    }
+    return 0;
+  });
+  r.bind(k, "eglGetError", "()I", [](Runtime&, NativeArgs&) -> uint64_t {
+    int32_t e = g_egl_error;
+    g_egl_error = kEglSuccess;
+    return rt::ret_int(e);
+  });
+  auto get_display = [](Runtime& rt, int64_t id) -> uint64_t {
+    return rt::ret_obj(to_handle(rt, kDisplayCls, id == 0 && gl::available() ? kDisplay : 0));
+  };
+  r.bind(k, "eglGetDisplay", "(I)Landroid/opengl/EGLDisplay;", [get_display](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return get_display(rt, a.i32(0));
+  }, S::kPartial, "OpenGL du pilote (ADR-014) ; EGL_NO_DISPLAY sans pilote");
+  r.bind(k, "eglGetDisplay", "(J)Landroid/opengl/EGLDisplay;", [get_display](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return get_display(rt, a.i64(0));
+  });
+  r.bind(k, "eglInitialize", sig({"(", D, "[II[II)Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!core_initialize(handle_of(rt, a.h(0)))) return rt::ret_bool(false);
+    write_int(rt, a.h(1), 1, a.i32(2));
+    write_int(rt, a.h(3), 4, a.i32(4));
+    return rt::ret_bool(true);
+  });
+  r.bind(k, "eglTerminate", sig({"(", D, ")Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_bool(core_terminate(handle_of(rt, a.h(0))));
+  });
+  r.bind(k, "eglQueryString", sig({"(", D, "I)Ljava/lang/String;"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!display14_ok(rt, a.h(0))) return rt::ret_obj(kNull);
+    const char* v = core_query_string(a.i32(1));
+    return rt::ret_obj(v ? rt.new_string_utf8(v) : kNull);
+  });
+  r.bind(k, "eglGetConfigs", sig({"(", D, "[", C, "II[II)Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!display14_ok(rt, a.h(0))) return rt::ret_bool(false);
+    fill_configs(rt, core_all_configs(), a.h(1), a.i32(2), a.i32(3), a.h(4), a.i32(5), kConfigCls);
+    return rt::ret_bool(true);
+  });
+  r.bind(k, "eglChooseConfig", sig({"(", D, "[II[", C, "II[II)Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!display14_ok(rt, a.h(0))) return rt::ret_bool(false);
+    std::vector<std::pair<int32_t, int32_t>> wanted;
+    require_attributes(rt, a.h(1), wanted, a.i32(2));
+    fill_configs(rt, core_choose(wanted), a.h(3), a.i32(4), a.i32(5), a.h(6), a.i32(7), kConfigCls);
+    return rt::ret_bool(true);
+  });
+  r.bind(k, "eglGetConfigAttrib", sig({"(", D, C, "I[II)Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!display14_ok(rt, a.h(0))) return rt::ret_bool(false);
+    const Config* c = config_of(handle_of(rt, a.h(1)));
+    if (!c) return fail(kEglBadConfig);
+    int32_t v = attribute_of(*c, a.i32(2));
+    if (v == -1) return fail(kEglBadAttribute);
+    write_int(rt, a.h(3), v, a.i32(4));
+    return rt::ret_bool(true);
+  });
+  r.bind(k, "eglCreateContext", sig({"(", D, C, X, "[II)", X}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!display14_ok(rt, a.h(0))) return rt::ret_obj(to_handle(rt, kContextCls, 0));
+    std::vector<std::pair<int32_t, int32_t>> attribs;
+    require_attributes(rt, a.h(3), attribs, a.i32(4));
+    return rt::ret_obj(to_handle(rt, kContextCls, core_create_context(handle_of(rt, a.h(1)), handle_of(rt, a.h(2)), attribs)));
+  }, S::kPartial, "contexte OpenGL 4.3 du pilote (ADR-014)");
+  r.bind(k, "_eglCreateWindowSurface", sig({"(", D, C, "Ljava/lang/Object;[II)", F}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!display14_ok(rt, a.h(0))) return rt::ret_obj(to_handle(rt, kSurfaceCls, 0));
+    return rt::ret_obj(to_handle(rt, kSurfaceCls, core_create_window(handle_of(rt, a.h(1)), native_surface_of(rt, a.h(2)))));
+  });
+  r.bind(k, "_eglCreateWindowSurfaceTexture", sig({"(", D, C, "Ljava/lang/Object;[II)", F}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (display14_ok(rt, a.h(0))) fail(kEglBadNativeWindow);  // a SurfaceTexture: ADR-014, GL2
+    return rt::ret_obj(to_handle(rt, kSurfaceCls, 0));
+  }, S::kPartial, "SurfaceTexture non prise en charge (ADR-014, GL2)");
+  r.bind(k, "eglCreatePbufferSurface", sig({"(", D, C, "[II)", F}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!display14_ok(rt, a.h(0))) return rt::ret_obj(to_handle(rt, kSurfaceCls, 0));
+    std::vector<std::pair<int32_t, int32_t>> attribs;
+    require_attributes(rt, a.h(2), attribs, a.i32(3));
+    return rt::ret_obj(to_handle(rt, kSurfaceCls, core_create_pbuffer(handle_of(rt, a.h(1)), attribs)));
+  });
+  // Pixmaps and client buffers do not exist on Android either.
+  r.bind(k, "eglCreatePixmapSurface", sig({"(", D, C, "I[II)", F}), [](Runtime& rt, NativeArgs&) -> uint64_t {
+    fail(kEglBadMatch);
+    return rt::ret_obj(to_handle(rt, kSurfaceCls, 0));
+  });
+  for (const char* s14 : {"(Landroid/opengl/EGLDisplay;IILandroid/opengl/EGLConfig;[II)Landroid/opengl/EGLSurface;",
+                          "(Landroid/opengl/EGLDisplay;IJLandroid/opengl/EGLConfig;[II)Landroid/opengl/EGLSurface;"}) {
+    r.bind(k, "eglCreatePbufferFromClientBuffer", s14, [](Runtime& rt, NativeArgs&) -> uint64_t {
+      fail(kEglBadParameter);
+      return rt::ret_obj(to_handle(rt, kSurfaceCls, 0));
+    });
+  }
+  r.bind(k, "eglMakeCurrent", sig({"(", D, F, F, X, ")Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!display14_ok(rt, a.h(0))) return rt::ret_bool(false);
+    return rt::ret_bool(core_make_current(handle_of(rt, a.h(1)), handle_of(rt, a.h(2)), handle_of(rt, a.h(3))));
+  });
+  r.bind(k, "eglGetCurrentContext", sig({"()", X}), [](Runtime& rt, NativeArgs&) -> uint64_t {
+    return rt::ret_obj(to_handle(rt, kContextCls, t_current_context));
+  });
+  r.bind(k, "eglGetCurrentDisplay", sig({"()", D}), [](Runtime& rt, NativeArgs&) -> uint64_t {
+    return rt::ret_obj(to_handle(rt, kDisplayCls, t_current_context ? kDisplay : 0));
+  });
+  r.bind(k, "eglGetCurrentSurface", sig({"(I)", F}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_obj(to_handle(rt, kSurfaceCls, a.i32(0) == kRead ? t_current_read : t_current_draw));
+  });
+  r.bind(k, "eglQueryContext", sig({"(", D, X, "I[II)Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!display14_ok(rt, a.h(0))) return rt::ret_bool(false);
+    int32_t v = 0;
+    if (!core_query_context(handle_of(rt, a.h(1)), a.i32(2), v)) return rt::ret_bool(false);
+    write_int(rt, a.h(3), v, a.i32(4));
+    return rt::ret_bool(true);
+  });
+  r.bind(k, "eglQuerySurface", sig({"(", D, F, "I[II)Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!display14_ok(rt, a.h(0))) return rt::ret_bool(false);
+    int32_t v = 0;
+    if (!core_query_surface(handle_of(rt, a.h(1)), a.i32(2), v)) return rt::ret_bool(false);
+    write_int(rt, a.h(3), v, a.i32(4));
+    return rt::ret_bool(true);
+  });
+  r.bind(k, "eglSwapBuffers", sig({"(", D, F, ")Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!display14_ok(rt, a.h(0))) return rt::ret_bool(false);
+    return rt::ret_bool(core_swap(rt, handle_of(rt, a.h(1))));
+  });
+  r.bind(k, "eglDestroyContext", sig({"(", D, X, ")Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!display14_ok(rt, a.h(0))) return rt::ret_bool(false);
+    return rt::ret_bool(core_destroy_context(handle_of(rt, a.h(1))));
+  });
+  r.bind(k, "eglDestroySurface", sig({"(", D, F, ")Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!display14_ok(rt, a.h(0))) return rt::ret_bool(false);
+    return rt::ret_bool(core_destroy_surface(handle_of(rt, a.h(1))));
+  });
+  r.bind(k, "eglCopyBuffers", sig({"(", D, F, "I)Z"}), [](Runtime&, NativeArgs&) -> uint64_t { return fail(kEglBadMatch); });
+  r.bind(k, "eglBindTexImage", sig({"(", D, F, "I)Z"}), [](Runtime&, NativeArgs&) -> uint64_t { return fail(kEglBadMatch); });
+  r.bind(k, "eglReleaseTexImage", sig({"(", D, F, "I)Z"}), [](Runtime&, NativeArgs&) -> uint64_t { return fail(kEglBadMatch); });
+  r.bind(k, "eglSurfaceAttrib", sig({"(", D, F, "II)Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_bool(display14_ok(rt, a.h(0)));
+  });
+  r.bind(k, "eglSwapInterval", sig({"(", D, "I)Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_bool(display14_ok(rt, a.h(0)));
+  });
+  r.bind(k, "eglBindAPI", "(I)Z", [](Runtime&, NativeArgs& a) -> uint64_t {
+    if (a.i32(0) == kOpenGlEsApi) return rt::ret_bool(true);
+    return fail(kEglBadParameter);  // only OpenGL ES, as Android
+  });
+  r.bind(k, "eglQueryAPI", "()I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(kOpenGlEsApi); });
+  r.bind(k, "eglReleaseThread", "()Z", [](Runtime&, NativeArgs&) -> uint64_t {
+    core_release_thread();
+    return rt::ret_bool(true);
+  });
+  for (const char* name : {"eglWaitClient", "eglWaitGL"}) {
+    r.bind(k, name, "()Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(true); });
+  }
+  r.bind(k, "eglWaitNative", "(I)Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(true); });
 }
 
 }  // namespace
@@ -252,6 +619,7 @@ void register_framework_egl(rt::NativeRegistry& r) {
     for (const char* p : parts) s += p;
     return s;
   };
+  const char* config_impl = "Lcom/google/android/gles_jni/EGLConfigImpl;";
   r.bind(egl, "_nativeClassInit", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   // GLImpl (GL10 and its extensions, ES 1.x): only its class initialisation (EGLContext's GL).
   r.bind("Lcom/google/android/gles_jni/GLImpl;", "_nativeClassInit", "()V",
@@ -270,51 +638,33 @@ void register_framework_egl(rt::NativeRegistry& r) {
     return rt::ret_long(gl::available() ? kDisplay : 0);
   }, S::kPartial, "OpenGL du pilote (ADR-014) ; EGL_NO_DISPLAY sans pilote");
   r.bind(egl, "eglInitialize", sig({"(", D, "[I)Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    if (long_field_of(rt, a.h(1), "mEGLDisplay") != kDisplay || !gl::available()) return fail(kEglBadDisplay);
+    if (!core_initialize(long_field_of(rt, a.h(1), "mEGLDisplay"))) return rt::ret_bool(false);
     if (a.h(2) != kNull) {
       rt::ArrayObject& v = rt.array(a.h(2), "int[]");
       if (v.length < 2) rt.throw_new("Ljava/lang/IllegalArgumentException;", "major_minor.length < 2");
       const int32_t version[2] = {1, 4};
       std::memcpy(v.data.data(), version, sizeof version);
     }
-    std::lock_guard<std::mutex> guard(g_display_lock);
-    ++g_init_count;
     return rt::ret_bool(true);
   });
   r.bind(egl, "eglTerminate", sig({"(", D, ")Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    if (long_field_of(rt, a.h(1), "mEGLDisplay") != kDisplay) return fail(kEglBadDisplay);
-    std::lock_guard<std::mutex> guard(g_display_lock);
-    g_init_count = 0;
-    return rt::ret_bool(true);
+    return rt::ret_bool(core_terminate(long_field_of(rt, a.h(1), "mEGLDisplay")));
   });
   r.bind(egl, "eglQueryString", sig({"(", D, "I)Ljava/lang/String;"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_obj(kNull);
-    switch (a.i32(2)) {
-      case kVendor: return rt::ret_obj(rt.new_string_utf8("Android"));
-      case kVersion: return rt::ret_obj(rt.new_string_utf8("1.4 Android META-EGL"));
-      case kExtensions:
-        return rt::ret_obj(rt.new_string_utf8("EGL_KHR_create_context EGL_KHR_surfaceless_context "
-                                              "EGL_ANDROID_recordable EGL_ANDROID_framebuffer_target"));
-      case kClientApis: return rt::ret_obj(rt.new_string_utf8("OpenGL_ES"));
-      default: fail(kEglBadParameter); return rt::ret_obj(kNull);
-    }
+    const char* v = core_query_string(a.i32(2));
+    return rt::ret_obj(v ? rt.new_string_utf8(v) : kNull);
   });
-  r.bind(egl, "eglGetConfigs", sig({"(", D, "[", C, "I[I)Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+  r.bind(egl, "eglGetConfigs", sig({"(", D, "[", C, "I[I)Z"}), [config_impl](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_bool(false);
-    std::vector<const Config*> all;
-    for (const Config& c : kConfigs) all.push_back(&c);
-    fill_configs(rt, all, a.h(2), a.i32(3), a.h(4));
+    fill_configs(rt, core_all_configs(), a.h(2), 0, a.i32(3), a.h(4), 0, config_impl);
     return rt::ret_bool(true);
   });
-  r.bind(egl, "eglChooseConfig", sig({"(", D, "[I[", C, "I[I)Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+  r.bind(egl, "eglChooseConfig", sig({"(", D, "[I[", C, "I[I)Z"}), [config_impl](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_bool(false);
     std::vector<std::pair<int32_t, int32_t>> wanted;
     require_attributes(rt, a.h(2), wanted);
-    std::vector<const Config*> found;
-    for (const Config& c : kConfigs) {
-      if (matches(c, wanted)) found.push_back(&c);
-    }
-    fill_configs(rt, found, a.h(3), a.i32(4), a.h(5));
+    fill_configs(rt, core_choose(wanted), a.h(3), 0, a.i32(4), a.h(5), 0, config_impl);
     return rt::ret_bool(true);
   });
   r.bind(egl, "eglGetConfigAttrib", sig({"(", D, C, "I[I)Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -328,39 +678,15 @@ void register_framework_egl(rt::NativeRegistry& r) {
   });
   r.bind(egl, "_eglCreateContext", sig({"(", D, C, X, "[I)J"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_long(0);
-    const Config* c = config_of(long_field_of(rt, a.h(2), "mEGLConfig"));
-    if (!c) return fail_long(kEglBadConfig);
     std::vector<std::pair<int32_t, int32_t>> attribs;
     require_attributes(rt, a.h(4), attribs);
-    auto e = std::make_shared<EglContext>();
-    e->config = c->id;
-    for (auto [k, v] : attribs) {
-      if (k == kContextClientVersion) e->client_version = v;
-    }
-    std::shared_ptr<gl::Context> share;
-    if (int64_t s = long_field_of(rt, a.h(3), "mEGLContext")) {
-      auto shared = contexts().get(s);
-      if (!shared) return fail_long(kEglBadContext);
-      share = shared->context;
-    }
-    e->context = gl::create_context(share, e->client_version);
-    if (!e->context) return fail_long(kEglBadAlloc);
-    return rt::ret_long(contexts().add(std::move(e)));
+    return rt::ret_long(core_create_context(long_field_of(rt, a.h(2), "mEGLConfig"),
+                                            long_field_of(rt, a.h(3), "mEGLContext"), attribs));
   }, S::kPartial, "contexte OpenGL 4.3 du pilote (ADR-014)");
   r.bind(egl, "_eglCreateWindowSurface", sig({"(", D, C, "Ljava/lang/Object;[I)J"}),
          [](Runtime& rt, NativeArgs& a) -> uint64_t {
            if (!display_ok(rt, a.h(1))) return rt::ret_long(0);
-           const Config* c = config_of(long_field_of(rt, a.h(2), "mEGLConfig"));
-           if (!c) return fail_long(kEglBadConfig);
-           int64_t native = native_surface_of(rt, a.h(3));
-           int32_t w = 0, h = 0;
-           if (!native || !native_surface_size(native, w, h)) return fail_long(kEglBadNativeWindow);
-           auto s = std::make_shared<EglSurface>();
-           s->config = c->id;
-           s->window = true;
-           s->native_surface = native;
-           s->surface = gl::create_surface(w, h, c->depth > 0 || c->stencil > 0);
-           return rt::ret_long(egl_surfaces().add(std::move(s)));
+           return rt::ret_long(core_create_window(long_field_of(rt, a.h(2), "mEGLConfig"), native_surface_of(rt, a.h(3))));
          }, S::kPartial, "framebuffer de l'hôte relu dans la Surface à chaque eglSwapBuffers");
   r.bind(egl, "_eglCreateWindowSurfaceTexture", sig({"(", D, C, "Ljava/lang/Object;[I)J"}),
          [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -369,19 +695,9 @@ void register_framework_egl(rt::NativeRegistry& r) {
          }, S::kPartial, "SurfaceTexture non prise en charge (ADR-014, GL2)");
   r.bind(egl, "_eglCreatePbufferSurface", sig({"(", D, C, "[I)J"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_long(0);
-    const Config* c = config_of(long_field_of(rt, a.h(2), "mEGLConfig"));
-    if (!c) return fail_long(kEglBadConfig);
     std::vector<std::pair<int32_t, int32_t>> attribs;
     require_attributes(rt, a.h(3), attribs);
-    int32_t w = 0, h = 0;
-    for (auto [k, v] : attribs) {
-      if (k == kWidth) w = v;
-      if (k == kHeight) h = v;
-    }
-    auto s = std::make_shared<EglSurface>();
-    s->config = c->id;
-    s->surface = gl::create_surface(std::max(1, w), std::max(1, h), c->depth > 0 || c->stencil > 0);
-    return rt::ret_long(egl_surfaces().add(std::move(s)));
+    return rt::ret_long(core_create_pbuffer(long_field_of(rt, a.h(2), "mEGLConfig"), attribs));
   });
   r.bind(egl, "_eglCreatePixmapSurface", sig({"(", F, D, C, "Ljava/lang/Object;[I)V"}),
          [](Runtime&, NativeArgs&) -> uint64_t {
@@ -390,104 +706,53 @@ void register_framework_egl(rt::NativeRegistry& r) {
          });
   r.bind(egl, "eglMakeCurrent", sig({"(", D, F, F, X, ")Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_bool(false);
-    int64_t draw = long_field_of(rt, a.h(2), "mEGLSurface"), read = long_field_of(rt, a.h(3), "mEGLSurface");
-    int64_t ctx = long_field_of(rt, a.h(4), "mEGLContext");
-    if (ctx == 0) {
-      if (draw || read) return fail(kEglBadMatch);
-      gl::make_current(nullptr, nullptr);
-      t_current_context = t_current_draw = t_current_read = 0;
-      return rt::ret_bool(true);
-    }
-    auto c = contexts().get(ctx);
-    if (!c) return fail(kEglBadContext);
-    std::shared_ptr<gl::Surface> target;
-    if (draw) {
-      auto s = egl_surfaces().get(draw);
-      if (!s) return fail(kEglBadSurface);
-      target = s->surface;
-    }
-    if (!gl::make_current(c->context, target)) return fail(kEglBadContext);
-    t_current_context = ctx, t_current_draw = draw, t_current_read = read;
-    return rt::ret_bool(true);
+    return rt::ret_bool(core_make_current(long_field_of(rt, a.h(2), "mEGLSurface"), long_field_of(rt, a.h(3), "mEGLSurface"),
+                                          long_field_of(rt, a.h(4), "mEGLContext")));
   });
-  r.bind(egl, "_eglGetCurrentContext", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
-    return rt::ret_long(t_current_context);
-  });
+  r.bind(egl, "_eglGetCurrentContext", "()J", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_long(t_current_context); });
   r.bind(egl, "_eglGetCurrentDisplay", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
     return rt::ret_long(t_current_context ? kDisplay : 0);
   });
   r.bind(egl, "_eglGetCurrentSurface", "(I)J", [](Runtime&, NativeArgs& a) -> uint64_t {
-    constexpr int32_t kRead = 0x305A;
     return rt::ret_long(a.i32(1) == kRead ? t_current_read : t_current_draw);
   });
   r.bind(egl, "eglQueryContext", sig({"(", D, X, "I[I)Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_bool(false);
-    auto c = contexts().get(long_field_of(rt, a.h(2), "mEGLContext"));
-    if (!c) return fail(kEglBadContext);
-    switch (a.i32(3)) {
-      case kConfigId: write_int(rt, a.h(4), c->config); break;
-      case kContextClientVersion: write_int(rt, a.h(4), c->client_version); break;
-      case kRenderBuffer: write_int(rt, a.h(4), kBackBuffer); break;
-      default: return fail(kEglBadAttribute);
-    }
+    int32_t v = 0;
+    if (!core_query_context(long_field_of(rt, a.h(2), "mEGLContext"), a.i32(3), v)) return rt::ret_bool(false);
+    write_int(rt, a.h(4), v);
     return rt::ret_bool(true);
   });
   r.bind(egl, "eglQuerySurface", sig({"(", D, F, "I[I)Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_bool(false);
-    auto s = egl_surfaces().get(long_field_of(rt, a.h(2), "mEGLSurface"));
-    if (!s) return fail(kEglBadSurface);
-    switch (a.i32(3)) {
-      case kWidth: write_int(rt, a.h(4), gl::surface_width(*s->surface)); break;
-      case kHeight: write_int(rt, a.h(4), gl::surface_height(*s->surface)); break;
-      case kConfigId: write_int(rt, a.h(4), s->config); break;
-      case kRenderBuffer: write_int(rt, a.h(4), kBackBuffer); break;
-      default: return fail(kEglBadAttribute);
-    }
+    int32_t v = 0;
+    if (!core_query_surface(long_field_of(rt, a.h(2), "mEGLSurface"), a.i32(3), v)) return rt::ret_bool(false);
+    write_int(rt, a.h(4), v);
     return rt::ret_bool(true);
   });
-  // eglSwapBuffers: the image read back into the Android Surface's buffer queue, which the
-  // compositor shows; the framebuffer then follows the window's size (a resized SurfaceView).
   r.bind(egl, "eglSwapBuffers", sig({"(", D, F, ")Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_bool(false);
-    int64_t handle = long_field_of(rt, a.h(2), "mEGLSurface");
-    auto s = egl_surfaces().get(handle);
-    if (!s) return fail(kEglBadSurface);
-    if (!s->window) return rt::ret_bool(true);  // a pbuffer has no back buffer to show
-    if (handle != t_current_draw) return fail(kEglBadSurface);
-    int32_t w = gl::surface_width(*s->surface), h = gl::surface_height(*s->surface);
-    std::vector<uint32_t> pixels = gl::read_back(*s->surface);
-    post_native_surface_frame(rt, s->native_surface, std::move(pixels), w, h);
-    int32_t now_w = 0, now_h = 0;
-    if (native_surface_size(s->native_surface, now_w, now_h) && (now_w != w || now_h != h)) {
-      gl::resize_surface(*s->surface, now_w, now_h);
-    }
-    return rt::ret_bool(true);
+    return rt::ret_bool(core_swap(rt, long_field_of(rt, a.h(2), "mEGLSurface")));
   }, S::kPartial, "image relue (glReadPixels) et postée dans la file de la Surface");
   r.bind(egl, "eglDestroyContext", sig({"(", D, X, ")Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_bool(false);
-    int64_t h = long_field_of(rt, a.h(2), "mEGLContext");
-    if (!contexts().get(h)) return fail(kEglBadContext);
-    contexts().remove(h);  // a context current somewhere lives on (shared_ptr) until released
-    return rt::ret_bool(true);
+    return rt::ret_bool(core_destroy_context(long_field_of(rt, a.h(2), "mEGLContext")));
   });
   r.bind(egl, "eglDestroySurface", sig({"(", D, F, ")Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_bool(false);
-    int64_t h = long_field_of(rt, a.h(2), "mEGLSurface");
-    if (!egl_surfaces().get(h)) return fail(kEglBadSurface);
-    egl_surfaces().remove(h);
-    return rt::ret_bool(true);
+    return rt::ret_bool(core_destroy_surface(long_field_of(rt, a.h(2), "mEGLSurface")));
   });
   r.bind(egl, "eglCopyBuffers", sig({"(", D, F, "Ljava/lang/Object;)Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_bool(false);
     return fail(kEglBadMatch);  // no native pixmap
   });
   r.bind(egl, "eglReleaseThread", "()Z", [](Runtime&, NativeArgs&) -> uint64_t {
-    gl::make_current(nullptr, nullptr);
-    t_current_context = t_current_draw = t_current_read = 0;
+    core_release_thread();
     return rt::ret_bool(true);
   });
   r.bind(egl, "eglWaitGL", "()Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(true); });
   r.bind(egl, "eglWaitNative", "(ILjava/lang/Object;)Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(true); });
+  register_egl14(r);
 }
 
 }  // namespace aa::bridge

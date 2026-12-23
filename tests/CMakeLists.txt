@@ -481,6 +481,16 @@ if(AA_LIBCORE_DIR)
              --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.Gl3Probe)
       set_tests_properties(e2e-process-gl-texture PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # android.opengl.EGL14 driven directly, without GLSurfaceView (ADR-014, GL2; Egl14Probe):
+      # display, GLES 2 configuration, context, a 4x4 pbuffer cleared green and read back by
+      # glReadPixels, then a SurfaceView's surface as a window surface, cleared purple and swapped.
+      aa_e2e(process-gl-egl14 CODE 0
+        MATCH "egl14 : EGL 1.4, configuration 8888, pbuffer 00FF00FF, contexte courant true, fenêtre de 1080 pixels échangée true, EGL_NO_SURFACE EGLSurface, eglGetError 0x3000"
+        FRAME 1080x1920 "540,1000,#800080" "100,1800,#800080" "540,60,#1A1B20"
+        ARGS exec --input "after-frames 1\nsleep 6000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+             --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.Egl14Probe)
+      set_tests_properties(e2e-process-gl-egl14 PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # MessageQueue.addOnFileDescriptorEventListener (FdEventsProbe): the read end of a pipe
       # watched by the main Looper, the bytes another thread writes read on the looper thread
       # (EVENT_INPUT), the end of the stream once the writer closes, the listener then removed;

@@ -977,7 +977,10 @@ vrais gestionnaires d'`ActivityThread`.
    `glMapBufferRange` en régions natives émulées, tableaux de `String`, `glFenceSync`,
    `glGetStringi`) et `GLUtils.texImage2D`/`texSubImage2D` ; e2e `process-gl-texture` (contexte
    GLES 3.0, shaders `#version 300 es`, VAO, tampon projeté, texture 2x2 d'un `Bitmap` : une couleur
-   par quart d'écran). Restent de GL2 `TextureView`/`SurfaceTexture` et `EGL14` ; GL3
+   par quart d'écran). `EGL14` aussi (même cœur qu'EGL10 : objets `EGLDisplay`, `EGLContext`,
+   `EGLSurface` et `EGL_NO_*` créés par `_nativeClassInit`, tableaux à décalage ; e2e
+   `process-gl-egl14` : pbuffer relu par `glReadPixels`, surface fenêtre d'un `SurfaceView`).
+   Reste de GL2 `TextureView`/`SurfaceTexture` ; GL3
    (`libEGL`/`libGLESv2` natifs, `NativeActivity`) et GL4 (Gallery2, relecture asynchrone).
 2. **Fin de G2** (réseau, NIO réseau, AF_UNIX, `UnixNativeDispatcher`, `VMDebug` faits) : les
    natives de libcore : toutes liées (Expat, `LinuxWatchService`, `mkfifo` ; fils virtuels désactivés comme dans Android 17)
