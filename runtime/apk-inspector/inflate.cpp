@@ -163,9 +163,61 @@ class Inflater {
     fail("code de Huffman invalide");
   }
 
+  // Bits already in the buffer, without a check: the fast loop of codes() made sure of them.
+  uint32_t take(int n) {
+    const uint32_t val = uint32_t(bitbuf_ & ((uint64_t(1) << n) - 1));
+    bitbuf_ >>= n;
+    bitcnt_ -= n;
+    return val;
+  }
+
+  int fast_symbol(const Huffman& h, const FastTable& fast) {
+    const uint16_t e = fast.entry[bitbuf_ & ((1u << kFastBits) - 1)];
+    if (!e) return decode(h, fast);
+    take(e >> 12);
+    return e & 0xFFF;
+  }
+
   void codes(const Huffman& lencode, const FastTable& lenfast, const Huffman& distcode, const FastTable& distfast) {
     uint8_t* const out = out_.data();
     for (;;) {
+      // Fast loop (as zlib's inflate_fast): 8 input bytes and the longest match plus a word of
+      // output are available, so one refill holds the 48 bits a length/distance pair can take
+      // (15 + 5 + 15 + 13) and neither the input nor the output needs a check per symbol. Bits
+      // above bitcnt_ are those of the next input bytes, as refill() would load them.
+      while (in_.size() - pos_ >= 8 && expected_ - outpos_ >= 258 + 8) {
+        if (bitcnt_ < 48) {
+          uint64_t word;
+          std::memcpy(&word, in_.data() + pos_, 8);
+          bitbuf_ |= word << bitcnt_;
+          pos_ += size_t((63 - bitcnt_) >> 3);
+          bitcnt_ |= 56;
+        }
+        int sym = fast_symbol(lencode, lenfast);
+        if (sym < 256) {
+          out[outpos_++] = uint8_t(sym);
+          continue;
+        }
+        if (sym == 256) return;
+        sym -= 257;
+        if (sym >= 29) fail("symbole de longueur invalide");
+        const size_t len = kLenBase[sym] + take(kLenExtra[sym]);
+        const int dsym = fast_symbol(distcode, distfast);
+        if (dsym >= 30) fail("symbole de distance invalide");
+        const size_t dist = kDistBase[dsym] + take(kDistExtra[dsym]);
+        if (dist > outpos_) fail("distance hors de la fenêtre");
+        uint8_t* to = out + outpos_;
+        const uint8_t* from = to - dist;
+        if (dist >= 8) {
+          // Words: each one reads bytes written before it; up to 7 bytes past the match are
+          // overwritten later (the output slack above).
+          for (size_t i = 0; i < len; i += 8) std::memcpy(to + i, from + i, 8);
+        } else {
+          for (size_t i = 0; i < len; ++i) to[i] = from[i];  // overlapping: byte by byte
+        }
+        outpos_ += len;
+      }
+      // Near the end of the input or of the output: every step checked.
       int sym = decode(lencode, lenfast);
       if (sym < 256) {
         emit(uint8_t(sym));
