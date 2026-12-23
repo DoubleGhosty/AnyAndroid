@@ -882,6 +882,15 @@ void register_buffer_queue(rt::NativeRegistry& r) {
   auto with_surface = [](auto fn) {
     return [fn](Runtime& rt, NativeArgs& a) -> uint64_t { return fn(rt, surfaces().get(a.i64(0)), a); };
   };
+  // Surface.copyFrom(BLASTBufferQueue) (android_view_Surface.cpp): the same surface when it
+  // already draws into this queue, else a new one of the queue (BLASTBufferQueue::getSurface).
+  r.bind(sf, "nativeGetFromBlastBufferQueue", "(JJ)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto q = queue(rt, a.i64(2));
+    if (auto self = surfaces().get(a.i64(0)); self && self->queue == q) return rt::ret_long(a.i64(0));
+    auto s = std::make_shared<NativeSurface>();
+    s->queue = std::move(q);
+    return rt::ret_long(surfaces().add(std::move(s)));
+  });
   r.bind(sf, "nativeRelease", "(J)V", [](Runtime&, NativeArgs& a) -> uint64_t {
     surfaces().remove(a.i64(0));
     return 0;
@@ -1505,6 +1514,7 @@ void register_framework_surface(rt::NativeRegistry& r) {
       {"nativeSetLayerStack", "(JJI)V"}, {"nativeSetMatrix", "(JJFFFF)V"}, {"nativeSetPictureProfileId", "(JJJ)V"},
       {"nativeSetScale", "(JJFF)V"}, {"nativeSetShadowRadius", "(JJF)V"},
       {"nativeSetStretchEffect", "(JJFFFFFFFFFF)V"}, {"nativeSetSystemContentPriority", "(JJI)V"},
+      {"nativeSetTransparentRegionHint", "(JJLandroid/graphics/Region;)V"},
       {"nativeSetTrustedOverlay", "(JJI)V"}, {"nativeSetWindowCrop", "(JJIIII)V"},
       {"nativeToggleRoundedCornerOpt", "(JJZ)V"}, {"nativeUnsetBuffer", "(JJ)V"},
   };
