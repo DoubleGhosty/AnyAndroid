@@ -20,6 +20,7 @@ add_executable(aa_unit_tests
   unit/test_skia.cpp
   unit/test_text.cpp
   unit/test_media_codec.cpp
+  unit/test_gl.cpp
   unit/test_elf.cpp
   unit/test_elf_tls.cpp
   unit/test_bionic.cpp)
