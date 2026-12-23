@@ -31,6 +31,29 @@ TEST(hash_known_vectors) {
   CHECK_EQ(hash::to_hex(hash::sha1(as_bytes(long_msg))).size(), size_t(40));
 }
 
+// Slicing-by-8 against the bitwise definition, at every length and alignment, and chained.
+TEST(crc32_matches_bitwise_definition) {
+  auto reference = [](std::span<const uint8_t> d, uint32_t crc) {
+    crc = ~crc;
+    for (uint8_t b : d) {
+      crc ^= b;
+      for (int k = 0; k < 8; ++k) crc = (crc & 1) ? 0xEDB88320u ^ (crc >> 1) : crc >> 1;
+    }
+    return ~crc;
+  };
+  std::vector<uint8_t> data(300);
+  for (size_t i = 0; i < data.size(); ++i) data[i] = uint8_t(i * 151 + 7);
+  for (size_t start = 0; start < 9; ++start) {
+    for (size_t len = 0; start + len <= data.size(); len += (len < 40 ? 1 : 37)) {
+      std::span<const uint8_t> d(data.data() + start, len);
+      CHECK_EQ(hash::crc32(d), reference(d, 0));
+      CHECK_EQ(hash::crc32(d, 0x12345678u), reference(d, 0x12345678u));
+    }
+  }
+  std::span<const uint8_t> all(data);
+  CHECK_EQ(hash::crc32(all.subspan(123), hash::crc32(all.first(123))), hash::crc32(all));
+}
+
 namespace {
 std::string hex_digest(hash::Algorithm alg, const std::string& msg) {
   return hash::to_hex(hash::digest(alg, as_bytes(msg)));

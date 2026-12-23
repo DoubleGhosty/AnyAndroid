@@ -1,11 +1,12 @@
 #include "apk-inspector/inflate.h"
 
+#include <cstring>
 #include <string>
 
 #include "common/bytes.h"
 
-// Straightforward canonical-Huffman inflater written for clarity and strict
-// validation rather than speed. Structure follows RFC 1951 section 3.2.
+// Canonical-Huffman inflater with strict validation. Structure follows RFC 1951 section 3.2;
+// codes of up to kFastBits bits are decoded through a lookup table, longer ones bit by bit.
 namespace aa::apk {
 
 namespace {
@@ -50,9 +51,31 @@ int build(Huffman& h, const uint8_t* lengths, int n) {
   return left;
 }
 
+// Lookup table for the codes of at most kFastBits bits, indexed by the next kFastBits bits of
+// the stream (LSB first, as DEFLATE packs codes): symbol | (length << 12), 0 when the bits start
+// a longer code or no code at all (then decode() walks the canonical code bit by bit, as before).
+constexpr int kFastBits = 10;
+struct FastTable {
+  uint16_t entry[1u << kFastBits] = {};
+};
+
+void build_fast(FastTable& t, const Huffman& h) {
+  for (auto& e : t.entry) e = 0;
+  int code = 0, index = 0;
+  for (int len = 1; len <= kFastBits; ++len) {
+    for (int k = 0; k < h.count[len]; ++k, ++code, ++index) {
+      int rev = 0;
+      for (int b = 0; b < len; ++b) rev |= ((code >> (len - 1 - b)) & 1) << b;
+      const uint16_t e = uint16_t(h.symbol[index] | (len << 12));
+      for (int fill = rev; fill < (1 << kFastBits); fill += 1 << len) t.entry[fill] = e;
+    }
+    code <<= 1;
+  }
+}
+
 class Inflater {
  public:
-  Inflater(std::span<const uint8_t> in, size_t expected) : in_(in), expected_(expected) { out_.reserve(expected); }
+  Inflater(std::span<const uint8_t> in, size_t expected) : in_(in), expected_(expected), out_(expected) {}
 
   std::vector<uint8_t> run() {
     bool last = false;
@@ -65,8 +88,8 @@ class Inflater {
         default: fail("type de bloc invalide");
       }
     }
-    if (out_.size() != expected_) {
-      fail("taille décompressée " + std::to_string(out_.size()) + " au lieu de " + std::to_string(expected_));
+    if (outpos_ != expected_) {
+      fail("taille décompressée " + std::to_string(outpos_) + " au lieu de " + std::to_string(expected_));
     }
     return std::move(out_);
   }
@@ -74,38 +97,59 @@ class Inflater {
  private:
   [[noreturn]] void fail(const std::string& what) { throw_format("deflate : " + what); }
 
-  uint32_t bits(int need) {
-    uint64_t val = bitbuf_;
-    while (bitcnt_ < need) {
-      if (pos_ >= in_.size()) fail("flux tronqué");
-      val |= uint64_t(in_[pos_++]) << bitcnt_;
+  // Loads whole bytes while they fit: the buffer may then hold bytes beyond the current one,
+  // which stored() gives back.
+  void refill() {
+    while (bitcnt_ <= 56 && pos_ < in_.size()) {
+      bitbuf_ |= uint64_t(in_[pos_++]) << bitcnt_;
       bitcnt_ += 8;
     }
-    bitbuf_ = uint32_t(val >> need);
+  }
+
+  uint32_t bits(int need) {
+    if (bitcnt_ < need) {
+      refill();
+      if (bitcnt_ < need) fail("flux tronqué");
+    }
+    const uint32_t val = uint32_t(bitbuf_ & ((uint64_t(1) << need) - 1));
+    bitbuf_ >>= need;
     bitcnt_ -= need;
-    return uint32_t(val & ((uint64_t(1) << need) - 1));
+    return val;
   }
 
   void emit(uint8_t b) {
-    if (out_.size() >= expected_) fail("données plus longues que la taille annoncée");
-    out_.push_back(b);
+    if (outpos_ >= expected_) fail("données plus longues que la taille annoncée");
+    out_[outpos_++] = b;
   }
 
   void stored() {
+    // Discard the remaining bits of the current byte; whole bytes already buffered go back.
+    pos_ -= size_t(bitcnt_ / 8);
     bitbuf_ = 0;
-    bitcnt_ = 0;  // discard remaining bits of the current byte
+    bitcnt_ = 0;
     if (in_.size() - pos_ < 4) fail("en-tête de bloc stocké tronqué");
     uint16_t len = uint16_t(in_[pos_] | (in_[pos_ + 1] << 8));
     uint16_t nlen = uint16_t(in_[pos_ + 2] | (in_[pos_ + 3] << 8));
     pos_ += 4;
     if (len != uint16_t(~nlen)) fail("longueur de bloc stocké incohérente");
     if (in_.size() - pos_ < len) fail("bloc stocké tronqué");
-    if (expected_ - out_.size() < len) fail("données plus longues que la taille annoncée");
-    out_.insert(out_.end(), in_.begin() + pos_, in_.begin() + pos_ + len);
+    if (expected_ - outpos_ < len) fail("données plus longues que la taille annoncée");
+    if (len) std::memcpy(out_.data() + outpos_, in_.data() + pos_, len);
+    outpos_ += len;
     pos_ += len;
   }
 
-  int decode(const Huffman& h) {
+  int decode(const Huffman& h, const FastTable& fast) {
+    if (bitcnt_ < kFastBits) refill();
+    if (bitcnt_ >= kFastBits) {
+      const uint16_t e = fast.entry[bitbuf_ & ((1u << kFastBits) - 1)];
+      if (e) {
+        const int len = e >> 12;
+        bitbuf_ >>= len;
+        bitcnt_ -= len;
+        return e & 0xFFF;
+      }
+    }
     int code = 0, first = 0, index = 0;
     for (int len = 1; len <= kMaxBits; ++len) {
       code |= int(bits(1));
@@ -119,9 +163,10 @@ class Inflater {
     fail("code de Huffman invalide");
   }
 
-  void codes(const Huffman& lencode, const Huffman& distcode) {
+  void codes(const Huffman& lencode, const FastTable& lenfast, const Huffman& distcode, const FastTable& distfast) {
+    uint8_t* const out = out_.data();
     for (;;) {
-      int sym = decode(lencode);
+      int sym = decode(lencode, lenfast);
       if (sym < 256) {
         emit(uint8_t(sym));
       } else if (sym == 256) {
@@ -130,32 +175,44 @@ class Inflater {
         sym -= 257;
         if (sym >= 29) fail("symbole de longueur invalide");
         size_t len = kLenBase[sym] + bits(kLenExtra[sym]);
-        int dsym = decode(distcode);
+        int dsym = decode(distcode, distfast);
         if (dsym >= 30) fail("symbole de distance invalide");
         size_t dist = kDistBase[dsym] + bits(kDistExtra[dsym]);
-        if (dist > out_.size()) fail("distance hors de la fenêtre");
-        if (expected_ - out_.size() < len) fail("données plus longues que la taille annoncée");
-        size_t from = out_.size() - dist;
-        for (size_t i = 0; i < len; ++i) out_.push_back(out_[from + i]);
+        if (dist > outpos_) fail("distance hors de la fenêtre");
+        if (expected_ - outpos_ < len) fail("données plus longues que la taille annoncée");
+        uint8_t* to = out + outpos_;
+        const uint8_t* from = to - dist;
+        if (dist >= len) {
+          std::memcpy(to, from, len);
+        } else {
+          for (size_t i = 0; i < len; ++i) to[i] = from[i];  // overlapping: byte by byte
+        }
+        outpos_ += len;
       }
     }
   }
 
   void fixed() {
-    static const auto tables = [] {
-      std::pair<Huffman, Huffman> t;
+    struct Tables {
+      Huffman lit, dist;
+      FastTable litfast, distfast;
+    };
+    static const Tables* tables = [] {
+      auto* t = new Tables;
       uint8_t lengths[kMaxLitLen];
       int s = 0;
       for (; s < 144; ++s) lengths[s] = 8;
       for (; s < 256; ++s) lengths[s] = 9;
       for (; s < 280; ++s) lengths[s] = 7;
       for (; s < kMaxLitLen; ++s) lengths[s] = 8;
-      build(t.first, lengths, kMaxLitLen);
+      build(t->lit, lengths, kMaxLitLen);
       for (s = 0; s < kMaxDist; ++s) lengths[s] = 5;
-      build(t.second, lengths, kMaxDist);
+      build(t->dist, lengths, kMaxDist);
+      build_fast(t->litfast, t->lit);
+      build_fast(t->distfast, t->dist);
       return t;
     }();
-    codes(tables.first, tables.second);
+    codes(tables->lit, tables->litfast, tables->dist, tables->distfast);
   }
 
   void dynamic() {
@@ -168,10 +225,11 @@ class Inflater {
     for (int i = 0; i < ncode; ++i) lengths[kCodeLenOrder[i]] = uint8_t(bits(3));
     Huffman lencode, distcode;
     if (build(lencode, lengths, 19) != 0) fail("code des longueurs incomplet");
+    build_fast(lenfast_, lencode);
 
     int index = 0;
     while (index < nlen + ndist) {
-      int sym = decode(lencode);
+      int sym = decode(lencode, lenfast_);
       if (sym < 16) {
         lengths[index++] = uint8_t(sym);
         continue;
@@ -197,15 +255,19 @@ class Inflater {
     if (err < 0 || (err > 0 && nlen - lencode.count[0] != 1)) fail("code littéral/longueur invalide");
     err = build(distcode, lengths + nlen, ndist);
     if (err < 0 || (err > 0 && ndist - distcode.count[0] != 1)) fail("code de distance invalide");
-    codes(lencode, distcode);
+    build_fast(lenfast_, lencode);
+    build_fast(distfast_, distcode);
+    codes(lencode, lenfast_, distcode, distfast_);
   }
 
   std::span<const uint8_t> in_;
   size_t pos_ = 0;
-  uint32_t bitbuf_ = 0;
+  uint64_t bitbuf_ = 0;
   int bitcnt_ = 0;
   size_t expected_;
   std::vector<uint8_t> out_;
+  size_t outpos_ = 0;
+  FastTable lenfast_, distfast_;
 };
 
 }  // namespace

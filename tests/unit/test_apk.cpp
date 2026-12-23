@@ -13,6 +13,7 @@
 #include "zip_writer.h"
 
 #include "deflate_vector.inc"
+#include "third_party/miniz/miniz.h"
 
 using namespace aa;
 
@@ -62,6 +63,37 @@ TEST(deflate_fixed_round_trip) {
     auto packed = tool::deflate_fixed(in);
     auto out = apk::inflate_raw(packed, in.size());
     CHECK(out == in);
+  }
+}
+
+// The table-driven decoder against miniz's compressor: every level (stored, fixed and dynamic
+// blocks, long and overlapping matches), then truncations, which must all be refused.
+TEST(inflate_matches_miniz_streams) {
+  std::vector<uint8_t> in;
+  uint32_t x = 12345;
+  for (int i = 0; i < 300000; ++i) {
+    x = x * 1103515245u + 12345u;
+    // Runs, text and noise: short and long codes, matches at every distance.
+    if (i % 5000 < 1500) {
+      in.push_back(uint8_t('a' + (i / 7) % 3));
+    } else if (i % 5000 < 3500) {
+      in.push_back(uint8_t(dynamic_plaintext()[size_t(i) % 1000]));
+    } else {
+      in.push_back(uint8_t(x >> 24));
+    }
+  }
+  for (int level : {0, 1, 6, 9}) {
+    size_t packed_len = 0;
+    void* p = tdefl_compress_mem_to_heap(in.data(), in.size(), &packed_len, tdefl_create_comp_flags_from_zip_params(level, -15, 0));
+    CHECK(p != nullptr);
+    std::vector<uint8_t> packed(static_cast<uint8_t*>(p), static_cast<uint8_t*>(p) + packed_len);
+    mz_free(p);
+    CHECK(apk::inflate_raw(packed, in.size()) == in);
+    CHECK_THROWS(apk::inflate_raw(packed, in.size() - 1), FormatError);
+    CHECK_THROWS(apk::inflate_raw(packed, in.size() + 1), FormatError);
+    for (size_t cut : {size_t(1), size_t(7), packed.size() / 2, packed.size() - 1}) {
+      CHECK_THROWS(apk::inflate_raw(std::span(packed.data(), cut), in.size()), FormatError);
+    }
   }
 }
 
