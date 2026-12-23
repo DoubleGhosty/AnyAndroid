@@ -87,6 +87,11 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     int processDeaths;
     /** Its client reported it resumed since it was last launched (activityResumed). */
     boolean reportedResumed;
+    /**
+     * ActivityRecord.mEnteringAnimation: it became visible and its client has not been told the
+     * enter transition ended (scheduleEnterAnimationComplete).
+     */
+    boolean enteringAnimation = true;
 
     ActivityRecord(IBinder token, Intent intent, ActivityInfo info) {
       this.token = token;
@@ -640,10 +645,17 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   }
 
   void onActivityResumed(IBinder token) {
+    Object enterAnimationThread = null;
     synchronized (this) {
       ActivityRecord rec = activities.get(token);
       if (rec != null && !rec.finishing) rec.state = STATE_RESUMED;
       if (rec != null) rec.reportedResumed = true;
+      // ActivityRecord.activityResumedLocked: scheduleEnterAnimationCompleteIfNeeded. There is no
+      // transition animation here: its enter "animation" is over once it is resumed.
+      if (rec != null && rec.enteringAnimation && !rec.finishing) {
+        enterAnimationThread = threadOf(rec);
+        if (enterAnimationThread != null) rec.enteringAnimation = false;
+      }
       // An activity finishing before it was ever shown (finish() in onCreate) hides nothing:
       // the activities under it are not stopped (they only stop once another one is visible).
       for (ActivityRecord r : rec != null && rec.finishing ? new ArrayDeque<ActivityRecord>() : stack) {
@@ -660,6 +672,13 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     synchronized (this) {
       for (ActivityRecord r : pendingNoHistory) finishQuietly(r, RESULT_CANCELED, null);
       pendingNoHistory.clear();
+    }
+    if (enterAnimationThread != null) {
+      try {
+        Reflect.call(enterAnimationThread, "scheduleEnterAnimationComplete", token);
+      } catch (RuntimeException e) {
+        System.err.println("W/ActivityTaskManager: scheduleEnterAnimationComplete failed for " + token + " e=" + e);
+      }
     }
     Runnable r = onResumed;
     if (r != null) r.run();
@@ -959,6 +978,8 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   private void stopActivity(ActivityRecord rec) {
     Object thread = threadOf(rec);
     if (thread == null) return;
+    // Hidden: it enters again when it is next made visible (ActivityRecord.setVisibility).
+    rec.enteringAnimation = true;
     try {
       Object stop = Reflect.newInstance(Reflect.type("android.app.servertransaction.StopActivityItem"), rec.token);
       Object transaction = Reflect.newInstance(Reflect.type("android.app.servertransaction.ClientTransaction"), thread);
