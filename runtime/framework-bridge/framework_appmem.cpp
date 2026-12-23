@@ -20,6 +20,7 @@
 #include <atomic>
 #include <cstring>
 #include <stdexcept>
+#include <cstdio>
 #include <string>
 #include <map>
 #include <memory>
@@ -208,6 +209,16 @@ int32_t appmem_attach_region(rt::Runtime& rt, const std::string& name, bool read
 }
 
 void register_appmem_natives(rt::NativeRegistry& r) {
+  // android_os_storage_StorageManager.cpp setQuotaProjectId: the project quota id of a file, set
+  // by ioctl(FS_IOC_FSSETXATTR); NTFS has no project quotas, so the FS_IOC_FSGETXATTR the code
+  // does first fails and the answer is false, as on a file system without them.
+  r.bind("Landroid/os/storage/StorageManager;", "setQuotaProjectId", "(Ljava/lang/String;J)Z",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           std::string path = a.h(0) != rt::kNull ? rt.string_utf8(a.h(0)) : std::string();
+           std::fprintf(stderr, "E/StorageManager: Failed to get extended attributes for %s to get project id.\n",
+                        path.c_str());
+           return rt::ret_bool(false);
+         }, S::kPartial, "pas de quotas par projet (NTFS)");
   // android.os.SharedMemory (android_os_SharedMemory.cpp): ashmem_create_region, its size and
   // its protection mask, on a Windows section (vfs::shared_memory): Os.mmap maps it, and a
   // descriptor of it travels to another process as the section, duplicated (process_ipc.cpp).
