@@ -708,6 +708,10 @@ int64_t presented_frames = 0;
 void present_display() {
   auto listener = frame_listener();
   if (!listener) return;
+  // One presentation at a time, from the snapshot of the layers to the listener: two threads
+  // composing at once would hand over their frames in either order, an older one last.
+  static std::mutex presenting;
+  std::lock_guard<std::mutex> one_at_a_time(presenting);
   std::vector<DrawItem> items = layers_to_draw();
   PostedFrame frame;
   {
