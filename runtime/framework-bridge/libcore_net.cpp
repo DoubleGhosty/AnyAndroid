@@ -1958,6 +1958,25 @@ bool wait_ready(const NetSocket& s, int16_t events, int ms) {
 
 }  // namespace
 
+std::vector<int32_t> poll_watched_now(const std::vector<std::pair<int32_t, int16_t>>& fds) {
+  std::vector<PollEntry> entries;
+  for (const auto& [fd, events] : fds) {
+    PollEntry e;
+    e.fd = fd;
+    e.events = events;
+    entries.push_back(std::move(e));
+  }
+  resolve_poll(entries);
+  poll_once(entries, 0);
+  std::vector<int32_t> out;
+  for (const PollEntry& e : entries) {
+    // epoll_ctl refuses a regular file or device (EPERM): only sockets and pipes are watched.
+    bool watchable = e.sock != nullptr || (e.revents & lx::kPollNval) != 0;
+    out.push_back(watchable ? int32_t(uint16_t(e.revents)) : -1);
+  }
+  return out;
+}
+
 bionic::UnixSockets unix_socket_hooks(Runtime& rt) {
   bionic::UnixSockets h;
   auto locked = [&rt](auto&& f) {

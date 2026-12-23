@@ -74,8 +74,8 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 
 **AF_UNIX et descripteurs.**
 - *Manque* : `SCM_CREDENTIALS` natif, l'état AF_UNIX (nom, `SCM_RIGHTS` en attente) qui passe
-  d'un processus à l'autre, AF_NETLINK (EAFNOSUPPORT), `MessageQueue.nativeSetFileDescriptorEvents`
-  (`framework_natives.cpp:411`, non pris en charge).
+  d'un processus à l'autre, AF_NETLINK (EAFNOSUPPORT). `MessageQueue.nativeSetFileDescriptorEvents`
+  est fait depuis le 23 décembre (sockets et tubes regardés toutes les 10 ms, e2e `host-fd-events`).
 - *Effort* : M. *Utilisateur* : non.
 
 **Bibliothèques NDK de la plateforme.**

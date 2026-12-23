@@ -19,6 +19,7 @@
 
 #include "bionic/bionic.h"
 #include "common/clock.h"
+#include "common/linux_net.h"
 #include "common/log.h"
 #include "common/text.h"
 #include "framework-bridge/internal.h"
@@ -260,6 +261,9 @@ struct NativeQueue {
   bool polling = false;
   bool woken = false;  // wake requested before or during the poll
   std::vector<NativeTimer> timers;
+  // MessageQueue.addOnFileDescriptorEventListener: the descriptors the Looper watches, with their
+  // MessageQueue event mask (EVENT_INPUT 1, EVENT_OUTPUT 2, EVENT_ERROR 4).
+  std::map<int32_t, int32_t> fd_events;
 };
 
 // The queue the calling OS thread made (nativeInit runs in Looper.prepare, on the Looper's
@@ -325,6 +329,58 @@ void post_queue_callback(rt::Runtime& rt, int64_t queue_ptr, int64_t deadline, s
 
 namespace {
 
+namespace lx = ::aa::linuxnet::lx;
+
+// NativeMessageQueue::handleEvent for the ready watched descriptors of the queue, on its looper
+// thread: MessageQueue.dispatchEvents(fd, events) with the Looper's events folded as AOSP does
+// (input, output; error, hang-up and invalid as EVENT_ERROR), then its answer as the new mask (0:
+// removed). A descriptor epoll would refuse is dropped, as Looper::addFd fails. True if any ran.
+bool dispatch_fd_events(Runtime& rt, int64_t ptr, Handle message_queue) {
+  std::vector<std::pair<int32_t, int16_t>> watched;
+  {
+    NativeQueue& q = queue(rt, ptr);
+    std::lock_guard<std::mutex> guard(q.lock);
+    for (const auto& [fd, ev] : q.fd_events) {
+      int16_t poll = int16_t(((ev & 1) ? lx::kPollIn : 0) | ((ev & 2) ? lx::kPollOut : 0));
+      watched.emplace_back(fd, poll);
+    }
+  }
+  if (watched.empty() || message_queue == kNull) return false;
+  std::vector<int32_t> revents;
+  rt.run_blocking([&] { revents = poll_watched_now(watched); });
+  bool ran = false;
+  for (size_t i = 0; i < watched.size(); ++i) {
+    int32_t fd = watched[i].first, re = revents[i];
+    if (re < 0) {
+      std::fprintf(stderr, "E/MessageQueue: Error adding epoll events for fd %d: Operation not permitted\n", fd);
+      NativeQueue& q = queue(rt, ptr);
+      std::lock_guard<std::mutex> guard(q.lock);
+      q.fd_events.erase(fd);
+      continue;
+    }
+    int32_t events = ((re & lx::kPollIn) ? 1 : 0) | ((re & lx::kPollOut) ? 2 : 0) |
+                     ((re & (lx::kPollErr | lx::kPollHup | lx::kPollNval)) ? 4 : 0);
+    if (events == 0) continue;
+    int32_t next = int32_t(rt.call_virtual(message_queue, "dispatchEvents", "(II)I", {uint32_t(fd), uint32_t(events)}));
+    ran = true;
+    NativeQueue& q = queue(rt, ptr);
+    std::lock_guard<std::mutex> guard(q.lock);
+    // Unchanged if the listener changed it meanwhile (setFileDescriptorEvents from dispatchEvents).
+    if (next == 0) {
+      q.fd_events.erase(fd);
+    } else {
+      q.fd_events[fd] = next;
+    }
+  }
+  return ran;
+}
+
+bool has_watched_fds(Runtime& rt, int64_t ptr) {
+  NativeQueue& q = queue(rt, ptr);
+  std::lock_guard<std::mutex> guard(q.lock);
+  return !q.fd_events.empty();
+}
+
 void register_message_queue(rt::NativeRegistry& r) {
   const char* mq = "Landroid/os/MessageQueue;";
   r.bind(mq, "nativeInit", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
@@ -356,12 +412,16 @@ void register_message_queue(rt::NativeRegistry& r) {
         run_due_timers(rt, q);
         return 0;
       }
-      if (run_due_timers(rt, q) || timeout == 0) return 0;
+      if (run_due_timers(rt, q)) return 0;
     }
+    if (dispatch_fd_events(rt, ptr, a.h(0)) || timeout == 0) return 0;
     const int64_t deadline = timeout < 0 ? INT64_MAX : monotonic_nanos() + int64_t(timeout) * 1000000;
     while (true) {
       NativeQueue& q = queue(rt, ptr);  // again: callbacks may create queues
       int64_t wake_at = std::min(deadline, next_timer(q));
+      // Watched descriptors are looked at every 10 ms (no epoll over Winsock and the VFS).
+      bool watching = has_watched_fds(rt, ptr);
+      if (watching) wake_at = std::min(wake_at, monotonic_nanos() + 10'000'000);
       int64_t remaining = wake_at == INT64_MAX ? 0 : wake_at - monotonic_nanos();
       if (wake_at != INT64_MAX && remaining <= 0) {
         run_due_timers(rt, q);
@@ -385,10 +445,12 @@ void register_message_queue(rt::NativeRegistry& r) {
         run_due_timers(rt, after);
         break;
       }
-      if (run_due_timers(rt, after) || monotonic_nanos() >= deadline) break;
+      if (run_due_timers(rt, after)) break;
+      if (watching && dispatch_fd_events(rt, ptr, a.h(0))) break;
+      if (monotonic_nanos() >= deadline) break;
     }
     return 0;
-  }, S::kPartial, "rappels natifs à échéance (vsync), pas de descripteurs surveillés");
+  }, S::kPartial, "rappels natifs à échéance (vsync) ; descripteurs surveillés toutes les 10 ms");
   r.bind(mq, "nativeWake", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     NativeQueue& q = queue(rt, a.i64(0));
     Handle poller = kNull;
@@ -407,10 +469,26 @@ void register_message_queue(rt::NativeRegistry& r) {
     std::lock_guard<std::mutex> guard(q.lock);
     return rt::ret_bool(q.polling);
   });
-  r.bind(mq, "nativeSetFileDescriptorEvents", "(JII)V", [](Runtime& rt, NativeArgs&) -> uint64_t {
-    rt.throw_unsupported("Landroid/os/MessageQueue;->nativeSetFileDescriptorEvents(JII)V",
-                         "surveillance de descripteurs par la file de messages non prise en charge");
-  }, S::kUnsupported, "surveillance de descripteurs non prise en charge");
+  // NativeMessageQueue::setFileDescriptorEvents: the Looper watches the descriptor for these
+  // events (0: no longer), looked at by nativePollOnce, which is woken to take it into account.
+  r.bind(mq, "nativeSetFileDescriptorEvents", "(JII)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    NativeQueue& q = queue(rt, a.i64(0));
+    int32_t fd = a.i32(2), events = a.i32(3);
+    Handle poller = kNull;
+    bool polling = false;
+    {
+      std::lock_guard<std::mutex> guard(q.lock);
+      if (events == 0) {
+        q.fd_events.erase(fd);
+      } else {
+        q.fd_events[fd] = events;
+      }
+      polling = q.polling;
+      poller = q.poller;
+    }
+    if (polling && poller != kNull) rt.unpark(poller);
+    return 0;
+  }, S::kPartial, "descripteurs surveillés toutes les 10 ms (sockets et tubes)");
   r.bind(mq, "nativeSetSkipEpollWaitForZeroTimeout", "(J)V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
 }
 

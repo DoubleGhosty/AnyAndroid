@@ -456,6 +456,15 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/hello-dex.apk aa.host.MediaCodecProbe)
       set_tests_properties(e2e-host-media-codec PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # MessageQueue.addOnFileDescriptorEventListener (FdEventsProbe): the read end of a pipe
+      # watched by the main Looper, the bytes another thread writes read on the looper thread
+      # (EVENT_INPUT), the end of the stream once the writer closes, the listener then removed;
+      # a regular file refused as epoll refuses it (never signalled).
+      aa_e2e(host-fd-events CODE 0
+        MATCH "descripteurs : événement INPUT, lu « bonjour » sur le fil principal\ndescripteurs : fin du flux après 2 événements, écouteur retiré"
+        ERROR_MATCH "Error adding epoll events for fd [0-9]+: Operation not permitted"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/hello-dex.apk aa.host.FdEventsProbe)
       # The clipboard (ClipboardService) through the framework's ClipboardManager, from
       # platform-demo in the foreground (ClipboardProbe): a text clip set, read back with its
       # description, a clip without item refused ("No items"), the system-only methods and

@@ -195,6 +195,9 @@ std::optional<float> ui_interpolate(int64_t handle, float input);
 void post_queue_callback(rt::Runtime& rt, int64_t queue_ptr, int64_t deadline, std::function<void(rt::Runtime&)> fn);
 // The MessageQueue (mPtr) the calling OS thread made in Looper.prepare, 0 if none (ALooper).
 int64_t current_message_queue();
+// Linux poll revents of each (descriptor, events) at once, without waiting; -1 for one that is not
+// a socket or pipe, which epoll would refuse (libcore_net.cpp).
+std::vector<int32_t> poll_watched_now(const std::vector<std::pair<int32_t, int16_t>>& fds);
 // Returns pointer to open AssetStream bytes, or nullptr.
 const std::vector<uint8_t>* asset_data(int64_t handle);
 // Typeface and fonts (framework_fonts.cpp), registered by register_framework_graphics.
