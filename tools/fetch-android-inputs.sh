@@ -13,10 +13,12 @@
 #     package Microsoft.Web.WebView2, for the WebView (ADR-010;
 #     -DAA_WEBVIEW2_LOADER=<dir>/tools/webview2/WebView2Loader.dll);
 #   - optionally MuPDF viewer (--mupdf), or it and two more applications whose native code
-#     exists only for ARM (--arm64-apps: Vanilla, Square Chess), from F-Droid's official
+#     exists only for ARM (--arm64-apps: Vanilla, Square Chess, CrossWords, GoDroid), from F-Droid's official
 #     repository (ADR-013; -DAA_ARM64=ON -DAA_MUPDF_APK=<dir>/apps/mupdf-270.apk
 #     -DAA_CUTECALC_APK=<dir>/apps/com.sosauce.cutecalc_50009.apk
-#     -DAA_SQUARECHESS_APK=<dir>/apps/com.dataespresso.squarechess_21.apk).
+#     -DAA_SQUARECHESS_APK=<dir>/apps/com.dataespresso.squarechess_21.apk
+#     -DAA_CROSSWORDS_APK=<dir>/apps/org.eehouse.android.xw4_204.apk
+#     -DAA_GODROID_APK=<dir>/apps/com.samthegliderpilot.godroid_23.apk).
 #
 # Running it means accepting the "GSI License Agreement" shown on
 # https://developer.android.com/topic/generic-system-image/releases.
@@ -51,8 +53,12 @@ CUTECALC_APK=com.sosauce.cutecalc_50009.apk
 CUTECALC_SHA=14a3c56381d2d2d5bf5ad1db53702f4b3e89a07f1bd97701506204be47973074
 SQUARECHESS_APK=com.dataespresso.squarechess_21.apk
 SQUARECHESS_SHA=711f30dd736655b398893f85f4cdc19a01963db6236b35f63122f1b239f4539d
+CROSSWORDS_APK=org.eehouse.android.xw4_204.apk
+CROSSWORDS_SHA=b8b638dc09927c86d0a8d3fa43efbf560be1a1e0d83926541add58432c7bf3e6
+GODROID_APK=com.samthegliderpilot.godroid_23.apk
+GODROID_SHA=e44d68acb2c357aa5ec6df11458f133667166636589d4f71b72af2b4ebf41c6d
 
-usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ $# -ge 1 ] || usage
 OUT=$1; shift
 WANT_GMS=0; WANT_MICROG=0; WANT_R8=0; WANT_WEBVIEW2=0; WANT_MUPDF=0; WANT_ARM64_APPS=0
@@ -168,9 +174,11 @@ if [ $WANT_MUPDF = 1 ]; then
   fetch "$MUPDF_URL" "$OUT/apps/mupdf-270.apk" "$MUPDF_SHA"
 fi
 if [ $WANT_ARM64_APPS = 1 ]; then
-  echo "== Vanilla, Square Chess (f-droid.org)"
+  echo "== Vanilla, Square Chess, CrossWords, GoDroid (f-droid.org)"
   fetch "https://f-droid.org/repo/$CUTECALC_APK" "$OUT/apps/$CUTECALC_APK" "$CUTECALC_SHA"
   fetch "https://f-droid.org/repo/$SQUARECHESS_APK" "$OUT/apps/$SQUARECHESS_APK" "$SQUARECHESS_SHA"
+  fetch "https://f-droid.org/repo/$CROSSWORDS_APK" "$OUT/apps/$CROSSWORDS_APK" "$CROSSWORDS_SHA"
+  fetch "https://f-droid.org/repo/$GODROID_APK" "$OUT/apps/$GODROID_APK" "$GODROID_SHA"
 fi
 
 echo "Terminé : $OUT"

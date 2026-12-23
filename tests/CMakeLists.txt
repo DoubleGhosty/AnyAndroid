@@ -496,6 +496,32 @@ if(AA_LIBCORE_DIR)
                --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${AA_SQUARECHESS_APK} aa.host.ProcessLauncher com.dataespresso.squarechess)
       endif()
+      # CrossWords (org.eehouse.android.xw4, versionCode 204), a word game whose robot player is
+      # libxwjni.so in arm64 (AA_CROSSWORDS_APK): a one-device game started with the defaults,
+      # the board drawn and the robot's first move announced in a dialog. Needs WebView2.
+      set(AA_CROSSWORDS_APK "" CACHE FILEPATH "CrossWords d'F-Droid (org.eehouse.android.xw4, versionCode 204), moteur ARM seulement")
+      if(AA_ARM64 AND AA_WEBVIEW2_LOADER AND AA_CROSSWORDS_APK AND EXISTS ${AA_CROSSWORDS_APK})
+        aa_e2e(process-crosswords-arm64 CODE 0 MATCH "cycle : MainActivity.onResume"
+          ERROR_MATCH "bibliothèque native chargée : /data/app/org.eehouse.android.xw4/lib/arm64/libxwjni.so"
+          FRAME 1080x1920 "90,390,#1C001C" "380,390,#001C1C" "540,1000,#424242" "60,1700,#292918"
+          ARGS exec --log-level debug --input "after-frames 1\nsettle 6000\ntap 540 1730\nsettle 4000\ntap 300 888\nsettle 2000\ntap 835 1270\nsettle 15000\nquit"
+               --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${AA_CROSSWORDS_APK} aa.host.ProcessLauncher org.eehouse.android.xw4)
+        set_tests_properties(e2e-process-crosswords-arm64 PROPERTIES ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
+      endif()
+      # GoDroid (com.samthegliderpilot.godroid, versionCode 23, AA_GODROID_APK): its board is a
+      # JPEG texture in a SurfaceView, and its opponent is GnuGo, an arm64 executable of its lib
+      # directory started by ProcessBuilder and spoken to in GTP: black played on E5 by a tap,
+      # GnuGo's answer (genmove white, a point that varies from run to run) logged.
+      set(AA_GODROID_APK "" CACHE FILEPATH "GoDroid d'F-Droid (com.samthegliderpilot.godroid, versionCode 23), moteur GnuGo ARM seulement")
+      if(AA_ARM64 AND AA_GODROID_APK AND EXISTS ${AA_GODROID_APK})
+        aa_e2e(process-godroid-arm64 CODE 0 MATCH "cycle : MainActivity.onResume"
+          ERROR_MATCH "command: 'genmove white' reply: '[A-HJ][1-9]'"
+          FRAME 1080x1920 "505,1195,#000000" "575,1135,#000000" "540,1110,#000000"
+          ARGS exec --log-level debug --input "after-frames 1\nsleep 15000\ntap 540 1162\nsleep 2000\ntap 540 1162\nsleep 12000\nquit"
+               --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${AA_GODROID_APK} aa.host.ProcessLauncher com.samthegliderpilot.godroid)
+      endif()
       # Installation at run time (PackageInstallerService): installer-demo installs basic-activity
       # (pushed to /sdcard) through PackageInstaller sessions as a store does, gets the status
       # through its PendingIntent, sees the new package and starts it: basic-activity runs in its
