@@ -1,6 +1,7 @@
 # Ce qui reste à faire vers « Android natif sur Windows »
 
-*Analyse du 22 décembre 2026, sur `main` au commit `8ef2f32`.* Sources : [README.md](../README.md),
+*Analyse du 22 décembre 2026, sur `main` au commit `8ef2f32`, complétée le 23. L'état à jour, ce qui n'est
+pas testé et l'ordre du travail sont dans [HANDOFF.md](HANDOFF.md) §8 et §9.* Sources : [README.md](../README.md),
 [STATUS.md](STATUS.md), [HANDOFF.md](HANDOFF.md) §9 et §11, les ADR, `tests/CMakeLists.txt` et
 les marques « Not done », « non implémenté » et `throw_unsupported` du code. Ce document ne
 compte aucun jalon : il liste ce qui manque. Les preuves restent dans STATUS.md.
@@ -17,9 +18,9 @@ qu'il doit accepter, ou une décision qui lui revient.
 | G1 Runtime | 100 % | fait |
 | G2 libcore AOSP | 100 % | fait (0 native manquante) |
 | G3 framework.jar, application AOSP | 100 % | fait (DeskClock, Calendar, Settings…) |
-| G4 Couche native ELF | 88 % | les écarts de l'ABI ARM64, les signaux, la mémoire partagée, `libandroid`/`libmediandk` |
-| G5 microG puis GApps | 50 % | critère de l'ADR-002 : « GSF + GmsCore démarrent, connexion d'un compte de test, **notification FCM reçue** » ; puis le Play Store qui installe |
-| **Total pondéré** | **≈ 87 %** | |
+| G4 Couche native ELF | 91 % | les écarts de l'ABI ARM64, les signaux, la mémoire partagée, `libandroid`/`libmediandk` |
+| G5 microG puis GApps | 52 % | critère de l'ADR-002 : « GSF + GmsCore démarrent, connexion d'un compte de test, **notification FCM reçue** » ; puis le Play Store qui installe |
+| **Total pondéré** | **≈ 88 %** | |
 
 Le but (README, STATUS) : un APK s'ouvre comme un programme Windows ordinaire, dans sa fenêtre,
 sans machine virtuelle ni émulateur, Google Play Services compris. Les pourcentages mesurent le
@@ -30,7 +31,7 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 
 ## 2. Par étape
 
-### 2.1 G4 : code natif (88 %)
+### 2.1 G4 : code natif (91 %)
 
 **ABI ARM64 incomplète** (STATUS G4 « Pas encore », ADR-013 « Écarts connus »).
 - *Manque* : les structures de plus de 16 octets passées ou rendues par valeur (AAPCS64 : par
@@ -104,12 +105,14 @@ périmètre.
 **Performance de la traduction** : de l'ordre de ×2 à ×5 (ADR-013). Rien n'a été mesuré ni
 optimisé. *Effort* : L.
 
-### 2.2 G5 : services Google (50 %)
+### 2.2 G5 : services Google (52 %)
 
 **Le Play Store installe des applications.**
 - *État* : connecté à un compte le 22 décembre, à la main (M3 de l'ADR-012). Le catalogue, le
   téléchargement et l'installation n'ont pas été essayés.
-- *Manque certain* : `PackageInstallerService` ne fait pas les sessions (« Not done: sessions
+- *Fait le 22 décembre* : les sessions et l'installation d'un APK local (e2e `process-install`). Le texte
+  qui suit est l'analyse d'origine.
+- *Manquait* : `PackageInstallerService` ne faisait pas les sessions (« Not done: sessions
   (createSession, openSession, commit), uninstall, archiving »). Une installation à l'exécution
   demande aussi : l'ajout du paquet à `PackageService` (aujourd'hui, l'index vient de l'image et
   des APK passés à `exec`), le stockage persistant sous `/data/app`, les diffusions
@@ -163,20 +166,17 @@ les codecs. *Utilisateur* : APK venus de l'image GMS ou fournis par lui, et un c
 
 ### 2.3 Hors des étapes, mais nécessaire à l'objectif
 
-**OpenGL ES, EGL, Vulkan.** `framework_egl.cpp` rend `EGL_NO_DISPLAY`, et HWUI dessine en
-logiciel.
-- *Bloque* : Gallery2 (`GLSurfaceView`), Mapbox et Maps, l'aperçu de CameraX, les jeux,
-  probablement les moteurs qui exigent GL ou Vulkan.
-- *Comment* : écrire d'abord un ADR. Options : ANGLE sur Direct3D 11 (rapide, licence BSD), ou
-  SwiftShader ou Mesa llvmpipe (logiciel, plus simple à intégrer). La surface EGL doit se
-  brancher sur le compositeur existant. Premier jalon : Gallery2 en e2e.
-- *Effort* : XL. *Utilisateur* : approbation de la dépendance.
+**OpenGL ES, EGL, Vulkan.** Depuis le 23 décembre, GLES tourne sur l'OpenGL du pilote
+([ADR-014](adr/ADR-014-opengl-es.md)) : EGL10, EGL14, GLES 2.0 et 3.0, `GLUtils`, `SurfaceView` (e2e
+`process-gl-*`). Restent : `libEGL` et `libGLESv2` pour le code natif et `NativeActivity` (GL3, la plupart
+des jeux), `SurfaceTexture`, `EGL15` et `EGLExt`, Gallery2 en e2e et la relecture asynchrone (GL4),
+`TextureView` (décision), Vulkan. Défauts connus : HANDOFF §8.5. *Effort* : XL.
 
 **Codecs média.** `MediaCodec` décode AAC et H.264 sur Media Foundation depuis le 23 décembre
 (`framework_media_codec.cpp`, `media_codec_mf.cpp`, e2e `host-media-codec`) ; `MediaPlayer` lit
-WAV, Ogg Vorbis et MP3. Restent : `MediaExtractor` (aucune native : MP4 et M4A par le lecteur de
-source de Media Foundation, ou un extracteur MP4 porté), `MediaPlayer` sur `MediaCodec` (AAC,
-vidéo), la sortie vidéo sur une `Surface` (images à composer), les encodeurs, Opus, FLAC, VP8/VP9,
+WAV, Ogg Vorbis, MP3 et AAC ; `MediaExtractor` lit MP4, M4A et ADTS (e2e `host-media-extractor*`,
+`process-media-player-aac`). Restent : le MP4 fragmenté et les autres conteneurs, la vidéo dans
+`MediaPlayer`, la sortie vidéo sur une `Surface` (images à composer), les encodeurs, Opus, FLAC, VP8/VP9,
 AV1, HEVC, `VolumeShaper`, les effets. *Comment* : Media Foundation de Windows, ou libopus, libvpx
 et dav1d. *Effort* : L à XL.
 
@@ -188,8 +188,7 @@ et dav1d. *Effort* : L à XL.
 - Bluetooth, Wi-Fi, téléphonie : absents par choix (« appareil sans… »). Priorité basse.
 
 **Intégration Windows.**
-- Pas de service `clipboard` dans `SystemServer.java` : il faut le relier au presse-papiers
-  Win32. *S à M*.
+- Presse-papiers : service `clipboard` fait le 22 décembre (e2e `process-clipboard`).
 - IME : `InputMethodService` n'a aucune méthode de saisie. La saisie composée (accents morts,
   CJK, emoji) demande TSF ou IMM. *M à L*.
 - Accessibilité : il faudrait un pont vers UI Automation. *L*.
@@ -279,7 +278,7 @@ entières d'applications.
     télécharger ; ANGLE reste une option à approuver.
 12. **MediaCodec sur Media Foundation** (AAC, H.264) (L). Sans utilisateur. **Fait le 23 décembre**
     en mode ByteBuffer, synchrone et asynchrone (e2e `host-media-codec`, tests unitaires `media_*`) ;
-    restent `MediaExtractor`, la sortie sur une `Surface` et les encodeurs (voir « Codecs média »).
+    `MediaExtractor` fait le même jour ; restent la sortie sur une `Surface` et les encodeurs (voir « Codecs média »).
 13. **Le Play Store : parcourir le catalogue, installer une application gratuite** (M, après le
     point 3). **Avec l'utilisateur** (compte, réseau).
 14. **Un message FCM reçu par une application d'exemple** : critère de sortie de G5 (M). **Avec
@@ -303,7 +302,8 @@ entières d'applications.
   coupure du Wi-Fi, « No service »).
 - **Juridique** : licence GSI, conditions des GApps, aucun binaire Google dans le dépôt. La
   licence du projet n'est pas choisie, ce qui bloque toute distribution.
-- **OpenGL** : la voie (ANGLE ou rendu logiciel) n'est pas choisie. HWUI et les applications
+- **OpenGL** : la voie choisie (pilote de la machine, ADR-014) dépend du GPU et n'est essayée que sur une
+  seule machine. HWUI et les applications
   supposent souvent un GPU ; le coût réel est inconnu.
 - **Performance** : même complètes, les applications lourdes pourraient rester trop lentes avec un
   interpréteur et une traduction ARM de ×2 à ×5. Rien n'est mesuré.

@@ -1,7 +1,10 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 9 décembre 2026* (dernière campagne de tests complète et rapportée : [rapport du 24 octobre](reports/tests-2026-10-24.md) ;
-le 9 décembre, `ctest` complet passe sous Windows 11, sans wine : 61 suites sur 61, 203 tests unitaires).
+*Mis à jour le 23 décembre 2026.* `main` compte 152 suites (`ctest`, configuration complète) et 248
+tests unitaires. Dernière campagne complète le 23 décembre, sur 150 suites et avant GLES 3.0 et EGL14 :
+145 vertes, 5 rouges, détaillées dans [HANDOFF.md §8.2](HANDOFF.md). Aucune campagne complète n'a encore
+tourné sur le `main` actuel. Ce qui marche, ce qui n'est pas testé et les défauts connus :
+[HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
 
@@ -65,7 +68,7 @@ G5 █████▏░░░░  52 %
    ████████▊░ ≈ 88 % vers « Android natif sur Windows »
 ```
 
-## Ce qui marche aujourd'hui (vérifié par 61 suites de tests et 216 tests unitaires)
+## Ce qui marche aujourd'hui (relevé commencé le 9 décembre)
 
 - **Analyse d'APK sans rien exécuter** (`anyandroid inspect`). L'analyse est durcie contre les
   archives piégées et produit un verdict de compatibilité.
@@ -967,7 +970,7 @@ vrais gestionnaires d'`ActivityThread`.
    l'[ADR-014](adr/ADR-014-opengl-es.md) (23 décembre) : GLES sur l'OpenGL du pilote (WGL), sans
    téléchargement. **GL1 fait** : EGL10 (`EGLImpl`) sur des contextes OpenGL 4.3 de profil compatible,
    surfaces en framebuffer relues à `eglSwapBuffers` dans la file de la `Surface`, 190 natives de
-   `GLES20` (176 générées depuis le vrai `framework.jar` par `tools/dev/gen_gles.py`, les autres
+   `GLES20` (175 générées depuis le vrai `framework.jar` par `tools/dev/gen_gles.py`, les autres
    écrites à la main : chaînes de version, shaders sans `#version` lus en GLSL ES 1.00, framebuffer
    0, décalages), région transparente des fenêtres (`setTransparentRegionHint`) respectée par le
    compositeur ; e2e `process-gl-triangle` (un `GLSurfaceView` dessine un triangle rouge sur fond
@@ -980,7 +983,8 @@ vrais gestionnaires d'`ActivityThread`.
    par quart d'écran). `EGL14` aussi (même cœur qu'EGL10 : objets `EGLDisplay`, `EGLContext`,
    `EGLSurface` et `EGL_NO_*` créés par `_nativeClassInit`, tableaux à décalage ; e2e
    `process-gl-egl14` : pbuffer relu par `glReadPixels`, surface fenêtre d'un `SurfaceView`).
-   Reste de GL2 `TextureView`/`SurfaceTexture` ; GL3
+   `EGL_KHR_fence_sync` et `EGL_ANDROID_presentation_time` sont annoncées à tort : `EGL15` et `EGLExt`
+   n'ont aucune native. Reste de GL2 `TextureView`/`SurfaceTexture` ; GL3
    (`libEGL`/`libGLESv2` natifs, `NativeActivity`) et GL4 (Gallery2, relecture asynchrone).
 2. **Fin de G2** (réseau, NIO réseau, AF_UNIX, `UnixNativeDispatcher`, `VMDebug` faits) : les
    natives de libcore : toutes liées (Expat, `LinuxWatchService`, `mkfifo` ; fils virtuels désactivés comme dans Android 17)

@@ -2,7 +2,10 @@
 
 Ce document est le prompt complet à donner à un agent IA qui poursuit le développement
 **sans supervision**. Tout ce qui suit lui est adressé. Il est tenu à jour au fil des jalons
-(dernière mise à jour : 2026-10-23 ; lis aussi [CLAUDE.md](../CLAUDE.md) et le §13).
+(dernière mise à jour : **23 décembre 2026** ; lis aussi [CLAUDE.md](../CLAUDE.md) et le §13).
+
+**Pressé ? Lis le §8** (ce qui marche, ce qui n'est pas testé, le travail non fusionné, les défauts
+connus) puis le §9 (quoi faire, dans l'ordre).
 
 ---
 
@@ -49,33 +52,32 @@ t'arrête que pour ce qui relève vraiment de son choix (voir §2 et §3).
 
 ## 3. Méthode de travail
 
-- **Langue** : tu écris au propriétaire en français ; messages de commit, documentation et
+- **Langue** : tu réponds au propriétaire dans la langue qu'il emploie (anglais en décembre) ; messages de commit, documentation et
   messages destinés à l'utilisateur en français ; commentaires du code en anglais.
-- **Branches** : tu pousses sur `main` et tu gardes `claude/funny-allen-6r5l5g` identique
-  (`git push origin HEAD:main` puis `git push origin HEAD:claude/funny-allen-6r5l5g
-  --force-with-lease`). Un robot (`progress.yml`) commite sur `main` après chaque push
-  (« chore(progress): mise à jour de la carte SVG… [skip ci] ») : **toujours**
-  `git fetch origin main && git rebase origin/main` avant de pousser. N'ouvre pas de pull request
-  sans demande explicite.
+- **Branches** : seule `main` existe sur GitHub. Un robot (`progress.yml`) y commite après chaque push
+  (« chore(progress)… [skip ci] ») : **toujours** `git fetch origin && git rebase origin/main` avant de
+  pousser, jamais de `--force`. N'ouvre pas de pull request sans demande explicite.
+- **Un `git worktree` par agent**, avec son propre dossier de construction (`C:/aa-<sujet>`). Ne copie
+  jamais `AA_HOST_DEX` ni `AA_SAMPLES_DIR` d'un autre `CMakeCache.txt` : ils désignent les fichiers de
+  l'autre construction, qui seraient écrasés. Deux agents au plus.
 - **Commits** : un commit par avancée cohérente, message en français avec un titre
   `type(étape/jalon): résumé` (ex. `feat(G3/J4): …`, `fix(vfs): …`) et un corps qui explique le
-  pourquoi. Termine chaque message par les lignes d'attribution demandées par ton environnement
-  (actuellement `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` et la ligne
-  `Claude-Session:` de ta session). Ne mets jamais d'identifiant de modèle ailleurs.
+  pourquoi et la preuve, avec les nombres exacts. **Aucune ligne `Co-Authored-By` ni mention d'une
+  IA** : le propriétaire est le seul auteur (CLAUDE.md §6). Relis `git diff --cached` en entier avant
+  chaque commit : un fichier partagé peut porter les lignes d'un autre agent.
 - **Fins de ligne** : certains fichiers sont en **CRLF** (`git ls-files --eol <fichier>` :
   `i/crlf`). Ne les réécris jamais en mode texte Python : édite-les en binaire
-  (`open(p,'rb')`, remplacements de `bytes` avec `\r\n`). Fichiers CRLF connus :
-  `runtime/framework-bridge/internal.h`, `CMakeLists.txt` du pont, `framework_natives.cpp`,
-  `libcore_natives.cpp`. Vérifie avec `git ls-files --eol` avant chaque commit.
+  (`open(p,'rb')`, remplacements de `bytes` avec `\r\n`). Au 23 décembre il en reste quatre :
+  `runtime/image/source.cpp`, `runtime/resources/res_config.cpp`, `res_table.cpp` et `res_table.h`.
 - **CI Windows réelle** : chaque push lance `.github/workflows/windows.yml` (Windows Server,
-  MSYS2 UCRT64, GCC récent, `-DAA_WARNINGS_AS_ERRORS=ON`, sans les entrées Android : 27 suites).
-  Vérifie-la après chaque push avec les outils GitHub (`actions_list` sur `windows.yml`, puis
-  `get_job_logs` sur un échec). Elle attrape ce que wine ne voit pas : includes transitifs
+  MSYS2 UCRT64, GCC récent, `-DAA_WARNINGS_AS_ERRORS=ON`, sans les entrées Android : 29 suites).
+  Vérifie-la après chaque push (`gh run list --workflow windows.yml`, puis
+  `gh run view <id> --log-failed`). Elle attrape ce que wine ne voit pas : includes transitifs
   différents (ajoute toujours l'en-tête standard que tu utilises), résolution des minuteurs,
   sémantique de fichiers NTFS. Une CI rouge sur ton commit se corrige immédiatement.
 - **Orchestration** : pour une tâche lourde (revue, recherche large), tu peux lancer des
   sous-agents en parallèle, avec une vérification contradictoire de leurs conclusions.
-- **Rapport** : quand tu t'arrêtes, résume en français ce qui est fait (avec les commits), ce
+- **Rapport** : quand tu t'arrêtes, résume ce qui est fait (avec les commits), ce
   qui est vérifié et comment, ce qui échoue encore.
 
 ## 4. Le projet en bref
@@ -108,18 +110,22 @@ Architecture (ADR-001, ADR-003) :
 - `tests/unit/` (harnais maison, `TEST(nom)`), `tests/e2e/` (sorties de référence),
   `tests/check_handle_kinds.cmake`, fuzzing.
 
-Étapes (ADR-002) : G0 socle, G1 runtime Dalvik, G2 libcore AOSP, **G3 vrai framework (en cours)**,
-G4 code natif (chargeur ELF + bionic), G5 microG puis GApps. Le plan de G3 (ADR-006) : J0-J2
-outillage et chargeurs (faits), J3 services système v1 (en cours), J4 démarrage direct jusqu'à
-`onResume` (fait), J5 démarrage par les vrais gestionnaires d'`ActivityThread` (fait),
-J6 texte et J7 rendu logiciel (faits pour l'application d'exemple), **J8 fenêtre Win32 et
-entrées (fait : clics, touches et BACK prouvés par des e2e)**, J9 navigation, toasts et dialogues
-(en cours, à vérifier), J10 une vraie application AOSP (à faire).
+Étapes (ADR-002) : G0 socle, G1 runtime Dalvik, G2 libcore AOSP et G3 vrai framework sont
+**terminées** ; G4 code natif et G5 services Google sont en cours. Hors des étapes : OpenGL ES
+(ADR-014), média, vitesse, intégration à Windows. État exact au §8.
 
 ## 5. Mettre en place l'environnement
 
-Le projet se construit sous Windows (MinGW-w64 UCRT) ou, comme dans les sessions précédentes,
-sous Linux en compilation croisée avec les tests exécutés par **wine**.
+**Sous Windows** (l'environnement actuel, machine du propriétaire) : MSYS2 UCRT64 dans
+`C:/msys64/ucrt64` (GCC 16, clang, lld, CMake, Ninja), JDK 17, Git Bash. Toutes les entrées sont
+dans `C:/aosp`, hors du dépôt : `aosp17/system.img`, `libcore17/`, `gms17/system.img`, `gapps17/`
+(GmsCore, Phonesky), `microg/`, `apps/` (cinq applications F-Droid), `tools/` (R8, WebView2). Avant
+toute commande : `export PATH="/c/msys64/ucrt64/bin:$PATH"`. `C:/AnyAndroid` est une **jonction** vers
+le dossier de Téléchargements : un chemin relatif `../x` part du vrai dossier, pas de `C:/`.
+`image cat` et `image ls` demandent `MSYS_NO_PATHCONV=1` sous Git Bash.
+
+Le projet se construit aussi sous Linux en compilation croisée, avec les tests exécutés par **wine**
+(sessions d'octobre ; non revérifié depuis, et sans GPU, WIC ni Media Foundation garantis).
 
 Sous Linux (Ubuntu) :
 ```bash
@@ -154,6 +160,24 @@ wine build/apps/cli/anyandroid.exe image cat Z:$HOME/aosp/aosp17/system.img \
 ```
 
 ## 6. Construire et tester
+
+Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec toutes les entrées) :
+```bash
+cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
+cmake . && cmake --build . -j4
+ctest -j5                               # 152 suites, 35 à 45 min ; rien d'autre sur la machine
+ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
+./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
+```
+Pour un nouvel arbre : reprendre les variables `AA_*` de `build-aa/CMakeCache.txt`, **sauf**
+`AA_HOST_DEX` et `AA_SAMPLES_DIR`. Applications F-Droid : `tools/fetch-android-inputs.sh <dossier>
+--arm64-apps`. Pour simuler une machine sans GPU : `AA_NO_GPU=1` ; sans Media Foundation :
+`AA_NO_MEDIA_FOUNDATION=1` (les tests concernés sont alors « sautés », comme sur la CI).
+
+Une référence se régénère par `tr -d '\r' < build-aa/tests/e2e-X.txt > tests/e2e/expected/X.txt`, après
+avoir lu et compris la différence.
+
+Le reste de cette section décrit la construction sous Linux et l'état d'octobre.
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=$HOME/mingw.cmake \
@@ -204,6 +228,8 @@ Pièges connus :
 
 ## 7. Outils de développement (`tools/dev/`)
 
+- `gen_gles.py` : génère les liaisons d'`android.opengl.GLES*` depuis le vrai `framework.jar`
+  (`gles*_generated.inc`, à ne pas éditer à la main).
 - `jarapi.py` : l'API **réelle** d'un jar/DEX. Avant d'écrire une native ou une déclaration de
   `stubs/`, vérifie la signature :
   `python3 -I tools/dev/jarapi.py ~/aosp/dex/framework.jar natives 'android.graphics.Canvas'`,
@@ -224,9 +250,138 @@ Pièges connus :
   `platform/external/skia/+/refs/heads/main/src/core/...`. Range-les dans un dossier de travail
   hors du dépôt.
 
-## 8. Où en est le projet (2026-10-16)
+## 8. Où en est le projet (23 décembre 2026)
 
-Fait et vérifié (voir STATUS.md pour le détail) :
+Cette section dit l'état **vérifié** au soir du 23 décembre, `main` au commit `1dd2dec`. Le détail
+des preuves est dans [STATUS.md](STATUS.md), la liste longue de ce qui manque dans
+[RESTE-A-FAIRE.md](RESTE-A-FAIRE.md). L'ancien relevé d'octobre suit au §8.6.
+
+**Tout est arrêté** : le propriétaire a stoppé les agents. Aucun travail n'est en cours. Ne relance
+rien de ce qu'ils faisaient sans avoir lu §8.4.
+
+### 8.1 Ce qui marche
+
+« e2e » = test automatique sur le vrai framework d'Android 17. « À la main » = essayé et vu, sans
+test automatique.
+
+| Domaine | Ce qui marche | Preuve |
+|---|---|---|
+| Applications AOSP | DeskClock, Calendar, Settings, Contacts, Dialer, Messaging, DocumentsUI, Browser2 | e2e `process-deskclock*`, `process-calendar*`, `process-settings*`, etc. |
+| Processus (ADR-011, 012) | un processus Windows par `android:process`, `system_server` à part, Binder, fenêtres et entrées des enfants | e2e `host-processes`, `process-bind*` |
+| Comptes Google | connexion d'un vrai compte dans GmsCore, Play Store connecté, arrivé sur `AssetBrowserActivity` | **à la main** le 22 décembre ; e2e jusqu'à l'écran de connexion |
+| Cloud Messaging | checkin, connexion à `mtalk.google.com` | e2e `net-gmscore-fcm` (réseau) |
+| Installation | sessions de `PackageInstaller`, APK **local** installé puis lancé | e2e `process-install` |
+| Permissions | vrai dialogue du `PermissionController`, accord gardé au redémarrage, refus | e2e `process-permission-*` |
+| Code natif x86_64 | ELF, bionic, JNI, TLS, fils, sockets, signaux nés des fautes, `setjmp` | tests `elf_*`, `bionic_*`, e2e `process-native-lib` |
+| Code natif ARM64 (ADR-013) | traduction par dynarmic ; MuPDF, Vanilla, Square Chess, CrossWords, GoDroid jouables | e2e `process-*-arm64` |
+| Exécutables natifs | `ProcessBuilder` lance un ELF de l'application (GnuGo dans GoDroid) | e2e `host-exec`, `host-exec-arm64` |
+| Mémoire partagée | `SharedMemory`, `memfd`, `ASharedMemory`, grands blobs de `Parcel` | e2e `host-processes`, test `bionic_shared_memory` |
+| Descripteurs surveillés | `MessageQueue.addOnFileDescriptorEventListener` (sockets, tubes) | e2e `host-fd-events` |
+| Images | PNG, JPEG, WebP, GIF, BMP, ICO, HEIF lus par WIC ; `compress` en JPEG et PNG | test `graphics_platform_codecs_*` ; `compress` seulement par CrossWords |
+| Média | `MediaCodec` AAC et H.264, `MediaExtractor` MP4/M4A/ADTS, `MediaPlayer` WAV, Ogg, MP3, AAC | e2e `host-media-*`, `process-media-player-aac` |
+| OpenGL ES (ADR-014) | EGL10, EGL14, GLES 2.0 et 3.0, `GLUtils`, `SurfaceView` | e2e `process-gl-triangle`, `-texture`, `-egl14` |
+| Affichage | activité visible sous une activité translucide, région transparente, images dans l'ordre | e2e `process-permission-dialog`, `process-gl-*` |
+| Windows | fenêtre, souris, clavier, presse-papiers, notifications affichées | e2e `process-input`, `process-clipboard`, `process-deskclock-windows-notification` |
+
+### 8.2 État exact des tests
+
+- `main` compte **152 suites** en configuration complète (147 e2e) et **248 tests unitaires**. La CI
+  Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
+- **Aucune campagne complète n'a tourné sur le `main` actuel.** La dernière (150 suites, avant GLES
+  3.0 et EGL14) a donné **145 vertes et 5 rouges** :
+  - `host-platform` et `net-gmscore-fcm` : causes trouvées et corrigées (`a93f536`, `cd7af68`), vertes
+    depuis ;
+  - `process-gmscore-add-account` et `process-messaging-new` : vertes relancées seules ;
+  - `process-gmscore-add-account-single-process` : vert relancé seul (233 s), mais **seulement après
+    coup** : le message de `a37c339` l'annonçait sans l'avoir fait.
+- Depuis, seuls les tests voisins de chaque changement ont été relancés. **Première chose à faire en
+  reprenant : une campagne complète** (35 à 45 minutes avec `-j5`, rien d'autre sur la machine).
+- La CI est verte jusqu'à `a37c339`. Celle de `1dd2dec` (EGL14) était encore en cours : la relire.
+- Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
+  seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
+
+### 8.3 Ce qui n'est pas testé, ou pas vérifié
+
+Rien ici ne doit être annoncé comme « fait » sans un essai.
+
+- **Play Store** : parcourir le catalogue, télécharger, installer. Jamais essayé. La session connectée
+  n'a pas été rouverte depuis les changements du 23 décembre (permissions, EGL visible).
+- **Un message FCM reçu**, critère de sortie de G5 : jamais essayé (projet Firebase nécessaire).
+- **Gmail, Maps, YouTube** : jamais lancés.
+- **Clic sur une notification Windows** : le code envoie le `contentIntent`, personne n'a cliqué.
+- **Gallery2** : ouverte **une fois à la main**. Sa `GLRootView` reçoit sa surface et la barre
+  « Albums » s'affiche, mais l'appareil n'avait aucune photo : ni vignette, ni album, ni défilement
+  vérifiés. Pas de test e2e.
+- **GLES10, GLES11, GLES31, GLES32 et les classes `Ext`** : 663 liaisons générées, dont seule la
+  lecture de chaînes par GmsCore (`GLES10.glGetString`) a servi. La plupart des 150 de GLES30 n'ont
+  jamais été appelées non plus.
+- **GPU** : la machine a une NVIDIA RTX 3050 et un AMD Radeon. Lequel a servi n'a pas été relevé ;
+  aucun essai sur Intel. Aucune mesure d'images par seconde.
+- **HEIF, ICO, HE-AAC, `WEBP` sur Windows Server** : HEIF, ICO et HE-AAC sans échantillon de test ;
+  WebP rend null sur Windows Server.
+- **`copyFrom(BLASTBufferQueue)`** : exercé par GoDroid et les tests GL seulement.
+- **ARM64** : pas de signaux de l'invité, vitesse jamais mesurée. **ARM 32 bits** : non pris en charge.
+- **Longue durée** : aucune exécution de plusieurs heures, mémoire non mesurée.
+
+### 8.4 Travail non fusionné et dossiers de la machine
+
+| Dossier | Branche | Contenu | Que faire |
+|---|---|---|---|
+| `C:\AnyAndroid` | `main` | l'arbre principal (jonction vers `Downloads\AnyAndroid-main (1)\AnyAndroid-main`), construction `build-aa` | travailler ici |
+| `C:\aa-perf` | `dev-perf` | **9 commits non poussés** et une modification non commitée de `RESTE-A-FAIRE.md` | **à valider puis fusionner** |
+| `C:\aa-gl3` | `dev-gl3` | rien : l'agent a été arrêté pendant la première construction | GL3 est à commencer |
+| `C:\aa-dev` | `dev-egl14` | déjà dans `main` | supprimable |
+
+**`dev-perf` est le travail le plus utile en attente.** Son profil montre que 66 % du démarrage de
+DeskClock passaient à ouvrir les modules APEX (décompression, CRC), pas dans l'interpréteur. Mesures
+de l'agent, non refaites : première image de `basic-activity` de 20,9-31,4 s à 7,8-9,9 s, DeskClock
+jusqu'à `onResume` de 23,9-30,6 s à 9,4-12,1 s. État des tests :
+- premier passage : six échecs (`net-gmscore-cronet-quic`, `process-godroid-arm64`,
+  `process-webview-page`, `process-webview-input`, `process-messaging-new`, `process-documentsui`),
+  tous verts à la relance ;
+- second passage **interrompu** : 126 verts, 2 rouges sur 146. `process-contacts` est vert seul ;
+  `process-gmscore-add-account-single-process` n'a pas été relancé sur cette branche.
+
+La branche part de `4ef73cc`, donc d'avant OpenGL et `MediaExtractor` ; un essai de fusion avec `main`
+ne donne aucun conflit. Avant de pousser : rebase, campagne complète, et relecture attentive de
+`d1de9b6` et `af3cc4f`, qui touchent au cœur de l'interpréteur (caches en ligne, registres, racines du
+ramasse-miettes). Ces neuf commits n'existent que sur cette machine.
+
+Les autres dossiers `build-*` de l'arbre principal (`build-extract`, `build-media`, `build-perm`,
+`build-exec`, `build-clip`, `build-arm64`…) sont des constructions d'agents terminés, ignorées par git.
+
+`C:\aosp\appdata-playstore` contient **la session Google connectée du propriétaire** : ne jamais la
+supprimer, la copier, la commiter ni s'en servir dans un test automatique.
+
+### 8.5 Défauts connus
+
+1. **EGL annonce deux extensions sans leur code** : `EGL_KHR_fence_sync` et
+   `EGL_ANDROID_presentation_time` (`core_query_string`, `framework_egl.cpp`), alors que `EGL15` et
+   `EGLExt` n'ont aucune native. Une application qui s'y fie recevra `UnsatisfiedLinkError`. Retirer les
+   deux noms, ou lier `EGLExt` (4 natives) et `EGL15` (11).
+2. **`GLES20.glGetIntegerv(int, IntBuffer)`** ne rend qu'une valeur : faux pour `GL_VIEWPORT` et les
+   autres noms à plusieurs valeurs. La forme à tableau est juste.
+3. **Tableaux GL** : les liaisons copient dans un tampon d'au moins 1024 éléments au lieu de vérifier la
+   taille voulue par chaque fonction comme AOSP. Une lecture plus grande déborderait.
+4. **Sommets côté client** : `glVertexAttribPointer` garde un pointeur vers un tampon Java ; rien ne
+   retient ce tampon jusqu'à `glDrawArrays`.
+5. **Framebuffers** : `resize_surface` ne libère pas l'ancien ; il vit jusqu'à la fin du contexte.
+6. **MediaProvider** : son `PickerSyncManager` échoue sur « FOREIGN KEY constraint failed » (787) en
+   planifiant une tâche `androidx.work`. Vu avec Gallery2, sans effet visible, cause inconnue.
+7. **`TextureView`** ne peut rien afficher : elle exige le rendu matériel des vues, que l'ADR-006
+   remplace par du logiciel. Il faut une décision, pas un correctif.
+8. **`MediaCodec`** : une `Surface` de sortie est acceptée mais rien ne s'affiche ; le décodage tient le
+   verrou global.
+9. **Permissions** : SMS et journal d'appels impossibles à accorder ; « Only this time » vaut un accord
+   permanent ; révoquer n'arrête pas l'application.
+10. **Descripteurs surveillés** par sondage toutes les 10 ms, faute d'`epoll`.
+11. **Exécutables** : toute application peut lancer un ELF de ses données ; Android l'interdit depuis
+    l'API 29 (W^X).
+
+### 8.6 Relevé antérieur (octobre à mi-décembre) et étiquettes
+
+Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x1140**.
+
 - G0-G2 : runtime Dalvik complet, threads, GC, JNI, libcore d'AOSP réelle, VFS, images.
 - G3/J0-J2 : DEX d'hôte (javac + D8), `ServiceManager` local, vrais `PathClassLoader`.
 - G3/J3 (fait le 12 décembre ; G3 terminée) : services `package` (vrai `PackageParser`), `permissionmgr`, `window`,
@@ -307,6 +462,36 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 (condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). **Suivante : 0x1140.**
 
 ## 9. Prochaines étapes, dans l'ordre
+
+1. **Campagne complète** sur `main` (§8.2), puis traiter chaque rouge.
+2. **Valider et fusionner `dev-perf`** (§8.4). Suite naturelle : garder les `.capex` décompressés d'un
+   lancement à l'autre (environ 4 s par démarrage), puis une image préchargée des classes.
+3. **Corriger les défauts 1 à 4 du §8.5** (EGL et GLES) : petits, et ils touchent toute application GL.
+4. **GL3** (ADR-014) : `libEGL.so` et `libGLESv2.so` pour le code natif x86_64 puis arm64 (table de
+   signatures : flottants, plus de huit arguments), puis `NativeActivity`. Aujourd'hui
+   `runtime/bionic/core.cpp` ne connaît que le nom de ces bibliothèques. La plupart des jeux en
+   dépendent.
+5. **Gallery2 en e2e** avec une vraie photo, puis relecture asynchrone des images (GL4).
+6. **`SurfaceTexture`**, sortie vidéo de `MediaCodec` sur une `Surface`.
+7. **G4** : signaux de l'invité ARM64, `libandroid` complète, versions de symboles ELF, état AF_UNIX entre
+   processus.
+8. **Média** : MP4 fragmenté, extracteurs MP3, Ogg, Matroska et TS, encodeurs.
+9. **Intégration** : saisie composée (TSF), actions et icônes des notifications, plusieurs fenêtres.
+
+**Avec le propriétaire** (compte ou projet Firebase) : installer une application depuis le Play Store ;
+recevoir un message FCM (critère de sortie de G5) ; Gmail.
+
+**Décisions du propriétaire** : licence du projet, lanceur et installateur, isolation par AppContainer,
+rendu matériel des vues (`TextureView`), ARM 32 bits, téléchargement d'ANGLE, fusion de `dev-perf`.
+
+Pourcentages : G0 à G3 100 %, G4 91 %, G5 52 %, total ≈ 88 %. Ils n'ont pas été relevés pour le travail
+du 23 décembre ; attends la campagne complète. OpenGL, le média et la vitesse ne comptent dans aucune
+étape.
+
+### 9.1 Historique détaillé des étapes (jusqu'au 23 décembre)
+
+Ce qui suit est le journal des étapes, avec les pièges rencontrés. Pour l'ordre du travail, seule la
+liste ci-dessus fait foi : une « suite » annoncée ci-dessous est souvent déjà faite.
 
 1. **J10** : un exemple en Java sur les widgets du framework (listes ;
    `startActivityForResult`, modes de lancement, `PendingIntent` d'activité et menus faits le
@@ -740,6 +925,7 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
   des commits du robot à chaque push (horodatage), une lecture fragile de STATUS.md, du SVG non
   échappé, `progress.json` qui duplique la matrice d'API, et un lien de tableau de bord vers un
   autre compte (`boykopovar`). À corriger en une fois, avec des tests.
+- **Branches locales** : `dev-fd`, `dev-gl2` et `dev-egl14` sont dans `main` ; `dev-perf` ne l'est pas (§8.4).
 - **Branches distantes** : nettoyées le 9 décembre ; seule `main` reste (`claude/funny-allen-6r5l5g`
   et `worktree-j4-launch-test` étaient déjà fusionnées ; `worktree-j5-looper-driven`, le pilote de
   Looper à horloge virtuelle abandonné pour `common/clock.h`, a été supprimée).
@@ -765,7 +951,7 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 4. Relis ton diff en adversaire : indices d'arguments, débordements, verrous, fins de ligne,
    includes.
 5. STATUS.md (et l'ADR concerné) mis à jour ; matrice d'API régénérée si besoin.
-6. Commit en français, rebase sur `origin/main`, push sur `main` et sur la branche de session,
+6. Commit en français sans ligne d'attribution, rebase sur `origin/main`, push sur `main`,
    puis vérification de la CI Windows.
 
 ## 13. Leçons des sessions précédentes (à ne pas reproduire)
@@ -832,3 +1018,21 @@ mal passé, pour que cela ne se reproduise pas (les règles correspondantes sont
     venaient d'une classe synthétique, sans valeurs par défaut. Tous ses tests unitaires
     passaient, sur un mini-framework smali ; la vraie libcore (`aa.host.LibcoreProbe`) échouait
     dès la première ligne.
+
+### Leçons des 22 et 23 décembre
+
+1. **« Vert seul » écrit sans l'avoir vérifié.** Le message de `a37c339` dit que trois tests rouges de la
+   campagne étaient verts relancés seuls. Deux seulement l'avaient été ;
+   `process-gmscore-add-account-single-process` ne l'avait pas été (il est vert, vérifié ensuite).
+2. **Un fichier partagé commité en entier.** `863400c` a emporté dans `CMakeLists.txt` deux sources d'un
+   agent, absentes du dépôt : CI rouge à la configuration, réparée par `fb20d4d`.
+3. **`git stash` pendant qu'un agent écrit** dans le même arbre : son travail a failli être perdu. D'où un
+   `worktree` par agent.
+4. **Une construction qui en écrase une autre** par des variables `AA_*` copiées (§3) : deux faux échecs.
+5. **Une capacité rendue visible change les applications.** Dès qu'EGL a eu un affichage, GmsCore a lu GL
+   par `GLES10`, sans natives : checkin et FCM cassés. Après avoir activé une capacité, relance la
+   campagne complète, et n'annonce que ce qui est réellement lié (défaut 1 du §8.5).
+6. **Windows Server n'est pas un Windows de bureau** : son décodeur WebP est listé mais ne démarre pas.
+   Vérifie qu'un composant fonctionne, pas qu'il existe.
+7. **Une vérification qui ne voit pas tout rassure à tort.** `check_handle_kinds` ignorait 41 tables sur 75,
+   dont deux doublons réels.
