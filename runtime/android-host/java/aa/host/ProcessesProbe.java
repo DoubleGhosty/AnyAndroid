@@ -131,6 +131,27 @@ public final class ProcessesProbe {
         }
         return true;
       }
+      if (code == 10) {  // a SharedMemory written here, sent to the child (its section, duplicated)
+        try {
+          Class<?> shm = Class.forName("android.os.SharedMemory");
+          sharedMemory = shm.getMethod("create", String.class, int.class).invoke(null, "aa-processes", 4096);
+          sharedBuffer = (java.nio.ByteBuffer) shm.getMethod("mapReadWrite").invoke(sharedMemory);
+          byte[] text = "écrit par le parent".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+          sharedBuffer.put(0, (byte) text.length);
+          for (int i = 0; i < text.length; i++) sharedBuffer.put(1 + i, text[i]);
+          Reflect.call(reply, "writeParcelable", sharedMemory, 0);
+        } catch (ReflectiveOperationException e) {
+          throw new IllegalStateException(e);
+        }
+        return true;
+      }
+      if (code == 11) {  // what the child wrote, read in this process's own mapping
+        int n = sharedBuffer.get(2048);
+        byte[] text = new byte[Math.max(0, n)];
+        for (int i = 0; i < text.length; i++) text[i] = sharedBuffer.get(2049 + i);
+        reply.writeString(new String(text, java.nio.charset.StandardCharsets.UTF_8));
+        return true;
+      }
       if (code == 3) {
         synchronized (done) {
           finished = true;
@@ -141,6 +162,9 @@ public final class ProcessesProbe {
       return super.onTransact(code, data, reply, flags);
     }
   }
+
+  private static Object sharedMemory;
+  private static java.nio.ByteBuffer sharedBuffer;
 
   private static Thread writer;
   private static Thread exclusiveThread;
@@ -262,6 +286,22 @@ public final class ProcessesProbe {
     System.out.println("enfant : SQLite, écriture pendant la transaction exclusive du parent : " + outcome
         + " ; après : écrite");
     db.close();
+    // Shared memory: the parent's SharedMemory mapped here reads its text; the child's text,
+    // written in this mapping, is read back by the parent in its own.
+    Parcel r5 = Parcel.obtain();
+    echo.transact(10, Parcel.obtain(), r5, 0);
+    Object shm = Reflect.call(r5, "readParcelable", ProcessesProbe.class.getClassLoader());
+    java.nio.ByteBuffer mine = (java.nio.ByteBuffer) shm.getClass().getMethod("mapReadWrite").invoke(shm);
+    int size = (Integer) shm.getClass().getMethod("getSize").invoke(shm);
+    byte[] got = new byte[mine.get(0)];
+    for (int i = 0; i < got.length; i++) got[i] = mine.get(1 + i);
+    byte[] text = "écrit par l'enfant".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    mine.put(2048, (byte) text.length);
+    for (int i = 0; i < text.length; i++) mine.put(2049 + i, text[i]);
+    Parcel r6 = Parcel.obtain();
+    echo.transact(11, Parcel.obtain(), r6, 0);
+    System.out.println("enfant : SharedMemory de " + size + " octets, lu « "
+        + new String(got, java.nio.charset.StandardCharsets.UTF_8) + " », le parent lit « " + r6.readString() + " »");
     echo.transact(3, Parcel.obtain(), Parcel.obtain(), 0);
   }
 }

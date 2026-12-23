@@ -39,6 +39,9 @@ struct Mapping {
   std::shared_ptr<vfs::OpenFile> file; // a MAP_SHARED writable file mapping, else null
   uint64_t offset = 0;
   bool exec_registered = false;
+  // A view of a shared memory section (MAP_SHARED of ashmem, memfd): the view's own base, which
+  // may lie below the mapping (Windows maps from offsets aligned to 64 KiB); unmapped whole.
+  void* view = nullptr;
 };
 
 std::mutex g_lock;
@@ -86,6 +89,29 @@ void* AA_SYSV bi_mmap(void* addr, size_t length, int prot, int flags, int fd, in
       int32_t mode = on_vfs(-1, [&](vfs::Vfs& v) { return v.open_flags(fd); });
       if (mode < 0 || (mode & vfs::kO_ACCMODE) == vfs::kO_RDONLY) return set_errno(kEACCES), kMapFailed;
     }
+  }
+  // MAP_SHARED of shared memory (ashmem, memfd, SharedMemory): a view of its section, so that
+  // every mapping of it, here or in another process, shares the bytes. Not at a fixed address.
+  if (file && shared && file->host_section()) {
+    int32_t mask = file->prot_mask();
+    if (((prot & kProtWrite) && !(mask & kProtWrite)) || ((prot & kProtRead) && !(mask & kProtRead))) {
+      return set_errno(kEPERM), kMapFailed;
+    }
+    if (flags & kMapFixed) return set_errno(kEINVAL), kMapFailed;
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    uint64_t aligned = uint64_t(offset) - uint64_t(offset) % si.dwAllocationGranularity, delta = uint64_t(offset) - aligned;
+    void* view = MapViewOfFile(static_cast<HANDLE>(file->host_section()), (prot & kProtWrite) ? FILE_MAP_WRITE : FILE_MAP_READ,
+                               DWORD(aligned >> 32), DWORD(aligned), SIZE_T(size + delta));
+    if (!view) return set_errno(kENOMEM), kMapFailed;
+    std::lock_guard<std::mutex> lock(g_lock);
+    Mapping m;
+    m.size = size;
+    m.mapped.assign(size / kPage, true);
+    m.view = view;
+    uintptr_t at = reinterpret_cast<uintptr_t>(view) + uintptr_t(delta);
+    mappings()[at] = std::move(m);
+    return reinterpret_cast<void*>(at);
   }
   std::lock_guard<std::mutex> lock(g_lock);
   uintptr_t want = reinterpret_cast<uintptr_t>(addr);
@@ -162,6 +188,16 @@ int AA_SYSV bi_munmap(void* addr, size_t length) {
       continue;
     }
     Mapping& m = it->second;
+    if (m.view) {  // a view of shared memory: unmapped once none of its pages remains
+      for (uintptr_t p = a; p < b; p += kPage) m.mapped[(p - base) / kPage] = false;
+      if (std::none_of(m.mapped.begin(), m.mapped.end(), [](bool v) { return v; })) {
+        UnmapViewOfFile(m.view);
+        it = all.erase(it);
+        continue;
+      }
+      ++it;
+      continue;
+    }
     write_back(base, m, a, b);
     if (a == base && b == end) {
       if (m.exec_registered) elf::unregister_code(base, end);
@@ -258,7 +294,38 @@ int AA_SYSV bi_getpagesize() { return int(kPage); }
 
 }  // namespace
 
+// memfd_create (sized by its first ftruncate) and libandroid's ASharedMemory: shared memory,
+// whose MAP_SHARED mappings share their bytes, also with another process that receives the
+// descriptor.
+int AA_SYSV bi_memfd_create(const char* name, unsigned flags) {
+  (void)name;
+  (void)flags;  // MFD_CLOEXEC, MFD_ALLOW_SEALING: no exec and no seals here
+  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(vfs::shared_memory(0), vfs::kO_RDWR, "/memfd:"); });
+}
+int AA_SYSV bi_ashared_create(const char* name, size_t size) {
+  (void)name;
+  if (size == 0) return set_errno(kEINVAL), -1;
+  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(vfs::shared_memory(size), vfs::kO_RDWR, "/dev/ashmem"); });
+}
+size_t AA_SYSV bi_ashared_get_size(int fd) {
+  return on_vfs(size_t(0), [&](vfs::Vfs& v) {
+    std::shared_ptr<vfs::OpenFile> f = v.open_file(fd);
+    return f && f->host_section() ? size_t(f->stat().size) : size_t(0);
+  });
+}
+int AA_SYSV bi_ashared_set_prot(int fd, int prot) {
+  return on_vfs(-1, [&](vfs::Vfs& v) {
+    std::shared_ptr<vfs::OpenFile> f = v.open_file(fd);
+    if (!f || !f->host_section()) return set_errno(kEINVAL), -1;
+    return f->set_prot_mask(prot & 7) ? 0 : (set_errno(kEINVAL), -1);
+  });
+}
+
 void add_mman(Table& t) {
+  t["memfd_create"] = addr(&bi_memfd_create);
+  t["ASharedMemory_create"] = addr(&bi_ashared_create);
+  t["ASharedMemory_getSize"] = addr(&bi_ashared_get_size);
+  t["ASharedMemory_setProt"] = addr(&bi_ashared_set_prot);
   t["mmap"] = addr(&bi_mmap);
   t["mmap64"] = addr(&bi_mmap);
   t["munmap"] = addr(&bi_munmap);

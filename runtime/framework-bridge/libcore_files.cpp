@@ -9,7 +9,9 @@
 #include <cstring>
 #include <io.h>
 #include <mutex>
+#include <memory>
 #include <new>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -123,6 +125,26 @@ vfs::VStat fstat_fd(int32_t fd) {
     return st;
   }
   return libcore_vfs().fstat(fd);
+}
+
+// A view of a shared memory section (ashmem, memfd, SharedMemory), not a copy: every mapping of
+// it, in this process or another, sees the same bytes, as MAP_SHARED of an ashmem region does.
+// Windows maps sections from offsets aligned to its allocation granularity (64 KiB): the view
+// starts at the aligned offset below and the region at the requested one. Null when `fd` is no
+// shared memory.
+std::optional<int64_t> map_shared_memory(rt::Runtime& rt, int32_t fd, uint64_t offset, uint64_t length, bool writable) {
+  std::shared_ptr<vfs::OpenFile> file = libcore_vfs().open_file(fd);
+  if (!file || !file->host_section()) return std::nullopt;
+  if (writable && !(file->prot_mask() & 2)) throw vfs::VfsError{vfs::kEPERM, "mmap"};
+  if (!(file->prot_mask() & 1)) throw vfs::VfsError{vfs::kEPERM, "mmap"};
+  SYSTEM_INFO si;
+  GetSystemInfo(&si);
+  uint64_t aligned = offset - offset % si.dwAllocationGranularity, delta = offset - aligned;
+  void* view = MapViewOfFile(static_cast<HANDLE>(file->host_section()), writable ? FILE_MAP_WRITE : FILE_MAP_READ,
+                             DWORD(aligned >> 32), DWORD(aligned), SIZE_T(length + delta));
+  if (!view) throw vfs::VfsError{vfs::kENOMEM, "mmap"};
+  std::shared_ptr<void> keeper(view, [file](void* v) { UnmapViewOfFile(v); });
+  return native_wrap_mapped(rt, static_cast<uint8_t*>(view) + delta, length, writable, std::move(keeper));
 }
 
 int64_t map_fd_copy(rt::Runtime& rt, int32_t fd, uint64_t offset, uint64_t length, bool writable) {
@@ -469,7 +491,8 @@ void register_linux(rt::NativeRegistry& r) {
     }));
   });
   // mmap: a private copy of the file range in emulated native memory. Writes
-  // are not carried back to the file (MAP_SHARED is not emulated).
+  // are not carried back to the file (MAP_SHARED is not emulated), except for
+  // shared memory (ashmem, memfd, SharedMemory), whose section is mapped.
   // MAP_ANONYMOUS: zeroed memory, the descriptor (null or -1) is ignored. The
   // address hint is ignored too, and MAP_FIXED, which would impose it, fails.
   r.bind(lx, "mmap", "(JJIILjava/io/FileDescriptor;J)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -486,6 +509,7 @@ void register_linux(rt::NativeRegistry& r) {
     }
     int32_t fd = fd_of(rt, a.h(7));
     return rt::ret_long(guarded(rt, "mmap", [&] {
+      if (auto shared = map_shared_memory(rt, fd, uint64_t(offset), uint64_t(byte_count), writable)) return *shared;
       return map_fd_copy(rt, fd, uint64_t(offset), uint64_t(byte_count), writable);
     }));
   },S::kPartial, "copie privée du fichier (MAP_SHARED non émulé)");

@@ -497,6 +497,24 @@ WireObject wire_fd(Runtime& rt, uint32_t offset, int32_t fd, uint32_t target) {
   if (!region.empty()) return {offset, 1, 0, 0, "asm:" + region};
   std::string socket = net_socket_export(fd, target);
   if (!socket.empty()) return {offset, 1, 0, 0, socket};
+  // Shared memory (ashmem, memfd, SharedMemory): its section duplicated into the destination,
+  // with its size and protection mask, so that both map the same memory.
+  try {
+    std::shared_ptr<vfs::OpenFile> file = libcore_vfs().open_file(fd);
+    if (file && file->host_section()) {
+      HANDLE process = OpenProcess(PROCESS_DUP_HANDLE, FALSE, target);
+      HANDLE copy = nullptr;
+      bool ok = process && DuplicateHandle(GetCurrentProcess(), static_cast<HANDLE>(file->host_section()), process, &copy,
+                                           0, FALSE, DUPLICATE_SAME_ACCESS);
+      if (process) CloseHandle(process);
+      if (ok) {
+        return {offset, 1, 0, 0,
+                "shm:" + std::to_string(uint64_t(reinterpret_cast<uintptr_t>(copy))) + ":" +
+                    std::to_string(file->stat().size) + ":" + std::to_string(file->prot_mask())};
+      }
+    }
+  } catch (const vfs::VfsError&) {
+  }
   // A file of the host's sandbox: its Windows handle duplicated into the destination process,
   // which may not see the path (another package's private data, ADR-012): the open file itself
   // travels, as Binder passes it. Each side then keeps its own offset.
@@ -538,6 +556,21 @@ WireObject wire_fd(Runtime& rt, uint32_t offset, int32_t fd, uint32_t target) {
 int32_t open_wire_fd(Runtime& rt, const std::string& spec) {
   if (spec.rfind("asm:", 0) == 0) return appmem_attach_region(rt, spec.substr(4), false);
   if (spec.rfind("sock:", 0) == 0) return net_socket_import(spec);
+  if (spec.rfind("shm:", 0) == 0) {
+    // "shm:<section>:<size>:<prot mask>", the section already ours (wire_fd).
+    size_t a = spec.find(':', 4), b = a == std::string::npos ? a : spec.find(':', a + 1);
+    if (b == std::string::npos) return -1;
+    try {
+      HANDLE h = reinterpret_cast<HANDLE>(uintptr_t(std::stoull(spec.substr(4, a - 4))));
+      uint64_t size = std::stoull(spec.substr(a + 1, b - a - 1));
+      int32_t mask = std::stoi(spec.substr(b + 1));
+      return libcore_vfs().install(vfs::wrap_shared_memory(h, size, mask), vfs::kO_RDWR, "/dev/ashmem");
+    } catch (const vfs::VfsError&) {
+      return -1;
+    } catch (const std::exception&) {  // std::stoull, std::stoi
+      return -1;
+    }
+  }
   if (spec.rfind("handle:", 0) == 0) {
     // "handle:<value>:<rw>:<flags>:<offset>:<path>", the handle already ours (wire_fd).
     size_t a = spec.find(':', 7), b = a == std::string::npos ? a : spec.find(':', a + 1);

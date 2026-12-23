@@ -91,10 +91,22 @@ class OpenFile {
   virtual void* host_handle() const { return nullptr; }
   virtual bool host_readable() const { return false; }
   virtual bool host_writable() const { return false; }
+  // Shared memory (ashmem, memfd, SharedMemory): the Windows section behind it (nullptr for any
+  // other file), which mmap maps instead of copying, and which another process receives
+  // duplicated; its size, and the protections ashmem still allows (ASHMEM_SET_PROT_MASK: PROT_*
+  // bits, only ever reduced).
+  virtual void* host_section() const { return nullptr; }
+  virtual int32_t prot_mask() const { return 7; }
+  virtual bool set_prot_mask(int32_t mask) { return false; }
 };
 
 // An open file for a Windows file handle this process owns (received from another process).
 std::shared_ptr<OpenFile> wrap_host_handle(void* handle, bool readable, bool writable);
+// Shared memory of `size` bytes (0: sized by its first truncate, as memfd_create's), zeroed: a
+// Windows section; read and write reach the same bytes as its mappings, in every process.
+std::shared_ptr<OpenFile> shared_memory(uint64_t size);
+// The shared memory of a section this process owns (received from another process).
+std::shared_ptr<OpenFile> wrap_shared_memory(void* section, uint64_t size, int32_t prot_mask);
 
 class Mount {
  public:

@@ -60,6 +60,9 @@ int64_t native_wrap_lazy(rt::Runtime& rt, uint64_t size, std::function<std::vect
 // buffer that holds its address (or at once, when `owner` is null).
 int64_t native_wrap_external(rt::Runtime& rt, uint8_t* data, uint64_t size);
 void native_tie_external(rt::Runtime& rt, int64_t address, rt::Handle owner);
+// Region over a shared mapping's `size` bytes at `data` (mmap of shared memory): not copied;
+// `view` is released (the view unmapped) when munmap frees the region.
+int64_t native_wrap_mapped(rt::Runtime& rt, uint8_t* data, uint64_t size, bool writable, std::shared_ptr<void> view);
 bool is_native_address(int64_t address);
 // Whether `size` bytes from `address` lie in one live region (madvise,
 // mlock, msync and mincore report ENOMEM otherwise); never throws.

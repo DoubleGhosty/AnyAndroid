@@ -208,6 +208,45 @@ int32_t appmem_attach_region(rt::Runtime& rt, const std::string& name, bool read
 }
 
 void register_appmem_natives(rt::NativeRegistry& r) {
+  // android.os.SharedMemory (android_os_SharedMemory.cpp): ashmem_create_region, its size and
+  // its protection mask, on a Windows section (vfs::shared_memory): Os.mmap maps it, and a
+  // descriptor of it travels to another process as the section, duplicated (process_ipc.cpp).
+  const char* shm = "Landroid/os/SharedMemory;";
+  r.bind(shm, "nCreate", "(Ljava/lang/String;I)Ljava/io/FileDescriptor;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int32_t size = a.i32(1);
+    if (size <= 0) throw_errno(rt, "SharedMemory_create", vfs::kEINVAL);
+    int32_t fd;
+    try {
+      fd = libcore_vfs().install(vfs::shared_memory(uint64_t(size)), vfs::kO_RDWR, "/dev/ashmem");
+    } catch (const vfs::VfsError& e) {
+      throw_errno(rt, "SharedMemory_create", e.err);
+    }
+    return rt::ret_obj(new_file_descriptor(rt, fd));
+  });
+  r.bind(shm, "nGetSize", "(Ljava/io/FileDescriptor;)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int32_t fd = fd_of(rt, a.h(0));
+    std::shared_ptr<vfs::OpenFile> f;
+    try {
+      f = libcore_vfs().open_file(fd);
+    } catch (const vfs::VfsError& e) {
+      throw_errno(rt, "ashmem_get_size_region", e.err);
+    }
+    if (!f || !f->host_section()) throw_errno(rt, "ashmem_get_size_region", vfs::kENOTTY);
+    return uint32_t(int32_t(f->stat().size));
+  });
+  r.bind(shm, "nSetProt", "(Ljava/io/FileDescriptor;I)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    // The errno of ashmem_set_prot_region, 0 when done (SharedMemory.setProtect throws it).
+    int32_t fd = fd_of(rt, a.h(0));
+    std::shared_ptr<vfs::OpenFile> f;
+    try {
+      f = libcore_vfs().open_file(fd);
+    } catch (const vfs::VfsError& e) {
+      return uint32_t(e.err);
+    }
+    if (!f || !f->host_section()) return uint32_t(vfs::kENOTTY);
+    return f->set_prot_mask(a.i32(1) & 7) ? 0 : uint32_t(vfs::kEINVAL);
+  });
+
   const char* asm_ = "Lcom/android/internal/os/ApplicationSharedMemory;";
   r.bind(asm_, "nativeCreate", "()I", [](Runtime& rt, NativeArgs&) -> uint64_t {
     int32_t fd = open_zero(rt, vfs::kO_RDWR);

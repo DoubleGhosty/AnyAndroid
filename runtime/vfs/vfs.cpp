@@ -1051,10 +1051,94 @@ class DevMount final : public Mount {
   static bool known(const std::string& n) { return n == "null" || n == "zero" || n == "random" || n == "urandom"; }
 };
 
+// Shared memory: a section of the paging file. One view of it, kept, serves read and write;
+// mmap maps the section itself (its own views), so every mapping, in this process or another
+// that received the section, sees the same bytes. Its size is fixed once set (ashmem's, or
+// memfd's first ftruncate; a later one may only keep or reduce the size seen by read and fstat).
+class SharedMemoryFile final : public OpenFile {
+ public:
+  SharedMemoryFile(HANDLE section, uint64_t size, int32_t prot_mask) : section_(section), size_(size), mask_(prot_mask) {}
+  ~SharedMemoryFile() override {
+    if (view_) UnmapViewOfFile(view_);
+    if (section_) CloseHandle(section_);
+  }
+  VStat stat() override {
+    VStat v;
+    v.type = NodeType::kFile;
+    v.mode = kIfReg | 0600;
+    v.size = size_;
+    v.ino = reinterpret_cast<uintptr_t>(this);
+    return v;
+  }
+  size_t read(uint64_t offset, std::span<uint8_t> out) override {
+    std::lock_guard<std::mutex> guard(lock_);
+    if (offset >= size_ || !view()) return 0;
+    size_t n = size_t(std::min<uint64_t>(out.size(), size_ - offset));
+    std::memcpy(out.data(), static_cast<const uint8_t*>(view_) + offset, n);
+    return n;
+  }
+  size_t write(uint64_t offset, std::span<const uint8_t> data) override {
+    std::lock_guard<std::mutex> guard(lock_);
+    if (!(mask_ & 2)) throw VfsError{kEPERM, "write"};
+    if (offset >= size_ || !view()) throw VfsError{kENOSPC, "write"};
+    size_t n = size_t(std::min<uint64_t>(data.size(), size_ - offset));
+    std::memcpy(static_cast<uint8_t*>(view_) + offset, data.data(), n);
+    return n;
+  }
+  void truncate(uint64_t size) override {
+    std::lock_guard<std::mutex> guard(lock_);
+    if (!section_) {  // memfd: the first ftruncate sizes it
+      if (size == 0) return;
+      section_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, DWORD(size >> 32), DWORD(size), nullptr);
+      if (!section_) throw VfsError{kENOMEM, "ftruncate"};
+      capacity_ = size_ = size;
+      return;
+    }
+    if (size > capacity_) throw VfsError{kEINVAL, "ftruncate"};  // a section does not grow
+    size_ = size;
+  }
+  void* host_section() const override { return section_; }
+  int32_t prot_mask() const override { return mask_; }
+  bool set_prot_mask(int32_t mask) override {
+    if (mask & ~mask_) return false;  // ashmem: protections are only removed
+    mask_ = mask;
+    return true;
+  }
+  void set_capacity(uint64_t c) { capacity_ = c; }
+
+ private:
+  void* view() {
+    if (!view_ && section_) view_ = MapViewOfFile(section_, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+    return view_;
+  }
+  std::mutex lock_;
+  HANDLE section_;
+  uint64_t size_, capacity_ = 0;
+  int32_t mask_;
+  void* view_ = nullptr;
+};
+
 }  // namespace
 
 std::shared_ptr<OpenFile> wrap_host_handle(void* handle, bool readable, bool writable) {
   return std::make_shared<HostFile>(handle, readable, writable);
+}
+
+std::shared_ptr<OpenFile> shared_memory(uint64_t size) {
+  HANDLE section = nullptr;
+  if (size > 0) {
+    section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, DWORD(size >> 32), DWORD(size), nullptr);
+    if (!section) throw VfsError{kENOMEM, "shared memory"};
+  }
+  auto f = std::make_shared<SharedMemoryFile>(section, size, 7);
+  f->set_capacity(size);
+  return f;
+}
+
+std::shared_ptr<OpenFile> wrap_shared_memory(void* section, uint64_t size, int32_t prot_mask) {
+  auto f = std::make_shared<SharedMemoryFile>(static_cast<HANDLE>(section), size, prot_mask);
+  f->set_capacity(size);
+  return f;
 }
 
 // --- Host name encoding --------------------------------------------------------------------

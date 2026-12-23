@@ -40,6 +40,9 @@ struct Region {
   // Regions over memory native code owns (JNI NewDirectByteBuffer), released with their buffer.
   uint8_t* external = nullptr;
   uint64_t external_size = 0;
+  // A shared mapping (mmap of shared memory, native_wrap_mapped): the view, unmapped with the
+  // region; munmap frees such an external region.
+  std::shared_ptr<void> mapping;
 };
 
 // The lock is never held while calling into the runtime: raising a Java
@@ -320,7 +323,8 @@ bool native_try_free(int64_t address) {
   Memory& m = memory();
   std::lock_guard<std::mutex> guard(m.lock);
   Region* r = find(m, *d);
-  if (!r || r->array || r->external) return false;  // array and external regions die with their object
+  // Array and external regions die with their object; a shared mapping's with munmap.
+  if (!r || r->array || (r->external && !r->mapping)) return false;
   release(m, d->id);
   return true;
 }
@@ -367,6 +371,31 @@ int64_t native_wrap_external(rt::Runtime& rt, uint8_t* data, uint64_t size) {
   }
   if (full) no_slot(rt);
   if (no_memory) out_of_memory(rt, "NewDirectByteBuffer");
+  return address;
+}
+
+int64_t native_wrap_mapped(rt::Runtime& rt, uint8_t* data, uint64_t size, bool writable, std::shared_ptr<void> view) {
+  if (size > kMaxRegionSize) rt.throw_new("Ljava/lang/OutOfMemoryError;", "bloc trop grand");
+  bool full = false, no_memory = false;
+  int64_t address = 0;
+  try {
+    Memory& m = memory();
+    std::lock_guard<std::mutex> guard(m.lock);
+    if (auto id = take_slot(m)) {
+      Region& r = m.regions[*id];
+      r.external = data;
+      r.external_size = size;
+      r.writable = writable;
+      r.mapping = std::move(view);
+      address = encode(*id, r.gen, 0);
+    } else {
+      full = true;
+    }
+  } catch (const std::bad_alloc&) {
+    no_memory = true;
+  }
+  if (full) no_slot(rt);
+  if (no_memory) out_of_memory(rt, "mmap");
   return address;
 }
 

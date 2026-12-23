@@ -648,3 +648,55 @@ int faults(void) {
   sigaction(8, &old_fpe, 0);
   return 0;
 }
+
+// Shared memory (mman.cpp): memfd_create and libandroid's ASharedMemory. Two MAP_SHARED mappings of
+// one descriptor share their bytes (a view of one Windows section each), read() sees them, the
+// protection mask only shrinks, and a write mapping is refused once PROT_WRITE is removed.
+extern int memfd_create(const char*, unsigned);
+extern int ftruncate(int, long);
+extern void* mmap(void*, unsigned long, int, int, int, long);
+extern int munmap(void*, unsigned long);
+extern long read(int, void*, unsigned long);
+extern long pread(int, void*, unsigned long, long);
+extern int ASharedMemory_create(const char*, unsigned long);
+extern unsigned long ASharedMemory_getSize(int);
+extern int ASharedMemory_setProt(int, int);
+
+int shared_memory(void) {
+  int fd = memfd_create("aa-test", 1 /* MFD_CLOEXEC */);
+  if (fd < 0) return 1;
+  if (ftruncate(fd, 8192) != 0) return 2;
+  volatile char* a = mmap(0, 8192, 3 /* PROT_READ | PROT_WRITE */, 1 /* MAP_SHARED */, fd, 0);
+  volatile char* b = mmap(0, 8192, 3, 1, fd, 0);
+  if (a == (void*)-1 || b == (void*)-1 || a == b) return 3;
+  a[0] = 'A';
+  a[8191] = 'Z';
+  if (b[0] != 'A' || b[8191] != 'Z') return 4;   // the same memory
+  b[100] = 'B';
+  if (a[100] != 'B') return 5;
+  char got[2] = {0, 0};
+  if (pread(fd, got, 1, 100) != 1 || got[0] != 'B') return 6;  // read() sees the mappings' bytes
+  // A mapping at an offset (4096: below Windows' 64 KiB granularity).
+  volatile char* c = mmap(0, 4096, 1 /* PROT_READ */, 1, fd, 4096);
+  if (c == (void*)-1 || c[4095] != 'Z') return 7;
+  munmap((void*)a, 8192);
+  munmap((void*)c, 4096);
+  if (b[0] != 'A') return 8;  // the other mapping stays
+  munmap((void*)b, 8192);
+  close(fd);
+  // ASharedMemory: its size, the protection mask reduced, then a write mapping refused.
+  int s = ASharedMemory_create("aa-ashmem", 4096);
+  if (s < 0 || ASharedMemory_getSize(s) != 4096) return 9;
+  volatile char* w = mmap(0, 4096, 3, 1, s, 0);
+  if (w == (void*)-1) return 10;
+  w[1] = 'w';
+  if (ASharedMemory_setProt(s, 1 /* PROT_READ */) != 0) return 11;
+  if (ASharedMemory_setProt(s, 3) != -1) return 12;               // protections only removed
+  if (mmap(0, 4096, 3, 1, s, 0) != (void*)-1 || errno != 1) return 13;  // EPERM
+  volatile char* r = mmap(0, 4096, 1, 1, s, 0);
+  if (r == (void*)-1 || r[1] != 'w') return 14;
+  munmap((void*)w, 4096);
+  munmap((void*)r, 4096);
+  close(s);
+  return 0;
+}

@@ -5,5 +5,6 @@ enfant : le rappel a répondu « enfant, « rappel » reçu de uid 1000 sur le f
 enfant : appels oneway reçus dans l'ordre « a,b,c,d »
 enfant : SQLite, lignes lues par le parent « enfant 200, parent 200 », par l'enfant « enfant 200, parent 200 »
 enfant : SQLite, écriture pendant la transaction exclusive du parent : SQLiteDatabaseLockedException ; après : écrite
+enfant : SharedMemory de 4096 octets, lu « écrit par le parent », le parent lit « écrit par l'enfant »
 processus : enfant terminé true, code 0
 processus : mort de l'enfant notifiée (linkToDeath) true

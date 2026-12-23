@@ -411,3 +411,12 @@ TEST(bionic_fault_signals) {
   elf::Library& lib = f.linker.load("libaa_posixtest.so");
   CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "faults")(), 0);
 }
+
+// Shared memory (mman.cpp) on code compiled for Android: memfd_create and ASharedMemory, two
+// MAP_SHARED mappings sharing their bytes, read() seeing them, a mapping at an offset below Windows'
+// 64 KiB granularity, the protection mask only reduced and a write mapping then refused (EPERM).
+TEST(bionic_shared_memory) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_posixtest.so");
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "shared_memory")(), 0);
+}
