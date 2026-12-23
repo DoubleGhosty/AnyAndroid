@@ -152,6 +152,11 @@ public final class ProcessesProbe {
         reply.writeString(new String(text, java.nio.charset.StandardCharsets.UTF_8));
         return true;
       }
+      if (code == 12) {  // blobs: 100 000 bytes (an ashmem region) and 1 000 bytes (in place)
+        Reflect.call(reply, "writeBlob", (Object) blob(100_000));
+        Reflect.call(reply, "writeBlob", (Object) blob(1_000));
+        return true;
+      }
       if (code == 3) {
         synchronized (done) {
           finished = true;
@@ -161,6 +166,13 @@ public final class ProcessesProbe {
       }
       return super.onTransact(code, data, reply, flags);
     }
+  }
+
+  /** n bytes of a known pattern, for Parcel blobs. */
+  static byte[] blob(int n) {
+    byte[] b = new byte[n];
+    for (int i = 0; i < n; i++) b[i] = (byte) (i * 31 + 7);
+    return b;
   }
 
   private static Object sharedMemory;
@@ -302,6 +314,15 @@ public final class ProcessesProbe {
     echo.transact(11, Parcel.obtain(), r6, 0);
     System.out.println("enfant : SharedMemory de " + size + " octets, lu « "
         + new String(got, java.nio.charset.StandardCharsets.UTF_8) + " », le parent lit « " + r6.readString() + " »");
+    // Parcel blobs (Parcel.writeBlob/readBlob): the large one crosses as a shared memory region.
+    Parcel r7 = Parcel.obtain();
+    echo.transact(12, Parcel.obtain(), r7, 0);
+    boolean fds = (Boolean) Reflect.call(r7, "hasFileDescriptors");
+    byte[] large = (byte[]) Reflect.call(r7, "readBlob");
+    byte[] small = (byte[]) Reflect.call(r7, "readBlob");
+    System.out.println("enfant : blobs de " + large.length + " et " + small.length + " octets, identiques "
+        + (java.util.Arrays.equals(large, blob(100_000)) && java.util.Arrays.equals(small, blob(1_000)))
+        + ", descripteur dans la réponse " + fds);
     echo.transact(3, Parcel.obtain(), Parcel.obtain(), 0);
   }
 }

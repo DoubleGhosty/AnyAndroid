@@ -60,8 +60,9 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 - *Effort* : L. *Utilisateur* : non.
 
 **Mémoire partagée.**
-- *Manque* : ashmem, `memfd_create`, `android.os.SharedMemory`, `AHardwareBuffer`, les blobs de
-  `Parcel` (`readBlob` lève une exception, `framework_parcel.cpp:505`). Une projection `mmap`
+- *Fait le 23 décembre* : ashmem, `memfd_create`, `android.os.SharedMemory` et les blobs de
+  `Parcel` (plus de 16 Kio : région partagée passée par descripteur, e2e `host-processes`).
+- *Manque* : `AHardwareBuffer`. Une projection `mmap`
   partagée ne voit pas les écritures faites ensuite par un descripteur (ADR-009). Une
   `CursorWindow` de plus de 16 Kio voyage copiée.
 - *Pourquoi* : les grands `Bitmap` passés par Binder (notifications, partage), les gros curseurs,
@@ -263,7 +264,7 @@ entières d'applications.
 6. **Signaux nés des fautes (x86_64 et invité ARM64), minuteries, gestionnaires de l'invité** (L).
    Sans utilisateur. **Fait le 22 décembre** pour les fautes des bibliothèques x86_64.
 7. **Mémoire partagée** (`SharedMemory`, ashmem, `memfd`, blobs de `Parcel`) (L). Sans
-   utilisateur. **Fait le 23 décembre** sauf les blobs de `Parcel`.
+   utilisateur. **Fait le 23 décembre**, blobs de `Parcel` compris.
 8. **Diffusions implicites exemptées vers tous les paquets ; MediaProvider démarré en
    arrière-plan** (M). Sans utilisateur.
 9. **`clipboard` et notifications vers Windows** (M). Sans utilisateur. `clipboard` fait le

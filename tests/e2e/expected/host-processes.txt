@@ -6,5 +6,6 @@ enfant : appels oneway reçus dans l'ordre « a,b,c,d »
 enfant : SQLite, lignes lues par le parent « enfant 200, parent 200 », par l'enfant « enfant 200, parent 200 »
 enfant : SQLite, écriture pendant la transaction exclusive du parent : SQLiteDatabaseLockedException ; après : écrite
 enfant : SharedMemory de 4096 octets, lu « écrit par le parent », le parent lit « écrit par l'enfant »
+enfant : blobs de 100000 et 1000 octets, identiques true, descripteur dans la réponse true
 processus : enfant terminé true, code 0
 processus : mort de l'enfant notifiée (linkToDeath) true

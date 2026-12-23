@@ -486,6 +486,9 @@ void register_parcel_natives(rt::NativeRegistry& r) {
     if (len) std::memcpy(dst.data.data(), at, size_t(len));
     return 1;
   });
+  // android_os_Parcel_writeBlob then Parcel::writeBlob: the length, then the blob in place up to
+  // BLOB_INPLACE_LIMIT (16 KiB) or when file descriptors are not allowed here, else in a
+  // read-only ashmem region (BLOB_ASHMEM_IMMUTABLE) whose descriptor the Parcel carries.
   r.bind(pc, "nativeWriteBlob", "(J[BII)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     NativeParcel& p = parcel(rt, a.i64(0));
     if (a.h(2) == kNull) {
@@ -494,18 +497,53 @@ void register_parcel_natives(rt::NativeRegistry& r) {
     }
     auto bytes = byte_slice(rt, a.h(2), a.i32(3), a.i32(4));
     write_i32(rt, p, int32_t(bytes.size()));
-    write_i32(rt, p, 0);  // BLOB_INPLACE
-    write_raw(rt, p, bytes.data(), uint32_t(bytes.size()));
+    constexpr size_t kInplaceLimit = 16 * 1024;
+    constexpr int32_t kInplace = 0, kAshmemImmutable = 1;
+    if (!p.allow_fds || bytes.size() <= kInplaceLimit) {
+      write_i32(rt, p, kInplace);
+      write_raw(rt, p, bytes.data(), uint32_t(bytes.size()));
+      return 0;
+    }
+    int32_t fd;
+    try {
+      auto region = vfs::shared_memory(uint64_t(bytes.size()));
+      region->write(0, {bytes.data(), bytes.size()});
+      region->set_prot_mask(1);  // ashmem_set_prot_region(fd, PROT_READ)
+      fd = libcore_vfs().install(std::move(region), vfs::kO_RDWR, "/dev/ashmem");
+    } catch (const vfs::VfsError& e) {
+      throw_errno(rt, "writeBlob", e.err);
+    }
+    write_i32(rt, p, kAshmemImmutable);
+    p.fds.push_back(fd);
+    p.fd_offsets.push_back(p.pos);
+    write_i32(rt, p, kFdTag);
+    write_i32(rt, p, int32_t(p.fds.size() - 1));
+    write_i64(rt, p, 0);
     return 0;
-  }, S::kPartial, "toujours en place (pas de mémoire partagée)");
+  });
+  // android_os_Parcel_readBlob then Parcel::readBlob: in place, or read from the region the
+  // descriptor names (mmap of BLOB_ASHMEM_*).
   r.bind(pc, "nativeReadBlob", "(J)[B", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     NativeParcel& p = parcel(rt, a.i64(0));
     int32_t len = read_i32(p);
     if (len < 0) return kNull;
-    if (read_i32(p) != 0) rt.throw_unsupported("Landroid/os/Parcel;->readBlob (mémoire partagée)", "blob hors du Parcel");
-    const uint8_t* at = read_raw(p, uint32_t(len));
-    if (!at) return kNull;
-    return new_bytes(rt, at, uint32_t(len));
+    int32_t type = read_i32(p);
+    if (type == 0) {
+      const uint8_t* at = read_raw(p, uint32_t(len));
+      if (!at) return kNull;
+      return new_bytes(rt, at, uint32_t(len));
+    }
+    int32_t tag = read_i32(p);
+    int32_t index = read_i32(p);
+    read_i64(p);
+    if (tag != kFdTag || index < 0 || size_t(index) >= p.fds.size()) return kNull;
+    std::vector<uint8_t> data(static_cast<size_t>(len));
+    try {
+      if (libcore_vfs().pread(p.fds[size_t(index)], {data.data(), data.size()}, 0) != data.size()) return kNull;
+    } catch (const vfs::VfsError& e) {
+      throw_errno(rt, "readBlob", e.err);
+    }
+    return new_bytes(rt, data.data(), uint32_t(len));
   });
 
   // Interface tokens.
