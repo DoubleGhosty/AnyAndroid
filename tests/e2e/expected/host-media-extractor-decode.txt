@@ -1,0 +1,3 @@
+MP4 piste 0 → MediaCodec : [video/raw 80x60 stride 80 slice-height 60 color-format 19], 5 sorties, dernier pts 400000, CRC-32 de la première image 26f85dc8
+MP4 piste 1 → MediaCodec : [audio/raw 44100 Hz 1 canal(aux) pcm-encoding 2], 10 sorties, dernier pts 208979, 10240 échantillons, tonalité 440 Hz
+ADTS → MediaCodec : [audio/raw 44100 Hz 1 canal(aux) pcm-encoding 2], 10 sorties, dernier pts 208980, 10240 échantillons, tonalité 440 Hz

@@ -1,0 +1,17 @@
+getTrackCount sans source : 0
+MP4 (chemin) : pistes : 2 | 0 : bitrate=35680, csd-0=000000016742c00ad90527ef011000000300100000030140f1226480, csd-1=0000000168cb83cb20, display-height=60, display-width=80, durationUs=500000L, frame-count=5, frame-rate=10, height=60, language=und, level=1, max-bitrate=35680, max-input-size=1913, mime=video/avc, profile=65536, sar-height=1, sar-width=1, track-id=1, width=80 | 1 : aac-profile=2, bitrate=49853, channel-count=1, csd-0=1208, durationUs=232199L, encoder-delay=0, encoder-padding=0, language=und, max-bitrate=52268, max-input-size=229, mime=audio/mp4a-latm, profile=2, sample-rate=44100, track-id=2
+MP4 : les deux pistes : ordre 011111011110100 ; piste 0 : 5 échantillons, 0..400000 µs, drapeaux 10000, CRC-32 032858b4 ; piste 1 : 10 échantillons, 0..208979 µs, drapeaux 1111111111, CRC-32 7c8b2491
+MP4 : après la fin : readSampleData -1, temps -1, piste -1, taille -1, drapeaux -1, advance false, cache -1 true
+MP4 : seekTo vidéo 250000 : mode 0 → 0, mode 1 → -1, mode 2 → 0
+MP4 : seekTo audio 100000 : mode 0 → 92879, mode 1 → 116099, mode 2 → 92879, puis advance → 139319
+seekTo(0, 3) : java.lang.IllegalArgumentException: null
+M4A (FileDescriptor, fermé ensuite) : 1 piste : aac-profile=2, bitrate=49853, channel-count=1, csd-0=1208, durationUs=232199L, encoder-delay=0, encoder-padding=0, language=und, max-bitrate=52268, max-input-size=229, mime=audio/mp4a-latm, profile=2, sample-rate=44100, track-id=1 ; ordre 0000000000 ; piste 0 : 10 échantillons, 0..208979 µs, drapeaux 1111111111, CRC-32 7c8b2491
+ADTS (FileDescriptor, dès la deuxième trame) : décalage 216 : aac-profile=2, bitrate=64000, channel-count=1, csd-0=1208, durationUs=208980L, max-bitrate=64000, mime=audio/mp4a-latm, profile=2, sample-rate=44100, track-id=1 ; ordre 000000000 ; piste 0 : 9 échantillons, 0..185760 µs, drapeaux 111111111, CRC-32 af33c7d5 ; seekTo(30000, NEXT_SYNC) → 46440 ; après la dernière trame → IllegalArgumentException
+MP4 (MediaDataSource) : 2 pistes ; ordre 101111011110100 ; piste 0 : 5 échantillons, 0..400000 µs, drapeaux 10000, CRC-32 032858b4 ; piste 1 : 10 échantillons, 0..208979 µs, drapeaux 1111111111, CRC-32 7c8b2491 ; métriques PersistableBundle[{android.media.mediaextractor.fmt=MPEG4Extractor, android.media.mediaextractor.mime=video/mp4, android.media.mediaextractor.ntrk=2, android.media.mediaextractor.entry=sdk}] ; fermé avant release false, après true
+readSampleData (tampon du tas, décalage 100) : 209 octets, position 309, limite 309, CRC-32 42cacc3b, tampon trop petit : IllegalArgumentException
+H.264 brut (setDataSource) : java.io.IOException: Failed to instantiate extractor.
+H.264 brut (MediaDataSource) : java.io.IOException: Failed to instantiate extractor., source fermée true
+deuxième setDataSource : java.io.IOException: Failed to instantiate extractor.
+getTrackFormat(7) : java.lang.IllegalArgumentException: null
+selectTrack(9) : java.lang.IllegalArgumentException: null
+getTrackCount après release : java.lang.IllegalStateException: null

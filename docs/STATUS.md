@@ -503,8 +503,8 @@ modification) : une trame sans ses données principales joue en silence, le reta
 compression les fichiers multimédias des `assets` (liste `kNoCompressExt` d'aapt), ce qu'exige
 `AssetManager.openFd`. Preuve : e2e `process-sound` (un MP3 des assets de l'exemple, 1 s à 440 Hz
 fait par ffmpeg et versionné en hexadécimal : `openFd`, `prepare`, 1044 ms joués jusqu'au bout),
-lancé trois fois. Non faits : retard et remplissage de l'encodeur de la balise LAME, AAC, Opus,
-FLAC.
+lancé trois fois. Non faits : retard et remplissage de l'encodeur de la balise LAME, Opus,
+FLAC (l'AAC est fait depuis le 23 décembre, voir `MediaExtractor` plus bas).
 
 **Codecs : `MediaCodec` sur Media Foundation** (23 décembre). `MediaCodecList` liste
 `c2.android.aac.decoder` (`audio/mp4a-latm`) et `c2.android.avc.decoder` (`video/avc`), avec
@@ -531,9 +531,49 @@ sans sa fonctionnalité, éditions N ; `AA_NO_MEDIA_FOUNDATION=1` pour le reprod
 vide comme sur un appareil sans codec : les tests le disent et l'e2e est sauté (vérifié). Non
 faits : encodeurs, sortie sur une `Surface` (acceptée, rien n'est affiché ; `getOutputBuffer`
 rend null comme avec une surface), `getOutputImage` (null), modèle par blocs (`LinearBlock`),
-`MediaCrypto`, tunnel ; HE-AAC non vérifié ; `MediaExtractor` absent (aucune native liée) ; le
-décodage se fait dans `queueInputBuffer`, verrou global tenu ; MP3, Vorbis, Opus, VP8/VP9, AV1 et
-HEVC n'ont pas de `MediaCodec`.
+`MediaCrypto`, tunnel ; HE-AAC non vérifié ; le décodage se fait dans `queueInputBuffer`, verrou
+global tenu ; MP3, Vorbis, Opus, VP8/VP9, AV1 et HEVC n'ont pas de `MediaCodec`.
+
+**Conteneurs : `MediaExtractor` sur MP4 et ADTS, l'AAC dans `MediaPlayer`** (23 décembre).
+`media_extractor.cpp` reprend `MPEG4Extractor`, `SampleTable`, `AACExtractor` et
+`NuMediaExtractor` d'après leurs sources à `android-17.0.0_r1` (récupérées sur
+android.googlesource.com), en C++ sans Media Foundation : boîtes `moov` (avant ou après `mdat`),
+`tkhd`, `elst` (décalage de départ, montage vide initial, `encoder-delay`/`encoder-padding` de
+l'audio), `mdhd`, `stsd` (`avc1`, `hvc1`/`hev1`, `mp4a` ; descriptions sonores QuickTime v1/v2 et
+`wave`), `stts`, `ctts`, `stsc`, `stsz`/`stz2`, `stco`/`co64`, `stss` ; formats de piste comme
+`convertMetaDataToMessage` les rend (csd-0/csd-1 de l'`avcC` en Annex B, csd-0 de l'`hvcC`,
+AudioSpecificConfig de l'`esds`, `profile`/`level`, `aac-profile`, durées en µs, `frame-rate`,
+`frame-count`, `max-input-size`, `bitrate` de `btrt` ou de l'`esds`, `display-*`, `sar-*`,
+`rotation-degrees`, `language`, `track-id`) ; échantillons H.264/HEVC convertis en Annex B,
+drapeaux de synchronisation, recherche de `findSampleAtTime` et `findSyncSampleNear` ; ADTS :
+trames sans en-tête, durée de trame arrondie au-dessus, débit 64 000 de l'ESDS reconstitué comme
+sur un téléphone. `framework_media_extractor.cpp` (poignées 0x113B) lie les natives d'Android 17 :
+`setDataSource` (chemin ou `file://`, descripteur dupliqué avec décalage et longueur bornés au
+fichier, `MediaDataSource` lue à `setDataSource` et fermée à `release` ou dès un échec),
+`getTrackCount`,
+`getTrackFormatNative`, `getFileFormatNative`, `selectTrack`, `unselectTrack`, `seekTo` (trois
+modes), `advance`, `readSampleData` (tampons directs et du tas), `getSampleTrackIndex`,
+`getSampleTime`, `getSampleSize`, `getSampleFlags`, `getCachedDuration` (-1),
+`hasCacheReachedEndOfStream` (vrai), `getMetrics`, avec les exceptions de la JNI. `MediaPlayer` et
+`SoundPool` lisent désormais l'AAC (M4A, première piste audio d'un MP4, ADTS) par cet extracteur
+et le décodeur AAC de `MediaCodec` (`media_decoder.cpp`). Preuves : 7 tests unitaires
+`media_extractor_*`/`media_decoder_aac_files` (formats et échantillons d'un MP4 fait par FFmpeg à
+partir des flux de `host-media-codec` sans réencodage, M4A, ADTS, recherche dans les trois modes,
+un MP4 muxé par le test pour `co64`, `ctts`, `stz2`, longueurs NAL de 2 octets, `elst` et plusieurs
+images clés ; décodage par Media Foundation : première image CRC-32 26f85dc8, 10 240 échantillons)
+et e2e sur le vrai framework, chacun lancé trois fois : `host-media-extractor` (sans Media
+Foundation : formats, ordre des 15 échantillons des deux pistes, fin du flux, `seekTo`, chemin,
+descripteur fermé après `setDataSource` et avec décalage, `MediaDataSource` (fermée à `release`,
+ou dès le refus d'un flux H.264 brut), tampon du tas,
+exceptions), `host-media-extractor-decode` (`MediaExtractor` → `MediaCodec` comme une
+application : première image CRC-32 26f85dc8, égal à `host-media-codec` ; AAC à 440 Hz) et
+`process-media-player-aac` (`MediaPlayer` dans le processus de platform-demo : M4A, ADTS et MP4
+préparés, 232 ms, lus jusqu'au bout). Avec `AA_NO_MEDIA_FOUNDATION=1`, les deux derniers sont
+sautés et `host-media-extractor` passe. Non faits : MP4 fragmenté (`moof`), pistes chiffrées
+(`getSampleCryptoInfo` : faux), sources http, `MediaCas`, Vorbis dans MP4, autres entrées
+d'échantillons (`mp4v`, `samr`, Opus, FLAC, AV1, VP9… rendues `application/octet-stream`), clés
+de couleur (`colr`) et HDR, autres extracteurs (MP3, Ogg, WAV, Matroska, MPEG-2 TS) ; dans
+`MediaPlayer`, le retard et le remplissage de l'encodeur ne sont pas retirés.
 
 **J9 fait : navigation, toasts et dialogues, fenêtres composées comme sur un téléphone.**
 - Le service `notification` de l'hôte (`NotificationService`) reprend la file de

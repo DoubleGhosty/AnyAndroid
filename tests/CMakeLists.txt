@@ -21,6 +21,7 @@ add_executable(aa_unit_tests
   unit/test_text.cpp
   unit/test_media_codec.cpp
   unit/test_gl.cpp
+  unit/test_media_extractor.cpp
   unit/test_elf.cpp
   unit/test_elf_tls.cpp
   unit/test_bionic.cpp)
@@ -489,6 +490,35 @@ if(AA_LIBCORE_DIR)
         ERROR_MATCH "Error adding epoll events for fd [0-9]+: Operation not permitted"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/hello-dex.apk aa.host.FdEventsProbe)
+      # MediaExtractor (MediaExtractorProbe): the real MediaExtractor and MediaFormat of Android 17
+      # over the bridge's MP4 and ADTS extractors (no Media Foundation involved), on the files of
+      # tests/e2e/data/media (see tests/unit/test_media_extractor.cpp) in /data/local/tmp:
+      # the track formats (csd-0/csd-1 of the avcC, the esds's AudioSpecificConfig, durations,
+      # profiles), the samples of both tracks in time order with their flags, the end of the
+      # stream, seekTo in its three modes, a path, a descriptor (closed after setDataSource, and
+      # with an offset), a MediaDataSource (closed at release), a heap buffer with an offset, and
+      # the JNI's exceptions.
+      # (The CLI takes one --push: the probe writes the M4A, ADTS and H.264 files from its bytes.)
+      set(media_push --push ${E}/data/media/testsrc2-sine440.mp4=/data/local/tmp/testsrc2-sine440.mp4)
+      aa_e2e(host-media-extractor CODE 0 GOLDEN host-media-extractor.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${media_push} ${S}/hello-dex.apk aa.host.MediaExtractorProbe)
+      # The same tracks played through MediaCodec as an application does (readSampleData into
+      # the codec's input buffers): the first picture is FFmpeg's (CRC-32 26f85dc8, as in
+      # host-media-codec). Skipped without Media Foundation.
+      aa_e2e(host-media-extractor-decode CODE 0 GOLDEN host-media-extractor-decode.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${media_push} ${S}/hello-dex.apk aa.host.MediaExtractorProbe decode)
+      set_tests_properties(e2e-host-media-extractor-decode PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # MediaPlayer on AAC files (an M4A, an ADTS stream, the MP4's audio track), from
+      # platform-demo in the foreground (MediaExtractorProbe.run): prepared through the extractor
+      # and MediaCodec's AAC decoder, their duration, played to the end. Skipped without Media
+      # Foundation.
+      aa_e2e(process-media-player-aac CODE 0 MATCH "MediaPlayer sine440-mono-44k.m4a : durée 232 ms, en lecture après start true, lue jusqu'au bout true\nMediaPlayer sine440-mono-44k.aac : durée 232 ms, en lecture après start true, lue jusqu'au bout true\nMediaPlayer testsrc2-sine440.mp4 : durée 232 ms, en lecture après start true, lue jusqu'au bout true"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${media_push} ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
+             --probe aa.host.MediaExtractorProbe)
+      set_tests_properties(e2e-process-media-player-aac PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # The clipboard (ClipboardService) through the framework's ClipboardManager, from
       # platform-demo in the foreground (ClipboardProbe): a text clip set, read back with its
       # description, a clip without item refused ("No items"), the system-only methods and

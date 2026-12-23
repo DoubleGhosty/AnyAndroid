@@ -36,6 +36,8 @@ add_library(aa_bridge STATIC
   media_decoder.cpp
   framework_media_codec.cpp
   media_codec_mf.cpp
+  framework_media_extractor.cpp
+  media_extractor.cpp
   framework_velocity_tracker.cpp
   input_dispatcher.cpp
   input_routing.cpp

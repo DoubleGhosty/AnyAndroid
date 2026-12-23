@@ -4,11 +4,14 @@
 
 namespace aa::bridge {
 
-// MediaPlayer with its player in this process (framework_media_player.cpp): WAV and Ogg Vorbis.
+// MediaPlayer with its player in this process (framework_media_player.cpp): WAV, Ogg Vorbis, MP3, AAC.
 void register_framework_media_player(rt::NativeRegistry& r);
 
 // MediaCodec and MediaCodecList on the decoders of media_codec_mf.h (framework_media_codec.cpp).
 void register_framework_media_codec(rt::NativeRegistry& r);
+
+// MediaExtractor on the MP4 and ADTS extractors of media_extractor.h (framework_media_extractor.cpp).
+void register_framework_media_extractor(rt::NativeRegistry& r);
 
 // AudioTrack on the output of audio_flinger.h (framework_audio_track.cpp).
 void register_framework_audio_track(rt::NativeRegistry& r);

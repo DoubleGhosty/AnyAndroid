@@ -304,7 +304,7 @@ Fait et vérifié (voir STATUS.md pour le détail) :
 UnixNativeDispatcher), 0x112D interpolateurs natifs de HWUI (`NativeInterpolatorFactory`), 0x112E
 ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`, 0x1130 connexions SQLite, 0x1131 instructions SQLite, 0x1132
 `CursorWindow`, 0x1133 `VelocityTracker`, 0x1134 `MediaPlayer`, 0x1135 analyseurs Expat (`ExpatParser`), 0x1136 jeux d'attributs Expat. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
-(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113C contextes EGL, 0x113D surfaces EGL (0x113B pris par `MediaExtractor`). **Suivante : 0x113E.**
+(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL. **Suivante : 0x113E.**
 
 ## 9. Prochaines étapes, dans l'ordre
 
@@ -371,8 +371,11 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    (WAV, Ogg Vorbis) faits (10 décembre, e2e `process-sound`) ; la sonnerie de DeskClock joue
    (e2e `process-deskclock-timer-expired`). `MediaCodec` décode AAC et H.264 sur Media Foundation
    (23 décembre, `framework_media_codec.cpp` sur `media_codec_mf.cpp`, e2e `host-media-codec` ;
-   sauté sans Media Foundation, `AA_NO_MEDIA_FOUNDATION=1` pour le reproduire) ; restent
-   `MediaExtractor`, la sortie sur `Surface` et `MediaPlayer` en AAC. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
+   sauté sans Media Foundation, `AA_NO_MEDIA_FOUNDATION=1` pour le reproduire) ; `MediaExtractor`
+   lit MP4 et ADTS (23 décembre, `media_extractor.cpp` d'après `MPEG4Extractor`, `AACExtractor` et
+   `NuMediaExtractor` d'`android-17.0.0_r1`, natives dans `framework_media_extractor.cpp`, e2e
+   `host-media-extractor`, `host-media-extractor-decode`, `process-media-player-aac`) et
+   `MediaPlayer`/`SoundPool` jouent l'AAC par lui ; reste la sortie sur `Surface`. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).
 2. **G2 terminée** (10 décembre) : `libcore natives --libcore-only` à 0 native manquante (1003

@@ -19,6 +19,22 @@ public final class MediaFormat {
     throw new RuntimeException("stub");
   }
 
+  public final long getLong(String name) {
+    throw new RuntimeException("stub");
+  }
+
+  public final ByteBuffer getByteBuffer(String name) {
+    throw new RuntimeException("stub");
+  }
+
+  public final int getValueTypeForKey(String name) {
+    throw new RuntimeException("stub");
+  }
+
+  public final java.util.Set<String> getKeys() {
+    throw new RuntimeException("stub");
+  }
+
   public final String getString(String name) {
     throw new RuntimeException("stub");
   }

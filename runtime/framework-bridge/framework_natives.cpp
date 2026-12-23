@@ -1135,6 +1135,7 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_framework_velocity_tracker(r);
   register_framework_media_player(r);
   register_framework_media_codec(r);
+  register_framework_media_extractor(r);
   register_framework_audio_track(r);
   register_framework_sound_pool(r);
   register_android_webkit(r);

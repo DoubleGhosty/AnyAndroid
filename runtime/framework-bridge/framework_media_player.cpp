@@ -7,7 +7,8 @@
 //   MediaDataSource read through its readAt) keeps the file's bytes: IDLE (or ERROR) to
 //   INITIALIZED; a file that cannot be read gives the IOException of process_media_player_call
 //   ("setDataSourceFD failed.: status=0x80000000").
-// - prepare / prepareAsync decode it (WAV, Ogg Vorbis): MEDIA_SET_VIDEO_SIZE (0, 0) then
+// - prepare / prepareAsync decode it (WAV, Ogg Vorbis, MP3, and AAC in MP4/M4A or ADTS with
+//   Media Foundation's decoder): MEDIA_SET_VIDEO_SIZE (0, 0) then
 //   MEDIA_PREPARED, as NuPlayer reports an audio-only file; a format it cannot decode is
 //   MEDIA_ERROR (MEDIA_ERROR_UNKNOWN, ERROR_UNSUPPORTED), which a synchronous prepare turns into
 //   "Prepare failed.: status=0x1".
@@ -19,8 +20,9 @@
 //   event, and the error state (as the TimeProvider's getCurrentPosition on a new player shows
 //   on every phone: "error (-38, 0)").
 //
-// Limits: audio only (no video, no subtitles), decoded whole at prepare; no MP3, AAC, Opus nor
-// FLAC; no streaming (http), no DRM, no playback speed; more than two channels keep the first two.
+// Limits: audio only (no video, no subtitles: an MP4's audio track plays alone), decoded whole at
+// prepare; no Opus nor FLAC, no AAC without Media Foundation; no streaming (http), no DRM, no
+// playback speed; more than two channels keep the first two.
 //
 // Handle table: 0x1134 (one entry per player, in MediaPlayer.mNativeContext).
 #include <algorithm>
