@@ -125,6 +125,8 @@ void usage() {
       "        sleep MS, settle MS (attend la fin des événements puis MS ms sans nouvelle image),\n"
       "        rotate 0|90|180|270 (tourne l'appareil ; touchers suivants dans l'écran tourné), quit.\n"
       "      --trace-input : écrit sur stdout une ligne par événement d'entrée terminé.\n"
+      "      --host-notifications : montre les notifications Android dans celles de Windows\n"
+      "        (toujours avec --window).\n"
       "      --push <fichier>=<chemin> : copie un fichier de l'hôte sur l'appareil avant le démarrage\n"
       "        (comme adb push ; par exemple un document dans /sdcard).\n"
       "      --audio-summary : aucun son vers la sortie de l'hôte ; à la fin, une ligne par piste\n"
@@ -822,6 +824,8 @@ int cmd_exec(const Args& a) {
         [](int32_t code, bool down, int32_t meta, int32_t repeat) { bridge::inject_key(code, down, meta, repeat); },
         [](std::u16string typed) { bridge::inject_text(std::move(typed)); }});
   }
+  // Notifications shown by Windows: with the window, or asked for (--host-notifications).
+  bridge::enable_host_notifications(screen != nullptr || a.has("--host-notifications"));
   auto frames = std::make_shared<FrameCounter>();
   if (a.has("--frame-out") || screen || input_steps) {
     fs::path frame_path = a.has("--frame-out") ? path_from_utf8(a.get("--frame-out")) : fs::path();

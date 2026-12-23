@@ -173,6 +173,10 @@ struct PostedFrame {
 // Called on the presenting thread for every frame; none by default (the
 // frames are then not composed).
 void set_frame_listener(std::function<void(const PostedFrame&)> listener);
+// Android notifications shown by Windows (host_notifications.cpp): off by default (headless).
+void enable_host_notifications(bool on);
+// A click on the Windows notification of that key (NotificationRecord key), as the shell reports it.
+void simulate_notification_click(const std::string& key);
 
 // --- Input from the host (J8 of ADR-006) --------------------------------------
 //

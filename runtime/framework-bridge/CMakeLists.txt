@@ -24,6 +24,7 @@ add_library(aa_bridge STATIC
   framework_path.cpp
   framework_region.cpp
   framework_surface.cpp
+  host_notifications.cpp
   framework_text.cpp
   framework_vector_drawable.cpp
   framework_media_player.cpp
@@ -31,6 +32,8 @@ add_library(aa_bridge STATIC
   framework_sound_pool.cpp
   audio_flinger.cpp
   media_decoder.cpp
+  framework_media_codec.cpp
+  media_codec_mf.cpp
   framework_velocity_tracker.cpp
   input_dispatcher.cpp
   input_routing.cpp
@@ -63,7 +66,9 @@ add_library(aa_bridge STATIC
   text_services.cpp)
 target_link_libraries(aa_bridge PRIVATE aa_expat aa_miniz aa_regex aa_skia aa_sqlite aa_tremolo aa_mp3dec aa_conscrypt)
 if(WIN32)
-  target_link_libraries(aa_bridge PRIVATE ws2_32 iphlpapi winmm windowscodecs ole32)  # winmm: waveOut (audio_flinger.cpp)  # sockets and interfaces of libcore (libcore_net.cpp)
+  target_link_libraries(aa_bridge PRIVATE ws2_32 iphlpapi winmm windowscodecs ole32 shell32)  # winmm: waveOut (audio_flinger.cpp)  # sockets and interfaces of libcore (libcore_net.cpp)
+  # Media Foundation's GUIDs (media_codec_mf.cpp); mfplat.dll itself is loaded at run time.
+  target_link_libraries(aa_bridge PRIVATE mfuuid)
 endif()
 target_link_libraries(aa_bridge PUBLIC aa_dex aa_vfs aa_res aa_text aa_elf aa_bionic aa_webview)
 if(AA_ARM64)

@@ -189,9 +189,9 @@ XL.
 - IME : `InputMethodService` n'a aucune méthode de saisie. La saisie composée (accents morts,
   CJK, emoji) demande TSF ou IMM. *M à L*.
 - Accessibilité : il faudrait un pont vers UI Automation. *L*.
-- Notifications : `NotificationService` les enregistre mais rien ne s'affiche (`StatusBarService`
-  : « Not done: everything SystemUI shows »). Il faut les toasts de Windows, ce qui demande un
-  AppUserModelID, donc un paquet installé. *M*.
+- Notifications : montrées par Windows depuis le 23 décembre (bulles de la zone de notification,
+  clic vers le `contentIntent`). Restent les actions, l'icône de l'application et les vrais toasts
+  de Windows, qui demandent un AppUserModelID, donc un paquet installé. *M*.
 - Fenêtres : une seule fenêtre Win32. Elle ne change pas de forme à la rotation, et redimensionner
   ne change pas la configuration. Les activités translucides sont gérées (23 décembre), pas les tâches en
   fenêtres séparées, ni `singleInstancePerTask`, ni les documents récents. *L*.
@@ -264,7 +264,8 @@ entières d'applications.
 8. **Diffusions implicites exemptées vers tous les paquets ; MediaProvider démarré en
    arrière-plan** (M). Sans utilisateur.
 9. **`clipboard` et notifications vers Windows** (M). Sans utilisateur. `clipboard` fait le
-   22 décembre (e2e `process-clipboard`).
+   22 décembre (e2e `process-clipboard`), notifications le 23 décembre (e2e
+   `process-deskclock-windows-notification`).
 10. **Demandes de permissions à l'exécution** par le `PermissionController` de l'image (M). Sans
     utilisateur. **Fait le 23 décembre** (e2e `process-permission-dialog`, `-allow`, `-restart`,
     `-deny`) ; restent les cas listés en §2.3.

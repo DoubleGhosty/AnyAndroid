@@ -514,6 +514,15 @@ FLAC.
   du framework et sa vue `transient_notification`, dans le processus de l'application (la mise en
   page de SystemUI, avec l'icône de l'application, n'est pas chargée) ; un toast personnalisé
   passe par le `Toast.TN` de l'application, comme sur un téléphone.
+- Les notifications publiées sont montrées par Windows (23 décembre) : avec `--window` ou
+  `--host-notifications`, le titre (`EXTRA_TITLE`, sinon le libellé de l'application) et le texte
+  deviennent la bulle d'une icône de la zone de notification, que Windows 10 et 11 présentent en
+  notification ; une notification annulée l'efface ; un clic envoie son `contentIntent` et
+  l'annule avec `FLAG_AUTO_CANCEL`, comme SystemUI. Pas d'affichage pour une importance
+  `IMPORTANCE_MIN` ni pour une mise à jour `FLAG_ONLY_ALERT_ONCE`. Prouvé par l'e2e
+  `process-deskclock-windows-notification` (la vraie notification du minuteur de DeskClock
+  affichée, titre « Clock ») ; le clic n'est pas couvert par un test automatique. Pas d'icône par
+  application ni d'actions de notification (bulles Win32, sans AppUserModelID).
 - Android 17 crée la surface d'une fenêtre côté application (`ViewRootImpl.createSurfaceControl`,
   hors de l'arbre des couches) et la confie à `relayout`. `WindowService` fait comme WMS :
   cadres calculés par le vrai `WindowLayout.computeFrames` du framework (comme

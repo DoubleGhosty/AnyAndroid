@@ -167,8 +167,82 @@ public final class NotificationService extends INotificationManager.Stub {
       notifications.add(n);
     }
     System.err.println("I/NotificationService: [AnyAndroid] notification publiée " + n.getKey() + " (canal " + channelId
-        + (fgs ? ", service au premier plan" : "") + "), non affichée : pas de barre d'état");
+        + (fgs ? ", service au premier plan" : "") + ")");
+    // The status bar's place: Windows shows it, unless the channel's importance hides it from the
+    // shade (IMPORTANCE_MIN and below) or an update asked to alert only once.
+    boolean onlyAlertOnce = index >= 0 && (notification.flags & FLAG_ONLY_ALERT_ONCE) != 0;
+    if (channel.getImportance() > IMPORTANCE_MIN && !onlyAlertOnce) showOnHost(n);
     return true;
+  }
+
+  /** NotificationManager.IMPORTANCE_MIN; Notification.FLAG_ONLY_ALERT_ONCE. */
+  private static final int IMPORTANCE_MIN = 1, FLAG_ONLY_ALERT_ONCE = 0x8;
+
+  /** Shows a notification on Windows (host_notifications.cpp); false when the host does not. */
+  private static native boolean nativeShow(String key, String title, String text);
+
+  private static native void nativeCancel(String key);
+
+  /** The key of the next notification the user clicks on Windows; null once the runtime stops. */
+  private static native String nativeNextClick();
+
+  private boolean clicksWatched;
+
+  /**
+   * Its title and text (Notification.EXTRA_TITLE, EXTRA_TEXT; the application's label when it
+   * has no title) to Windows; the first one shown starts the thread that answers clicks.
+   */
+  private void showOnHost(StatusBarNotification n) {
+    Object extras = aa.host.Reflect.get(n.getNotification(), "extras");
+    Object title = extras != null ? aa.host.Reflect.call(extras, "getCharSequence", "android.title") : null;
+    Object text = extras != null ? aa.host.Reflect.call(extras, "getCharSequence", "android.text") : null;
+    String shownTitle = title != null ? title.toString() : n.getPackageName();
+    if (title == null) {
+      try {
+        android.content.pm.ApplicationInfo ai = packages.getApplicationInfo(n.getPackageName(), 0L, n.getUserId());
+        // PackageItemInfo.loadLabel, through the package manager of the running application.
+        Object app = aa.host.Reflect.callStatic(aa.host.Reflect.type("android.app.ActivityThread"), "currentApplication");
+        Object label = ai != null && app != null
+            ? aa.host.Reflect.call(ai, "loadLabel", aa.host.Reflect.call(app, "getPackageManager")) : null;
+        if (label != null) shownTitle = label.toString();
+      } catch (RuntimeException ignored) {
+        // the package's name stays
+      }
+    }
+    if (!nativeShow(n.getKey(), shownTitle, text != null ? text.toString() : "")) return;
+    if (!clicksWatched) {
+      clicksWatched = true;
+      Thread watcher = new Thread(this::answerClicks, "NotificationClicks");
+      watcher.setDaemon(true);
+      watcher.start();
+    }
+  }
+
+  /**
+   * NotificationClickHandler (SystemUI): a click sends the notification's contentIntent and, with
+   * FLAG_AUTO_CANCEL, cancels it (NotificationManagerService.onNotificationClick).
+   */
+  private void answerClicks() {
+    for (String key; (key = nativeNextClick()) != null;) {
+      StatusBarNotification n;
+      synchronized (this) {
+        int index = indexOf(key);
+        n = index >= 0 ? notifications.get(index) : null;
+      }
+      if (n == null) continue;
+      System.err.println("I/NotificationService: [AnyAndroid] clic sur la notification " + key);
+      Object intent = aa.host.Reflect.get(n.getNotification(), "contentIntent");
+      if (intent != null) {
+        try {
+          aa.host.Reflect.call(intent, "send");
+        } catch (RuntimeException e) {
+          System.err.println("W/NotificationService: contentIntent of " + key + " not sent: " + e);
+        }
+      }
+      if ((n.getNotification().flags & FLAG_AUTO_CANCEL) != 0) {
+        cancelNotificationInternal(n.getPackageName(), n.getTag(), n.getId(), n.getUserId(), 0);
+      }
+    }
   }
 
   private int indexOf(String key) {
@@ -186,6 +260,7 @@ public final class NotificationService extends INotificationManager.Stub {
           && n.getUserId() == userId) {
         if ((n.getNotification().flags & mustNotHaveFlags) != 0) return false;
         notifications.remove(i);
+        nativeCancel(n.getKey());
         return true;
       }
     }
@@ -204,8 +279,12 @@ public final class NotificationService extends INotificationManager.Stub {
   public synchronized void cancelAllNotifications(String pkg, int userId) {
     int uid = checkCallerIsSameApp(pkg);
     int user = handleIncomingUser(userId, uid);
-    notifications.removeIf(n -> n.getPackageName().equals(pkg) && n.getUserId() == user
-        && (n.getNotification().flags & (FLAG_FOREGROUND_SERVICE | FLAG_USER_INITIATED_JOB)) == 0);
+    notifications.removeIf(n -> {
+      boolean gone = n.getPackageName().equals(pkg) && n.getUserId() == user
+          && (n.getNotification().flags & (FLAG_FOREGROUND_SERVICE | FLAG_USER_INITIATED_JOB)) == 0;
+      if (gone) nativeCancel(n.getKey());
+      return gone;
+    });
   }
 
   /** getAppActiveNotifications: copies of the package's posted notifications. */

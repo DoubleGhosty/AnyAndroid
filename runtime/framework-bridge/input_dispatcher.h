@@ -54,5 +54,6 @@ std::shared_ptr<const KeyCharacterMap> virtual_key_character_map(rt::Runtime& rt
 // aa.host.services.InputWindows: the window manager's input windows
 // (registered by register_framework_surface).
 void register_input_windows(rt::NativeRegistry& r);
+void register_host_notifications(rt::NativeRegistry& r);  // host_notifications.cpp
 
 }  // namespace aa::bridge

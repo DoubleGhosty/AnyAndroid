@@ -1226,6 +1226,17 @@ quit"
              --input "after-frames 1\nsettle 2000\ntap 608 100\nsettle 3000\ntap 540 900\nsettle 2000\ntap 540 1805\nsleep 8000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)
       set_tests_properties(e2e-process-deskclock-timer-expired PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # The same timer's notification shown by Windows (--host-notifications, as with --window):
+      # a balloon of AnyAndroid's notification area icon, which Windows shows as a notification,
+      # titled with the application's label (DeskClock's own views give no EXTRA_TITLE).
+      # It really appears on the desktop running the test.
+      aa_e2e(process-deskclock-windows-notification CODE 0
+        ERROR_MATCH "notification Windows affichée : « Clock »"
+        ARGS exec --app-in-system-server --host-notifications --bootclasspath ${AA_LIBCORE_DIR}
+             --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 2000\ntap 608 100\nsettle 3000\ntap 540 900\nsettle 2000\ntap 540 1805\nsleep 8000\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/DeskClock.apk aa.host.ProcessLauncher com.android.deskclock)
+      set_tests_properties(e2e-process-deskclock-windows-notification PROPERTIES FIXTURES_REQUIRED gsi-apps)
     endif()
     # G3 entry point: utility classes of the real framework.jar.
     aa_e2e(framework-demo CODE 0 GOLDEN framework-demo.txt
