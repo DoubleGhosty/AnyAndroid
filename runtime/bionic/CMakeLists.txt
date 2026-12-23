@@ -1,5 +1,6 @@
 # The bionic shims (G4-J5, ADR-009): libc, libm, libdl and liblog for Android x86_64 shared
 # objects loaded by runtime/elf.
+enable_language(ASM)  # setjmp.S
 add_library(aa_bionic STATIC
   core.cpp
   dl.cpp
@@ -7,6 +8,7 @@ add_library(aa_bionic STATIC
   files.cpp
   format.cpp
   jnigraphics.cpp
+  setjmp.S
   locale.cpp
   log.cpp
   looper.cpp

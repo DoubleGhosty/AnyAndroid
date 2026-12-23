@@ -401,3 +401,13 @@ TEST(bionic_signals) {
   elf::Library& lib = f.linker.load("libaa_posixtest.so");
   CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "signals")(), 0);
 }
+
+// Faults of a library's x86_64 code as signals (signals.cpp), on code compiled for Android:
+// setjmp and longjmp; SIGSEGV with SEGV_MAPERR and its address, left by siglongjmp, twice (the
+// mask sigsetjmp saved restored); SIGILL whose handler moves RIP past ud2 and sets RAX (the
+// registers resumed); SIGFPE of an integer division by zero.
+TEST(bionic_fault_signals) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_posixtest.so");
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "faults")(), 0);
+}

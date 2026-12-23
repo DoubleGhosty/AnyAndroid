@@ -41,6 +41,8 @@ uintptr_t thread_pointer();
 // The executable ranges of a loaded library, where %fs accesses are patched.
 void register_code(uintptr_t begin, uintptr_t end, const std::string& library);
 void unregister_code(uintptr_t begin, uintptr_t end);
+// Whether `address` is in the executable code of a loaded x86_64 library (bionic's fault signals).
+bool is_library_code(uintptr_t address);
 
 // A %fs access by absolute address, as decoded from the bytes at an instruction.
 struct FsAccess {

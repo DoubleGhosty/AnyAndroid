@@ -565,3 +565,86 @@ int signals(void) {
   sigaction(10, &old, 0);
   return 0;
 }
+
+// Faults of this code as signals (signals.cpp): SIGSEGV with its address, left by siglongjmp
+// (the signal mask restored); SIGILL (ud2) whose handler moves RIP past the instruction, the
+// registers it leaves resumed; SIGFPE of an integer division by zero; setjmp and longjmp.
+typedef long sigjmp_buf_lp64[32];
+extern int sigsetjmp(sigjmp_buf_lp64, int);
+extern void siglongjmp(sigjmp_buf_lp64, int);
+extern int setjmp(sigjmp_buf_lp64);
+extern void longjmp(sigjmp_buf_lp64, int);
+static sigjmp_buf_lp64 fault_jump;
+static void* volatile fault_address;
+static volatile int fault_code, fault_signal;
+static void on_segv(int sig, struct siginfo_lp64* info, void* ucontext) {
+  (void)ucontext;
+  fault_signal = sig;
+  fault_code = info->si_code;
+  fault_address = *(void**)&info->si_pid;  // si_addr
+  siglongjmp(fault_jump, 7);
+}
+static void on_ill(int sig, struct siginfo_lp64* info, void* ucontext) {
+  (void)info;
+  fault_signal = sig;
+  long* gregs = (long*)((char*)ucontext + 40);  // uc_mcontext.gregs
+  gregs[16] += 2;                              // REG_RIP: past ud2
+  gregs[13] = 1234;                            // REG_RAX: seen after the return
+}
+static void on_fpe(int sig, struct siginfo_lp64* info, void* ucontext) {
+  (void)ucontext;
+  fault_signal = sig;
+  fault_code = info->si_code;
+  siglongjmp(fault_jump, 1);
+}
+__attribute__((noinline)) static void deep_jump(sigjmp_buf_lp64 env, int n) {
+  if (n == 0) longjmp(env, 0);
+  deep_jump(env, n - 1);
+}
+
+int faults(void) {
+  // setjmp and longjmp: from four frames down; longjmp(env, 0) returns 1.
+  static sigjmp_buf_lp64 env;
+  volatile int jumps = 0;
+  int r = setjmp(env);
+  ++jumps;
+  if (jumps == 1) deep_jump(env, 4);
+  if (r != 1 || jumps != 2) return 1;
+  // SIGSEGV: an unmapped address (SEGV_MAPERR), the handler leaves by siglongjmp.
+  struct sigaction_lp64 segv = {4 /* SA_SIGINFO */, (void*)on_segv, 0, 0}, old_segv;
+  if (sigaction(11, &segv, &old_segv) != 0) return 2;
+  if (sigsetjmp(fault_jump, 1) == 0) {
+    *(volatile int*)0x1230 = 5;
+    return 3;
+  }
+  if (fault_signal != 11 || fault_code != 1 || fault_address != (void*)0x1230) return 4;
+  // The mask sigsetjmp saved is back: SIGSEGV can be delivered again.
+  fault_signal = 0;
+  if (sigsetjmp(fault_jump, 1) == 0) {
+    *(volatile int*)0x1240 = 5;
+    return 5;
+  }
+  if (fault_signal != 11 || fault_address != (void*)0x1240) return 6;
+  sigaction(11, &old_segv, 0);
+  // SIGILL: the handler moves RIP past ud2 and sets RAX, the registers resumed.
+  struct sigaction_lp64 ill = {4, (void*)on_ill, 0, 0}, old_ill;
+  if (sigaction(4, &ill, &old_ill) != 0) return 7;
+  long rax = 0;
+  fault_signal = 0;
+  __asm__ volatile("xor %%eax, %%eax\n ud2\n mov %%rax, %0" : "=r"(rax) : : "rax", "memory");
+  if (fault_signal != 4 || rax != 1234) return 8;
+  sigaction(4, &old_ill, 0);
+  // SIGFPE: an integer division by zero (FPE_INTDIV).
+  struct sigaction_lp64 fpe = {4, (void*)on_fpe, 0, 0}, old_fpe;
+  if (sigaction(8, &fpe, &old_fpe) != 0) return 9;
+  volatile int zero = 0;
+  fault_signal = 0;
+  if (sigsetjmp(fault_jump, 1) == 0) {
+    volatile int q = 10 / zero;
+    (void)q;
+    return 10;
+  }
+  if (fault_signal != 8 || fault_code != 1) return 11;
+  sigaction(8, &old_fpe, 0);
+  return 0;
+}

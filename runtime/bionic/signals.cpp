@@ -13,9 +13,17 @@
 // Default actions: the terminating signals end the process (exit status 128 + signal, the
 // message bionic's debuggerd would log); SIGCHLD, SIGURG, SIGWINCH and SIGCONT are ignored, and
 // so are the stop signals (no job control here).
-// Not done: signals made by faults of native code (SIGSEGV, SIGBUS, SIGFPE, SIGILL from an
-// exception of the processor), signals from other processes, timers delivering signals
-// (timer_create, alarm, setitimer), sigaltstack.
+// Faults of the libraries' x86_64 code (an exception of the processor at an instruction of a
+// loaded library) are signals too, when the library set a handler: SIGSEGV (access violation,
+// SEGV_MAPERR or SEGV_ACCERR, si_addr), SIGBUS (page error), SIGFPE (integer division by zero or
+// overflow, floating-point exceptions), SIGILL (illegal or privileged instruction), SIGTRAP
+// (int3). The handler runs on the faulting thread with a Linux x86_64 ucontext_t made from the
+// Windows context (gregs, the signal mask); the registers it leaves there are resumed, or it
+// leaves by siglongjmp. Without a handler, or with the signal blocked, the fault stays fatal.
+// setjmp and longjmp of that code: setjmp.S, the signal mask through aa_bionic_save_mask.
+// Not done: faults in the shims' own code (Linux would deliver those too), signals from other
+// processes, timers delivering signals (timer_create, alarm, setitimer), sigaltstack (a stack
+// overflow stays fatal).
 #include <windows.h>
 
 #include <atomic>
@@ -27,6 +35,7 @@
 #include <memory>
 #include <mutex>
 
+#include "elf/elf_tls.h"
 #include "internal.h"
 
 namespace aa::bionic {
@@ -321,6 +330,148 @@ int AA_SYSV bi_sigprocmask(int how, const SigSet* set, SigSet* old) {
   return e ? fail(e) : 0;
 }
 
+// --- Faults of the libraries' code ------------------------------------------------------------
+
+constexpr int kSigIll = 4, kSigTrap = 5, kSigBus = 7, kSigFpe = 8, kSigSegv = 11;
+
+// Linux x86_64 ucontext_t (bionic's sys/ucontext.h): uc_flags, uc_link, uc_stack, the
+// mcontext (23 general registers, the FPU state pointer, reserved words), the signal mask, then
+// the FPU state (fxsave format) the pointer points to.
+enum Greg : int {
+  kR8, kR9, kR10, kR11, kR12, kR13, kR14, kR15, kRdi, kRsi, kRbp, kRbx, kRdx, kRax, kRcx, kRsp, kRip,
+  kEfl, kCsgsfs, kErr, kTrapno, kOldmask, kCr2, kNgreg
+};
+struct LinuxUcontext {
+  uint64_t uc_flags, uc_link;
+  uint64_t ss_sp;
+  int32_t ss_flags, ss_pad;
+  uint64_t ss_size;
+  int64_t gregs[kNgreg];
+  uint64_t fpregs;
+  uint64_t reserved1[8];
+  SigSet uc_sigmask;
+  alignas(16) uint8_t fpregs_mem[512];
+};
+static_assert(offsetof(LinuxUcontext, gregs) == 40 && offsetof(LinuxUcontext, uc_sigmask) == 296);
+
+void to_linux(const CONTEXT& c, LinuxUcontext& u) {
+  const DWORD64 regs[kR15 + 1] = {c.R8, c.R9, c.R10, c.R11, c.R12, c.R13, c.R14, c.R15};
+  for (int i = kR8; i <= kR15; ++i) u.gregs[i] = int64_t(regs[i]);
+  u.gregs[kRdi] = int64_t(c.Rdi);
+  u.gregs[kRsi] = int64_t(c.Rsi);
+  u.gregs[kRbp] = int64_t(c.Rbp);
+  u.gregs[kRbx] = int64_t(c.Rbx);
+  u.gregs[kRdx] = int64_t(c.Rdx);
+  u.gregs[kRax] = int64_t(c.Rax);
+  u.gregs[kRcx] = int64_t(c.Rcx);
+  u.gregs[kRsp] = int64_t(c.Rsp);
+  u.gregs[kRip] = int64_t(c.Rip);
+  u.gregs[kEfl] = int64_t(c.EFlags);
+  std::memcpy(u.fpregs_mem, &c.FltSave, sizeof u.fpregs_mem);  // XMM_SAVE_AREA32: the fxsave layout
+  u.fpregs = reinterpret_cast<uintptr_t>(u.fpregs_mem);
+}
+
+void from_linux(const LinuxUcontext& u, CONTEXT& c) {
+  DWORD64* regs[kR15 + 1] = {&c.R8, &c.R9, &c.R10, &c.R11, &c.R12, &c.R13, &c.R14, &c.R15};
+  for (int i = kR8; i <= kR15; ++i) *regs[i] = DWORD64(u.gregs[i]);
+  c.Rdi = DWORD64(u.gregs[kRdi]);
+  c.Rsi = DWORD64(u.gregs[kRsi]);
+  c.Rbp = DWORD64(u.gregs[kRbp]);
+  c.Rbx = DWORD64(u.gregs[kRbx]);
+  c.Rdx = DWORD64(u.gregs[kRdx]);
+  c.Rax = DWORD64(u.gregs[kRax]);
+  c.Rcx = DWORD64(u.gregs[kRcx]);
+  c.Rsp = DWORD64(u.gregs[kRsp]);
+  c.Rip = DWORD64(u.gregs[kRip]);
+  c.EFlags = DWORD(u.gregs[kEfl]);
+  std::memcpy(&c.FltSave, u.fpregs_mem, sizeof u.fpregs_mem);
+}
+
+// The signal, si_code and fault address of a processor exception (Linux's for the same trap).
+bool signal_of(const EXCEPTION_RECORD& r, int& sig, int32_t& code, uint64_t& address) {
+  address = uint64_t(reinterpret_cast<uintptr_t>(r.ExceptionAddress));
+  switch (r.ExceptionCode) {
+    case EXCEPTION_ACCESS_VIOLATION:
+      sig = kSigSegv;
+      // SEGV_ACCERR for a page that exists but forbids the access (write, execute), SEGV_MAPERR
+      // otherwise.
+      if (r.NumberParameters >= 2) {
+        address = uint64_t(r.ExceptionInformation[1]);
+        MEMORY_BASIC_INFORMATION mbi{};
+        bool mapped = VirtualQuery(reinterpret_cast<const void*>(uintptr_t(address)), &mbi, sizeof mbi) &&
+                      mbi.State == MEM_COMMIT && !(mbi.Protect & PAGE_NOACCESS);
+        code = mapped ? 2 : 1;
+      } else {
+        code = 1;
+      }
+      return true;
+    case EXCEPTION_IN_PAGE_ERROR:
+      sig = kSigBus;
+      code = 2;  // BUS_ADRERR
+      if (r.NumberParameters >= 2) address = uint64_t(r.ExceptionInformation[1]);
+      return true;
+    case EXCEPTION_INT_DIVIDE_BY_ZERO: sig = kSigFpe, code = 1; return true;   // FPE_INTDIV
+    case EXCEPTION_INT_OVERFLOW: sig = kSigFpe, code = 2; return true;         // FPE_INTOVF
+    case EXCEPTION_FLT_DIVIDE_BY_ZERO: sig = kSigFpe, code = 3; return true;   // FPE_FLTDIV
+    case EXCEPTION_FLT_OVERFLOW: sig = kSigFpe, code = 4; return true;         // FPE_FLTOVF
+    case EXCEPTION_FLT_UNDERFLOW: sig = kSigFpe, code = 5; return true;        // FPE_FLTUND
+    case EXCEPTION_FLT_INEXACT_RESULT: sig = kSigFpe, code = 6; return true;   // FPE_FLTRES
+    case EXCEPTION_FLT_INVALID_OPERATION: sig = kSigFpe, code = 7; return true;  // FPE_FLTINV
+    case EXCEPTION_ILLEGAL_INSTRUCTION: sig = kSigIll, code = 2; return true;  // ILL_ILLOPN
+    case EXCEPTION_PRIV_INSTRUCTION: sig = kSigIll, code = 5; return true;     // ILL_PRVOPC
+    case EXCEPTION_BREAKPOINT: sig = kSigTrap, code = 1; return true;          // TRAP_BRKPT
+    default: return false;
+  }
+}
+
+// Last of the vectored handlers (the %fs patcher and the AArch64 translator come first): a fault
+// at an instruction of a library, whose signal has a handler the thread does not block.
+LONG CALLBACK on_library_fault(EXCEPTION_POINTERS* e) {
+  int sig = 0;
+  int32_t code = 0;
+  uint64_t address = 0;
+  if (!signal_of(*e->ExceptionRecord, sig, code, address)) return EXCEPTION_CONTINUE_SEARCH;
+  CONTEXT& context = *e->ContextRecord;
+  if (!elf::is_library_code(uintptr_t(context.Rip))) return EXCEPTION_CONTINUE_SEARCH;
+  LinuxSigaction action;
+  {
+    std::lock_guard<std::mutex> guard(g_lock);
+    action = g_actions[sig];
+    if (action.handler <= kSigIgn) return EXCEPTION_CONTINUE_SEARCH;  // default or ignored: fatal
+    if (action.sa_flags & kSaResethand) g_actions[sig].handler = kSigDfl;
+  }
+  ThreadSignals& t = self();
+  SigSet saved = t.mask.load();
+  if (saved & bit(sig)) return EXCEPTION_CONTINUE_SEARCH;  // a blocked synchronous fault kills
+  // int3 has executed: Linux reports the address after it, in RIP.
+  alignas(16) LinuxUcontext u{};
+  to_linux(context, u);
+  u.gregs[kTrapno] = sig == kSigSegv ? 14 : sig == kSigFpe ? 0 : sig == kSigIll ? 6 : sig == kSigTrap ? 3 : 0;
+  if (sig == kSigSegv) u.gregs[kCr2] = int64_t(address);
+  if (sig == kSigTrap) u.gregs[kRip] = int64_t(context.Rip) + 1;
+  u.uc_sigmask = saved;
+  LinuxSiginfo info{};
+  info.si_signo = sig;
+  info.si_code = code;
+  std::memcpy(&info.si_pid, &address, 8);  // si_addr: the union's first field, at offset 16
+  t.mask.store((saved | action.sa_mask | ((action.sa_flags & kSaNodefer) ? 0 : bit(sig))) & ~kUnblockable);
+  elf::attach_thread();
+  if (action.sa_flags & kSaSiginfo) {
+    reinterpret_cast<void(AA_SYSV*)(int, LinuxSiginfo*, void*)>(action.handler)(sig, &info, &u);
+  } else {
+    reinterpret_cast<void(AA_SYSV*)(int)>(action.handler)(sig);
+  }
+  // rt_sigreturn: the mask and the registers the handler leaves.
+  t.mask.store(u.uc_sigmask & ~kUnblockable);
+  from_linux(u, context);
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+void watch_library_faults() {
+  static std::once_flag once;
+  std::call_once(once, [] { AddVectoredExceptionHandler(0, on_library_fault); });
+}
+
 // sigaction: SIGKILL and SIGSTOP refuse a new action (EINVAL), as the kernel does.
 int AA_SYSV bi_sigaction(int sig, const LinuxSigaction* act, LinuxSigaction* old) {
   if (sig < 1 || sig > kNsig) return fail(kEINVAL);
@@ -330,6 +481,7 @@ int AA_SYSV bi_sigaction(int sig, const LinuxSigaction* act, LinuxSigaction* old
   if (act) {
     g_actions[sig] = *act;
     g_actions[sig].padding = 0;
+    if (sig == kSigSegv || sig == kSigBus || sig == kSigFpe || sig == kSigIll || sig == kSigTrap) watch_library_faults();
   }
   return 0;
 }
@@ -492,7 +644,26 @@ void raise_abort() {
   if (handler > kSigIgn && !(t.mask.load() & bit(kSigAbrt))) run_action(t, kSigAbrt, {kSiTkill, 0});
 }
 
+// setjmp.S: sigsetjmp's mask (jmp_buf word 9), put back by longjmp when word 8 says it was saved.
+extern "C" AA_SYSV void aa_bionic_save_mask(uint64_t* env) { env[9] = self().mask.load(); }
+extern "C" AA_SYSV void aa_bionic_restore_mask(const uint64_t* env) {
+  if (!env[8]) return;
+  ThreadSignals& t = self();
+  t.mask.store(env[9] & ~kUnblockable);
+  deliver_pending(t);
+}
+extern "C" void aa_bionic_setjmp();
+extern "C" void aa_bionic__setjmp();
+extern "C" void aa_bionic_sigsetjmp();
+extern "C" void aa_bionic_longjmp();
+
 void add_signals(Table& t) {
+  t["setjmp"] = reinterpret_cast<void*>(&aa_bionic_setjmp);
+  t["_setjmp"] = reinterpret_cast<void*>(&aa_bionic__setjmp);
+  t["sigsetjmp"] = reinterpret_cast<void*>(&aa_bionic_sigsetjmp);
+  t["longjmp"] = reinterpret_cast<void*>(&aa_bionic_longjmp);
+  t["_longjmp"] = reinterpret_cast<void*>(&aa_bionic_longjmp);
+  t["siglongjmp"] = reinterpret_cast<void*>(&aa_bionic_longjmp);
   t["sigemptyset"] = addr(&bi_sigemptyset);
   t["sigfillset"] = addr(&bi_sigfillset);
   t["sigaddset"] = addr(&bi_sigaddset);

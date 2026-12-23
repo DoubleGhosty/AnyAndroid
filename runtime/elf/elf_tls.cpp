@@ -125,6 +125,15 @@ LONG CALLBACK on_fault(EXCEPTION_POINTERS* e) {
   return EXCEPTION_CONTINUE_SEARCH;
 }
 
+}  // namespace
+
+bool is_library_code(uintptr_t address) {
+  std::lock_guard<std::mutex> guard(g_code_lock);
+  return range_of(address) != nullptr;
+}
+
+namespace {
+
 void install_handler() {
   static std::once_flag once;
   std::call_once(once, [] { AddVectoredExceptionHandler(1, on_fault); });
