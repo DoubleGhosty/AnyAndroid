@@ -1,6 +1,7 @@
 // Graphics natives of framework.jar (G3): Path's SkPath model, Paint's
 // property store and the style rules of fonts and typefaces (HWUI, minikin).
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -1453,6 +1454,57 @@ TEST(graphics_image_decoder_png_and_ninepatch) {
 
 // The decoder as the host reads frames back (`image probe`): a PNG written by
 // miniz as `exec --frame-out` writes them, RGBA rows, read as 0xAARRGGBB.
+// The formats other than PNG that SkCodec decodes for BitmapFactory and ImageDecoder, through
+// the platform's codecs (image_codecs.cpp): exact colours for the lossless ones, straight alpha,
+// the MIME type BitmapFactory reports; a format Android does not decode (TIFF) is refused.
+TEST(graphics_platform_codecs_decode_other_formats) {
+  // webp: 40 bytes
+  const uint8_t kWebp[] = {82,73,70,70,32,0,0,0,87,69,66,80,86,80,56,76,19,0,0,0,47,3,64,0,16,15,16,251,63,255,15,252,143,10,101,136,232,127,0,0};
+  // gif: 48 bytes
+  const uint8_t kGif[] = {71,73,70,56,55,97,4,0,2,0,129,0,0,255,0,0,0,0,255,0,0,0,0,0,0,44,0,0,0,0,4,0,2,0,0,8,9,0,1,0,8,16,64,32,193,128,0,59};
+  // bmp: 78 bytes
+  const uint8_t kBmp[] = {66,77,78,0,0,0,0,0,0,0,54,0,0,0,40,0,0,0,4,0,0,0,2,0,0,0,1,0,24,0,0,0,0,0,24,0,0,0,196,14,0,0,196,14,0,0,0,0,0,0,0,0,0,0,0,0,255,0,0,255,255,0,0,255,0,0,0,0,255,0,0,255,255,0,0,255,0,0};
+  // jpeg: 634 bytes
+  const uint8_t kJpeg[] = {255,216,255,224,0,16,74,70,73,70,0,1,1,0,0,1,0,1,0,0,255,219,0,67,0,2,1,1,1,1,1,2,1,1,1,2,2,2,2,2,4,3,2,2,2,2,5,4,4,3,4,6,5,6,6,6,5,6,6,6,7,9,8,6,7,9,7,6,6,8,11,8,9,10,10,10,10,10,6,8,11,12,11,10,12,9,10,10,10,255,219,0,67,1,2,2,2,2,2,2,5,3,3,5,10,7,6,7,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,255,192,0,17,8,0,16,0,16,3,1,34,0,2,17,1,3,17,1,255,196,0,31,0,0,1,5,1,1,1,1,1,1,0,0,0,0,0,0,0,0,1,2,3,4,5,6,7,8,9,10,11,255,196,0,181,16,0,2,1,3,3,2,4,3,5,5,4,4,0,0,1,125,1,2,3,0,4,17,5,18,33,49,65,6,19,81,97,7,34,113,20,50,129,145,161,8,35,66,177,193,21,82,209,240,36,51,98,114,130,9,10,22,23,24,25,26,37,38,39,40,41,42,52,53,54,55,56,57,58,67,68,69,70,71,72,73,74,83,84,85,86,87,88,89,90,99,100,101,102,103,104,105,106,115,116,117,118,119,120,121,122,131,132,133,134,135,136,137,138,146,147,148,149,150,151,152,153,154,162,163,164,165,166,167,168,169,170,178,179,180,181,182,183,184,185,186,194,195,196,197,198,199,200,201,202,210,211,212,213,214,215,216,217,218,225,226,227,228,229,230,231,232,233,234,241,242,243,244,245,246,247,248,249,250,255,196,0,31,1,0,3,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,1,2,3,4,5,6,7,8,9,10,11,255,196,0,181,17,0,2,1,2,4,4,3,4,7,5,4,4,0,1,2,119,0,1,2,3,17,4,5,33,49,6,18,65,81,7,97,113,19,34,50,129,8,20,66,145,161,177,193,9,35,51,82,240,21,98,114,209,10,22,36,52,225,37,241,23,24,25,26,38,39,40,41,42,53,54,55,56,57,58,67,68,69,70,71,72,73,74,83,84,85,86,87,88,89,90,99,100,101,102,103,104,105,106,115,116,117,118,119,120,121,122,130,131,132,133,134,135,136,137,138,146,147,148,149,150,151,152,153,154,162,163,164,165,166,167,168,169,170,178,179,180,181,182,183,184,185,186,194,195,196,197,198,199,200,201,202,210,211,212,213,214,215,216,217,218,226,227,228,229,230,231,232,233,234,242,243,244,245,246,247,248,249,250,255,218,0,12,3,1,0,2,17,3,17,0,63,0,249,126,138,40,175,196,207,245,0,255,217};
+  // tiff: 186 bytes
+  const uint8_t kTiff[] = {73,73,42,0,8,0,0,0,11,0,0,1,4,0,1,0,0,0,4,0,0,0,1,1,4,0,1,0,0,0,2,0,0,0,2,1,3,0,4,0,0,0,146,0,0,0,3,1,3,0,1,0,0,0,1,0,0,0,6,1,3,0,1,0,0,0,2,0,0,0,17,1,4,0,1,0,0,0,154,0,0,0,21,1,3,0,1,0,0,0,4,0,0,0,22,1,4,0,1,0,0,0,2,0,0,0,23,1,4,0,1,0,0,0,32,0,0,0,28,1,3,0,1,0,0,0,1,0,0,0,82,1,3,0,1,0,0,0,2,0,0,0,0,0,0,0,8,0,8,0,8,0,8,0,255,0,0,255,255,0,0,255,0,0,255,128,0,0,255,128,255,0,0,255,255,0,0,255,0,0,255,128,0,0,255,128};
+  struct Case {
+    const uint8_t* data;
+    size_t size;
+    const char* mime;
+    uint32_t width, height, left, right;
+  };
+  const Case cases[] = {
+      {kWebp, sizeof kWebp, "image/webp", 4, 2, 0xFFFF0000u, 0x800000FFu},
+      {kGif, sizeof kGif, "image/gif", 4, 2, 0xFFFF0000u, 0xFF0000FFu},
+      {kBmp, sizeof kBmp, "image/bmp", 4, 2, 0xFFFF0000u, 0xFF0000FFu},
+  };
+  for (const Case& c : cases) {
+    bridge::DecodedImage d;
+    CHECK(bridge::decode_with_platform_codec(c.data, c.size, d));
+    CHECK_EQ(d.mime, std::string(c.mime));
+    CHECK_EQ(d.width, c.width);
+    CHECK_EQ(d.height, c.height);
+    CHECK_EQ(d.pixels.size(), size_t(8));
+    CHECK_EQ(d.pixels[0], c.left);
+    CHECK_EQ(d.pixels[7], c.right);
+  }
+  // JPEG is lossy: (200, 40, 40) within a few levels.
+  bridge::DecodedImage jpeg;
+  CHECK(bridge::decode_with_platform_codec(kJpeg, sizeof kJpeg, jpeg));
+  CHECK_EQ(jpeg.mime, std::string("image/jpeg"));
+  CHECK_EQ(jpeg.width, 16u);
+  CHECK_EQ(jpeg.height, 16u);
+  uint32_t p = jpeg.pixels[8 * 16 + 8];
+  CHECK_EQ(p >> 24, 0xFFu);
+  CHECK(std::abs(int((p >> 16) & 0xFF) - 200) <= 4);
+  CHECK(std::abs(int((p >> 8) & 0xFF) - 40) <= 4);
+  CHECK(std::abs(int(p & 0xFF) - 40) <= 4);
+  bridge::DecodedImage refused;
+  CHECK(!bridge::decode_with_platform_codec(kTiff, sizeof kTiff, refused));
+  CHECK(!bridge::decode_with_platform_codec(kJpeg, 100, refused));
+}
+
 TEST(graphics_decode_png_pixels_reads_frames) {
   const int w = 5, h = 3;
   std::vector<uint8_t> rgba(size_t(w) * h * 4, 0);

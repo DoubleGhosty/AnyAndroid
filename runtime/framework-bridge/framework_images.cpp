@@ -80,6 +80,7 @@ struct PngDecoded {
   int32_t outline_left = 0, outline_top = 0, outline_right = 0, outline_bottom = 0;
   float outline_radius = 0.0f;
   int32_t outline_alpha = 0;
+  std::string mime = "image/png";  // another format: decode_with_platform_codec
 };
 
 static uint8_t paeth(int a, int b, int c) {
@@ -128,9 +129,16 @@ bool parse_9patch_chunk(const uint8_t* data, size_t size, ResPng9Patch& out) {
 }
 
 bool decode_png(const uint8_t* data, size_t size, PngDecoded& out) {
-  if (size < 8) return false;
   static const uint8_t kMagic[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-  if (std::memcmp(data, kMagic, 8) != 0) return false;
+  if (size < 8 || std::memcmp(data, kMagic, 8) != 0) {
+    // The other formats of SkCodec, by the platform's codecs.
+    DecodedImage image;
+    if (!decode_with_platform_codec(data, size, image)) return false;
+    out.width = image.width, out.height = image.height;
+    out.pixels = std::move(image.pixels);
+    out.mime = std::move(image.mime);
+    return true;
+  }
 
   size_t off = 8;
   uint32_t width = 0, height = 0;
@@ -831,7 +839,7 @@ Handle build_decoder_instance(Runtime& rt, std::shared_ptr<ImageDecoderState> de
                                dec->decoded.patch.padding_right, dec->decoded.patch.padding_bottom);
   }
 
-  Handle mime_type = rt.new_string_utf8("image/png");
+  Handle mime_type = rt.new_string_utf8(dec->decoded.mime);
   Handle instance = construct(rt, "Landroid/graphics/ImageDecoder;",
                               "(JIIZZLjava/lang/String;Landroid/graphics/ColorSpace;Landroid/graphics/Rect;)V",
                               {lo(handle), hi(handle), dec->decoded.width, dec->decoded.height,
@@ -1031,7 +1039,8 @@ void register_image_decoder(rt::NativeRegistry& r) {
 }
 
 // --- BitmapFactory (BitmapFactory.cpp, doDecode) --------------------------------------------
-// PNG only (the decoder of ImageDecoder); any other format decodes to null, as doDecode returns
+// PNG by our decoder, JPEG, WebP, GIF, BMP, ICO and HEIF by the platform's (image_codecs.cpp);
+// any other format decodes to null, as doDecode returns
 // for an image no codec recognizes. Options: inJustDecodeBounds, inSampleSize, inScaled with
 // inDensity, inTargetDensity and inScreenDensity, inMutable; out* fields as doDecode sets them.
 // The pixels are always ARGB_8888 (inPreferredConfig and inBitmap are not honoured).
@@ -1112,7 +1121,7 @@ uint64_t decode_bitmap(Runtime& rt, const uint8_t* data, size_t size, Handle pad
   if (options != kNull) {
     opt_set(rt, options, "outWidth", "I", uint32_t(w));
     opt_set(rt, options, "outHeight", "I", uint32_t(h));
-    opt_set(rt, options, "outMimeType", "Ljava/lang/String;", rt.new_string_utf8("image/png"));
+    opt_set(rt, options, "outMimeType", "Ljava/lang/String;", rt.new_string_utf8(dec.mime));
     Handle argb = Handle(rt.call_static("Landroid/graphics/Bitmap$Config;", "nativeToConfig",
                                         "(I)Landroid/graphics/Bitmap$Config;", {5}));
     opt_set(rt, options, "outConfig", "Landroid/graphics/Bitmap$Config;", argb);

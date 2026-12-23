@@ -11,6 +11,7 @@ add_library(aa_bridge STATIC
   framework_fonts.cpp
   framework_graphics.cpp
   framework_images.cpp
+  image_codecs.cpp
   framework_debug.cpp
   framework_drm.cpp
   framework_input.cpp
@@ -62,7 +63,7 @@ add_library(aa_bridge STATIC
   text_services.cpp)
 target_link_libraries(aa_bridge PRIVATE aa_expat aa_miniz aa_regex aa_skia aa_sqlite aa_tremolo aa_mp3dec aa_conscrypt)
 if(WIN32)
-  target_link_libraries(aa_bridge PRIVATE ws2_32 iphlpapi winmm)  # winmm: waveOut (audio_flinger.cpp)  # sockets and interfaces of libcore (libcore_net.cpp)
+  target_link_libraries(aa_bridge PRIVATE ws2_32 iphlpapi winmm windowscodecs ole32)  # winmm: waveOut (audio_flinger.cpp)  # sockets and interfaces of libcore (libcore_net.cpp)
 endif()
 target_link_libraries(aa_bridge PUBLIC aa_dex aa_vfs aa_res aa_text aa_elf aa_bionic aa_webview)
 if(AA_ARM64)

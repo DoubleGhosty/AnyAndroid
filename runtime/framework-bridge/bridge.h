@@ -238,6 +238,14 @@ struct DecodedPng {
   std::vector<uint32_t> pixels;
 };
 bool decode_png_pixels(const uint8_t* data, size_t size, DecodedPng& out);
+// JPEG, WebP, GIF, BMP, ICO and HEIF (image_codecs.cpp): the first frame, straight 0xAARRGGBB,
+// and the MIME type BitmapFactory reports.
+struct DecodedImage {
+  uint32_t width = 0, height = 0;
+  std::vector<uint32_t> pixels;
+  std::string mime;
+};
+bool decode_with_platform_codec(const uint8_t* data, size_t size, DecodedImage& out);
 // Opaque sun.misc.Unsafe offset of an instance field slot (Field.getOffset()).
 int64_t unsafe_field_offset(uint32_t slot);
 
