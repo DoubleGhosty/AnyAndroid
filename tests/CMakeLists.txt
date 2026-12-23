@@ -458,6 +458,28 @@ if(AA_LIBCORE_DIR)
       # SCM_RIGHTS, SOCK_SEQPACKET records; "AF_UNIX : 0" when all pass.
       # Probes: the action bar, strokes of the "4" and of the "2" of "42" (add(40, 2)), the
       # background after the text and below it.
+      # Other F-Droid applications whose native code exists only for ARM (ADR-013), given as
+      # AA_CUTECALC_APK and AA_SQUARECHESS_APK (tools/fetch-android-inputs.sh --arm64-apps):
+      # Vanilla, a calculator (Jetpack Compose; 7 × 8 typed, "56" shown), and Square Chess,
+      # whose engine is libsquarefish.so: a game against the computer as Black, the engine's
+      # first move computed by the translated library and written in the move list.
+      set(AA_CUTECALC_APK "" CACHE FILEPATH "Vanilla d'F-Droid (com.sosauce.cutecalc, versionCode 50009), code natif ARM seulement")
+      set(AA_SQUARECHESS_APK "" CACHE FILEPATH "Square Chess d'F-Droid (com.dataespresso.squarechess, versionCode 21), moteur ARM seulement")
+      if(AA_ARM64 AND AA_CUTECALC_APK AND EXISTS ${AA_CUTECALC_APK})
+        aa_e2e(process-cutecalc-arm64 CODE 0 MATCH "cycle : com.sosauce.vanilla.app.MainActivity.onResume"
+          FRAME 1080x1920 "897,250,#5B4302" "145,1010,#1B1B1F" "935,1800,#5B4302" "540,600,#FBF8FD"
+          ARGS exec --input "after-frames 1\nsettle 4000\ntap 145 1010\nsettle 1500\ntap 935 1010\nsettle 1500\ntap 408 1010\nsettle 1500\ntap 935 1800\nsettle 4000\nquit"
+               --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${AA_CUTECALC_APK} aa.host.ProcessLauncher com.sosauce.cutecalc)
+      endif()
+      if(AA_ARM64 AND AA_SQUARECHESS_APK AND EXISTS ${AA_SQUARECHESS_APK})
+        aa_e2e(process-squarechess-arm64 CODE 0 MATCH "cycle : MainActivity.onResume"
+          ERROR_MATCH "bibliothèque native chargée : /data/app/com.dataespresso.squarechess/lib/arm64/libsquarefish.so"
+          FRAME 1080x1920 "146,1508,#DCC399" "60,1428,#8A9790" "600,1100,#000000" "72,285,#FFFFFF"
+          ARGS exec --log-level debug --input "after-frames 1\nsettle 4000\ntap 290 400\nsettle 4000\ntap 715 700\nsettle 1500\ntap 773 1695\nsettle 15000\nquit"
+               --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${AA_SQUARECHESS_APK} aa.host.ProcessLauncher com.dataespresso.squarechess)
+      endif()
       # Installation at run time (PackageInstallerService): installer-demo installs basic-activity
       # (pushed to /sdcard) through PackageInstaller sessions as a store does, gets the status
       # through its PendingIntent, sees the new package and starts it: basic-activity runs in its

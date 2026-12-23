@@ -12,14 +12,16 @@
 #   - optionally the WebView2 loader (WebView2Loader.dll x64) from the NuGet
 #     package Microsoft.Web.WebView2, for the WebView (ADR-010;
 #     -DAA_WEBVIEW2_LOADER=<dir>/tools/webview2/WebView2Loader.dll);
-#   - optionally MuPDF viewer from F-Droid's official repository, an application whose
-#     native code exists only for ARM (ADR-013 A5; -DAA_ARM64=ON
-#     -DAA_MUPDF_APK=<dir>/apps/mupdf-270.apk).
+#   - optionally MuPDF viewer (--mupdf), or it and two more applications whose native code
+#     exists only for ARM (--arm64-apps: Vanilla, Square Chess), from F-Droid's official
+#     repository (ADR-013; -DAA_ARM64=ON -DAA_MUPDF_APK=<dir>/apps/mupdf-270.apk
+#     -DAA_CUTECALC_APK=<dir>/apps/com.sosauce.cutecalc_50009.apk
+#     -DAA_SQUARECHESS_APK=<dir>/apps/com.dataespresso.squarechess_21.apk).
 #
 # Running it means accepting the "GSI License Agreement" shown on
 # https://developer.android.com/topic/generic-system-image/releases.
 #
-#   tools/fetch-android-inputs.sh <output dir> [--gms] [--microg] [--r8] [--webview2] [--mupdf]
+#   tools/fetch-android-inputs.sh <output dir> [--gms] [--microg] [--r8] [--webview2] [--mupdf] [--arm64-apps]
 #
 # Needs curl, unzip, sha256sum, python3 and the AnyAndroid CLI: set AA_CLI to
 # its path (default build/apps/cli/anyandroid.exe; on Linux, AA_CLI="wine
@@ -44,11 +46,16 @@ R8_SHA=748ab0ef66e85b54cec5ad83d168999db9e3dad8c8f63170e836eff195cbd09b
 # MuPDF viewer 1.28.5a (versionCode 270), F-Droid's build.
 MUPDF_URL=https://f-droid.org/repo/com.artifex.mupdf.viewer.app_270.apk
 MUPDF_SHA=18c1f0b47d89870ddbf3b93d4f4d444e479c686377c696ef54dbe0e73a7b0a0e
+# Vanilla 4.2.4 (versionCode 50009) and Square Chess 1.9.0 (versionCode 21), F-Droid's builds.
+CUTECALC_APK=com.sosauce.cutecalc_50009.apk
+CUTECALC_SHA=14a3c56381d2d2d5bf5ad1db53702f4b3e89a07f1bd97701506204be47973074
+SQUARECHESS_APK=com.dataespresso.squarechess_21.apk
+SQUARECHESS_SHA=711f30dd736655b398893f85f4cdc19a01963db6236b35f63122f1b239f4539d
 
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ $# -ge 1 ] || usage
 OUT=$1; shift
-WANT_GMS=0; WANT_MICROG=0; WANT_R8=0; WANT_WEBVIEW2=0; WANT_MUPDF=0
+WANT_GMS=0; WANT_MICROG=0; WANT_R8=0; WANT_WEBVIEW2=0; WANT_MUPDF=0; WANT_ARM64_APPS=0
 for a in "$@"; do
   case $a in
     --gms) WANT_GMS=1 ;;
@@ -56,6 +63,7 @@ for a in "$@"; do
     --r8) WANT_R8=1 ;;
     --webview2) WANT_WEBVIEW2=1 ;;
     --mupdf) WANT_MUPDF=1 ;;
+    --arm64-apps) WANT_MUPDF=1; WANT_ARM64_APPS=1 ;;
     *) usage ;;
   esac
 done
@@ -158,6 +166,11 @@ if [ $WANT_MUPDF = 1 ]; then
   echo "== MuPDF viewer (f-droid.org)"
   mkdir -p "$OUT/apps"
   fetch "$MUPDF_URL" "$OUT/apps/mupdf-270.apk" "$MUPDF_SHA"
+fi
+if [ $WANT_ARM64_APPS = 1 ]; then
+  echo "== Vanilla, Square Chess (f-droid.org)"
+  fetch "https://f-droid.org/repo/$CUTECALC_APK" "$OUT/apps/$CUTECALC_APK" "$CUTECALC_SHA"
+  fetch "https://f-droid.org/repo/$SQUARECHESS_APK" "$OUT/apps/$SQUARECHESS_APK" "$SQUARECHESS_SHA"
 fi
 
 echo "Terminé : $OUT"
