@@ -1,0 +1,77 @@
+# ADR-014 : OpenGL ES sur l'OpenGL du pilote de Windows
+
+- **Statut** : proposé (23 décembre 2026)
+- **Étape** : hors des étapes G0-G5 (STATUS, « Prochaines étapes » : le rendu GPU des applications)
+
+## Contexte
+
+Le rendu d'AnyAndroid est logiciel (ADR-008 : le framework dessine par Skia, HWUI remplacé).
+Les applications qui dessinent elles-mêmes par le GPU n'affichent rien : `GLSurfaceView`
+(Gallery2 de la GSI), `TextureView` alimentée par OpenGL ES, les jeux par `NativeActivity`, Mapbox
+dans GmsCore, les moteurs (Unity, Godot, libGDX, cocos2d-x). Aujourd'hui `eglGetDisplay` rend
+`EGL_NO_DISPLAY` (`framework_egl.cpp`), comme Android sans pilote.
+
+Trois voies ont été examinées :
+
+1. **ANGLE** (OpenGL ES 2/3 et EGL sur Direct3D 11, BSD) : conforme et éprouvé, mais il faut le
+   télécharger ou le construire (Edge et WebView2 l'intègrent à `msedge.dll`, sans `libGLESv2.dll`
+   à charger ; vérifié sur la version 159 de WebView2). Un téléchargement est une décision de
+   l'utilisateur.
+2. **Un GLES logiciel** (SwiftShader GLES, Mesa llvmpipe) : à télécharger aussi, et lent.
+3. **GLES sur l'OpenGL de bureau du pilote** (WGL) : les pilotes Windows (NVIDIA, AMD, Intel)
+   donnent OpenGL 4.6 ; OpenGL 4.3 contient `ARB_ES3_compatibility` et `ARB_ES2_compatibility`,
+   qui acceptent les shaders `#version 300 es` et `#version 100` tels quels. L'API GLES 3.0 est
+   presque un sous-ensemble de l'OpenGL 4.3 de profil compatible : la plupart des fonctions passent
+   telles quelles, par `wglGetProcAddress`.
+
+## Décision
+
+La voie 3, sans téléchargement :
+
+1. **EGL sur WGL** : un contexte OpenGL 4.3 (ou plus) de profil compatible par contexte EGL, créé
+   sur une fenêtre cachée du fil ; une surface EGL (fenêtre, pbuffer) est un framebuffer de
+   l'hôte (FBO), dont `eglSwapBuffers` relit l'image (`glReadPixels`, en PBO asynchrone ensuite)
+   dans la file de tampons de la surface Android (`BLASTBufferQueue`) : le compositeur
+   (`framework_surface.cpp`) la compose comme les autres couches. Les contextes partagés,
+   `eglMakeCurrent` par fil et les configurations (RGBA8888, RGB565, profondeur 24, gabarit 8,
+   MSAA 4) suivent EGL 1.5.
+2. **GLES 2.0 et 3.0 par des fonctions minces** : chaque entrée GLES appelle celle du pilote ; les
+   écarts connus sont traités au passage (formats internes non dimensionnés, `GL_BGRA`,
+   précisions des shaders, `glGetString` qui rend la chaîne d'un pilote GLES, extensions filtrées
+   à celles de GLES, `GL_OES_*` courantes). Un shader est passé tel quel au pilote (compatibilité
+   ES) ; un pilote qui le refuse donne son journal à `glGetShaderInfoLog`, comme sur Android.
+3. **Liaisons Java** : les natives de `android.opengl.EGL14`, `EGL15`, `GLES20`, `GLES30`,
+   `GLES31` (centaines de méthodes statiques) sont **générées** depuis leurs signatures du vrai
+   `framework.jar` (outil `tools/dev/gen_gles.py`) avec les règles de `android_opengl_GLES20.cpp`
+   (tableaux avec décalage, tampons directs, `IllegalArgumentException` des tailles).
+4. **Bibliothèques natives** : `libEGL.so`, `libGLESv2.so`, `libGLESv3.so` des shims de bionic
+   exposent les mêmes fonctions aux `.so` x86_64 ; pour l'arm64, la table des signatures (entiers,
+   flottants, pointeurs) fait la conversion AAPCS64 vers System V comme pour les autres imports
+   (ADR-013).
+5. **Sans GPU** (Windows Server de la CI, bureau à distance sans pilote) : l'OpenGL de Windows n'est
+   que le 1.1 de GDI ; `eglGetDisplay` garde alors le comportement actuel (pas de pilote) et les
+   tests se marquent sautés, comme ceux de Media Foundation.
+
+ANGLE reste possible plus tard derrière la même interface (chargement de `libEGL.dll` et
+`libGLESv2.dll` à la place des fonctions minces) si l'utilisateur accepte son téléchargement.
+
+## Jalons
+
+- **GL1** : EGL sur WGL et GLES 2.0 par `android.opengl` ; un échantillon `GLSurfaceView` dessine un
+  triangle coloré, affiché par le compositeur et vérifié au pixel (e2e, sauté sans GPU).
+- **GL2** : GLES 3.0 et les extensions courantes ; textures depuis des `Bitmap` (`GLUtils`) ;
+  `TextureView` et `SurfaceTexture` alimentées par OpenGL.
+- **GL3** : `libEGL.so`/`libGLESv2.so` pour le code natif x86_64 puis arm64 ; `NativeActivity` et
+  `native_app_glue` ; un jeu d'F-Droid qui dessine en GLES.
+- **GL4** : Gallery2 de la GSI affichée ; relecture asynchrone (PBO) pour la cadence.
+
+## Conséquences
+
+- Le rendu dépend du pilote de la machine : les écarts entre pilotes OpenGL de bureau et un GLES
+  conforme (précision, extensions) peuvent faire varier l'image d'une machine à l'autre ; les
+  sondes de pixels des tests prennent des zones de couleur franche.
+- La relecture de chaque image coûte une copie GPU → CPU (environ 8 Mio par image 1080x1920) :
+  suffisante pour l'interface et les jeux simples, pas pour 60 images par seconde en plein écran
+  avant la relecture asynchrone (GL4).
+- Vulkan n'est pas couvert (Android 17 l'exige des jeux récents) : `vk_swiftshader.dll` de
+  WebView2 ou le Vulkan du pilote seraient une décision suivante.

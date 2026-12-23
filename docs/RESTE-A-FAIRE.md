@@ -274,7 +274,9 @@ entières d'applications.
     utilisateur. **Fait le 23 décembre** (e2e `process-permission-dialog`, `-allow`, `-restart`,
     `-deny`) ; restent les cas listés en §2.3.
 11. **ADR OpenGL ES** (ANGLE ou rendu logiciel), puis EGL et GLES2 jusqu'à Gallery2 (XL). Sans
-    utilisateur pour l'ADR et le prototype ; il approuve la dépendance.
+    utilisateur pour l'ADR et le prototype ; il approuve la dépendance. ADR écrite le 23 décembre
+    ([ADR-014](adr/ADR-014-opengl-es.md)) : GLES sur l'OpenGL du pilote (WGL), sans dépendance à
+    télécharger ; ANGLE reste une option à approuver.
 12. **MediaCodec sur Media Foundation** (AAC, H.264) (L). Sans utilisateur. **Fait le 23 décembre**
     en mode ByteBuffer, synchrone et asynchrone (e2e `host-media-codec`, tests unitaires `media_*`) ;
     restent `MediaExtractor`, la sortie sur une `Surface` et les encodeurs (voir « Codecs média »).
