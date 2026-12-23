@@ -52,6 +52,19 @@ TEST(crc32_matches_bitwise_definition) {
   }
   std::span<const uint8_t> all(data);
   CHECK_EQ(hash::crc32(all.subspan(123), hash::crc32(all.first(123))), hash::crc32(all));
+  // Long buffers (the carry-less multiplication path folds 64 bytes at a time): every
+  // length from 64 to 200, then large ones, at odd offsets.
+  std::vector<uint8_t> big(200000);
+  uint32_t x = 1;
+  for (auto& b : big) b = uint8_t((x = x * 1664525u + 1013904223u) >> 24);
+  for (size_t len = 64; len <= 200; ++len) {
+    std::span<const uint8_t> d(big.data() + (len % 7), len);
+    CHECK_EQ(hash::crc32(d, 0xFFFFFFFFu), reference(d, 0xFFFFFFFFu));
+  }
+  for (size_t len : {size_t(1000), size_t(4099), size_t(65536), size_t(199990)}) {
+    std::span<const uint8_t> d(big.data() + 3, len);
+    CHECK_EQ(hash::crc32(d), reference(d, 0));
+  }
 }
 
 namespace {

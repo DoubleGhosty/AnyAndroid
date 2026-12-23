@@ -6,6 +6,10 @@
 #include <cstring>
 #include <stdexcept>
 
+#if defined(__x86_64__) && defined(__GNUC__)
+#include <immintrin.h>
+#endif
+
 namespace aa::hash {
 
 namespace {
@@ -234,6 +238,74 @@ void sha512_compress(uint64_t h[8], const uint8_t* p) {
 
 }  // namespace
 
+#if defined(__x86_64__) && defined(__GNUC__)
+namespace {
+
+// CRC-32 by carry-less multiplication (Intel, « Fast CRC Computation for Generic Polynomials
+// Using PCLMULQDQ », the folding constants of the reflected 0x04C11DB7 polynomial that zlib
+// and Linux's crc32-pclmul use): four 128-bit lanes folded 64 bytes at a time, then into one,
+// then Barrett reduction. Takes and returns the inverted CRC; len >= 64, a multiple of 16.
+#define AA_PCLMUL __attribute__((target("pclmul,sse4.1")))
+AA_PCLMUL inline __m128i load16(const uint8_t* p) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(p)); }
+// acc folded over 128 bits by the constants k, then next added.
+AA_PCLMUL inline __m128i fold16(__m128i acc, __m128i k, __m128i next) {
+  const __m128i lo = _mm_clmulepi64_si128(acc, k, 0x00);
+  return _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(acc, k, 0x11), next), lo);
+}
+
+AA_PCLMUL uint32_t crc32_pclmul(const uint8_t* buf, size_t len, uint32_t crc) {
+  alignas(16) static const uint64_t k1k2[2] = {0x0154442bd4, 0x01c6e41596};
+  alignas(16) static const uint64_t k3k4[2] = {0x01751997d0, 0x00ccaa009e};
+  alignas(16) static const uint64_t k5k0[2] = {0x0163cd6124, 0x0000000000};
+  alignas(16) static const uint64_t poly[2] = {0x01db710641, 0x01f7011641};
+  __m128i x1 = load16(buf), x2 = load16(buf + 16), x3 = load16(buf + 32), x4 = load16(buf + 48);
+  x1 = _mm_xor_si128(x1, _mm_cvtsi32_si128(int(crc)));
+  __m128i x0 = _mm_load_si128(reinterpret_cast<const __m128i*>(k1k2));
+  buf += 64;
+  len -= 64;
+  while (len >= 64) {
+    const __m128i x5 = _mm_clmulepi64_si128(x1, x0, 0x00), x6 = _mm_clmulepi64_si128(x2, x0, 0x00);
+    const __m128i x7 = _mm_clmulepi64_si128(x3, x0, 0x00), x8 = _mm_clmulepi64_si128(x4, x0, 0x00);
+    x1 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x1, x0, 0x11), x5), load16(buf));
+    x2 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x2, x0, 0x11), x6), load16(buf + 16));
+    x3 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x3, x0, 0x11), x7), load16(buf + 32));
+    x4 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x4, x0, 0x11), x8), load16(buf + 48));
+    buf += 64;
+    len -= 64;
+  }
+  x0 = _mm_load_si128(reinterpret_cast<const __m128i*>(k3k4));
+  x1 = fold16(x1, x0, x2);
+  x1 = fold16(x1, x0, x3);
+  x1 = fold16(x1, x0, x4);
+  while (len >= 16) {
+    x1 = fold16(x1, x0, load16(buf));
+    buf += 16;
+    len -= 16;
+  }
+  // 128 -> 64 bits.
+  x2 = _mm_clmulepi64_si128(x1, x0, 0x10);
+  x3 = _mm_setr_epi32(~0, 0, ~0, 0);
+  x1 = _mm_xor_si128(_mm_srli_si128(x1, 8), x2);
+  x0 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(k5k0));
+  x2 = _mm_srli_si128(x1, 4);
+  x1 = _mm_xor_si128(_mm_clmulepi64_si128(_mm_and_si128(x1, x3), x0, 0x00), x2);
+  // Barrett reduction to 32 bits.
+  x0 = _mm_load_si128(reinterpret_cast<const __m128i*>(poly));
+  x2 = _mm_and_si128(_mm_clmulepi64_si128(_mm_and_si128(x1, x3), x0, 0x10), x3);
+  x2 = _mm_clmulepi64_si128(x2, x0, 0x00);
+  x1 = _mm_xor_si128(x1, x2);
+  return uint32_t(_mm_extract_epi32(x1, 1));
+}
+
+bool has_pclmul() {
+  static const bool yes = __builtin_cpu_supports("pclmul") && __builtin_cpu_supports("sse4.1");
+  return yes;
+}
+#undef AA_PCLMUL
+
+}  // namespace
+#endif
+
 uint32_t crc32(std::span<const uint8_t> data, uint32_t crc) {
   // Slicing-by-8 (Intel's method): t[k][b] is the CRC of byte b followed by k zero bytes, so
   // eight bytes are folded per step; the result is the byte-at-a-time CRC's, bit for bit.
@@ -252,6 +324,14 @@ uint32_t crc32(std::span<const uint8_t> data, uint32_t crc) {
   crc = ~crc;
   const uint8_t* p = data.data();
   size_t n = data.size();
+#if defined(__x86_64__) && defined(__GNUC__)
+  if (n >= 64 && has_pclmul()) {
+    const size_t chunk = n & ~size_t(15);
+    crc = crc32_pclmul(p, chunk, crc);
+    p += chunk;
+    n -= chunk;
+  }
+#endif
   while (n >= 8) {
     const uint32_t lo = crc ^ (uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24);
     const uint32_t hi = uint32_t(p[4]) | uint32_t(p[5]) << 8 | uint32_t(p[6]) << 16 | uint32_t(p[7]) << 24;
