@@ -59,6 +59,7 @@ int64_t canvas_property_paint(int64_t handle);
 std::vector<std::pair<std::string, std::string>> process_environment();
 // EGLImpl without an OpenGL driver (framework_egl.cpp).
 void register_framework_egl(rt::NativeRegistry& r);
+void register_framework_gles(rt::NativeRegistry& r);  // framework_gles.cpp (ADR-014)
 void register_framework_graphics(rt::NativeRegistry& r);
 // Processes of the application (process_ipc.cpp, ADR-011).
 void register_process_natives(rt::NativeRegistry& r);
@@ -195,6 +196,11 @@ std::optional<float> ui_interpolate(int64_t handle, float input);
 void post_queue_callback(rt::Runtime& rt, int64_t queue_ptr, int64_t deadline, std::function<void(rt::Runtime&)> fn);
 // The MessageQueue (mPtr) the calling OS thread made in Looper.prepare, 0 if none (ALooper).
 int64_t current_message_queue();
+// The size of a Surface's (its native object's) buffer queue, and a frame of raw pixels (0xAARRGGBB,
+// premultiplied, top row first) posted to it as unlockCanvasAndPost posts a canvas (eglSwapBuffers).
+bool native_surface_size(int64_t handle, int32_t& width, int32_t& height);
+bool post_native_surface_frame(rt::Runtime& rt, int64_t handle, std::vector<uint32_t> pixels, int32_t width,
+                               int32_t height);
 // Linux poll revents of each (descriptor, events) at once, without waiting; -1 for one that is not
 // a socket or pipe, which epoll would refuse (libcore_net.cpp).
 std::vector<int32_t> poll_watched_now(const std::vector<std::pair<int32_t, int16_t>>& fds);

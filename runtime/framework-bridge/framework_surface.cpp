@@ -27,6 +27,8 @@
 #include "common/log.h"
 #include "framework-bridge/handles.h"
 #include "framework-bridge/input_dispatcher.h"
+#include "framework-bridge/skia_bridge.h"
+#include "include/core/SkRegion.h"
 #include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
@@ -570,10 +572,12 @@ struct DrawItem {
   int32_t width = 0, height = 0;  // of the buffer
   float x = 0, y = 0, alpha = 1;
   float color[3] = {0, 0, 0};
+  // setTransparentRegionHint: left, top, right, bottom of each rectangle, in the layer's space.
+  std::vector<uint32_t> transparent;
   bool operator==(const DrawItem& o) const {
     return id == o.id && queue == o.queue && frame_number == o.frame_number && width == o.width &&
            height == o.height && x == o.x && y == o.y && alpha == o.alpha && color[0] == o.color[0] &&
-           color[1] == o.color[1] && color[2] == o.color[2];
+           color[1] == o.color[1] && color[2] == o.color[2] && transparent == o.transparent;
   }
 };
 
@@ -587,6 +591,7 @@ std::vector<DrawItem> layers_to_draw() {
     std::shared_ptr<BufferQueue> queue;
     int64_t frame_number = 0;
     int32_t width = 0, height = 0;
+    std::vector<uint32_t> transparent;
   };
   std::map<int32_t, Node> nodes;
   {
@@ -610,6 +615,9 @@ std::vector<DrawItem> layers_to_draw() {
       n.hidden = l->hidden, n.offscreen = l->offscreen, n.effect = l->effect, n.has_color = l->has_color;
       std::copy(l->color, l->color + 3, n.color);
       n.name = l->name;
+      if (auto t = l->properties.find("nativeSetTransparentRegionHint"); t != l->properties.end()) {
+        n.transparent = t->second;
+      }
     }
   }
   {
@@ -685,6 +693,7 @@ std::vector<DrawItem> layers_to_draw() {
       item.width = n.width, item.height = n.height;
       item.x = r.x, item.y = r.y, item.alpha = std::min(r.alpha, 1.0f);
       std::copy(n.color, n.color + 3, item.color);
+      item.transparent = n.transparent;
       items.push_back(std::move(item));
     }
     if (kids != children.end()) {
@@ -733,7 +742,8 @@ void present_display() {
   frame.width = display_w;
   frame.height = display_h;
   // A single buffer that covers the display is presented as it is.
-  if (items.size() == 1 && items[0].queue && items[0].x == 0 && items[0].y == 0 && items[0].alpha >= 1) {
+  if (items.size() == 1 && items[0].queue && items[0].x == 0 && items[0].y == 0 && items[0].alpha >= 1 &&
+      items[0].transparent.empty()) {
     auto& q = items[0].queue;
     std::lock_guard<std::mutex> guard(q->lock);
     if (q->width == display_w && q->height == display_h) {
@@ -766,9 +776,17 @@ void present_display() {
     SkAlphaType at = opaque_format(q.format) ? kOpaque_SkAlphaType : kPremul_SkAlphaType;
     SkPixmap pixmap(SkImageInfo::Make(q.width, q.height, kN32_SkColorType, at, SkColorSpace::MakeSRGB()),
                     q.pixels->data.data(), size_t(q.width) * 4);
-    // Drawn at once on this raster canvas, while the queue is locked.
+    // Drawn at once on this raster canvas, while the queue is locked. The layer's transparent
+    // region hint (a SurfaceView's hole in its window) is left out, as SurfaceFlinger leaves it.
     if (sk_sp<SkImage> image = SkImages::RasterFromPixmap(pixmap, nullptr, nullptr)) {
+      canvas.save();
+      for (size_t i = 0; i + 3 < item.transparent.size(); i += 4) {
+        SkRect hole = SkRect::MakeLTRB(float(int32_t(item.transparent[i])), float(int32_t(item.transparent[i + 1])),
+                                       float(int32_t(item.transparent[i + 2])), float(int32_t(item.transparent[i + 3])));
+        canvas.clipRect(hole.makeOffset(item.x, item.y), SkClipOp::kDifference);
+      }
       canvas.drawImage(image, item.x, item.y, SkSamplingOptions(), &paint);
+      canvas.restore();
     }
   }
   frame.opaque = true;
@@ -991,6 +1009,46 @@ void register_buffer_queue(rt::NativeRegistry& r) {
     return 0;
   }, S::kPartial, "composition logicielle de l'arbre des couches : ni découpe, ni matrice, ni flou");
 }
+
+}  // namespace
+
+bool native_surface_size(int64_t handle, int32_t& width, int32_t& height) {
+  auto s = surfaces().get(handle);
+  if (!s || !s->queue) return false;
+  std::lock_guard<std::mutex> guard(s->queue->lock);
+  width = s->queue->width, height = s->queue->height;
+  return width > 0 && height > 0;
+}
+
+bool post_native_surface_frame(Runtime& rt, int64_t handle, std::vector<uint32_t> pixels, int32_t width,
+                               int32_t height) {
+  auto s = surfaces().get(handle);
+  if (!s || !s->queue) return false;
+  std::vector<LayerOp> ops;
+  Callbacks callbacks;
+  {
+    std::lock_guard<std::mutex> guard(s->queue->lock);
+    // A frame of another size than the queue's is dropped, as a buffer of the old size would be.
+    if (width != s->queue->width || height != s->queue->height) return false;
+    auto buffer = std::make_shared<PixelBuffer>();
+    buffer->data = std::move(pixels);
+    s->queue->pixels = std::move(buffer);
+    s->queue->frame_number++;
+    s->queue->has_frame = true;
+    ops.swap(s->queue->next_frame_ops);
+    callbacks.take(s->queue->next_frame_callbacks);
+  }
+  apply_ops(ops);
+  if (in_child()) {
+    send_ops(ops);
+    send_frame(*s->queue);
+  }
+  present_display();
+  run_callbacks(rt, callbacks);
+  return true;
+}
+
+namespace {
 
 int32_t next_layer_id() {
   static std::atomic<int32_t> next{1};
@@ -1519,11 +1577,27 @@ void register_framework_surface(rt::NativeRegistry& r) {
       {"nativeSetLayerStack", "(JJI)V"}, {"nativeSetMatrix", "(JJFFFF)V"}, {"nativeSetPictureProfileId", "(JJJ)V"},
       {"nativeSetScale", "(JJFF)V"}, {"nativeSetShadowRadius", "(JJF)V"},
       {"nativeSetStretchEffect", "(JJFFFFFFFFFF)V"}, {"nativeSetSystemContentPriority", "(JJI)V"},
-      {"nativeSetTransparentRegionHint", "(JJLandroid/graphics/Region;)V"},
       {"nativeSetTrustedOverlay", "(JJI)V"}, {"nativeSetWindowCrop", "(JJIIII)V"},
       {"nativeToggleRoundedCornerOpt", "(JJZ)V"}, {"nativeUnsetBuffer", "(JJ)V"},
   };
   for (const auto& p : kProperties) bind_layer_property(r, sc, p.name, p.sig);
+  // Transaction::setTransparentRegionHint: the region's rectangles travel with the layer (also to
+  // the first process); the compositor leaves them out of the layer's buffer.
+  r.bind(sc, "nativeSetTransparentRegionHint", "(JJLandroid/graphics/Region;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::vector<uint32_t> rects;
+    if (a.h(4) != kNull) {
+      rt::Object& o = rt.nonnull(a.h(4), "Region");
+      rt::Field* f = find_field(o.klass, "mNativeRegion", "J");
+      int64_t native = f ? int64_t(uint64_t(o.fields.at(f->slot)) | (uint64_t(o.fields.at(f->slot + 1)) << 32)) : 0;
+      SkRegion region = skia_region_of(rt, native);
+      for (SkRegion::Iterator it(region); !it.done() && rects.size() < 64; it.next()) {
+        const SkIRect& box = it.rect();
+        for (int32_t v : {box.fLeft, box.fTop, box.fRight, box.fBottom}) rects.push_back(uint32_t(v));
+      }
+    }
+    queue_change(rt, a, "nativeSetTransparentRegionHint", std::move(rects));
+    return 0;
+  }, S::kPartial, "région laissée hors du tampon de la couche par le compositeur");
   register_buffer_queue(r);
   r.bind(sc, "nativeApplyTransaction", "(JZZ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto t = transaction(rt, a.i64(0));
