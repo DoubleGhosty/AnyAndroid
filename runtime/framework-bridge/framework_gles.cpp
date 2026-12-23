@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -322,6 +324,247 @@ void register_framework_gles(rt::NativeRegistry& r) {
     return 0;
   });
 #include "framework-bridge/gles20_generated.inc"
+}
+
+namespace {
+
+// glMapBufferRange: the driver's mapping as an emulated native region (a direct ByteBuffer can
+// only name one), per bound target; glUnmapBuffer frees the region with the mapping.
+std::mutex g_maps_lock;
+std::map<uint32_t, std::pair<int64_t, int64_t>> g_maps;  // target -> (region address, length)
+
+// A direct ByteBuffer over a region, in native order (JNI NewDirectByteBuffer).
+Handle direct_buffer(Runtime& rt, int64_t address, int64_t length) {
+  Handle b = construct(rt, "Ljava/nio/DirectByteBuffer;", "(JI)V",
+                       {uint32_t(uint64_t(address)), uint32_t(uint64_t(address) >> 32), uint32_t(length)});
+  rt::GlobalRef keep(rt, b);
+  Handle order = Handle(rt.call_static("Ljava/nio/ByteOrder;", "nativeOrder", "()Ljava/nio/ByteOrder;"));
+  rt.call_virtual(b, "order", "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;", {order});
+  return b;
+}
+
+// String[] for glTransformFeedbackVaryings and glGetUniformIndices: their UTF-8 bytes, kept alive.
+std::vector<std::string> strings_of(Runtime& rt, Handle array) {
+  std::vector<std::string> out;
+  if (array == kNull) throw_iae(rt, "varyings == null");
+  rt::ArrayObject& a = rt.array(array, "String[]");
+  for (uint32_t i = 0; i < a.length; ++i) {
+    Handle h;
+    std::memcpy(&h, rt.array(array, "String[]").data.data() + size_t(i) * 4, 4);
+    if (h == kNull) throw_iae(rt, "null string");
+    out.push_back(rt.string_utf8(h));
+  }
+  return out;
+}
+
+std::string named_string(uint32_t program, uint32_t index, uint32_t length_pname, const char* name_fn) {
+  using GetIv = void (*)(uint32_t, uint32_t, int32_t*);
+  static GlProc<GetIv> program_iv("glGetProgramiv");
+  int32_t max = 0;
+  program_iv(program, length_pname, &max);
+  std::string name(size_t(std::max(1, max)), '\0');
+  int32_t written = 0;
+  using GetName = void (*)(uint32_t, uint32_t, int32_t, int32_t*, char*);
+  auto f = reinterpret_cast<GetName>(gl::proc(name_fn));
+  if (f) f(program, index, int32_t(name.size()), &written, name.data());
+  name.resize(size_t(std::max(0, written)));
+  return name;
+}
+
+}  // namespace
+
+// android.opengl.GLES30: the generated bindings (gles30_generated.inc) and these by hand.
+void register_framework_gles30(rt::NativeRegistry& r) {
+  using S = rt::ApiStatus;
+  const char* k = "Landroid/opengl/GLES30;";
+  r.bind(k, "_nativeClassInit", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
+  r.bind(k, "glMapBufferRange", "(IIII)Ljava/nio/Buffer;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!gl::current_context()) return no_context("glMapBufferRange"), rt::ret_obj(kNull);
+    using Fn = void* (*)(uint32_t, intptr_t, intptr_t, uint32_t);
+    static GlProc<Fn> f("glMapBufferRange");
+    void* p = f(uint32_t(a.i32(0)), intptr_t(a.i32(1)), intptr_t(a.i32(2)), uint32_t(a.i32(3)));
+    if (!p) return rt::ret_obj(kNull);
+    int64_t address = native_wrap_external(rt, static_cast<uint8_t*>(p), uint64_t(a.i32(2)));
+    {
+      std::lock_guard<std::mutex> guard(g_maps_lock);
+      g_maps[uint32_t(a.i32(0))] = {address, a.i32(2)};
+    }
+    return rt::ret_obj(direct_buffer(rt, address, a.i32(2)));
+  }, S::kPartial, "projection du pilote en région native émulée");
+  r.bind(k, "glGetBufferPointerv", "(II)Ljava/nio/Buffer;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::lock_guard<std::mutex> guard(g_maps_lock);
+    auto it = g_maps.find(uint32_t(a.i32(0)));
+    if (it == g_maps.end()) return rt::ret_obj(kNull);
+    return rt::ret_obj(direct_buffer(rt, it->second.first, it->second.second));
+  });
+  r.bind(k, "glUnmapBuffer", "(I)Z", [](Runtime&, NativeArgs& a) -> uint64_t {
+    if (!gl::current_context()) return no_context("glUnmapBuffer");
+    using Fn = uint8_t (*)(uint32_t);
+    static GlProc<Fn> f("glUnmapBuffer");
+    {
+      std::lock_guard<std::mutex> guard(g_maps_lock);
+      auto it = g_maps.find(uint32_t(a.i32(0)));
+      if (it != g_maps.end()) {
+        native_try_free(it->second.first);
+        g_maps.erase(it);
+      }
+    }
+    return rt::ret_bool(f(uint32_t(a.i32(0))) != 0);
+  });
+  r.bind(k, "glTransformFeedbackVaryings", "(I[Ljava/lang/String;I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!gl::current_context()) return no_context("glTransformFeedbackVaryings");
+    using Fn = void (*)(uint32_t, int32_t, const char* const*, uint32_t);
+    static GlProc<Fn> f("glTransformFeedbackVaryings");
+    std::vector<std::string> names = strings_of(rt, a.h(1));
+    std::vector<const char*> ptrs;
+    for (const auto& n : names) ptrs.push_back(n.c_str());
+    f(uint32_t(a.i32(0)), int32_t(ptrs.size()), ptrs.data(), uint32_t(a.i32(2)));
+    return 0;
+  });
+  auto uniform_indices = [](Runtime& rt, uint32_t program, Handle names_array, uint32_t* out) {
+    using Fn = void (*)(uint32_t, int32_t, const char* const*, uint32_t*);
+    static GlProc<Fn> f("glGetUniformIndices");
+    std::vector<std::string> names = strings_of(rt, names_array);
+    std::vector<const char*> ptrs;
+    for (const auto& n : names) ptrs.push_back(n.c_str());
+    f(program, int32_t(ptrs.size()), ptrs.data(), out);
+    return names.size();
+  };
+  r.bind(k, "glGetUniformIndices", "(I[Ljava/lang/String;[II)V", [uniform_indices](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!gl::current_context()) return no_context("glGetUniformIndices");
+    ArrayArg out(rt, a.h(2), a.i32(3), 4);
+    uniform_indices(rt, uint32_t(a.i32(0)), a.h(1), static_cast<uint32_t*>(out.ptr()));
+    out.write_back();
+    return 0;
+  });
+  r.bind(k, "glGetUniformIndices", "(I[Ljava/lang/String;Ljava/nio/IntBuffer;)V",
+         [uniform_indices](Runtime& rt, NativeArgs& a) -> uint64_t {
+           if (!gl::current_context()) return no_context("glGetUniformIndices");
+           BufferArg out(rt, a.h(2));
+           if (!out.ptr()) throw_iae(rt, "uniformIndices == null");
+           std::vector<uint32_t> values(1024, 0);
+           size_t n = uniform_indices(rt, uint32_t(a.i32(0)), a.h(1), values.data());
+           std::memcpy(out.ptr(), values.data(), std::min<size_t>(n, 1024) * 4);
+           return 0;
+         });
+  r.bind(k, "glVertexAttribIPointerBounds", "(IIIILjava/nio/Buffer;I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!gl::current_context()) return no_context("glVertexAttribIPointer");
+    using Fn = void (*)(uint32_t, int32_t, uint32_t, int32_t, const void*);
+    static GlProc<Fn> f("glVertexAttribIPointer");
+    BufferArg p(rt, a.h(4));
+    f(uint32_t(a.i32(0)), a.i32(1), uint32_t(a.i32(2)), a.i32(3), p.ptr());
+    return 0;
+  });
+  r.bind(k, "glFenceSync", "(II)J", [](Runtime&, NativeArgs& a) -> uint64_t {
+    if (!gl::current_context()) return no_context("glFenceSync");
+    using Fn = void* (*)(uint32_t, uint32_t);
+    static GlProc<Fn> f("glFenceSync");
+    return rt::ret_long(int64_t(reinterpret_cast<intptr_t>(f(uint32_t(a.i32(0)), uint32_t(a.i32(1))))));
+  });
+  // glGetStringi(GL_EXTENSIONS, i): the GLES extensions of glGetString, one by one.
+  r.bind(k, "glGetStringi", "(II)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!gl::current_context()) return no_context("glGetStringi"), rt::ret_obj(kNull);
+    if (uint32_t(a.i32(0)) != kGlExtensions) return rt::ret_obj(kNull);
+    std::vector<std::string> names;
+    std::string all = kExtensions;
+    for (size_t at = 0; at < all.size();) {
+      size_t end = all.find(' ', at);
+      if (end == std::string::npos) end = all.size();
+      names.push_back(all.substr(at, end - at));
+      at = end + 1;
+    }
+    int32_t i = a.i32(1);
+    if (i < 0 || size_t(i) >= names.size()) return rt::ret_obj(kNull);  // GL_INVALID_VALUE
+    return rt::ret_obj(rt.new_string_utf8(names[size_t(i)]));
+  });
+  r.bind(k, "glGetActiveUniformBlockName", "(II)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!gl::current_context()) return no_context("glGetActiveUniformBlockName"), rt::ret_obj(kNull);
+    constexpr uint32_t kMaxNameLength = 0x8A35;  // GL_ACTIVE_UNIFORM_BLOCK_MAX_NAME_LENGTH
+    return rt::ret_obj(rt.new_string_utf8(
+        named_string(uint32_t(a.i32(0)), uint32_t(a.i32(1)), kMaxNameLength, "glGetActiveUniformBlockName")));
+  });
+  auto varying = [](uint32_t program, uint32_t index, int32_t* size, uint32_t* type) {
+    constexpr uint32_t kMaxLength = 0x8C76;  // GL_TRANSFORM_FEEDBACK_VARYING_MAX_LENGTH
+    using GetIv = void (*)(uint32_t, uint32_t, int32_t*);
+    using Fn = void (*)(uint32_t, uint32_t, int32_t, int32_t*, int32_t*, uint32_t*, char*);
+    static GlProc<GetIv> program_iv("glGetProgramiv");
+    static GlProc<Fn> f("glGetTransformFeedbackVarying");
+    int32_t max = 0;
+    program_iv(program, kMaxLength, &max);
+    std::string name(size_t(std::max(1, max)), '\0');
+    int32_t written = 0;
+    f(program, index, int32_t(name.size()), &written, size, type, name.data());
+    name.resize(size_t(std::max(0, written)));
+    return name;
+  };
+  r.bind(k, "glGetTransformFeedbackVarying", "(II[II[II)Ljava/lang/String;", [varying](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!gl::current_context()) return no_context("glGetTransformFeedbackVarying"), rt::ret_obj(kNull);
+    ArrayArg size(rt, a.h(2), a.i32(3), 4), type(rt, a.h(4), a.i32(5), 4);
+    std::string n = varying(uint32_t(a.i32(0)), uint32_t(a.i32(1)), static_cast<int32_t*>(size.ptr()),
+                            static_cast<uint32_t*>(type.ptr()));
+    size.write_back();
+    type.write_back();
+    return rt::ret_obj(rt.new_string_utf8(n));
+  });
+  r.bind(k, "glGetTransformFeedbackVarying", "(IILjava/nio/IntBuffer;Ljava/nio/IntBuffer;)Ljava/lang/String;",
+         [varying](Runtime& rt, NativeArgs& a) -> uint64_t {
+           if (!gl::current_context()) return no_context("glGetTransformFeedbackVarying"), rt::ret_obj(kNull);
+           BufferArg size(rt, a.h(2)), type(rt, a.h(3));
+           int32_t s = 0;
+           uint32_t t = 0;
+           std::string n = varying(uint32_t(a.i32(0)), uint32_t(a.i32(1)), &s, &t);
+           if (size.ptr()) std::memcpy(size.ptr(), &s, 4);
+           if (type.ptr()) std::memcpy(type.ptr(), &t, 4);
+           return rt::ret_obj(rt.new_string_utf8(n));
+         });
+  r.bind(k, "glGetTransformFeedbackVarying", "(IIILjava/nio/IntBuffer;Ljava/nio/IntBuffer;Ljava/nio/IntBuffer;B)V",
+         [](Runtime& rt, NativeArgs&) -> uint64_t {
+           rt.throw_new("Ljava/lang/UnsupportedOperationException;", "");
+         }, S::kUnsupported, "forme d'AOSP inutilisable (nom en octet)");
+#include "framework-bridge/gles30_generated.inc"
+}
+
+// android.opengl.GLUtils over a Bitmap's pixels (RGBA bytes, premultiplied, as Android uploads
+// them): its internal format GL_RGBA and type GL_UNSIGNED_BYTE (ARGB_8888 is the only format here).
+void register_framework_glutils(rt::NativeRegistry& r) {
+  const char* k = "Landroid/opengl/GLUtils;";
+  constexpr uint32_t kRgba = 0x1908, kUnsignedByte = 0x1401;
+  auto bitmap_of = [](Runtime& rt, Handle bitmap) {
+    if (bitmap == kNull) throw_iae(rt, "bitmap == null");
+    rt::Object& o = rt.nonnull(bitmap, "Bitmap");
+    rt::Field* f = find_field(o.klass, "mNativePtr", "J");
+    int64_t h = f ? int64_t(uint64_t(o.fields.at(f->slot)) | (uint64_t(o.fields.at(f->slot + 1)) << 32)) : 0;
+    return bitmap_pixels(rt, h);
+  };
+  r.bind(k, "native_getInternalFormat", "(Landroid/graphics/Bitmap;)I", [](Runtime&, NativeArgs&) -> uint64_t {
+    return rt::ret_int(int32_t(kRgba));
+  });
+  r.bind(k, "native_getType", "(Landroid/graphics/Bitmap;)I", [](Runtime&, NativeArgs&) -> uint64_t {
+    return rt::ret_int(int32_t(kUnsignedByte));
+  });
+  r.bind(k, "native_texImage2D", "(IIILandroid/graphics/Bitmap;II)I", [bitmap_of](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!gl::current_context()) return no_context("texImage2D"), rt::ret_int(-1);
+    PixelTarget p = bitmap_of(rt, a.h(3));
+    int32_t internal = a.i32(2) < 0 ? int32_t(kRgba) : a.i32(2);
+    int32_t type = a.i32(4) < 0 ? int32_t(kUnsignedByte) : a.i32(4);
+    if (type != int32_t(kUnsignedByte)) return rt::ret_int(-1);  // only 8-bit RGBA pixels here
+    using Fn = void (*)(uint32_t, int32_t, int32_t, int32_t, int32_t, int32_t, uint32_t, uint32_t, const void*);
+    static GlProc<Fn> f("glTexImage2D");
+    f(uint32_t(a.i32(0)), a.i32(1), internal, p.width, p.height, a.i32(5), kRgba, kUnsignedByte,
+      p.pixels ? p.pixels->data.data() : nullptr);
+    return rt::ret_int(0);
+  });
+  r.bind(k, "native_texSubImage2D", "(IIIILandroid/graphics/Bitmap;II)I", [bitmap_of](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!gl::current_context()) return no_context("texSubImage2D"), rt::ret_int(-1);
+    PixelTarget p = bitmap_of(rt, a.h(4));
+    int32_t type = a.i32(6) < 0 ? int32_t(kUnsignedByte) : a.i32(6);
+    if (type != int32_t(kUnsignedByte)) return rt::ret_int(-1);
+    using Fn = void (*)(uint32_t, int32_t, int32_t, int32_t, int32_t, int32_t, uint32_t, uint32_t, const void*);
+    static GlProc<Fn> f("glTexSubImage2D");
+    f(uint32_t(a.i32(0)), a.i32(1), a.i32(2), a.i32(3), p.width, p.height, kRgba, kUnsignedByte,
+      p.pixels ? p.pixels->data.data() : nullptr);
+    return rt::ret_int(0);
+  });
 }
 
 }  // namespace aa::bridge

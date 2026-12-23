@@ -32,6 +32,26 @@ MANUAL = {
     ("glGetIntegerv", "(I[II)V"),
     ("glGetIntegerv", "(ILjava/nio/IntBuffer;)V"),
     ("_nativeClassInit", "()V"),
+    # GLES30, written by hand: mapped buffers, String arrays.
+    ("glMapBufferRange", "(IIII)Ljava/nio/Buffer;"),
+    ("glGetBufferPointerv", "(II)Ljava/nio/Buffer;"),
+    ("glUnmapBuffer", "(I)Z"),
+    ("glTransformFeedbackVaryings", "(I[Ljava/lang/String;I)V"),
+    ("glGetUniformIndices", "(I[Ljava/lang/String;[II)V"),
+    ("glGetUniformIndices", "(I[Ljava/lang/String;Ljava/nio/IntBuffer;)V"),
+    ("glVertexAttribIPointerBounds", "(IIIILjava/nio/Buffer;I)V"),
+    ("glFenceSync", "(II)J"),
+    ("glGetStringi", "(II)Ljava/lang/String;"),
+    ("glGetActiveUniformBlockName", "(II)Ljava/lang/String;"),
+    ("glGetTransformFeedbackVarying", "(IILjava/nio/IntBuffer;Ljava/nio/IntBuffer;)Ljava/lang/String;"),
+    ("glGetTransformFeedbackVarying", "(II[II[II)Ljava/lang/String;"),
+    ("glGetTransformFeedbackVarying", "(IIILjava/nio/IntBuffer;Ljava/nio/IntBuffer;Ljava/nio/IntBuffer;B)V"),
+}
+
+# Offsets whose Buffer form is in another class (GLES20's glReadPixels) or another name.
+EXTRA_OFFSETS = {
+    ("glReadPixels", "(IIIIIII)V"): {6},
+    ("glVertexAttribIPointer", "(IIIII)V"): {4},
 }
 
 ELEMENT = {"I": 4, "F": 4, "Z": 1, "B": 1, "S": 2, "J": 8, "C": 2}
@@ -63,13 +83,35 @@ def natives(jar, cls):
             yield parts[2], parts[3]
 
 
-def binding(cls_desc, name, sig):
+def offset_positions(name, sig, all_sigs):
+    """The int parameters that are byte offsets into a bound buffer object: those where another
+    overload of the same function has a java.nio buffer at the same position (glReadPixels,
+    glTexImage3D, glDrawElementsInstanced... in their PBO or element-buffer forms)."""
+    params, _ = parse(sig)
+    out = set(EXTRA_OFFSETS.get((name, sig), ()))
+    for other in all_sigs.get(name, ()):
+        if other == sig:
+            continue
+        o, _ = parse(other)
+        if len(o) != len(params):
+            continue
+        for k, (p, q) in enumerate(zip(params, o)):
+            if p == "I" and q.startswith("Ljava/nio/"):
+                out.add(k)
+    return out
+
+
+def binding(cls_desc, name, sig, offsets=frozenset()):
     params, ret = parse(sig)
     c_types, args, prologue, epilogue = [], [], [], []
     slot, i, k = 0, 0, 0
     while i < len(params):
         p = params[i]
-        if p in ("I",):
+        if p == "I" and i in offsets:
+            c_types.append("const void*")
+            args.append(f"reinterpret_cast<const void*>(intptr_t(a.i32({slot})))")
+            slot += 1
+        elif p in ("I",):
             c_types.append("int32_t")
             args.append(f"a.i32({slot})")
             slot += 1
@@ -141,10 +183,14 @@ def main():
     jar, cls, out = sys.argv[1:4]
     desc = "L" + cls.replace(".", "/") + ";"
     blocks, skipped = [], []
-    for name, sig in natives(jar, cls):
+    found = list(natives(jar, cls))
+    all_sigs = {}
+    for name, sig in found:
+        all_sigs.setdefault(name, []).append(sig)
+    for name, sig in found:
         if (name, sig) in MANUAL:
             continue
-        b = binding(desc, name, sig)
+        b = binding(desc, name, sig, offset_positions(name, sig, all_sigs))
         if b is None:
             skipped.append(f"{name}{sig}")
             continue

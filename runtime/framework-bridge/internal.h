@@ -60,6 +60,8 @@ std::vector<std::pair<std::string, std::string>> process_environment();
 // EGLImpl without an OpenGL driver (framework_egl.cpp).
 void register_framework_egl(rt::NativeRegistry& r);
 void register_framework_gles(rt::NativeRegistry& r);  // framework_gles.cpp (ADR-014)
+void register_framework_gles30(rt::NativeRegistry& r);
+void register_framework_glutils(rt::NativeRegistry& r);
 void register_framework_graphics(rt::NativeRegistry& r);
 // Processes of the application (process_ipc.cpp, ADR-011).
 void register_process_natives(rt::NativeRegistry& r);

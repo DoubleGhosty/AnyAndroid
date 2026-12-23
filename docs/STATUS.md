@@ -932,7 +932,12 @@ vrais gestionnaires d'`ActivityThread`.
    0, décalages), région transparente des fenêtres (`setTransparentRegionHint`) respectée par le
    compositeur ; e2e `process-gl-triangle` (un `GLSurfaceView` dessine un triangle rouge sur fond
    sarcelle, vérifié au pixel ; sauté sans pilote OpenGL, comme sur la CI) et tests unitaires
-   `gl_*`. Restent GL2 (GLES 3.0, `GLUtils`, `TextureView`/`SurfaceTexture`, `EGL14`), GL3
+   `gl_*`. **GL2 commencé** : `GLES30` (150 natives générées, dont les formes à décalage dans un
+   tampon lié reconnues par le générateur, et 15 à la main : tampons projetés par
+   `glMapBufferRange` en régions natives émulées, tableaux de `String`, `glFenceSync`,
+   `glGetStringi`) et `GLUtils.texImage2D`/`texSubImage2D` ; e2e `process-gl-texture` (contexte
+   GLES 3.0, shaders `#version 300 es`, VAO, tampon projeté, texture 2x2 d'un `Bitmap` : une couleur
+   par quart d'écran). Restent de GL2 `TextureView`/`SurfaceTexture` et `EGL14` ; GL3
    (`libEGL`/`libGLESv2` natifs, `NativeActivity`) et GL4 (Gallery2, relecture asynchrone).
 2. **Fin de G2** (réseau, NIO réseau, AF_UNIX, `UnixNativeDispatcher`, `VMDebug` faits) : les
    natives de libcore : toutes liées (Expat, `LinuxWatchService`, `mkfifo` ; fils virtuels désactivés comme dans Android 17)

@@ -21,7 +21,7 @@ batterie : état connu true, courant inconnu, temps de charge restant -1, statis
 signatures : application aucune, com.android.settings 1 signature(s) (1 signataire(s)), sans drapeau aucune
 résolution d'un service : com.anyandroid.samples.platform.SyncService, action inconnue null
 configuration de l'appareil : toucher 3, clavier 1, navigation 1, entrées 0, OpenGL ES 0.0
-EGL : affichage EGL_NO_DISPLAY, initialisé false, erreur 0x3008
+EGL : affichage et initialisation cohérents true (un affichage avec un pilote OpenGL, EGL_NO_DISPLAY et EGL_BAD_DISPLAY sans)
 réseau : actif 100, ETHERNET connecté true, Ethernet true, internet true, validé true, facturé false, interface eth0
 rappel du réseau par défaut : disponible 100, capacités, liens, bloqué false
 économiseur de données : statut 1 ; SecurityException (Access denied, requires: android.permission.MANAGE_NETWORK_POLICY) ; SecurityException (NetworkPolicy: Neither user 10000 nor current process has android.permission.MANAGE_NETWORK_POLICY.) ; SecurityException (Access denied, requires: android.permission.MANAGE_NETWORK_POLICY) ; SecurityException (NetworkPolicy: Neither user 10000 nor current process has android.permission.OBSERVE_NETWORK_POLICY.)

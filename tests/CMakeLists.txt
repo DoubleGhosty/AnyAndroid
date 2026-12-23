@@ -469,6 +469,17 @@ if(AA_LIBCORE_DIR)
              --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.GlProbe)
       set_tests_properties(e2e-process-gl-triangle PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # GLES 3.0 (ADR-014, GL2; Gl3Probe): "#version 300 es" shaders, a vertex array object, a
+      # buffer object filled through glMapBufferRange, a 2x2 Bitmap (red, green, blue, white)
+      # uploaded by GLUtils.texImage2D and drawn full-screen with nearest filtering: one colour per
+      # quadrant; glGetStringi. Skipped without an OpenGL driver.
+      aa_e2e(process-gl-texture CODE 0
+        MATCH "gl3 : OpenGL ES 3.0 AnyAndroid ; première extension GL_OES_element_index_uint ; programme lié tampon projeté ; glGetError 0"
+        FRAME 1080x1920 "270,600,#FF0000" "810,600,#00FF00" "270,1500,#0000FF" "810,1500,#FFFFFF"
+        ARGS exec --input "after-frames 1\nsleep 8000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+             --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.Gl3Probe)
+      set_tests_properties(e2e-process-gl-texture PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # MessageQueue.addOnFileDescriptorEventListener (FdEventsProbe): the read end of a pipe
       # watched by the main Looper, the bytes another thread writes read on the looper thread
       # (EVENT_INPUT), the end of the stream once the writer closes, the listener then removed;

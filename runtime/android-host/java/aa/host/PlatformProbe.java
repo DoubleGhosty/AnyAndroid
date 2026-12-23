@@ -359,7 +359,10 @@ public final class PlatformProbe {
         + ", OpenGL ES " + call(info, "getGlEsVersion");
   }
 
-  /** EGL 1.0 (EGLContext.getEGL) without an OpenGL driver: no display, EGL_BAD_DISPLAY. */
+  /**
+   * EGL 1.0 (EGLContext.getEGL): with the host's OpenGL driver a display that initializes
+   * (ADR-014), without one (the CI) no display and EGL_BAD_DISPLAY; the line is the same on both.
+   */
   static String egl() throws Exception {
     Class<?> eglClass = Class.forName("javax.microedition.khronos.egl.EGL10");
     Object egl = Class.forName("javax.microedition.khronos.egl.EGLContext").getMethod("getEGL").invoke(null);
@@ -368,8 +371,9 @@ public final class PlatformProbe {
     Class<?> displayClass = Class.forName("javax.microedition.khronos.egl.EGLDisplay");
     Object init = eglClass.getMethod("eglInitialize", displayClass, int[].class).invoke(egl, display, new int[2]);
     int error = (Integer) eglClass.getMethod("eglGetError").invoke(egl);
-    return "affichage " + (none ? "EGL_NO_DISPLAY" : String.valueOf(display)) + ", initialisé " + init
-        + ", erreur 0x" + Integer.toHexString(error);
+    boolean coherent = none ? Boolean.FALSE.equals(init) && error == 0x3008 : Boolean.TRUE.equals(init) && error == 0x3000;
+    return "affichage et initialisation cohérents " + coherent
+        + " (un affichage avec un pilote OpenGL, EGL_NO_DISPLAY et EGL_BAD_DISPLAY sans)";
   }
 
   /** The device's network as ConnectivityManager reports it: one Ethernet network, connected. */
