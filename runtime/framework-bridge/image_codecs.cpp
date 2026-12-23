@@ -84,6 +84,33 @@ bool decode_with_platform_codec(const uint8_t* data, size_t size, DecodedImage& 
   return ok;
 }
 
+bool platform_codec_available(const char* mime) {
+  HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  bool balance = SUCCEEDED(init);
+  bool found = false;
+  {
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IEnumUnknown> components;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory,
+                                   reinterpret_cast<void**>(factory.out()))) &&
+        SUCCEEDED(factory->CreateComponentEnumerator(WICDecoder, WICComponentEnumerateDefault, components.out()))) {
+      IUnknown* item = nullptr;
+      ULONG got = 0;
+      while (!found && components->Next(1, &item, &got) == S_OK && got == 1) {
+        ComPtr<IWICBitmapDecoderInfo> info;
+        GUID container{};
+        if (SUCCEEDED(item->QueryInterface(IID_IWICBitmapDecoderInfo, reinterpret_cast<void**>(info.out()))) &&
+            SUCCEEDED(info->GetContainerFormat(&container)) && std::strcmp(mime_of(container), mime) == 0) {
+          found = true;
+        }
+        item->Release();
+      }
+    }
+  }
+  if (balance) CoUninitialize();
+  return found;
+}
+
 std::vector<uint8_t> encode_with_platform_codec(EncodedFormat format, int32_t quality, uint32_t width, uint32_t height,
                                                 const uint32_t* argb) {
   std::vector<uint8_t> out;
@@ -151,6 +178,7 @@ std::vector<uint8_t> encode_with_platform_codec(EncodedFormat format, int32_t qu
 }
 #else
 bool decode_with_platform_codec(const uint8_t*, size_t, DecodedImage&) { return false; }
+bool platform_codec_available(const char*) { return false; }
 std::vector<uint8_t> encode_with_platform_codec(EncodedFormat, int32_t, uint32_t, uint32_t, const uint32_t*) {
   return {};
 }

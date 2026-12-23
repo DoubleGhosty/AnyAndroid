@@ -1479,8 +1479,17 @@ TEST(graphics_platform_codecs_decode_other_formats) {
       {kGif, sizeof kGif, "image/gif", 4, 2, 0xFFFF0000u, 0xFF0000FFu},
       {kBmp, sizeof kBmp, "image/bmp", 4, 2, 0xFFFF0000u, 0xFF0000FFu},
   };
+  // GIF, BMP and JPEG come with every Windows; WebP not with Windows Server (the CI), where
+  // such an image decodes to null as on a device without the codec.
+  CHECK(bridge::platform_codec_available("image/gif"));
+  CHECK(bridge::platform_codec_available("image/jpeg"));
+  CHECK(!bridge::platform_codec_available("image/tiff"));
   for (const Case& c : cases) {
     bridge::DecodedImage d;
+    if (!bridge::platform_codec_available(c.mime)) {
+      CHECK(!bridge::decode_with_platform_codec(c.data, c.size, d));
+      continue;
+    }
     CHECK(bridge::decode_with_platform_codec(c.data, c.size, d));
     CHECK_EQ(d.mime, std::string(c.mime));
     CHECK_EQ(d.width, c.width);

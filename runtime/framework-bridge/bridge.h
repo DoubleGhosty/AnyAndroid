@@ -246,6 +246,9 @@ struct DecodedImage {
   std::string mime;
 };
 bool decode_with_platform_codec(const uint8_t* data, size_t size, DecodedImage& out);
+// Whether this Windows has a decoder for the MIME type (WebP and HEIF are optional components:
+// Windows Server images lack WebP).
+bool platform_codec_available(const char* mime);
 // Bitmap.compress's JPEG (quality 0-100, opaque: the pixels composited on black as Skia's encoder
 // reads premultiplied colours) and PNG (straight alpha) by the platform's encoders; empty on failure.
 enum class EncodedFormat { kJpeg, kPng };
