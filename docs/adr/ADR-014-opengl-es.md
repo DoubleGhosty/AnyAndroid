@@ -1,6 +1,6 @@
 # ADR-014 : OpenGL ES sur l'OpenGL du pilote de Windows
 
-- **Statut** : proposé (23 décembre 2026)
+- **Statut** : accepté, en cours (23 décembre 2026 ; GL1 fait le même jour : e2e `process-gl-triangle`)
 - **Étape** : hors des étapes G0-G5 (STATUS, « Prochaines étapes » : le rendu GPU des applications)
 
 ## Contexte

@@ -32,7 +32,8 @@ bool make_current(const std::shared_ptr<Context>& c, const std::shared_ptr<Surfa
 std::shared_ptr<Context> current_context();
 std::shared_ptr<Surface> current_surface();
 
-// The surface's image, top row first, as 0xAARRGGBB words (premultiplied as GL leaves it).
+// The surface's image, top row first, in RGBA bytes (Skia's N32 in this build, as the compositor's
+// buffers hold it), premultiplied as GL leaves it.
 std::vector<uint32_t> read_back(Surface& s);
 
 // A GL entry point of the driver (opengl32 for 1.1, wglGetProcAddress beyond); null if absent.

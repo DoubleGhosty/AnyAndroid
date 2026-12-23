@@ -26,6 +26,7 @@ add_library(aa_bridge STATIC
   framework_surface.cpp
   host_notifications.cpp
   gl_host.cpp
+  framework_gles.cpp
   framework_text.cpp
   framework_vector_drawable.cpp
   framework_media_player.cpp

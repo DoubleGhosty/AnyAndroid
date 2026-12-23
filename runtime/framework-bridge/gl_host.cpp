@@ -30,7 +30,7 @@ namespace {
 // The few GL and WGL constants used here (glcorearb.h, wglext.h).
 constexpr unsigned kVersion = 0x1F02, kRenderer = 0x1F01, kFramebuffer = 0x8D40, kRenderbuffer = 0x8D41,
                    kRgba8 = 0x8058, kDepth24Stencil8 = 0x88F0, kColorAttachment0 = 0x8CE0,
-                   kDepthStencilAttachment = 0x821A, kFramebufferComplete = 0x8CD5, kBgra = 0x80E1,
+                   kDepthStencilAttachment = 0x821A, kRgba = 0x1908,
                    kUnsignedByte = 0x1401, kPackAlignment = 0x0D05, kReadFramebuffer = 0x8CA8,
                    kReadFramebufferBinding = 0x8CAA, kPixelPackBufferBinding = 0x88ED, kPixelPackBuffer = 0x88EB;
 constexpr int kWglContextMajor = 0x2091, kWglContextMinor = 0x2092, kWglContextProfileMask = 0x9126,
@@ -335,7 +335,7 @@ std::vector<uint32_t> read_back(Surface& s) {
   store(kPackAlignment, 4);
   if (pack_buffer) bind_buffer(kPixelPackBuffer, 0);
   std::vector<uint32_t> rows(out.size());
-  read(0, 0, s.width, s.height, kBgra, kUnsignedByte, rows.data());
+  read(0, 0, s.width, s.height, kRgba, kUnsignedByte, rows.data());
   // GL's first row is the bottom one.
   for (int32_t y = 0; y < s.height; ++y) {
     std::memcpy(&out[size_t(y) * size_t(s.width)], &rows[size_t(s.height - 1 - y) * size_t(s.width)],

@@ -50,10 +50,11 @@ TEST(gl_surface_is_cleared_and_read_back) {
   clear(kColorBufferBit);
   auto pixels = gl::read_back(*surface);
   CHECK_EQ(pixels.size(), size_t(8));
-  CHECK_EQ(pixels[0], 0xFFFF0000u);
-  CHECK_EQ(pixels[3], 0xFFFF0000u);
-  CHECK_EQ(pixels[4], 0xFF0000FFu);
-  CHECK_EQ(pixels[7], 0xFF0000FFu);
+  // RGBA bytes: red is 0xFF0000FF as a little-endian word, blue 0xFFFF0000.
+  CHECK_EQ(pixels[0], 0xFF0000FFu);
+  CHECK_EQ(pixels[3], 0xFF0000FFu);
+  CHECK_EQ(pixels[4], 0xFFFF0000u);
+  CHECK_EQ(pixels[7], 0xFFFF0000u);
   gl::make_current(nullptr, nullptr);
   CHECK(gl::current_context() == nullptr);
 }
@@ -77,7 +78,7 @@ TEST(gl_contexts_are_current_per_thread) {
   a.join();
   b.join();
   CHECK_EQ(seen[0], 0xFF00FF00u);
-  CHECK_EQ(seen[1], 0xFFFFFF00u);
+  CHECK_EQ(seen[1], 0xFF00FFFFu);
 }
 
 // AA_NO_GPU is honoured at the first question only; the refusal names its cause.

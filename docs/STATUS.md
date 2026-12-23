@@ -18,7 +18,7 @@ Pour y arriver, AnyAndroid rejoue ce que fait un téléphone :
 | framework (`android.*`)      | Le **vrai** `framework.jar` d'AOSP. Ses méthodes natives (libandroid_runtime) sont réécrites pour Windows |
 | Bibliothèques natives (.so)  | En cours (G4) : `.so` x86_64 de l'APK chargés par `System.loadLibrary` (shims bionic, JNI, `%fs`, fils natifs) ; `.so` ARM64 par traduction (ADR-013, option `AA_ARM64`) ; ARM 32 bits non pris en charge |
 | Services système (Binder)    | Réécrits en Java (`runtime/android-host`) dans un `system_server` à part, processus Windows ; Binder entre processus. Depuis le 23 décembre aussi `clipboard` (e2e `process-clipboard`) et l'installation par `PackageInstaller` (e2e `process-install`) |
-| Rendu, fenêtres, saisie      | Rendu logiciel par Skia (le framework dessine, HWUI remplacé), fenêtres et saisie Win32 ; pas encore d'OpenGL ES |
+| Rendu, fenêtres, saisie      | Rendu logiciel par Skia (le framework dessine, HWUI remplacé), fenêtres et saisie Win32 ; OpenGL ES 2.0 des applications sur l'OpenGL du pilote depuis le 23 décembre (ADR-014, GL1 : `GLSurfaceView`) |
 | Google Play Services         | microG, et le vrai GmsCore et le vrai Play Store d'une image GMS (G5 : connexion à un compte faite à la main) |
 
 Le principe est le même qu'avec Wine : on ne réécrit pas Android, on exécute son propre code et on
@@ -923,9 +923,17 @@ Le plan de G3 est fixé par [ADR-006](adr/ADR-006-demarrage-applications.md) : p
 `system_server`, des services système locaux en Java (javac + D8) appelés sans `Parcel`, et les
 vrais gestionnaires d'`ActivityThread`.
 
-1. **G3 terminé** le 12 décembre. Reste à planifier, hors de G3 : le **rendu OpenGL ES**
-   (`GLSurfaceView`, `EGL`, `GLES2/3`) des applications qui dessinent par le GPU (Gallery2 de la
-   GSI, Mapbox dans GmsCore) : une étape à ajouter au plan, par exemple sur un GLES logiciel.
+1. **G3 terminé** le 12 décembre. Hors de G3, le **rendu OpenGL ES** suit
+   l'[ADR-014](adr/ADR-014-opengl-es.md) (23 décembre) : GLES sur l'OpenGL du pilote (WGL), sans
+   téléchargement. **GL1 fait** : EGL10 (`EGLImpl`) sur des contextes OpenGL 4.3 de profil compatible,
+   surfaces en framebuffer relues à `eglSwapBuffers` dans la file de la `Surface`, 190 natives de
+   `GLES20` (176 générées depuis le vrai `framework.jar` par `tools/dev/gen_gles.py`, les autres
+   écrites à la main : chaînes de version, shaders sans `#version` lus en GLSL ES 1.00, framebuffer
+   0, décalages), région transparente des fenêtres (`setTransparentRegionHint`) respectée par le
+   compositeur ; e2e `process-gl-triangle` (un `GLSurfaceView` dessine un triangle rouge sur fond
+   sarcelle, vérifié au pixel ; sauté sans pilote OpenGL, comme sur la CI) et tests unitaires
+   `gl_*`. Restent GL2 (GLES 3.0, `GLUtils`, `TextureView`/`SurfaceTexture`, `EGL14`), GL3
+   (`libEGL`/`libGLESv2` natifs, `NativeActivity`) et GL4 (Gallery2, relecture asynchrone).
 2. **Fin de G2** (réseau, NIO réseau, AF_UNIX, `UnixNativeDispatcher`, `VMDebug` faits) : les
    natives de libcore : toutes liées (Expat, `LinuxWatchService`, `mkfifo` ; fils virtuels désactivés comme dans Android 17)
    (finaliseurs et lecture seule du chargement dynamique de code faits le 9 décembre) ;

@@ -1139,6 +1139,7 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_framework_sound_pool(r);
   register_android_webkit(r);
   register_framework_egl(r);
+  register_framework_gles(r);
 }
 
 // The first process's service manager (process_ipc.cpp exports it as node 0, ADR-011).
