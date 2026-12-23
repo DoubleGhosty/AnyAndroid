@@ -310,7 +310,7 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
     # (exec --single-process), with its own paths (ProcessBinder, providers of other processes).
     aa_e2e(process-gmscore-add-account-single-process CODE 0 MATCH "cycle : auth.uiflows.addaccount.PreAddAccountActivity.onResume"
       ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-           --single-process --input "after-frames 1\nsleep 70000\nsettle 3000\ntap 910 600\nsleep 60000\nquit"
+           --single-process --input "after-frames 1\nsleep 70000\nsettle 3000\ntap 910 600\nsleep 120000\nquit"
            ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --action com.android.settings.action.EXTRA_SETTINGS)
     set_tests_properties(e2e-process-gmscore-add-account-single-process PROPERTIES
       ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
@@ -1140,7 +1140,7 @@ add_test(NAME fuzz-hello-exec COMMAND aa_fuzz ${S}/hello-dex.apk 3000 3 Lcom/any
 # probes' waits): the first process plus its children, as their runs show (GmsCore in a single
 # process, many threads busy, counts for two).
 foreach(spec
-    "e2e-process-gmscore-add-account 4" "e2e-process-gmscore-add-account-single-process 2" "e2e-net-gmscore-fcm 4" "e2e-process-gmscore-settings 3"
+    "e2e-process-gmscore-add-account 4" "e2e-process-gmscore-add-account-single-process 4" "e2e-net-gmscore-fcm 4" "e2e-process-gmscore-settings 3"
     "e2e-process-gmscore-people-schema 3" "e2e-process-playstore-launch 6" "e2e-process-playstore-sign-in 6" "e2e-process-playstore-gmscore 6" "e2e-process-gmscore-signatures 2"
     "e2e-process-gmscore-cronet 2" "e2e-net-gmscore-cronet-quic 2" "e2e-process-microg-switch 2"
     "e2e-process-microg-login 2" "e2e-process-microg-accounts 2" "e2e-process-bind 2" "e2e-process-bind-webview 2"
@@ -1154,6 +1154,16 @@ foreach(spec
   list(GET spec 1 aa_procs)
   if(TEST ${aa_test})
     set_tests_properties(${aa_test} PROPERTIES PROCESSORS ${aa_procs})
+  endif()
+endforeach()
+# GmsCore and the Play Store: their scripts tap at fixed times after the start (GmsCore ready
+# within 70 s on an idle machine); two of them at once, each several processes busy for minutes,
+# delayed the screen past the tap under ctest -j6 (add-account tests failing now and then, green
+# alone). They never run together.
+get_property(aa_all_tests DIRECTORY PROPERTY TESTS)
+foreach(aa_test ${aa_all_tests})
+  if(aa_test MATCHES "gmscore|playstore")
+    set_tests_properties(${aa_test} PROPERTIES RESOURCE_LOCK gmscore)
   endif()
 endforeach()
 
