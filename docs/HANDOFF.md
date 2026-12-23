@@ -304,7 +304,7 @@ Fait et vérifié (voir STATUS.md pour le détail) :
 UnixNativeDispatcher), 0x112D interpolateurs natifs de HWUI (`NativeInterpolatorFactory`), 0x112E
 ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`, 0x1130 connexions SQLite, 0x1131 instructions SQLite, 0x1132
 `CursorWindow`, 0x1133 `VelocityTracker`, 0x1134 `MediaPlayer`, 0x1135 analyseurs Expat (`ExpatParser`), 0x1136 jeux d'attributs Expat. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
-(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`. **Suivante : 0x113A.**
+(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`. **Suivante : 0x113B.**
 
 ## 9. Prochaines étapes, dans l'ordre
 
@@ -369,7 +369,10 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    LOCALE_CHANGED, SCREEN_ON/OFF, BOOT_COMPLETED. Les `PendingIntent`
    d'activité sont faits (10 décembre, e2e `process-pending`). Son : `AudioTrack`, la sortie audio et `MediaPlayer`
    (WAV, Ogg Vorbis) faits (10 décembre, e2e `process-sound`) ; la sonnerie de DeskClock joue
-   (e2e `process-deskclock-timer-expired`). Restent : `SoundPool`, MP3/AAC. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
+   (e2e `process-deskclock-timer-expired`). `MediaCodec` décode AAC et H.264 sur Media Foundation
+   (23 décembre, `framework_media_codec.cpp` sur `media_codec_mf.cpp`, e2e `host-media-codec` ;
+   sauté sans Media Foundation, `AA_NO_MEDIA_FOUNDATION=1` pour le reproduire) ; restent
+   `MediaExtractor`, la sortie sur `Surface` et `MediaPlayer` en AAC. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).
 2. **G2 terminée** (10 décembre) : `libcore natives --libcore-only` à 0 native manquante (1003

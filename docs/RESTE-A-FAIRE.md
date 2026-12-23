@@ -171,10 +171,13 @@ logiciel.
   brancher sur le compositeur existant. Premier jalon : Gallery2 en e2e.
 - *Effort* : XL. *Utilisateur* : approbation de la dépendance.
 
-**Codecs média.** `MediaCodec` n'a aucun codec (`framework_media_player.cpp:370`). Le son couvre
-WAV, Ogg Vorbis et MP3. Absents : AAC, Opus, FLAC, toute la vidéo, `VolumeShaper`, les effets.
-*Comment* : Media Foundation de Windows (H.264, AAC), ou libopus, libvpx et dav1d. *Effort* : L à
-XL.
+**Codecs média.** `MediaCodec` décode AAC et H.264 sur Media Foundation depuis le 23 décembre
+(`framework_media_codec.cpp`, `media_codec_mf.cpp`, e2e `host-media-codec`) ; `MediaPlayer` lit
+WAV, Ogg Vorbis et MP3. Restent : `MediaExtractor` (aucune native : MP4 et M4A par le lecteur de
+source de Media Foundation, ou un extracteur MP4 porté), `MediaPlayer` sur `MediaCodec` (AAC,
+vidéo), la sortie vidéo sur une `Surface` (images à composer), les encodeurs, Opus, FLAC, VP8/VP9,
+AV1, HEVC, `VolumeShaper`, les effets. *Comment* : Media Foundation de Windows, ou libopus, libvpx
+et dav1d. *Effort* : L à XL.
 
 **Matériel.**
 - Caméra : aucune (`getNumberOfCameras` = 0) ; Media Foundation vers une HAL Camera2. *XL*.
@@ -271,7 +274,9 @@ entières d'applications.
     `-deny`) ; restent les cas listés en §2.3.
 11. **ADR OpenGL ES** (ANGLE ou rendu logiciel), puis EGL et GLES2 jusqu'à Gallery2 (XL). Sans
     utilisateur pour l'ADR et le prototype ; il approuve la dépendance.
-12. **MediaCodec sur Media Foundation** (AAC, H.264) (L). Sans utilisateur.
+12. **MediaCodec sur Media Foundation** (AAC, H.264) (L). Sans utilisateur. **Fait le 23 décembre**
+    en mode ByteBuffer, synchrone et asynchrone (e2e `host-media-codec`, tests unitaires `media_*`) ;
+    restent `MediaExtractor`, la sortie sur une `Surface` et les encodeurs (voir « Codecs média »).
 13. **Le Play Store : parcourir le catalogue, installer une application gratuite** (M, après le
     point 3). **Avec l'utilisateur** (compte, réseau).
 14. **Un message FCM reçu par une application d'exemple** : critère de sortie de G5 (M). **Avec

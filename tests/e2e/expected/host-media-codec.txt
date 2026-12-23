@@ -1,0 +1,12 @@
+liste des codecs : c2.android.aac.decoder (audio/mp4a-latm, décodeur, logiciel), c2.android.avc.decoder (video/avc, décodeur, logiciel)
+findDecoderForFormat : AAC 44100 Hz mono → c2.android.aac.decoder, H.264 80x60 → c2.android.avc.decoder, H.264 8192x8192 → null, AAC 44000 Hz → null, MP3 → null
+couleurs de c2.android.avc.decoder : 7f420888, 13, 15
+createByCodecName(OMX.google.aac.decoder) : nom OMX.google.aac.decoder, canonique c2.android.aac.decoder, info c2.android.aac.decoder
+createDecoderByType(audio/mpeg) : java.lang.IllegalArgumentException: Failed to initialize audio/mpeg, error 0xfffffffe (NAME_NOT_FOUND)
+dequeueInputBuffer avant start : java.lang.IllegalStateException: null
+AAC (getInputBuffer) : 10 trames → [audio/raw 44100 Hz 1 canal(aux) pcm-encoding 2], 10 tampons, 10240 échantillons, pts 0..208972, fin true, tonalité 440 Hz
+AAC (codec config en tampon, getInputBuffers) : [audio/raw 44100 Hz 1 canal(aux) pcm-encoding 2], 10 tampons, 10240 échantillons, fin true
+H.264 (getOutputBuffer) : 5 unités → [video/raw 80x60 stride 80 slice-height 60 color-format 19], 5 images de 7200 octets, pts 0..400000, fin true, CRC-32 de la première 26f85dc8
+H.264 NV12 (getOutputBuffers) : [video/raw 80x60 stride 80 slice-height 60 color-format 21], 5 images, CRC-32 de la luminance de la première 583cf975
+H.264 asynchrone (setCallback) : [video/raw 80x60 stride 80 slice-height 60 color-format 19], 5 images, pts 0..400000, fin true, CRC-32 de la première 26f85dc8
+AAC asynchrone (setCallback) : [audio/raw 44100 Hz 1 canal(aux) pcm-encoding 2], 10 tampons, 10240 échantillons, fin true

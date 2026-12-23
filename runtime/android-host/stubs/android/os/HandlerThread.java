@@ -6,4 +6,8 @@ public class HandlerThread extends Thread {
   public Looper getLooper() {
     throw new RuntimeException("stub");
   }
+
+  public boolean quitSafely() {
+    throw new RuntimeException("stub");
+  }
 }

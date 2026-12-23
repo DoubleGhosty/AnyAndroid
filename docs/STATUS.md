@@ -506,6 +506,35 @@ fait par ffmpeg et versionné en hexadécimal : `openFd`, `prepare`, 1044 ms jou
 lancé trois fois. Non faits : retard et remplissage de l'encodeur de la balise LAME, AAC, Opus,
 FLAC.
 
+**Codecs : `MediaCodec` sur Media Foundation** (23 décembre). `MediaCodecList` liste
+`c2.android.aac.decoder` (`audio/mp4a-latm`) et `c2.android.avc.decoder` (`video/avc`), avec
+leurs alias OMX et les limites de `media_codecs_google_c2_*.xml` (`CodecCapsLegacyImpl` construit
+comme le fait la JNI), quand Windows a les décodeurs AAC et H.264 de Media Foundation
+(`media_codec_mf.cpp` : MFT synchrones trouvés par `MFTEnumEx`, `mfplat.dll` chargée à
+l'exécution). `MediaCodec` (`framework_media_codec.cpp`, poignées 0x113A) : création par type,
+nom ou alias, `configure` (csd-0/csd-1, `is-adts`, `color-format`, `max-input-size`), `start`,
+`stop`, `flush`, `reset`, `release` ; tampons d'entrée et de sortie en mémoire native
+(`getInputBuffer`, `getOutputBuffer`, `getInputBuffers`, `getOutputBuffers`), `dequeueInputBuffer`,
+`queueInputBuffer` (tampons de configuration compris), `dequeueOutputBuffer`
+(`INFO_OUTPUT_FORMAT_CHANGED` avant la première sortie, `INFO_OUTPUT_BUFFERS_CHANGED` quand une
+image dépasse les tampons), `releaseOutputBuffer`, `getOutputFormat` ; le mode asynchrone
+(`setCallback` : `onInputBufferAvailable`, `onOutputBufferAvailable`, `onOutputFormatChanged`,
+`onError`). Sorties : PCM 16 bits entrelacé ; images I420 (`COLOR_FormatYUV420Planar`, ou NV12
+si l'application demande `COLOR_FormatYUV420SemiPlanar`) de la zone visible. Preuves : test
+unitaire `media_*` (7 tests : un son AAC LC de FFmpeg décodé en 10 240 échantillons à 440 Hz, en
+accès bruts après l'AudioSpecificConfig et en ADTS ; cinq images H.264 80x60 dont les CRC-32
+égalent ceux du décodage de FFmpeg, en I420 et en NV12, après un `flush`) et e2e
+`host-media-codec` (`MediaCodecProbe` sur le vrai `MediaCodec` d'Android 17 : liste et
+`findDecoderForFormat`, noms et alias, décodage synchrone par index et par tableaux, tampon de
+configuration, NV12, mode asynchrone), lancé trois fois. Sans Media Foundation (Windows Server
+sans sa fonctionnalité, éditions N ; `AA_NO_MEDIA_FOUNDATION=1` pour le reproduire), la liste est
+vide comme sur un appareil sans codec : les tests le disent et l'e2e est sauté (vérifié). Non
+faits : encodeurs, sortie sur une `Surface` (acceptée, rien n'est affiché ; `getOutputBuffer`
+rend null comme avec une surface), `getOutputImage` (null), modèle par blocs (`LinearBlock`),
+`MediaCrypto`, tunnel ; HE-AAC non vérifié ; `MediaExtractor` absent (aucune native liée) ; le
+décodage se fait dans `queueInputBuffer`, verrou global tenu ; MP3, Vorbis, Opus, VP8/VP9, AV1 et
+HEVC n'ont pas de `MediaCodec`.
+
 **J9 fait : navigation, toasts et dialogues, fenêtres composées comme sur un téléphone.**
 - Le service `notification` de l'hôte (`NotificationService`) reprend la file de
   NotificationManagerService : un toast à la fois, au plus 5 par paquet, 2 s (`LENGTH_SHORT`) ou

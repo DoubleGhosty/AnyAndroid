@@ -19,3 +19,6 @@ docs/compatibility/libcore-natives.txt text eol=crlf
 # Upstream license of a third-party component, kept byte for byte (CRLF, as in
 # miniz's repository).
 runtime/third_party/miniz/LICENSE -text
+
+# Media samples of the codec tests (tests/unit/test_media_codec.cpp): bytes, never text.
+tests/e2e/data/media/* -text

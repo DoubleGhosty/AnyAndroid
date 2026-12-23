@@ -1,0 +1,102 @@
+#pragma once
+// The decoders behind android.media.MediaCodec (framework_media_codec.cpp): the software codecs of
+// AOSP's codec list (media_codecs_google_c2_audio.xml and _video.xml), c2.android.aac.decoder
+// and c2.android.avc.decoder, here run on the decoders Windows ships with Media Foundation
+// (synchronous MFTs found by MFTEnumEx: the Microsoft AAC and H.264 decoders).
+//
+// - AAC (audio/mp4a-latm): raw access units after the AudioSpecificConfig (csd-0, or a buffer
+//   flagged BUFFER_FLAG_CODEC_CONFIG), or ADTS frames with "is-adts" = 1, as C2SoftAacDec takes
+//   them; the output is interleaved 16-bit PCM (KEY_PCM_ENCODING 2).
+// - H.264 (video/avc): Annex B access units (start codes), the SPS and PPS given as csd-0 and
+//   csd-1 or in codec config buffers, as MPEG4Extractor and the other extractors hand them over;
+//   each picture is the visible (cropped) area, in YUV420Planar (I420) by default, or NV12 when
+//   the format asks for COLOR_FormatYUV420SemiPlanar.
+//
+// Media Foundation is loaded at run time (mfplat.dll): on a Windows without it (Windows Server
+// without its Media Foundation feature, N editions without the Media Feature Pack) no codec is
+// offered, as on a device without codecs, and decoder_available says why (AA_NO_MEDIA_FOUNDATION=1
+// in the environment does the same on any Windows).
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace aa::bridge::media {
+
+// One codec of the list MediaCodecList reports (its name, the OMX alias phones keep, its type).
+struct CodecDescription {
+  const char* name;
+  const char* alias;
+  const char* mime;
+};
+// Every codec this build knows, available or not.
+const std::vector<CodecDescription>& codec_descriptions();
+
+// Whether the platform decoder for `mime` can be created here; otherwise false and the reason
+// (French) in *why. Cached after the first answer.
+bool decoder_available(const std::string& mime, std::string* why = nullptr);
+
+// MediaCodec's flags of an input buffer.
+constexpr uint32_t kFlagKeyFrame = 1, kFlagCodecConfig = 2, kFlagEndOfStream = 4;
+
+// MediaCodecInfo.CodecCapabilities color formats the video decoder produces.
+constexpr int32_t kColorYUV420Planar = 19, kColorYUV420SemiPlanar = 21, kColorYUV420Flexible = 0x7F420888;
+
+// What MediaCodec.configure gives the decoder (the keys of the MediaFormat it reads).
+struct CodecConfig {
+  std::string mime;
+  int32_t sample_rate = 0;  // audio
+  int32_t channels = 0;
+  bool adts = false;          // "is-adts"
+  int32_t width = 0;          // video
+  int32_t height = 0;
+  int32_t color_format = 0;   // 0: not asked
+  std::vector<uint8_t> csd0;  // AudioSpecificConfig, or the SPS
+  std::vector<uint8_t> csd1;  // the PPS
+};
+
+// The output format the codec reports (MediaCodec.getOutputFormat).
+struct OutputFormat {
+  bool audio = true;
+  int32_t sample_rate = 0;
+  int32_t channels = 0;
+  int32_t width = 0;
+  int32_t height = 0;
+  int32_t stride = 0;
+  int32_t slice_height = 0;
+  int32_t color_format = 0;
+  bool operator==(const OutputFormat&) const = default;
+};
+
+// One result of the decoder, in output order: a format change, a decoded buffer, or the end of
+// the stream (an empty buffer flagged BUFFER_FLAG_END_OF_STREAM).
+struct DecodedBuffer {
+  bool format_change = false;
+  OutputFormat format;
+  std::vector<uint8_t> data;
+  int64_t pts_us = 0;
+  bool eos = false;
+};
+
+class Decoder {
+ public:
+  virtual ~Decoder() = default;
+  // A decoder for `config.mime`, or nullptr with the reason in *error.
+  static std::unique_ptr<Decoder> create(const CodecConfig& config, std::string* error);
+  // The format announced before any output (from the configuration).
+  virtual OutputFormat initial_format() const = 0;
+  // One input buffer (an access unit, codec config data, or the end of the stream with or
+  // without data). What it completes is appended to `out`. False with *error on a decoding
+  // error (MediaCodec.CodecException).
+  virtual bool queue(std::span<const uint8_t> data, int64_t pts_us, uint32_t flags, std::deque<DecodedBuffer>& out,
+                     std::string* error) = 0;
+  // MediaCodec.flush: the frames in progress are dropped; the next access unit starts anew.
+  virtual void flush() = 0;
+};
+
+// Parses an AudioSpecificConfig (ISO 14496-3 1.6.2.1): sampling rate and channel count.
+bool parse_audio_specific_config(std::span<const uint8_t> asc, int32_t& sample_rate, int32_t& channels);
+
+}  // namespace aa::bridge::media

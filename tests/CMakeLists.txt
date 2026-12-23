@@ -19,13 +19,15 @@ add_executable(aa_unit_tests
   unit/test_res_compiler.cpp
   unit/test_skia.cpp
   unit/test_text.cpp
+  unit/test_media_codec.cpp
   unit/test_elf.cpp
   unit/test_elf_tls.cpp
   unit/test_bionic.cpp)
 target_include_directories(aa_unit_tests PRIVATE unit)
 target_link_libraries(aa_unit_tests PRIVATE aa_tooling aa_bridge aa_dex aa_apk aa_image aa_vfs aa_regex aa_text aa_skia
                       aa_backend_headless aa_elf aa_bionic)
-target_compile_definitions(aa_unit_tests PRIVATE AA_ELF_TEST_DIR="${AA_ELF_TEST_DIR}")
+target_compile_definitions(aa_unit_tests PRIVATE AA_ELF_TEST_DIR="${AA_ELF_TEST_DIR}"
+                           AA_MEDIA_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/e2e/data/media")
 add_dependencies(aa_unit_tests aa_elf_test_libs)
 if(AA_ARM64)
   target_sources(aa_unit_tests PRIVATE unit/test_arm64.cpp)
@@ -436,11 +438,24 @@ if(AA_LIBCORE_DIR)
       # sync adapters and settings, the content cache, StatsManager, SubscriptionManager,
       # OverlayManager (the image's overlays, disabled), StorageManager, SensorManager (none),
       # DrmManagerClient (no engine), Debug.getMemInfo, ContentResolver.getType, FileObserver,
-      # the Binder identity, SQLite's LOCALIZED and PHONEBOOK collations, MediaCodec (no codec)
+      # the Binder identity, SQLite's LOCALIZED and PHONEBOOK collations, MediaCodec (no MP3 codec)
       # and ActivityManager.getAppTasks, whose task ends the process.
       aa_e2e(host-platform CODE 0 GOLDEN host-platform.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.PlatformProbe)
+      # MediaCodec decoding (MediaCodecProbe): the real MediaCodec, MediaCodecList and
+      # MediaCodecInfo of Android 17 over the bridge's decoders on Media Foundation, fed an AAC LC
+      # tone and five H.264 pictures (the bytes of tests/e2e/data/media, held by the probe; see
+      # tests/unit/test_media_codec.cpp) as from an extractor: the codec list and
+      # findDecoderForFormat, codec names and aliases, synchronous decoding with
+      # getInputBuffer/getOutputBuffer and with the buffer arrays, a codec config buffer, NV12
+      # output, the asynchronous mode (setCallback). The CRC-32 of the pictures are those of
+      # FFmpeg's decoding. Skipped where Windows has no Media Foundation (AA_NO_MEDIA_FOUNDATION=1
+      # reproduces it).
+      aa_e2e(host-media-codec CODE 0 GOLDEN host-media-codec.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/hello-dex.apk aa.host.MediaCodecProbe)
+      set_tests_properties(e2e-host-media-codec PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # The clipboard (ClipboardService) through the framework's ClipboardManager, from
       # platform-demo in the foreground (ClipboardProbe): a text clip set, read back with its
       # description, a clip without item refused ("No items"), the system-only methods and
