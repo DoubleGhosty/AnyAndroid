@@ -1,11 +1,15 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <span>
 #include <string>
 #include <vector>
+
+#include "common/bytes.h"
 
 // Random-access byte sources for Android disk images (G2, ADR-004).
 //
@@ -35,6 +39,29 @@ class MemorySource final : public Source {
 
  private:
   std::vector<uint8_t> data_;
+};
+
+// A window [offset, offset + size) of bytes held in memory (owned): an entry stored in an
+// archive read whole, served without copying it out (open_apex's apex_payload.img).
+class MemoryWindowSource final : public Source {
+ public:
+  MemoryWindowSource(std::vector<uint8_t> data, size_t offset, size_t size)
+      : data_(std::move(data)), offset_(offset), size_(size) {
+    if (offset_ > data_.size() || size_ > data_.size() - offset_) throw_format("fenêtre mémoire hors limites");
+  }
+  uint64_t size() const override { return size_; }
+  using Source::read;
+  void read(uint64_t offset, std::span<uint8_t> out) const override {
+    if (offset > size_ || out.size() > size_ - offset) {
+      throw_format("mémoire : lecture hors limites (" + std::to_string(offset) + " + " + std::to_string(out.size()) +
+                   " > " + std::to_string(size_) + ")");
+    }
+    if (!out.empty()) std::memcpy(out.data(), data_.data() + offset_ + offset, out.size());
+  }
+
+ private:
+  std::vector<uint8_t> data_;
+  size_t offset_, size_;
 };
 
 // A file on disk, read on demand.

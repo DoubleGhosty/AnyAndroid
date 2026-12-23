@@ -157,6 +157,14 @@ std::vector<uint8_t> ZipArchive::read(std::string_view name) const {
   return read(*e);
 }
 
+std::span<const uint8_t> ZipArchive::stored_view(const ZipEntry& e) const {
+  if (e.method != 0) throw_format("entrée compressée : " + text::printable(e.name));
+  std::span<const uint8_t> raw(data_.data() + e.data_offset, static_cast<size_t>(e.compressed_size));
+  if (e.compressed_size != e.uncompressed_size) throw_format("taille incohérente pour une entrée stockée : " + text::printable(e.name));
+  if (hash::crc32(raw) != e.crc32) throw_format("CRC invalide : " + text::printable(e.name));
+  return raw;
+}
+
 std::vector<uint8_t> ZipArchive::read(const ZipEntry& e) const {
   std::span<const uint8_t> raw(data_.data() + e.data_offset, static_cast<size_t>(e.compressed_size));
   std::vector<uint8_t> out;

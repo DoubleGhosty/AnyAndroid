@@ -45,6 +45,12 @@ class ZipArchive {
   const ZipEntry* find(std::string_view name) const;
   std::vector<uint8_t> read(const ZipEntry& entry) const;
   std::vector<uint8_t> read(std::string_view name) const;
+  // A stored (method 0) entry, checked as read() checks it (sizes, CRC), as a view of the
+  // archive's bytes instead of a copy.
+  std::span<const uint8_t> stored_view(const ZipEntry& entry) const;
+  // Gives up the archive's bytes (to keep a stored_view alive without the archive); the
+  // archive must not be used afterwards.
+  std::vector<uint8_t> release() { return std::move(data_); }
   const std::vector<std::string>& warnings() const { return warnings_; }
   std::span<const uint8_t> raw() const { return data_; }
   uint64_t central_directory_offset() const { return cd_offset_; }

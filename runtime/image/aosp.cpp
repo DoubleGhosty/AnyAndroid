@@ -110,8 +110,17 @@ Apex open_apex(std::vector<uint8_t> bytes) {
   }
   if (!zip->find("apex_manifest.pb")) throw_format("APEX sans apex_manifest.pb (format antérieur à Android 10 non pris en charge)");
   apex.manifest = parse_apex_manifest(zip->read("apex_manifest.pb"));
-  if (!zip->find("apex_payload.img")) throw_format("APEX sans apex_payload.img : " + apex.manifest.name);
-  auto src = std::make_shared<MemorySource>(zip->read("apex_payload.img"));
+  const apk::ZipEntry* payload = zip->find("apex_payload.img");
+  if (!payload) throw_format("APEX sans apex_payload.img : " + apex.manifest.name);
+  std::shared_ptr<Source> src;
+  if (payload->method == 0) {
+    // Stored, as apexer writes it: the image is served from the archive's own bytes.
+    std::span<const uint8_t> view = zip->stored_view(*payload);
+    const size_t offset = size_t(view.data() - zip->raw().data());
+    src = std::make_shared<MemoryWindowSource>(zip->release(), offset, view.size());
+  } else {
+    src = std::make_shared<MemorySource>(zip->read(*payload));
+  }
   zip.reset();
   apex.payload_fs = detect_filesystem(*src);
   apex.fs = open_filesystem(std::move(src));

@@ -1,4 +1,6 @@
+#include <span>
 #include <string>
+#include <vector>
 
 #include "apk-inspector/apk.h"
 #include "apk-inspector/axml.h"
@@ -8,6 +10,7 @@
 #include "apk-inspector/zip_reader.h"
 #include "axml_writer.h"
 #include "common/bytes.h"
+#include "image/source.h"
 #include "test.h"
 #include "xml_text.h"
 #include "zip_writer.h"
@@ -107,6 +110,30 @@ TEST(zip_round_trip_and_crc) {
   CHECK(zip->read("dir/b.txt") == bytes(dynamic_plaintext()));
   CHECK_EQ(zip->find("dir/b.txt")->method, uint16_t(8));
   CHECK(zip->find("absent") == nullptr);
+}
+
+// stored_view: a stored entry as a view of the archive's bytes, with read()'s checks; the
+// bytes outlive the archive through release() (open_apex's apex_payload.img).
+TEST(zip_stored_view_checks_like_read) {
+  tool::ZipWriter w;
+  w.add("stored.bin", bytes(dynamic_plaintext()), false);
+  w.add("packed.bin", bytes(dynamic_plaintext()), true);
+  tool::ZipWriter::Options bad;
+  bad.compress = false;
+  bad.corrupt_crc = true;
+  w.add("bad.bin", bytes("donnees"), bad);
+  auto zip = apk::ZipArchive::open(w.finish());
+  std::span<const uint8_t> view = zip->stored_view(*zip->find("stored.bin"));
+  CHECK(std::vector<uint8_t>(view.begin(), view.end()) == zip->read("stored.bin"));
+  CHECK_THROWS(zip->stored_view(*zip->find("packed.bin")), FormatError);
+  CHECK_THROWS(zip->stored_view(*zip->find("bad.bin")), FormatError);
+  const size_t offset = size_t(view.data() - zip->raw().data()), size = view.size();
+  image::MemoryWindowSource src(zip->release(), offset, size);
+  CHECK_EQ(src.size(), uint64_t(dynamic_plaintext().size()));
+  std::vector<uint8_t> tail = src.read(size - 10, size_t(10));
+  CHECK(std::string(tail.begin(), tail.end()) == dynamic_plaintext().substr(dynamic_plaintext().size() - 10));
+  CHECK_THROWS(src.read(size - 9, size_t(10)), FormatError);
+  CHECK_THROWS(image::MemoryWindowSource(std::vector<uint8_t>(10), 4, 7), FormatError);
 }
 
 TEST(zip_rejects_malformed) {
