@@ -120,6 +120,8 @@ public final class SystemServer {
     ServiceManager.addService("location", new aa.host.services.LocationService(packages));
     ServiceManager.addService("deviceidle", new aa.host.services.DeviceIdleService(packages));
     ServiceManager.addService("legacy_permission", new aa.host.services.LegacyPermissionService(packages));
+    ServiceManager.addService("role", new aa.host.services.RoleService());
+    ServiceManager.addService("ecm_enhanced_confirmation", new aa.host.services.EnhancedConfirmationService());
     ServiceManager.addService("crossprofileapps", new aa.host.services.CrossProfileAppsService(packages));
     ServiceManager.addService("uimode", new aa.host.services.UiModeService());
     // keystore2, then the JCA providers that reach it, as ZygoteInit.warmUpJcaProviders installs

@@ -1,0 +1,26 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.permission (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+au départ : CAMERA refusée, INTERNET accordée
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+cycle : MainActivity.onPause
+processus attaché : com.android.permissioncontroller (un autre processus Windows : true)
+application : com.android.permissioncontroller.PermissionControllerApplication
+cycle : permission.ui.GrantPermissionsActivity.onCreate
+cycle : permission.ui.GrantPermissionsActivity.onStart
+cycle : permission.ui.GrantPermissionsActivity.onResume
+activité au premier plan
+cycle : MainActivity.onStop
+entrée : appui 540,1286 → traité
+entrée : relâchement 540,1286 → traité
+cycle : permission.ui.GrantPermissionsActivity.onPause
+cycle : MainActivity.onStart
+demande 7 : android.permission.CAMERA refusée, checkSelfPermission refusée
+cycle : MainActivity.onResume
+activité au premier plan
+cycle : permission.ui.GrantPermissionsActivity.onStop
+cycle : permission.ui.GrantPermissionsActivity.onDestroy

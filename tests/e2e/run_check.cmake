@@ -2,12 +2,13 @@
 #
 #   cmake -DCMD=<exe|arg|arg...> -DEXPECT_CODE=<n>
 #         [-DGOLDEN=<fichier>] [-DMATCH=<regex>] [-DERROR_MATCH=<regex>] [-DACTUAL=<fichier>]
-#         [-DFRESH_DIR=<dossier>] [-DFRAME=<fichier.png> -DFRAME_SIZE=<l>x<h>
+#         [-DFRESH_DIR=<dossier> [-DKEEP_DATA=1]] [-DFRAME=<fichier.png> -DFRAME_SIZE=<l>x<h>
 #         [-DFRAME_PROBES=<x>,<y>,#RRGGBB|... -DPROBE_CLI=<exe|arg...>]]
 #         -P run_check.cmake
 #
 # Arguments are separated by '|' so that they survive CTest's list handling.
-# FRESH_DIR (the --data-dir of the command) is emptied before the run. FRAME
+# FRESH_DIR (the --data-dir of the command) is emptied before the run, unless
+# KEEP_DATA is set (a second run on what a previous test left). FRAME
 # (the --frame-out of the command) must be a PNG of FRAME_SIZE afterwards,
 # whose pixels have the colours of FRAME_PROBES (read by `image probe`).
 # ERROR_MATCH is looked for in the standard error, where the application's
@@ -22,7 +23,7 @@ else()
   set(timeout 60)
 endif()
 
-if(DEFINED FRESH_DIR)
+if(DEFINED FRESH_DIR AND NOT KEEP_DATA)
   file(REMOVE_RECURSE "${FRESH_DIR}")
   file(MAKE_DIRECTORY "${FRESH_DIR}")
 endif()

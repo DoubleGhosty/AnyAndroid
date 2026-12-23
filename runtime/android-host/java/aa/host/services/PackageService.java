@@ -1153,16 +1153,62 @@ public final class PackageService extends IPackageManager.Stub {
     return i >= 0 && i < index.length ? index[i][0] : null;
   }
 
-  /** Permissions the manifest requests are granted; AnyAndroid has no permission prompt yet. */
-  @Override
-  public int checkPermission(String permName, String pkgName, int userId) {
-    PackageParser.Package p = anyPackage(pkgName);
-    if (p == null || p.requestedPermissions == null) return PERMISSION_DENIED;
-    return p.requestedPermissions.contains(permName) ? PERMISSION_GRANTED : PERMISSION_DENIED;
+  /**
+   * The runtime permission state (user 0) and the test of a runtime permission (a dangerous one
+   * of the registry), both PermissionService's.
+   */
+  private volatile RuntimePermissions runtimePermissions;
+  private volatile java.util.function.Predicate<String> runtimePermission;
+
+  void setRuntimePermissions(RuntimePermissions state, java.util.function.Predicate<String> isRuntime) {
+    runtimePermissions = state;
+    runtimePermission = isRuntime;
+  }
+
+  /** Build.VERSION_CODES.M: runtime permissions start denied for packages targeting it or later. */
+  private static final int M = 23;
+
+  /**
+   * Whether the package's grant of a permission it requests is the user's choice (a runtime
+   * permission, UidPermissionState): only for an application that is not part of the image,
+   * targeting M or later. The image's packages keep what they request, as the default grants
+   * (DefaultPermissionGrantPolicy, roles) give their runtime permissions to the system's own
+   * applications; an application targeting an API below M has them granted at installation
+   * (its review, FLAG_PERMISSION_REVIEW_REQUIRED, is not asked here).
+   */
+  boolean isUserControlled(PackageParser.Package p, String permName) {
+    java.util.function.Predicate<String> runtime = runtimePermission;
+    if (runtime == null || p == null || p.applicationInfo == null) return false;
+    if ((p.applicationInfo.flags & FLAG_SYSTEM) != 0 || p.applicationInfo.targetSdkVersion < M) return false;
+    return runtime.test(permName);
+  }
+
+  /** The parsed package of that name (the application's or one of the image's), or null. */
+  PackageParser.Package parsedPackage(String packageName) {
+    return anyPackage(packageName);
   }
 
   /**
-   * The application's requested permissions are granted (no prompt yet); a system package, run
+   * Whether the package holds a permission it requests: an install-time one is granted, a
+   * runtime one (isUserControlled) when the user granted it.
+   */
+  private boolean holds(PackageParser.Package p, String permName) {
+    if (p.requestedPermissions == null || !p.requestedPermissions.contains(permName)) return false;
+    if (!isUserControlled(p, permName)) return true;
+    return runtimePermissions.isGranted(p.packageName, permName);
+  }
+
+  /** Permissions the manifest requests are granted, a runtime one when the user granted it. */
+  @Override
+  public int checkPermission(String permName, String pkgName, int userId) {
+    PackageParser.Package p = anyPackage(pkgName);
+    if (p == null) return PERMISSION_DENIED;
+    return holds(p, permName) ? PERMISSION_GRANTED : PERMISSION_DENIED;
+  }
+
+  /**
+   * The application's requested permissions are granted, its runtime ones when the user granted
+   * them (checkPermission); a system package, run
    * here only for its providers, holds what it requests, as the platform grants its privileged
    * and signature permissions to the image's packages.
    */
@@ -1179,10 +1225,43 @@ public final class PackageService extends IPackageManager.Stub {
       for (PackageParser.Package p : systemPackages.values()) if (p.applicationInfo.uid == uid) sharing.add(p);
     }
     for (PackageParser.Package p : sharing) {
-      if (p.requestedPermissions != null && p.requestedPermissions.contains(permName)) return PERMISSION_GRANTED;
+      if (holds(p, permName)) return PERMISSION_GRANTED;
     }
     return PERMISSION_DENIED;
   }
+
+  /**
+   * getPermissionControllerPackageName: PackageManagerService.getRequiredPermissionControllerLPr,
+   * the image's package with an activity for ACTION_MANAGE_PERMISSIONS that holds
+   * GRANT_RUNTIME_PERMISSIONS (the permission module's PermissionController); found once.
+   * PackageManagerService refuses to boot without exactly one; here the first one found is
+   * kept, with a warning, and none gives null.
+   */
+  @Override
+  public String getPermissionControllerPackageName() {
+    String found = permissionController;
+    if (found != null) return found;
+    String[][] index = systemIndex();
+    for (String[] e : index) {
+      if (e.length < 4 || e[3].isEmpty() || ours(e[0]) || e[1].startsWith("/data/app/")) continue;
+      if (!java.util.Arrays.asList(e[3].split(";")).contains("android.intent.action.MANAGE_PERMISSIONS")) continue;
+      if (checkPermission("android.permission.GRANT_RUNTIME_PERMISSIONS", e[0], 0) != PERMISSION_GRANTED) continue;
+      if (found != null) {
+        System.err.println("W/PackageManager: [AnyAndroid] There must be exactly one permission controller; found ["
+            + found + ", " + e[0] + "]");
+        continue;
+      }
+      found = e[0];
+    }
+    if (found == null) {
+      System.err.println("W/PackageManager: [AnyAndroid] There must be exactly one permission controller; found []");
+      return null;
+    }
+    permissionController = found;
+    return found;
+  }
+
+  private volatile String permissionController;
 
   @Override
   public boolean hasSystemFeature(String name, int version) {

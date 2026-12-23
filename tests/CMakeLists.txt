@@ -61,12 +61,19 @@ set(CLI ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:anyandroid>)
 # which must exist with that size; each probe then gives the colour of a pixel
 # of it, read back by `anyandroid image probe`.
 function(aa_e2e name)
-  cmake_parse_arguments(T "" "CODE;GOLDEN;MATCH;ERROR_MATCH" "FRAME;ARGS" ${ARGN})
+  # DATA_OF <test>: runs on the data directory that test left (kept, not emptied): a second run
+  # of the device after a restart. That test must be its fixture (FIXTURES_SETUP, _REQUIRED).
+  cmake_parse_arguments(T "" "CODE;GOLDEN;MATCH;ERROR_MATCH;DATA_OF" "FRAME;ARGS" ${ARGN})
   set(args ${T_ARGS})
   set(defs "")
   list(GET args 0 command)
   if(command STREQUAL "exec" AND "--bootclasspath" IN_LIST args)
-    set(data ${CMAKE_CURRENT_BINARY_DIR}/e2e-data/${name})
+    if(T_DATA_OF)
+      set(data ${CMAKE_CURRENT_BINARY_DIR}/e2e-data/${T_DATA_OF})
+      list(APPEND defs -DKEEP_DATA=1)
+    else()
+      set(data ${CMAKE_CURRENT_BINARY_DIR}/e2e-data/${name})
+    endif()
     list(INSERT args 1 --data-dir ${data})
     list(APPEND defs -DFRESH_DIR=${data})
   endif()
@@ -848,6 +855,47 @@ quit"
              --trace-input
              --input "after-frames 1\nsettle 1500\ntap 540 261\nsettle 2000\nkey BACK\nsettle 2000\nkey BACK\nsettle 3000\nquit"
              ${S}/dialog-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.dialog)
+      # G3: runtime permissions. The application (targetSdk 34) asks for CAMERA, a dangerous
+      # permission that starts denied (checkSelfPermission). Activity.requestPermissions starts
+      # the PermissionController of the image's permission module (an APEX), whose package
+      # getPermissionControllerPackageName finds, in its own process: its real
+      # GrantPermissionsActivity shows the request over a dim layer of alpha 0.6 (its window's
+      # dimAmount; nothing behind it, translucent activities not being kept visible). Probes: the
+      # dim over the black display, the dialog's surface, the camera icon, the stem of the bold
+      # "P" of "Permissions" (the application's label), the "While using the app" and "Don't
+      # allow" buttons.
+      aa_e2e(process-permission-dialog CODE 0 GOLDEN process-permission-dialog.txt
+        FRAME 1080x1920 "540,200,#000000" "540,560,#EDEDF6" "508,622,#4B5D8B" "360,745,#30323A"
+              "200,992,#4C5E8B" "200,1286,#4C5E8B"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsleep 30000\nsettle 3000\nquit"
+             ${S}/permission-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.permission)
+      # ... "While using the app" grants it (IPermissionManager.grantRuntimePermission, the
+      # camera op's uid mode, USER_SET): the dialog finishes with its result, the application gets
+      # PERMISSION_GRANTED in onRequestPermissionsResult and checkSelfPermission agrees (the
+      # permission cache of its process invalidated); its window turns green under its action
+      # bar, the "C" of its label inked, no dialog left.
+      aa_e2e(process-permission-allow CODE 0 GOLDEN process-permission-allow.txt
+        FRAME 1080x1920 "540,28,#1A1B20" "4,175,#787A84" "540,1000,#00A000" "300,1420,#00A000" "20,1800,#00A000"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --trace-input --input "after-frames 1\nsleep 30000\nsettle 3000\ntap 540 992\nsettle 5000\nquit"
+             ${S}/permission-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.permission)
+      # ... the grant outlives the run (runtime-permissions.xml of the permission module's
+      # device-protected data): started again on the same data, the application holds CAMERA
+      # from the start, asks nothing, and is green at once.
+      aa_e2e(process-permission-restart CODE 0 GOLDEN process-permission-restart.txt DATA_OF process-permission-allow
+        FRAME 1080x1920 "540,28,#1A1B20" "4,175,#787A84" "540,1000,#00A000" "20,1800,#00A000"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 3000\nquit"
+             ${S}/permission-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.permission)
+      set_tests_properties(e2e-process-permission-allow PROPERTIES FIXTURES_SETUP permission-granted)
+      set_tests_properties(e2e-process-permission-restart PROPERTIES FIXTURES_REQUIRED permission-granted)
+      # ... "Don't allow" denies it (USER_SET): PERMISSION_DENIED, still denied, red window.
+      aa_e2e(process-permission-deny CODE 0 GOLDEN process-permission-deny.txt
+        FRAME 1080x1920 "540,28,#1A1B20" "4,175,#787A84" "540,1000,#C00000" "300,1420,#C00000" "20,1800,#C00000"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --trace-input --input "after-frames 1\nsleep 30000\nsettle 3000\ntap 540 1286\nsettle 5000\nquit"
+             ${S}/permission-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.permission)
       # ... and goes away after LENGTH_SHORT (2 s, 333 ms more for a text toast): its window and
       # layer are removed, the display shows the activity alone again.
       aa_e2e(process-toast-end CODE 0 GOLDEN process-toast-end.txt

@@ -759,8 +759,43 @@ demanderaient `ChooseAccountActivity` : erreur `ERROR_CODE_UNSUPPORTED_OPERATION
   défaut.
 Vérifié à la main : la section « Permissions granted » de Self-Check affiche les permissions de
 microG avec leurs libellés (« Permission to access approximate location only in the
-foreground »…). Toutes y sont accordées : AnyAndroid accorde les permissions que le manifeste
-demande, sans écran de demande.
+foreground »…). Elles y étaient toutes accordées ; depuis le 23 décembre, les permissions
+d'exécution d'une application hors de l'image (microG en est une) partent refusées, voir
+ci-dessous.
+
+**Permissions d'exécution** (23 décembre, priorité 10 de RESTE-A-FAIRE) : une permission
+dangereuse du registre, demandée par une application qui n'est pas de l'image et vise l'API 23 ou
+plus, part refusée (`checkSelfPermission`, `checkPermission`, `checkUidPermission`). Les paquets
+de l'image gardent ce qu'ils demandent (approximation des octrois par défaut de
+`DefaultPermissionGrantPolicy` et des rôles), une application visant moins que l'API 23 aussi
+(sans l'écran de revue). `Activity.requestPermissions` lance le vrai `PermissionController` du
+module `com.android.permission` (APEX de l'image, trouvé par `getPermissionControllerPackageName`
+comme `getRequiredPermissionControllerLPr`) dans son propre processus ; sa
+`GrantPermissionsActivity` affiche sa vraie boîte « Allow … to take pictures and record
+video? » ; « While using the app » appelle `grantRuntimePermission`, `setUidMode` de l'opération
+et `updatePermissionFlags` (USER_SET), puis l'application reçoit `PERMISSION_GRANTED` dans
+`onRequestPermissionsResult` ; « Don't allow » donne `PERMISSION_DENIED`. L'état (accordée,
+drapeaux) est celui de `UidPermissionState`, par paquet pour l'utilisateur 0, écrit à chaque
+changement dans `/data/misc_de/0/apexdata/com.android.permission/runtime-permissions.xml` (format
+de `RuntimePermissionsPersistence`) et relu au démarrage suivant. Services ajoutés ou complétés :
+`permissionmgr` (`grantRuntimePermission`, `revokeRuntimePermission`, `getPermissionFlags`,
+`updatePermissionFlags`, `getPermissionRequestState` du `PermissionService` du module d'accès
+d'Android 17, `shouldShowRequestPermissionRationale`, écouteurs, groupes de permissions lus dans
+les `<permission-group>` de `framework-res`), cache `package_info_cache` de chaque processus
+invalidé à chaque changement ; `appops` garde les modes posés par `setMode` et `setUidMode`
+(détenteurs de `MANAGE_APP_OPS_MODES`) ; services `role` (aucun rôle) et
+`ecm_enhanced_confirmation` (rien de restreint) ; `scheduleEnterAnimationComplete` envoyé à
+l'activité reprise (sans lui `GrantPermissionsActivity` ignore les touchers). Preuves (vrai
+`framework.jar` et vrai `PermissionController`, chacune lancée trois fois) : e2e
+`process-permission-dialog` (la boîte sondée au pixel), `process-permission-allow` (fenêtre
+verte, « accordée »), `process-permission-restart` (relancée sur les mêmes données : accordée
+dès le départ, rien n'est demandé), `process-permission-deny` (fenêtre rouge, « refusée »).
+Non fait : les permissions restreintes (SMS, journal d'appels) ne sont pas exemptées par
+l'installateur ; ni « Only this time » à durée limitée (session ponctuelle non suivie), ni
+révocation qui tue l'application, ni permissions d'arrière-plan ou de position approximative
+vérifiées ; les modes d'`appops` ne survivent pas à un redémarrage ; l'activité derrière la boîte
+n'est pas visible (activités translucides non gérées) ; les octrois par défaut des paquets de
+l'image ne suivent pas `default-permissions` ni les rôles.
 
 **Fournisseurs de l'application** : `getContentProvider` d'une autorité de l'application répond
 comme `ContentProviderHelper` pour un appelant dont le processus peut l'héberger (`canRunHere`) :

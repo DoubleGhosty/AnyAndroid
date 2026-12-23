@@ -279,6 +279,18 @@ Fait et vérifié (voir STATUS.md pour le détail) :
   résolution, la CI Windows mesurait 14 ms par attente de 1 ms) ; `unlink`/`rename` POSIX dans
   le bac à sable ; `ServicesProbe` vérifie que chaque méthode de service surcharge bien
   l'interface réelle.
+- **Permissions d'exécution** (23 décembre) : une permission dangereuse d'une application hors
+  de l'image (API 23 ou plus) part refusée ; `requestPermissions` lance le vrai
+  `PermissionController` de l'APEX `com.android.permission` dans son processus, sa boîte accorde
+  ou refuse pour de bon (`RuntimePermissions`, fichier `runtime-permissions.xml` du module).
+  Pièges : sans `scheduleEnterAnimationComplete` (envoyé à `activityResumed`),
+  `GrantPermissionsActivity` avale tous les touchers ; il lui faut les services `role` et
+  `ecm_enhanced_confirmation` ; le cache `package_info_cache` de chaque processus doit être
+  invalidé à chaque changement (`SystemCaches.invalidate`). `--frame-out` garde désormais la
+  dernière image par numéro (deux compositions simultanées pouvaient écrire l'ancienne en
+  dernier). Les applications installées qui ne sont pas de l'image (microG compris) n'ont plus
+  leurs permissions d'exécution d'office. e2e `process-permission-dialog`, `-allow`, `-restart`
+  (option `DATA_OF` d'`aa_e2e` : relance sur les données d'un autre test), `-deny`.
 
 Étiquettes de `HandleTable` déjà prises (uniques, vérifiées par `check_handle_kinds.cmake`) :
 0x1101 ColorSpace, 0x1102 RenderNode, 0x1103 Paint, 0x1104-0x1108 polices, 0x1109 Path,

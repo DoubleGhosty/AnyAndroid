@@ -1,0 +1,10 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.permission (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+au départ : CAMERA accordée, INTERNET accordée
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+CAMERA déjà accordée
+activité au premier plan

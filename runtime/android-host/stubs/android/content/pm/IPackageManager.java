@@ -39,6 +39,8 @@ public interface IPackageManager extends IInterface {
 
   int checkUidPermission(String permName, int uid) throws RemoteException;
 
+  String getPermissionControllerPackageName() throws RemoteException;
+
   boolean hasSystemFeature(String name, int version) throws RemoteException;
 
   ParceledListSlice getSystemAvailableFeatures() throws RemoteException;

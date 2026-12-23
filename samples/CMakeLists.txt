@@ -64,6 +64,7 @@ aa_sample(sound-demo)
 aa_sample(jobs-demo)
 aa_sample(resources-demo)
 aa_sample(net-demo)
+aa_sample(permission-demo)
 # native-lib: a real lib/x86_64/libnative.so (jni/native.c, G4), built by clang and lld for
 # x86_64-linux-android26 without the NDK, against empty stand-ins of libc.so and liblog.so so that
 # its DT_NEEDED names them; the arm64-v8a one stays a stub (not runnable yet). Built as the NDK

@@ -196,9 +196,11 @@ XL.
   ne change pas la configuration. Les activités translucides ne sont pas gérées, ni les tâches en
   fenêtres séparées, ni `singleInstancePerTask`, ni les documents récents. *L*.
 
-**Permissions.** Toutes sont accordées (STATUS, ligne 762). Il manque les demandes à
-l'exécution par le `PermissionController` de l'image. C'est un enjeu de sécurité et de
-fidélité. *M*.
+**Permissions.** Les demandes à l'exécution passent par le vrai `PermissionController` de
+l'image depuis le 23 décembre (STATUS, « Permissions d'exécution »). Il reste : les permissions
+restreintes, « Only this time » à durée limitée, la révocation qui tue l'application, les modes
+d'`appops` gardés entre deux exécutions, les octrois par défaut des paquets de l'image d'après
+`default-permissions` et les rôles, l'écran de réglage des permissions d'une application. *S à M*.
 
 **Lanceur et produit pour le grand public.**
 - Aujourd'hui, tout se lance par une ligne de commande `exec --bootclasspath … --system-image …`.
@@ -264,7 +266,8 @@ entières d'applications.
 9. **`clipboard` et notifications vers Windows** (M). Sans utilisateur. `clipboard` fait le
    22 décembre (e2e `process-clipboard`).
 10. **Demandes de permissions à l'exécution** par le `PermissionController` de l'image (M). Sans
-    utilisateur.
+    utilisateur. **Fait le 23 décembre** (e2e `process-permission-dialog`, `-allow`, `-restart`,
+    `-deny`) ; restent les cas listés en §2.3.
 11. **ADR OpenGL ES** (ANGLE ou rendu logiciel), puis EGL et GLES2 jusqu'à Gallery2 (XL). Sans
     utilisateur pour l'ADR et le prototype ; il approuve la dépendance.
 12. **MediaCodec sur Media Foundation** (AAC, H.264) (L). Sans utilisateur.
