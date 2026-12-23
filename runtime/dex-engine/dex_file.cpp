@@ -221,7 +221,17 @@ void DexFile::parse(const DexFile* shared) {
       if (off >= limit_) throw_format("chaîne " + std::to_string(i) + " hors limites");
       ByteReader s(data_, off);
       uint32_t utf16_size = s.uleb128();
-      std::u16string u = text::mutf8_to_utf16(data_.subspan(s.pos()));
+      // Most strings are ASCII (bytes 0x01-0x7F up to the terminating 0): their MUTF-8, UTF-16
+      // and UTF-8 forms have the same characters, so the bytes are taken as they are.
+      std::span<const uint8_t> bytes = data_.subspan(s.pos());
+      size_t n = 0;
+      while (n < bytes.size() && bytes[n] != 0 && bytes[n] < 0x80) ++n;
+      if (n < bytes.size() && bytes[n] == 0) {
+        if (n != utf16_size) throw_format("longueur de chaîne " + std::to_string(i) + " incohérente");
+        strings->emplace_back(reinterpret_cast<const char*>(bytes.data()), n);
+        continue;
+      }
+      std::u16string u = text::mutf8_to_utf16(bytes);
       if (u.size() != utf16_size) throw_format("longueur de chaîne " + std::to_string(i) + " incohérente");
       strings->push_back(text::utf16_to_utf8(u));
     }
