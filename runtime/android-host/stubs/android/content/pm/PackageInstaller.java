@@ -16,7 +16,6 @@ public class PackageInstaller {
     public int userId;
     public String installerPackageName;
     public int installerUid;
-    public String resolvedBaseCodePath;
     public float progress;
     public boolean sealed;
     public boolean active;
