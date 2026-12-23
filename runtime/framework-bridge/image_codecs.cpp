@@ -1,17 +1,20 @@
-// The image formats other than PNG that Android's decoders read (SkCodec: JPEG, WebP, GIF, BMP,
+// The image formats other than PNG that Android's decoders read, and Bitmap.compress's encoders (SkCodec: JPEG, WebP, GIF, BMP,
 // ICO, HEIF), decoded by the Windows Imaging Component, which ships these codecs with Windows.
 // The first frame, in straight (unpremultiplied) 8-bit sRGB, as SkCodec gives it to
 // BitmapFactory and ImageDecoder; no EXIF rotation (BitmapFactory ignores it).
 
 #include "framework-bridge/bridge.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
 #include <initguid.h>
+#include <objbase.h>
 #include <wincodec.h>
 #endif
 
@@ -80,8 +83,77 @@ bool decode_with_platform_codec(const uint8_t* data, size_t size, DecodedImage& 
   if (balance) CoUninitialize();
   return ok;
 }
+
+std::vector<uint8_t> encode_with_platform_codec(EncodedFormat format, int32_t quality, uint32_t width, uint32_t height,
+                                                const uint32_t* argb) {
+  std::vector<uint8_t> out;
+  if (width == 0 || height == 0 || uint64_t(width) * height > (uint64_t(1) << 28)) return out;
+  bool jpeg = format == EncodedFormat::kJpeg;
+  // 32bppBGRA (0xAARRGGBB words) for PNG; 24bppBGR rows, padded to 4 bytes, for JPEG.
+  UINT stride = jpeg ? (width * 3 + 3) & ~3u : width * 4;
+  std::vector<uint8_t> pixels(size_t(stride) * height);
+  for (uint32_t y = 0; y < height; ++y) {
+    uint8_t* row = pixels.data() + size_t(stride) * y;
+    for (uint32_t x = 0; x < width; ++x) {
+      uint32_t c = argb[size_t(y) * width + x];
+      if (jpeg) {
+        uint32_t a = c >> 24;
+        for (int i = 0; i < 3; ++i) row[3 * x + i] = uint8_t((((c >> (8 * i)) & 0xFF) * a + 127) / 255);
+      } else {
+        std::memcpy(row + 4 * x, &c, 4);
+      }
+    }
+  }
+  HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  bool balance = SUCCEEDED(init);
+  {
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IStream> stream;
+    ComPtr<IWICBitmapEncoder> encoder;
+    ComPtr<IWICBitmapFrameEncode> frame;
+    ComPtr<IPropertyBag2> options;
+    WICPixelFormatGUID pixel_format = jpeg ? GUID_WICPixelFormat24bppBGR : GUID_WICPixelFormat32bppBGRA;
+    WICPixelFormatGUID wanted = pixel_format;
+    bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory,
+                                         reinterpret_cast<void**>(factory.out()))) &&
+              SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, stream.out())) &&
+              SUCCEEDED(factory->CreateEncoder(jpeg ? GUID_ContainerFormatJpeg : GUID_ContainerFormatPng, nullptr,
+                                               encoder.out())) &&
+              SUCCEEDED(encoder->Initialize(stream.p, WICBitmapEncoderNoCache)) &&
+              SUCCEEDED(encoder->CreateNewFrame(frame.out(), options.out()));
+    if (ok && jpeg) {
+      PROPBAG2 name{};
+      name.pstrName = const_cast<LPOLESTR>(L"ImageQuality");
+      VARIANT value;
+      VariantInit(&value);
+      value.vt = VT_R4;
+      value.fltVal = float(std::clamp(quality, 0, 100)) / 100.0f;
+      ok = SUCCEEDED(options->Write(1, &name, &value));
+    }
+    ok = ok && SUCCEEDED(frame->Initialize(options.p)) && SUCCEEDED(frame->SetSize(width, height)) &&
+         SUCCEEDED(frame->SetPixelFormat(&pixel_format)) && IsEqualGUID(pixel_format, wanted) &&
+         SUCCEEDED(frame->WritePixels(height, stride, UINT(pixels.size()), pixels.data())) &&
+         SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
+    HGLOBAL memory = nullptr;
+    if (ok && SUCCEEDED(GetHGlobalFromStream(stream.p, &memory))) {
+      STATSTG stat{};
+      if (SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME))) {
+        if (const void* bytes = GlobalLock(memory)) {
+          const uint8_t* begin = static_cast<const uint8_t*>(bytes);
+          out.assign(begin, begin + size_t(stat.cbSize.QuadPart));
+          GlobalUnlock(memory);
+        }
+      }
+    }
+  }
+  if (balance) CoUninitialize();
+  return out;
+}
 #else
 bool decode_with_platform_codec(const uint8_t*, size_t, DecodedImage&) { return false; }
+std::vector<uint8_t> encode_with_platform_codec(EncodedFormat, int32_t, uint32_t, uint32_t, const uint32_t*) {
+  return {};
+}
 #endif
 
 }  // namespace aa::bridge

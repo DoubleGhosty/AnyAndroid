@@ -246,6 +246,11 @@ struct DecodedImage {
   std::string mime;
 };
 bool decode_with_platform_codec(const uint8_t* data, size_t size, DecodedImage& out);
+// Bitmap.compress's JPEG (quality 0-100, opaque: the pixels composited on black as Skia's encoder
+// reads premultiplied colours) and PNG (straight alpha) by the platform's encoders; empty on failure.
+enum class EncodedFormat { kJpeg, kPng };
+std::vector<uint8_t> encode_with_platform_codec(EncodedFormat format, int32_t quality, uint32_t width, uint32_t height,
+                                                const uint32_t* argb);
 // Opaque sun.misc.Unsafe offset of an instance field slot (Field.getOffset()).
 int64_t unsafe_field_offset(uint32_t slot);
 

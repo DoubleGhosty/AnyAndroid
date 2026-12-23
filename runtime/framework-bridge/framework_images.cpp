@@ -26,6 +26,7 @@
 
 #include "framework-bridge/handles.h"
 #include "framework-bridge/native_memory.h"
+#include "framework-bridge/skia_bridge.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkPixmap.h"
@@ -757,14 +758,107 @@ void register_bitmap(rt::NativeRegistry& r) {
   r.bind(bm, "nativeIsSRGB", "(J)Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(true); });
   r.bind(bm, "nativeIsSRGBLinear", "(J)Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(false); });
 
-  r.bind(bm, "nativeComputeColorSpace", "(J)Landroid/graphics/ColorSpace;",
-         [](Runtime&, NativeArgs&) -> uint64_t { return kNull; });
+  // Bitmap_computeColorSpace and GraphicsJNI::getColorSpace: none for ALPHA_8; the named sRGB
+  // spaces (their EXTENDED variants for RGBA_F16); else the matching ColorSpace, or a new
+  // ColorSpace.Rgb "Unknown" of the same XYZ D50 matrix and transfer function.
+  r.bind(bm, "nativeComputeColorSpace", "(J)Landroid/graphics/ColorSpace;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto b = bitmap(rt, a.i64(0));
+    int32_t config;
+    int64_t space;
+    {
+      std::lock_guard<std::mutex> guard(b->lock);
+      config = b->config, space = b->color_space_ptr;
+    }
+    constexpr int32_t kAlpha8 = 1, kRgbaF16 = 6;  // Bitmap.Config nativeInt
+    if (config == kAlpha8) return kNull;
+    sk_sp<SkColorSpace> cs = space ? skia_color_space(rt, space) : SkColorSpace::MakeSRGB();
+    auto named = [&](const char* name) -> uint64_t {
+      Handle n = Handle(rt.call_static("Landroid/graphics/ColorSpace$Named;", "valueOf",
+                                       "(Ljava/lang/String;)Landroid/graphics/ColorSpace$Named;",
+                                       {rt.new_string_utf8(name)}));
+      return rt.call_static("Landroid/graphics/ColorSpace;", "get",
+                            "(Landroid/graphics/ColorSpace$Named;)Landroid/graphics/ColorSpace;", {n});
+    };
+    sk_sp<SkColorSpace> linear = SkColorSpace::MakeSRGBLinear();
+    bool is_linear = SkColorSpace::Equals(cs.get(), linear.get());
+    if (config == kRgbaF16) {
+      if (cs->isSRGB()) return named("EXTENDED_SRGB");
+      if (is_linear) return named("LINEAR_EXTENDED_SRGB");
+    } else if (cs->isSRGB()) {
+      return named("SRGB");
+    } else if (is_linear) {
+      return named("LINEAR_SRGB");
+    }
+    skcms_Matrix3x3 xyz;
+    if (!cs->toXYZD50(&xyz)) return kNull;
+    skcms_TransferFunction fn;
+    cs->transferFn(&fn);
+    skcms_TFType type = skcms_TransferFunction_getType(&fn);
+    if (type == skcms_TFType_PQish) return named("BT2020_PQ");
+    if (type == skcms_TFType_HLGish) return named("BT2020_HLG");
+    auto words = [](double v) {
+      uint64_t bits;
+      std::memcpy(&bits, &v, sizeof bits);
+      return std::pair<uint32_t, uint32_t>{uint32_t(bits), uint32_t(bits >> 32)};
+    };
+    std::vector<uint32_t> args;
+    for (float v : {fn.a, fn.b, fn.c, fn.d, fn.e, fn.f, fn.g}) {
+      auto [lo_word, hi_word] = words(double(v));
+      args.push_back(lo_word), args.push_back(hi_word);
+    }
+    Handle params = construct(rt, "Landroid/graphics/ColorSpace$Rgb$TransferParameters;", "(DDDDDDD)V", args);
+    Handle matrix = rt.new_array("[F", 9);
+    // Java's matrix is column-major (GraphicsJNI::getColorSpace).
+    float values[9];
+    for (int i = 0; i < 3; ++i) {
+      for (int j = 0; j < 3; ++j) values[3 * j + i] = xyz.vals[i][j];
+    }
+    std::memcpy(rt.array(matrix, "float[]").data.data(), values, sizeof values);
+    Handle match = Handle(rt.call_static("Landroid/graphics/ColorSpace;", "match",
+                                         "([FLandroid/graphics/ColorSpace$Rgb$TransferParameters;)Landroid/graphics/ColorSpace;",
+                                         {matrix, params}));
+    if (match != kNull) return rt::ret_obj(match);
+    return rt::ret_obj(construct(rt, "Landroid/graphics/ColorSpace$Rgb;",
+                                 "(Ljava/lang/String;[FLandroid/graphics/ColorSpace$Rgb$TransferParameters;)V",
+                                 {rt.new_string_utf8("Unknown"), matrix, params}));
+  });
 
   r.bind(bm, "nativeSetColorSpace", "(JJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto b = bitmap(rt, a.i64(0));
     std::lock_guard<std::mutex> guard(b->lock);
     b->color_space_ptr = a.i64(2);
     return 0;
+  });
+
+  // Bitmap_compress: JPEG and PNG encoded, then written to the stream through tempStorage;
+  // false when the format has no encoder here (WEBP*: WIC has no WebP encoder) or it fails.
+  r.bind(bm, "nativeCompress", "(JIILjava/io/OutputStream;[B)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto b = bitmap(rt, a.i64(0));
+    int32_t format = a.i32(2), quality = a.i32(3);
+    Handle stream = a.h(4), storage = a.h(5);
+    constexpr int32_t kJpeg = 0, kPng = 1;  // Bitmap.CompressFormat nativeInt
+    if (format != kJpeg && format != kPng) return rt::ret_bool(false);
+    std::vector<uint32_t> colors;
+    int32_t w, h;
+    {
+      std::lock_guard<std::mutex> guard(b->lock);
+      if (b->recycled) return rt::ret_bool(false);
+      w = b->width, h = b->height;
+      colors.resize(size_t(w) * size_t(h));
+      read_colors(*b, 0, 0, w, h, colors.data(), size_t(w));
+    }
+    std::vector<uint8_t> bytes = encode_with_platform_codec(format == kJpeg ? EncodedFormat::kJpeg : EncodedFormat::kPng,
+                                                            quality, uint32_t(w), uint32_t(h), colors.data());
+    if (bytes.empty()) return rt::ret_bool(false);
+    rt::ArrayObject& temp = rt.array(storage, "byte[]");
+    size_t cap = temp.length;
+    if (cap == 0) return rt::ret_bool(false);
+    for (size_t at = 0; at < bytes.size(); at += cap) {
+      size_t n = std::min(cap, bytes.size() - at);
+      std::memcpy(rt.array(storage, "byte[]").data.data(), bytes.data() + at, n);
+      rt.call_virtual(stream, "write", "([BII)V", {storage, 0, uint32_t(n)});
+    }
+    return rt::ret_bool(true);
   });
 
   r.bind(bm, "nativeRecycle", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
