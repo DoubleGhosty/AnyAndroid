@@ -105,6 +105,15 @@ bool decode_with_platform_codec(const uint8_t* data, size_t size, DecodedImage& 
 std::string platform_codec_last_error() { return last_error(); }
 
 bool platform_codec_available(const char* mime) {
+  // WebP: a 4x2 lossless image actually decoded, the creation of a listed decoder not proving
+  // that it works everywhere.
+  if (std::strcmp(mime, "image/webp") == 0) {
+    static const uint8_t kSample[] = {82, 73, 70, 70, 32, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 76, 19, 0, 0, 0,
+                                      47, 3, 64, 0, 16, 15, 16, 251, 63, 255, 15, 252, 143, 10, 101, 136, 232, 127,
+                                      0, 0};
+    DecodedImage probe;
+    return decode_with_platform_codec(kSample, sizeof kSample, probe);
+  }
   HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   bool balance = SUCCEEDED(init);
   bool found = false;
@@ -121,7 +130,10 @@ bool platform_codec_available(const char* mime) {
         GUID container{};
         if (SUCCEEDED(item->QueryInterface(IID_IWICBitmapDecoderInfo, reinterpret_cast<void**>(info.out()))) &&
             SUCCEEDED(info->GetContainerFormat(&container)) && std::strcmp(mime_of(container), mime) == 0) {
-          found = true;
+          // Registered is not enough: Windows Server lists a WebP decoder that fails to initialize
+          // (WINCODEC_ERR_COMPONENTINITIALIZEFAILURE), so the decoder must be created.
+          ComPtr<IWICBitmapDecoder> instance;
+          found = SUCCEEDED(info->CreateInstance(instance.out()));
         }
         item->Release();
       }
