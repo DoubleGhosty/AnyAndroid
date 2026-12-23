@@ -18,7 +18,7 @@
 // Limits: WAV, Ogg Vorbis, MP3 and AAC (M4A, ADTS) only (media_decoder.h); more than two channels keep the first two;
 // stream ids are sequential (StreamMap's perfect hash gives other numbers).
 //
-// Handle table: 0x1136 (one entry per SoundPool, in SoundPool.mNativeContext).
+// Handle table: 0x113F (one entry per SoundPool, in SoundPool.mNativeContext).
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -81,7 +81,7 @@ struct Pool {
 };
 
 HandleTable<Pool>& pools() {
-  static auto* t = new HandleTable<Pool>(0x1136);  // never destroyed
+  static auto* t = new HandleTable<Pool>(0x113F);  // never destroyed
   return *t;
 }
 

@@ -4,7 +4,9 @@
 #
 #   cmake -DROOT=<source dir> -P check_handle_kinds.cmake
 
-set(decl "HandleTable<[^>]+>[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*[({][ \t]*(0[xX][0-9a-fA-F]+)")
+# A table declared by name (HandleTable<T> t(0x...), or {0x...} in a struct) or made by `new`
+# (static auto* t = new HandleTable<T>(0x...)).
+set(decl "HandleTable<[^>]+>([ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*)?[({][ \t]*(0[xX][0-9a-fA-F]+)")
 file(GLOB_RECURSE sources ${ROOT}/runtime/*.cpp ${ROOT}/runtime/*.h)
 set(count 0)
 foreach(f ${sources})
@@ -14,7 +16,7 @@ foreach(f ${sources})
     if(NOT line MATCHES "${decl}")
       continue()  # the rest of a line split at a ';'
     endif()
-    math(EXPR tag "${CMAKE_MATCH_1} & 0x7fff" OUTPUT_FORMAT HEXADECIMAL)  # as HandleTable's constructor
+    math(EXPR tag "${CMAKE_MATCH_2} & 0x7fff" OUTPUT_FORMAT HEXADECIMAL)  # as HandleTable's constructor
     if(DEFINED owner_${tag})
       message(SEND_ERROR "étiquette de poignée ${tag} utilisée deux fois : ${owner_${tag}} et ${rel}")
     endif()

@@ -14,7 +14,7 @@
 // Limits: PCM only (8, 16, 32-bit and float), mono or stereo; no offload, no direct output,
 // no volume shapers, no routing; the playback rate changes the resampling, not the speed of time.
 //
-// Handle table: 0x1135 (one entry per track, in AudioTrack.mNativeTrackInJavaObj).
+// Handle table: 0x113E (one entry per track, in AudioTrack.mNativeTrackInJavaObj).
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -53,7 +53,7 @@ struct TrackEntry {
 };
 
 HandleTable<TrackEntry>& tracks() {
-  static auto* t = new HandleTable<TrackEntry>(0x1135);  // never destroyed
+  static auto* t = new HandleTable<TrackEntry>(0x113E);  // never destroyed
   return *t;
 }
 
