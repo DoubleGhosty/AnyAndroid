@@ -214,9 +214,19 @@ d'`appops` gardés entre deux exécutions, les octrois par défaut des paquets d
 - *Effort* : L. *Utilisateur* : décisions (forme de distribution, certificat de signature).
 
 **Performance.** Le bytecode est interprété, sans JIT. GmsCore met encore environ 18 s à
-démarrer. Chaque processus refait l'amorçage. *Comment* : profiler d'abord. Ensuite, une image
-préchargée des classes du framework (ce qui tiendrait lieu de zygote, puisque `fork` n'existe pas
-sous Windows), puis un JIT x86_64 ou une compilation à l'avance. *Effort* : XL.
+démarrer. Chaque processus refait l'amorçage. *Mesuré le 23 décembre* (`tools/dev/sample.cpp`,
+profileur par échantillonnage) : le premier poste n'était pas l'interpréteur mais l'ouverture des
+modules APEX (66 % du temps de calcul du démarrage de DeskClock : décompression des `.capex` et
+CRC). Après inflate par table et boucle rapide, CRC par PCLMULQDQ, image des APEX lue en place,
+chaînes DEX ASCII sans conversion, caches en ligne des appels et registres sans allocation :
+basic-activity jusqu'à sa 1re image 20,9-31,4 s -> 7,8-9,9 s, DeskClock jusqu'à `onResume`
+23,9-30,6 s -> 9,4-12,1 s (3 exécutions alternées, mêmes images). Reste en tête : l'ouverture des
+APEX (environ 4 s cumulés sur les trois processus de DeskClock : `VMClassLoader` ouvre chaque jar
+du `BOOTCLASSPATH`, donc décompresse chaque `.capex`, dans chaque processus). *Comment* : un cache
+des `.capex` décompressés comme `/data/apex/decompressed` d'apexd (décision : place disque,
+emplacement hors du `--data-dir` des tests), puis une image préchargée des classes du framework
+(ce qui tiendrait lieu de zygote, puisque `fork` n'existe pas sous Windows), puis un JIT x86_64 ou
+une compilation à l'avance. *Effort* : XL.
 
 **Sécurité et isolation.** Le modèle de menaces traite le code Android comme non fiable. Pourtant,
 le code natif des `.so` tourne directement dans le processus, avec tous les droits de l'utilisateur
@@ -306,7 +316,8 @@ entières d'applications.
   seule machine. HWUI et les applications
   supposent souvent un GPU ; le coût réel est inconnu.
 - **Performance** : même complètes, les applications lourdes pourraient rester trop lentes avec un
-  interpréteur et une traduction ARM de ×2 à ×5. Rien n'est mesuré.
+  interpréteur et une traduction ARM de ×2 à ×5. Le démarrage est mesuré (voir « Performance »
+  plus haut) ; le débit de l'interpréteur sur une application lourde ne l'est pas encore.
 - **Mécanismes propres à Windows** : la correction de `%fs` par VEH vers les emplacements TLS du
   TEB, `QueueUserAPC2` (Windows 11) et `WSADuplicateSocketW` lient le projet à Windows 10 ou 11
   récents. Ils sont fragiles face à du code qui se protège (anti-triche, DRM).
