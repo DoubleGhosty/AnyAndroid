@@ -94,6 +94,13 @@ public final class Launcher {
   }
 
   /**
+   * Set on the main thread by a probe that ends the run (ProcessDebug): what the probe asked for
+   * last (PlatformProbe ends its task) reaches this thread while the first process ends the others,
+   * before or after, and is not part of the run.
+   */
+  static boolean ended;
+
+  /**
    * Prints the lifecycle events of the application's activities. With `foreground`, in the
    * application's processes when system_server is apart (ADR-012 M2e): "activité au premier
    * plan" at the end of a resume (onActivityPostResumed), on the main thread, before anything
@@ -110,6 +117,10 @@ public final class Launcher {
       this.foreground = foreground;
     }
 
+    private static void cycle(Activity a, String event) {
+      if (!ended) log("cycle : " + a.getLocalClassName() + "." + event);
+    }
+
     @Override
     public void onActivityPostResumed(Activity a) {
       if (foreground) log("activité au premier plan");
@@ -117,27 +128,27 @@ public final class Launcher {
 
     @Override
     public void onActivityCreated(Activity a, Bundle state) {
-      log("cycle : " + a.getLocalClassName() + ".onCreate");
+      cycle(a, "onCreate");
     }
 
     @Override
     public void onActivityStarted(Activity a) {
-      log("cycle : " + a.getLocalClassName() + ".onStart");
+      cycle(a, "onStart");
     }
 
     @Override
     public void onActivityResumed(Activity a) {
-      log("cycle : " + a.getLocalClassName() + ".onResume");
+      cycle(a, "onResume");
     }
 
     @Override
     public void onActivityPaused(Activity a) {
-      log("cycle : " + a.getLocalClassName() + ".onPause");
+      cycle(a, "onPause");
     }
 
     @Override
     public void onActivityStopped(Activity a) {
-      log("cycle : " + a.getLocalClassName() + ".onStop");
+      cycle(a, "onStop");
     }
 
     @Override
@@ -145,7 +156,7 @@ public final class Launcher {
 
     @Override
     public void onActivityDestroyed(Activity a) {
-      log("cycle : " + a.getLocalClassName() + ".onDestroy");
+      cycle(a, "onDestroy");
     }
   }
 }

@@ -122,6 +122,7 @@ public final class ProcessDebug extends android.os.Binder {
           Object app = Reflect.callStatic(Reflect.type("android.app.ActivityThread"), "currentApplication");
           Object result = Class.forName(className).getMethod("run", Object.class).invoke(null, app);
           keep[0] = Boolean.FALSE.equals(result);
+          Launcher.ended = !keep[0];
         } catch (ReflectiveOperationException e) {
           Throwable cause = e.getCause() != null ? e.getCause() : e;
           System.out.println("sonde : échec " + cause);
