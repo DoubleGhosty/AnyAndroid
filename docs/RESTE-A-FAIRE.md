@@ -220,11 +220,10 @@ modules APEX (66 % du temps de calcul du démarrage de DeskClock : décompressio
 CRC). Après inflate par table et boucle rapide, CRC par PCLMULQDQ, image des APEX lue en place,
 chaînes DEX ASCII sans conversion, caches en ligne des appels et registres sans allocation :
 basic-activity jusqu'à sa 1re image 20,8-21,7 s -> 8,4-9,3 s, DeskClock jusqu'à `onResume`
-13,6 s (23,2 s au premier lancement) -> 5,8 s (24 décembre, 3 paires alternées, machine au repos, même image). Reste en tête : l'ouverture des
-APEX (environ 4 s cumulés sur les trois processus de DeskClock : `VMClassLoader` ouvre chaque jar
-du `BOOTCLASSPATH`, donc décompresse chaque `.capex`, dans chaque processus). *Comment* : un cache
-des `.capex` décompressés comme `/data/apex/decompressed` d'apexd (décision : place disque,
-emplacement hors du `--data-dir` des tests), puis une image préchargée des classes du framework
+13,6 s (23,2 s au premier lancement) -> 5,8 s (24 décembre, 3 paires alternées, machine au repos, même image). Les `.capex` décompressés sont
+gardés d'un lancement à l'autre depuis le 24 décembre (`--apex-cache`, ADR-005). DeskClock jusqu'à `onResume` : de
+5,7 s à 3,9 s (trois paires alternées ; 7,9 s au lancement qui remplit le cache), sortie identique.
+*Comment*, pour la suite : une image préchargée des classes du framework
 (ce qui tiendrait lieu de zygote, puisque `fork` n'existe pas sous Windows), puis un JIT x86_64 ou
 une compilation à l'avance. *Effort* : XL.
 

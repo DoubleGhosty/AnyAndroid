@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <functional>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -10,7 +13,6 @@
 #include "apk-inspector/zip_reader.h"
 #include "axml_writer.h"
 #include "common/bytes.h"
-#include "image/source.h"
 #include "test.h"
 #include "xml_text.h"
 #include "zip_writer.h"
@@ -112,9 +114,9 @@ TEST(zip_round_trip_and_crc) {
   CHECK(zip->find("absent") == nullptr);
 }
 
-// stored_view: a stored entry as a view of the archive's bytes, with read()'s checks; the
-// bytes outlive the archive through release() (open_apex's apex_payload.img).
-TEST(zip_stored_view_checks_like_read) {
+// An archive read in place (an APEX of a system image): the same entries and the same checks as
+// one held in memory, without reading the entries that are not asked for.
+TEST(zip_read_in_place) {
   tool::ZipWriter w;
   w.add("stored.bin", bytes(dynamic_plaintext()), false);
   w.add("packed.bin", bytes(dynamic_plaintext()), true);
@@ -122,18 +124,67 @@ TEST(zip_stored_view_checks_like_read) {
   bad.compress = false;
   bad.corrupt_crc = true;
   w.add("bad.bin", bytes("donnees"), bad);
-  auto zip = apk::ZipArchive::open(w.finish());
-  std::span<const uint8_t> view = zip->stored_view(*zip->find("stored.bin"));
-  CHECK(std::vector<uint8_t>(view.begin(), view.end()) == zip->read("stored.bin"));
-  CHECK_THROWS(zip->stored_view(*zip->find("packed.bin")), FormatError);
-  CHECK_THROWS(zip->stored_view(*zip->find("bad.bin")), FormatError);
-  const size_t offset = size_t(view.data() - zip->raw().data()), size = view.size();
-  image::MemoryWindowSource src(zip->release(), offset, size);
-  CHECK_EQ(src.size(), uint64_t(dynamic_plaintext().size()));
-  std::vector<uint8_t> tail = src.read(size - 10, size_t(10));
-  CHECK(std::string(tail.begin(), tail.end()) == dynamic_plaintext().substr(dynamic_plaintext().size() - 10));
-  CHECK_THROWS(src.read(size - 9, size_t(10)), FormatError);
-  CHECK_THROWS(image::MemoryWindowSource(std::vector<uint8_t>(10), 4, 7), FormatError);
+  // More than the 64 KiB the end of the archive is looked for in.
+  w.add("large.bin", std::vector<uint8_t>(300000, 7), false);
+  const std::vector<uint8_t> data = w.finish();
+  auto whole = apk::ZipArchive::open(data);
+  uint64_t bytes_read = 0;
+  auto reader = [&](const std::vector<uint8_t>& d) {
+    return [&bytes_read, &d](uint64_t offset, std::span<uint8_t> out) {
+      CHECK(offset <= d.size() && out.size() <= d.size() - offset);
+      bytes_read += out.size();
+      std::copy_n(d.begin() + std::ptrdiff_t(offset), out.size(), out.begin());
+    };
+  };
+  auto zip = apk::ZipArchive::open(data.size(), reader(data));
+  CHECK(bytes_read < 70000);
+  CHECK(zip->raw().empty());
+  CHECK_EQ(zip->entries().size(), whole->entries().size());
+  for (size_t i = 0; i < zip->entries().size(); ++i) {
+    const apk::ZipEntry &a = zip->entries()[i], &b = whole->entries()[i];
+    CHECK_EQ(a.name, b.name);
+    CHECK_EQ(a.data_offset, b.data_offset);
+    CHECK_EQ(a.crc32, b.crc32);
+    CHECK_EQ(a.uncompressed_size, b.uncompressed_size);
+  }
+  for (const char* name : {"stored.bin", "packed.bin", "large.bin"}) CHECK(zip->read(name) == whole->read(name));
+  CHECK_THROWS(zip->read("bad.bin"), FormatError);
+
+  // Cut or altered anywhere, both ways refuse it or agree on what it holds.
+  tool::ZipWriter s;
+  s.add("a", bytes("bonjour"), false);
+  s.add("b", bytes(dynamic_plaintext()), true);
+  const std::vector<uint8_t> small = s.finish();
+  auto outcome = [](const std::function<std::unique_ptr<apk::ZipArchive>()>& open) {
+    std::string r;
+    try {
+      auto z = open();
+      for (const auto& e : z->entries()) {
+        r += e.name + ":" + std::to_string(e.data_offset) + ":";
+        try {
+          auto content = z->read(e);
+          r.append(content.begin(), content.end());
+        } catch (const FormatError&) {
+          r += "refusé";
+        }
+      }
+    } catch (const FormatError&) {
+      r = "archive refusée";
+    }
+    return r;
+  };
+  size_t refused = 0;
+  for (size_t i = 0; i < small.size(); ++i) {
+    std::vector<uint8_t> cut(small.begin(), small.begin() + std::ptrdiff_t(i));
+    std::vector<uint8_t> altered = small;
+    altered[i] ^= 0x41;
+    for (const auto* d : {&cut, &altered}) {
+      std::string in_memory = outcome([&] { return apk::ZipArchive::open(*d); });
+      CHECK(in_memory == outcome([&] { return apk::ZipArchive::open(d->size(), reader(*d)); }));
+      refused += in_memory == "archive refusée";
+    }
+  }
+  CHECK(refused >= small.size());  // every cut one at least
 }
 
 TEST(zip_rejects_malformed) {

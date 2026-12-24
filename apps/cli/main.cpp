@@ -50,6 +50,7 @@
 #include "headless/headless_backend.h"
 #include "headless/input_script.h"
 #include "image/aosp.h"
+#include "image/apex_cache.h"
 #include "image/filesystem.h"
 #include "resources/asset_manager.h"
 #include "vfs/vfs.h"
@@ -114,6 +115,8 @@ void usage() {
       "        est un autre, relancé s'il meurt (ADR-012 M2e) ; --app-in-system-server : le processus\n"
       "        principal de l'application est aussi system_server (comportement d'avant) ;\n"
       "      --data-dir <dossier> : bac à sable des zones inscriptibles (/data, /sdcard) ;\n"
+      "      --apex-cache <dossier|none> : modules APEX décompressés gardés d'un lancement à l'autre\n"
+      "        (défaut : %LOCALAPPDATA%\\AnyAndroid\\apex ; none : décompressés à chaque lancement) ;\n"
       "      --profile : à la fin, les méthodes les plus coûteuses (instructions, appels) sur stderr.\n"
       "      --trace-services : écrit sur stdout chaque appel du framework aux services de l'hôte.\n"
       "      --frame-out <fichier.png> : écrit chaque image publiée par une fenêtre (la dernière reste).\n"
@@ -184,7 +187,7 @@ bool parse_args(const std::vector<std::string>& argv, Args& a) {
                                                    "--get",       "--locale",   "--density", "--frame-out", "--title",
                                                    "--input", "--wall-clock", "--lib", "--call", "--process", "--binder-pipe",
                                                    "--uid", "--wall-clock-offset", "--push", "--apk", "--argv-hex",
-                                                   "--env-hex", "--dir"};
+                                                   "--env-hex", "--dir", "--apex-cache"};
   for (size_t i = 1; i < argv.size(); ++i) {
     const std::string& s = argv[i];
     if (a.command.empty() && !text::starts_with(s, "--")) {
@@ -625,9 +628,10 @@ void print_audio_summary() {
 // it for a system-as-root image: /product is /system/product), or of an APEX module under /apex
 // (MediaProvider of com.android.mediaprovider), read through the module's payload as /apex
 // serves it.
-std::vector<uint8_t> read_device_file(std::unique_ptr<image::FileSystem> fsys, const std::string& device) {
+std::vector<uint8_t> read_device_file(std::unique_ptr<image::FileSystem> fsys, const std::string& device,
+                                      std::shared_ptr<const image::ApexCache> cache = nullptr) {
   if (text::starts_with(device, "/apex/")) {
-    auto apexes = vfs::apex_mount(std::make_shared<image::SystemImage>(std::move(fsys)));
+    auto apexes = vfs::apex_mount(std::make_shared<image::SystemImage>(std::move(fsys)), std::move(cache));
     auto f = apexes->open(device.substr(5), 0, 0);
     std::vector<uint8_t> bytes(size_t(f->stat().size));
     size_t got = 0;
@@ -646,6 +650,22 @@ std::vector<uint8_t> read_device_file(std::unique_ptr<image::FileSystem> fsys, c
   }
 }
 
+// Where the decompressed APEX modules are kept between runs: --apex-cache, by default the user's
+// local application data. Outside --data-dir, which is one device's state: every device started
+// from the same image shares them. Empty: not kept.
+fs::path apex_cache_root(const Args& a) {
+  if (a.has("--apex-cache")) {
+    const std::string dir = a.get("--apex-cache");
+    return dir.empty() || dir == "none" ? fs::path() : fs::absolute(path_from_utf8(dir));
+  }
+  const wchar_t* local = _wgetenv(L"LOCALAPPDATA");
+  return local && *local ? fs::path(local) / "AnyAndroid" / "apex" : fs::path();
+}
+
+std::shared_ptr<const image::ApexCache> apex_cache(const Args& a) {
+  return image::ApexCache::open(apex_cache_root(a), path_from_utf8(a.get("--system-image")));
+}
+
 // The bytes of the APK an exec names: a file of the host, "image:<device path>" (a system
 // application of --system-image, ADR-012) or "data:/data/app/..." (an application installed at
 // run time, in the shared /data/app of --data-dir). Throws.
@@ -654,7 +674,7 @@ std::vector<uint8_t> read_app_file(const Args& a, const std::string& file) {
     if (!a.has("--system-image")) throw std::runtime_error("image: demande --system-image");
     image::OpenedImage img = image::open_image(path_from_utf8(a.get("--system-image")));
     auto fsys = image::open_filesystem(img.source);
-    return read_device_file(std::move(fsys), file.substr(6));
+    return read_device_file(std::move(fsys), file.substr(6), apex_cache(a));
   }
   if (text::starts_with(file, "data:/data/app/")) {
     // An application installed at run time (PackageInstallerService): its APK in the shared
@@ -884,6 +904,7 @@ int cmd_exec(const Args& a) {
       if (a.has("--system-image")) {
         image::OpenedImage img = image::open_image(path_from_utf8(a.get("--system-image")));
         lo.system = std::make_shared<image::SystemImage>(image::open_filesystem(img.source));
+        lo.apex_cache = apex_cache(a);
       } else if (fs::is_directory(bcp_dir)) {
         lo.base_dir = bcp_dir;  // the extracted boot class path, read-only
       }
@@ -927,6 +948,9 @@ int cmd_exec(const Args& a) {
       if (a.has("--system-image")) {
         cfg.child_options.push_back("--system-image");
         cfg.child_options.push_back(path_utf8(fs::absolute(path_from_utf8(a.get("--system-image")))));
+        const fs::path cache = apex_cache_root(a);
+        cfg.child_options.push_back("--apex-cache");
+        cfg.child_options.push_back(cache.empty() ? "none" : path_utf8(cache));
       }
       if (!host_dex_path.empty()) {
         cfg.child_options.push_back("--host-dex");
@@ -1713,6 +1737,7 @@ int cmd_elf_exec(const Args& a) {
     if (a.has("--system-image")) {
       image::OpenedImage img = image::open_image(path_from_utf8(a.get("--system-image")));
       lo.system = std::make_shared<image::SystemImage>(image::open_filesystem(img.source));
+      lo.apex_cache = apex_cache(a);
     } else if (!bcp_dir.empty() && fs::is_directory(bcp_dir)) {
       lo.base_dir = bcp_dir;
     }

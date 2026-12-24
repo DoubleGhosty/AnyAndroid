@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -34,32 +35,36 @@ struct ZipEntry {
   bool unsafe_name = false;
 };
 
-// Read-only view of a ZIP archive held in memory. Opening validates the
-// central directory and every local header; reading an entry decompresses
-// it, checks its CRC and enforces the size limits.
+// Read-only view of a ZIP archive, held in memory or read in place. Opening
+// validates the central directory and every local header; reading an entry
+// decompresses it, checks its CRC and enforces the size limits.
 class ZipArchive {
  public:
   static std::unique_ptr<ZipArchive> open(std::vector<uint8_t> data, const ZipLimits& limits = {});
+  // An archive of `size` bytes left where it is (an APEX of a system image): only the headers and
+  // the entries asked for are read. `read_at` fills the span with the bytes at an offset inside
+  // the archive, or throws.
+  using ReadAt = std::function<void(uint64_t offset, std::span<uint8_t> out)>;
+  static std::unique_ptr<ZipArchive> open(uint64_t size, ReadAt read_at, const ZipLimits& limits = {});
 
   const std::vector<ZipEntry>& entries() const { return entries_; }
   const ZipEntry* find(std::string_view name) const;
   std::vector<uint8_t> read(const ZipEntry& entry) const;
   std::vector<uint8_t> read(std::string_view name) const;
-  // A stored (method 0) entry, checked as read() checks it (sizes, CRC), as a view of the
-  // archive's bytes instead of a copy.
-  std::span<const uint8_t> stored_view(const ZipEntry& entry) const;
-  // Gives up the archive's bytes (to keep a stored_view alive without the archive); the
-  // archive must not be used afterwards.
-  std::vector<uint8_t> release() { return std::move(data_); }
   const std::vector<std::string>& warnings() const { return warnings_; }
+  // The archive's bytes; empty for an archive read in place.
   std::span<const uint8_t> raw() const { return data_; }
   uint64_t central_directory_offset() const { return cd_offset_; }
 
  private:
   ZipArchive() = default;
   void parse();
+  // The bytes [offset, offset + length): a view of data_, or read into `scratch`.
+  std::span<const uint8_t> bytes_at(uint64_t offset, uint64_t length, std::vector<uint8_t>& scratch) const;
 
   std::vector<uint8_t> data_;
+  ReadAt read_at_;  // set: the archive is read in place, data_ is empty
+  uint64_t size_ = 0;
   ZipLimits limits_;
   uint64_t cd_offset_ = 0;
   std::vector<ZipEntry> entries_;

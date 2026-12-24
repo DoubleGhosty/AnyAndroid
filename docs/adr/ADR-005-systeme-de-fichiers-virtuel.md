@@ -14,7 +14,7 @@ l'hôte. Elle est assemblée de montages, choisis par préfixe le plus long :
 | Chemin Android | Source | Accès |
 |---|---|---|
 | `/` | image système (*system-as-root*) lue directement (ext4/EROFS), ou à défaut la libcore extraite | lecture seule |
-| `/apex/<module>` | APEX de `/system/apex` ouverts à la demande (charge utile en mémoire) | lecture seule |
+| `/apex/<module>` | APEX de `/system/apex` ouverts à la demande, lus sur place ; `.capex` décompressés gardés sur l'hôte (voir plus bas) | lecture seule |
 | `/data/data/<paquet>`, `/data/user/0/<paquet>` | `<données>/<paquet>/data` | lecture/écriture |
 | `/data/user_de/0/<paquet>` | `<données>/<paquet>/data_de` | lecture/écriture |
 | `/data/local/tmp` | `<données>/<paquet>/tmp` | lecture/écriture |
@@ -25,6 +25,20 @@ l'hôte. Elle est assemblée de montages, choisis par préfixe le plus long :
 `<données>` est donné par `--data-dir`, sinon le dossier `appdata` voisin de la libcore extraite
 (`D:\AnyAndroid\donnees\appdata` sur le poste de développement). `--system-image` sert la base
 depuis l'image système ; sans lui, la libcore extraite (`image bootclasspath`) sert de racine.
+
+**Modules décompressés** (24 décembre 2026). Comme apexd dans `/data/apex/decompressed`, l'`original_apex`
+de chaque `.capex` est gardé d'un lancement à l'autre (`image::ApexCache`), dans `--apex-cache`, par
+défaut `%LOCALAPPDATA%\AnyAndroid\apex` (`none` : rien n'est gardé). Hors de `--data-dir` : c'est un
+dérivé de l'image, commun à tous les appareils lancés avec elle.
+
+- Un sous-dossier par image, nommé d'après le condensé de son chemin, de sa taille et de sa date : une
+  image non fiable ne peut pas fournir un module à une autre, même en copiant ses noms, versions et CRC.
+- À chaque ouverture, la taille et le CRC-32 annoncés par le `.capex` sont vérifiés sur tout le fichier,
+  comme le faisait la décompression : un module tronqué ou abîmé est refait.
+- Écriture sous un nom temporaire puis renommage : les processus qui démarrent ensemble voient un module
+  entier ou rien. Tout échec (disque plein, dossier interdit) laisse le module en mémoire, comme avant.
+- Place : 431 Mo pour les 28 modules que DeskClock ouvre dans l'image GSI. Une image inutilisée depuis
+  30 jours quitte le cache quand une nouvelle y entre.
 
 Règles :
 
@@ -75,6 +89,8 @@ drapeaux), attributs étendus (aucun), droits et propriétaires (sans effet) ; `
 `tests/unit/test_image.cpp` : normalisation et encodage des noms, bac à sable (écriture, ajout,
 lecture et écriture positionnelles, troncature, répertoires, renommage entre montages refusé,
 `..` contenu), suppression et renommage de fichiers ouverts (sémantique POSIX et repli), `/dev`, image système en lecture seule, liens internes et vers un montage
-inscriptible, boucle de liens, module APEX ouvert à la demande, points de montage listés.
+inscriptible, boucle de liens, module APEX ouvert à la demande, points de montage listés ;
+modules décompressés gardés, abîmés, écrits par plusieurs fils, d'une autre image, images oubliées
+(`apex_cache_*`) ; e2e `process-apex-cache-cold` et `-warm`.
 Bout en bout : `libcore-demo` écrit, relit, liste et supprime un fichier, et lit les données ICU du
 module i18n, avec la libcore extraite comme racine et avec l'image système (`libcore-demo-image`).

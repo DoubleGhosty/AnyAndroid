@@ -3,12 +3,14 @@
 // class path extraction. Images are synthesised by small builders below that
 // follow the on-disk formats (mke2fs, mkfs.erofs, libsparse, liblp).
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -17,6 +19,7 @@
 #include "common/file_io.h"
 #include "common/hash.h"
 #include "image/aosp.h"
+#include "image/apex_cache.h"
 #include "image/filesystem.h"
 #include "image/lz4.h"
 #include "image/source.h"
@@ -938,6 +941,19 @@ TEST(ext4_reads_all_block_layouts) {
     CHECK(fs->read_file("/system/framework/tree.bin", 1 << 20) == tree);
     CHECK(fs->read_file("/system/framework/mapped.bin", 1 << 20) == mapped);
     CHECK(fs->read_file("/system/framework/empty", 1 << 20).empty());
+    // The same files read on demand, whole and in pieces crossing blocks and holes.
+    for (const auto& [name, data] : std::map<std::string, Bytes>{
+             {"framework.jar", big}, {"holed.bin", holed}, {"tree.bin", tree}, {"mapped.bin", mapped}, {"empty", {}}}) {
+      auto src = fs->open_inode(fs->stat("/system/framework/" + name)->inode, 1 << 20);
+      CHECK_EQ(src->size(), uint64_t(data.size()));
+      CHECK(src->read(0, data.size()) == data);
+      for (size_t off = 0; off + 5000 <= data.size(); off += 1777) {
+        CHECK(src->read(off, 5000) == Bytes(data.begin() + std::ptrdiff_t(off), data.begin() + std::ptrdiff_t(off) + 5000));
+      }
+      CHECK_THROWS(src->read(data.size(), 1), FormatError);
+    }
+    CHECK_THROWS(fs->open_inode(fs->stat("/system/framework/framework.jar")->inode, 100), FormatError);
+    CHECK_THROWS(fs->open_inode(fs->stat("/system/framework")->inode, 1 << 20), FormatError);
     // Symbolic links: relative, absolute, through a directory link, long target.
     CHECK(fs->read_file("/fw/framework.jar", 1 << 20) == big);
     CHECK(fs->read_file("/system/abs", 1 << 20) == big);
@@ -1231,6 +1247,139 @@ TEST(apex_opens_plain_and_compressed_packages) {
   tool::ZipWriter z;
   z.add("apex_manifest.pb", apex_manifest_pb("com.android.test", 1), false);
   CHECK_THROWS(open_apex(z.finish()), FormatError);  // no payload
+}
+
+// Decompressed APEX packages kept on the host: read back without inflating, never served damaged
+// or to another image, and never needed.
+TEST(apex_cache_keeps_decompressed_packages) {
+  ErofsBuilder p;
+  p.file(p.root(), "x", random_bytes(200000, 9));
+  const Bytes content = random_bytes(200000, 9);
+  const Bytes capex = make_apex("com.android.test", 42, p.finish(), true);
+  auto root = temp_path("apex-cache");
+  auto image_file = temp_path("apex-cache.img");
+  std::filesystem::remove_all(root);
+  write_file(image_file, bytes("une image"));
+  auto cache = ApexCache::open(root, image_file);
+  CHECK(cache != nullptr);
+  CHECK(!std::filesystem::exists(root));  // nothing written before the first package
+
+  auto open = [&](const ApexCache* c) {
+    Apex a = open_apex(mem(capex), c);
+    CHECK(a.compressed);
+    CHECK_EQ(a.manifest.name, std::string("com.android.test"));
+    CHECK_EQ(a.manifest.version, int64_t(42));
+    CHECK(a.fs->read_file("/x", 1 << 20) == content);
+    return a.cached;
+  };
+  auto packages = [&] {
+    std::vector<std::filesystem::path> files;
+    for (const auto& e : std::filesystem::directory_iterator(cache->directory())) {
+      if (e.path().filename() != "image.txt") files.push_back(e.path());
+    }
+    return files;
+  };
+  CHECK(!open(nullptr));
+  CHECK(!open(cache.get()));
+  CHECK_EQ(packages().size(), size_t(1));  // the package, no temporary file
+  CHECK_EQ(str(read_file(cache->directory() / "image.txt", 1 << 16)),
+           path_utf8(std::filesystem::weakly_canonical(image_file)) + "\n");
+  CHECK(open(cache.get()));
+
+  // Damaged, cut short, too long or empty: inflated again and repaired.
+  const auto file = packages().at(0);
+  const Bytes good = read_file(file, 1 << 24);
+  Bytes flipped = good, longer = good;
+  flipped[good.size() / 2] ^= 1;
+  longer.push_back(0);
+  for (const Bytes& bad : {flipped, Bytes(good.begin(), good.end() - 1), longer, Bytes()}) {
+    write_file(file, bad);
+    CHECK(!open(cache.get()));
+    CHECK(read_file(file, 1 << 24) == good);
+    CHECK(open(cache.get()));
+  }
+  // Repair refused (the file is held open): served from memory.
+  write_file(file, flipped);
+  {
+    FileSource held(file);
+    CHECK(!open(cache.get()));
+  }
+  CHECK(!open(cache.get()));
+  CHECK_EQ(packages().size(), size_t(1));
+
+  // Several processes starting at once.
+  std::filesystem::remove(file);
+  std::vector<std::thread> threads;
+  std::vector<int> ok(8, 0);
+  for (size_t i = 0; i < ok.size(); ++i) {
+    threads.emplace_back([&, i] {
+      try {
+        for (int n = 0; n < 5; ++n) ok[i] += open_apex(mem(capex), cache.get()).fs->read_file("/x", 1 << 20) == content;
+      } catch (const std::exception&) {
+        ok[i] = -100;
+      }
+    });
+  }
+  for (auto& t : threads) t.join();
+  for (int n : ok) CHECK_EQ(n, 5);
+  CHECK_EQ(packages().size(), size_t(1));
+  CHECK(open(cache.get()));
+
+  // Another image (here the same path with another content) never sees these packages.
+  write_file(image_file, bytes("une autre image"));
+  auto other = ApexCache::open(root, image_file);
+  CHECK(other->directory() != cache->directory());
+  CHECK(!open(other.get()));
+
+  // A cache that cannot be written: a file stands where its directory should be.
+  auto blocked = temp_path("apex-cache-fichier");
+  std::filesystem::remove_all(blocked);
+  write_file(blocked, bytes("x"));
+  auto unusable = ApexCache::open(blocked, image_file);
+  CHECK(!open(unusable.get()));
+  CHECK(!open(unusable.get()));
+  CHECK(ApexCache::open(root, temp_path("absente.img")) == nullptr);
+  CHECK(ApexCache::open({}, image_file) == nullptr);
+
+  // A module name no host file can bear is not kept.
+  CHECK(!cache->store({"a:b", 1, 1, 0}, bytes("x")));
+  CHECK(!cache->store({"", 1, 1, 0}, bytes("x")));
+  CHECK(!cache->store({"a\\b", 1, 1, 0}, bytes("x")));
+
+  std::filesystem::remove_all(root);
+  std::filesystem::remove(blocked);
+  std::filesystem::remove(image_file);
+}
+
+// Images not used for a month leave the cache when a new one enters it, with nothing else.
+TEST(apex_cache_forgets_unused_images) {
+  auto root = temp_path("apex-cache-vieux");
+  auto image_file = temp_path("apex-cache-vieux.img");
+  std::filesystem::remove_all(root);
+  write_file(image_file, bytes("une image"));
+  const auto now = std::filesystem::file_time_type::clock::now();
+  const auto old = now - std::chrono::hours(24 * 31);
+  const std::string unused(32, 'a'), recent(32, 'b'), foreign(32, 'c');
+  for (const auto& id : {unused, recent, foreign, std::string("documents")}) {
+    write_file(root / id / "image.txt", bytes("x"));
+    write_file(root / id / "m@1-00000000-1.apex", bytes("x"));
+    if (id != recent) std::filesystem::last_write_time(root / id / "image.txt", old);
+  }
+  write_file(root / foreign / "notes.doc", bytes("à garder"));
+  auto cache = ApexCache::open(root, image_file);
+  const Bytes package = bytes("un module");
+  const ApexCache::Key key{"com.android.test", 1, package.size(), hash::crc32(package)};
+  CHECK(cache->store(key, package) != nullptr);
+  CHECK(!std::filesystem::exists(root / unused));
+  CHECK(std::filesystem::exists(root / recent / "m@1-00000000-1.apex"));
+  CHECK(std::filesystem::exists(root / foreign / "notes.doc"));
+  CHECK(std::filesystem::exists(root / "documents" / "m@1-00000000-1.apex"));
+  // Used again: the image's date follows.
+  std::filesystem::last_write_time(cache->directory() / "image.txt", old);
+  CHECK(ApexCache::open(root, image_file)->find(key) != nullptr);
+  CHECK(std::filesystem::last_write_time(cache->directory() / "image.txt") > now - std::chrono::hours(1));
+  std::filesystem::remove_all(root);
+  std::filesystem::remove(image_file);
 }
 
 TEST(boot_classpath_extraction_from_system_image) {

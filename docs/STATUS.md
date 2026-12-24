@@ -1,7 +1,7 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 24 décembre 2026.* `main` compte 152 suites (`ctest`, configuration complète) et 252
-tests unitaires, **toutes vertes en un seul passage** (`249d0d4`, 1494 s, aucune sautée). Ce qui marche, ce
+*Mis à jour le 24 décembre 2026.* `main` compte 154 suites (`ctest`, configuration complète) et 254
+tests unitaires, **toutes vertes en un seul passage** (1434 s, aucune sautée). Ce qui marche, ce
 qui n'est pas testé et les défauts connus : [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
@@ -942,11 +942,13 @@ privilèges des tâches accélérées et lancées par l'utilisateur, déclencheu
 
 ## Problèmes connus
 
-- **APEX lus en entier** (11 décembre) : `ApexMount` charge tout le fichier `.apex` au premier
-  accès à un module (`read_file` puis `open_apex`). L'index des paquets de l'image, construit la
-  première fois qu'une application demande une autorité qui n'est pas la sienne (par exemple
-  `MediaPlayer.setDataSource` qui cherche MediaProvider), coûte ainsi environ 3 s, surtout pour
-  les modules sans application. Piste : lire la charge utile d'un APEX à la demande.
+- **APEX lus en entier (corrigé le 24 décembre)** : `ApexMount` lisait tout le fichier de chaque
+  module, même pour n'en connaître que le nom, et décompressait chaque `.capex` dans chaque processus.
+  Les modules sont maintenant lus sur place dans l'image (`FileSystem::open_inode`) et les `.capex`
+  décompressés sont gardés d'un lancement à l'autre
+  ([ADR-005](adr/ADR-005-systeme-de-fichiers-virtuel.md), `--apex-cache`). DeskClock jusqu'à `onResume`,
+  trois paires alternées, machine au repos : 7,4, 5,7 et 5,7 s avant, 3,9, 3,8 et 3,9 s après
+  (sortie identique) ; 7,9 s au lancement qui remplit le cache.
 
 - **Densité (corrigé le 23 octobre)** : jusque-là, la configuration donnée à l'application
   n'avait pas de `densityDpi` : tout était mis en page à 160 dpi (barre d'action de 56 pixels au

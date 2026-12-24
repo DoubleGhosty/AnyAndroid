@@ -10,6 +10,7 @@
 #include "common/hash.h"
 #include "common/log.h"
 #include "common/text.h"
+#include "image/apex_cache.h"
 
 namespace aa::image {
 
@@ -96,49 +97,84 @@ ApexManifest parse_apex_manifest(std::span<const uint8_t> pb) {
   return m;
 }
 
-Apex open_apex(std::vector<uint8_t> bytes) {
+namespace {
+
+std::unique_ptr<apk::ZipArchive> open_apex_archive(std::shared_ptr<const Source> package) {
   apk::ZipLimits limits;
   limits.max_archive_size = kMaxApexSize;
   limits.max_entry_size = kMaxApexSize;
   limits.max_entries = 4096;
-  auto zip = apk::ZipArchive::open(std::move(bytes), limits);
-  Apex apex;
-  if (zip->find("original_apex")) {  // compressed APEX (.capex)
-    apex.compressed = true;
-    auto inner = zip->read("original_apex");
-    zip = apk::ZipArchive::open(std::move(inner), limits);
+  const uint64_t size = package->size();
+  return apk::ZipArchive::open(
+      size, [src = std::move(package)](uint64_t offset, std::span<uint8_t> out) { src->read(offset, out); }, limits);
+}
+
+ApexManifest manifest_of(const apk::ZipArchive& zip) {
+  if (!zip.find("apex_manifest.pb")) throw_format("APEX sans apex_manifest.pb (format antérieur à Android 10 non pris en charge)");
+  return parse_apex_manifest(zip.read("apex_manifest.pb"));
+}
+
+// The original_apex of a .capex: from the cache, else inflated (and kept there). Either way its
+// CRC-32 has been checked. The manifest beside it, which apexer copies from it, names it.
+std::shared_ptr<const Source> original_apex(const apk::ZipArchive& capex, const apk::ZipEntry& entry, const ApexCache* cache,
+                                            bool& cached) {
+  ApexCache::Key key;
+  if (!capex.find("apex_manifest.pb")) cache = nullptr;
+  if (cache) {
+    ApexManifest manifest = manifest_of(capex);
+    key = {manifest.name, manifest.version, entry.uncompressed_size, entry.crc32};
+    if (auto kept = cache->find(key)) {
+      cached = true;
+      return kept;
+    }
   }
-  if (!zip->find("apex_manifest.pb")) throw_format("APEX sans apex_manifest.pb (format antérieur à Android 10 non pris en charge)");
-  apex.manifest = parse_apex_manifest(zip->read("apex_manifest.pb"));
+  std::vector<uint8_t> bytes = capex.read(entry);
+  if (cache) {
+    if (auto kept = cache->store(key, bytes)) return kept;
+  }
+  return std::make_shared<MemorySource>(std::move(bytes));
+}
+
+}  // namespace
+
+Apex open_apex(std::shared_ptr<const Source> package, const ApexCache* cache) {
+  auto zip = open_apex_archive(package);
+  Apex apex;
+  if (const apk::ZipEntry* original = zip->find("original_apex")) {  // compressed APEX (.capex)
+    apex.compressed = true;
+    package = original_apex(*zip, *original, cache, apex.cached);
+    zip = open_apex_archive(package);
+  }
+  apex.manifest = manifest_of(*zip);
   const apk::ZipEntry* payload = zip->find("apex_payload.img");
   if (!payload) throw_format("APEX sans apex_payload.img : " + apex.manifest.name);
-  std::shared_ptr<Source> src;
+  std::shared_ptr<const Source> src;
   if (payload->method == 0) {
-    // Stored, as apexer writes it: the image is served from the archive's own bytes.
-    std::span<const uint8_t> view = zip->stored_view(*payload);
-    const size_t offset = size_t(view.data() - zip->raw().data());
-    src = std::make_shared<MemoryWindowSource>(zip->release(), offset, view.size());
+    // Stored, as apexer writes it: the image is served from the package itself.
+    if (payload->compressed_size != payload->uncompressed_size) {
+      throw_format("taille incohérente pour une entrée stockée : apex_payload.img");
+    }
+    // The whole of an original_apex has been checked already.
+    if (!apex.compressed && source_crc32(*package, payload->data_offset, payload->compressed_size) != payload->crc32) {
+      throw_format("CRC invalide : apex_payload.img");
+    }
+    src = std::make_shared<SliceSource>(package, payload->data_offset, payload->compressed_size);
   } else {
     src = std::make_shared<MemorySource>(zip->read(*payload));
   }
-  zip.reset();
   apex.payload_fs = detect_filesystem(*src);
   apex.fs = open_filesystem(std::move(src));
   return apex;
 }
 
-ApexManifest read_apex_manifest(std::vector<uint8_t> bytes) {
-  apk::ZipLimits limits;
-  limits.max_archive_size = kMaxApexSize;
-  limits.max_entry_size = kMaxApexSize;
-  limits.max_entries = 4096;
-  auto zip = apk::ZipArchive::open(std::move(bytes), limits);
+Apex open_apex(std::vector<uint8_t> bytes) { return open_apex(std::make_shared<MemorySource>(std::move(bytes))); }
+
+ApexManifest read_apex_manifest(std::shared_ptr<const Source> package) {
+  auto zip = open_apex_archive(std::move(package));
   if (!zip->find("apex_manifest.pb") && zip->find("original_apex")) {
-    auto inner = zip->read("original_apex");
-    zip = apk::ZipArchive::open(std::move(inner), limits);
+    zip = open_apex_archive(std::make_shared<MemorySource>(zip->read("original_apex")));
   }
-  if (!zip->find("apex_manifest.pb")) throw_format("APEX sans apex_manifest.pb (format antérieur à Android 10 non pris en charge)");
-  return parse_apex_manifest(zip->read("apex_manifest.pb"));
+  return manifest_of(*zip);
 }
 
 // --- classpaths.pb ---------------------------------------------------------------------
@@ -342,7 +378,7 @@ BootClasspathExtraction extract_boot_classpath(const SystemImage& system, const 
         view.name = parse_apex_manifest(sfs.read_file(path + "/apex_manifest.pb", 1u << 20)).name;
       } else if (st.type == FileType::kRegular &&
                  (text::ends_with(e.name, ".apex") || text::ends_with(e.name, ".capex"))) {
-        apex = open_apex(sfs.read_file(path, kMaxApexSize));
+        apex = open_apex(sfs.open_inode(e.inode, kMaxApexSize));
         view.fs = apex.fs.get();
         view.name = apex.manifest.name;
       } else {

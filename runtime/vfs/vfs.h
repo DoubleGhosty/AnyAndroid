@@ -142,8 +142,10 @@ class Mount {
 
 // Read-only view of a file system from an Android image.
 std::unique_ptr<Mount> image_mount(std::shared_ptr<image::FileSystem> fs, std::string root = "/");
-// APEX modules of a system image (/apex/<module>/...), opened on demand.
-std::unique_ptr<Mount> apex_mount(std::shared_ptr<image::SystemImage> system);
+// APEX modules of a system image (/apex/<module>/...), opened on demand; `cache` keeps the
+// decompressed ones between runs (null: inflated each time).
+std::unique_ptr<Mount> apex_mount(std::shared_ptr<image::SystemImage> system,
+                                  std::shared_ptr<const image::ApexCache> cache = nullptr);
 // Read-only directory whose entries are regular files of an image under other
 // names: `files` maps an entry name to a path in `fs` (missing ones are skipped).
 std::unique_ptr<Mount> alias_mount(std::shared_ptr<image::FileSystem> fs, const std::map<std::string, std::string>& files);
@@ -301,6 +303,7 @@ class Vfs {
 // /sdcard and /dev, the writable areas living under `data_root`.
 struct LayoutOptions {
   std::shared_ptr<image::SystemImage> system;  // optional
+  std::shared_ptr<const image::ApexCache> apex_cache;  // optional: decompressed APEX modules kept between runs
   std::filesystem::path base_dir;              // used when no system image
   std::filesystem::path data_root;             // host directory for writable areas
   std::string package = "exec";

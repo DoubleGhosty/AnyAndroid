@@ -1,4 +1,5 @@
 add_library(aa_image STATIC
+  apex_cache.cpp
   aosp.cpp
   erofs.cpp
   ext4.cpp

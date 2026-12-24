@@ -37,6 +37,9 @@ class FileSystem {
   virtual std::vector<DirEntry> read_dir(uint64_t inode) const = 0;
   // Content of a regular file or symlink; FormatError beyond max_size.
   virtual std::vector<uint8_t> read_inode(uint64_t inode, uint64_t max_size) const = 0;
+  // The same content of a regular file, read on demand: ext4 maps the file's extents, the other
+  // readers hold it in memory. The source outlives this file system.
+  virtual std::shared_ptr<const Source> open_inode(uint64_t inode, uint64_t max_size) const;
 
   // Absolute paths ("/system/framework"). Symbolic links are followed inside
   // this file system, the last component only when follow_last is set.

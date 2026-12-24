@@ -61,13 +61,15 @@ set(CLI ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:anyandroid>)
 # The `exec --bootclasspath` tests get their own data directory (--data-dir:
 # /data and /sdcard of the emulated process), emptied before each run, so that
 # they stay independent under `ctest -j` and a failed run leaves nothing behind.
+# They share the decompressed APEX modules of the build directory (--apex-cache),
+# never the user's; OWN_APEX_CACHE keeps them in the test's data directory instead.
 # FRAME: the last frame a window posts is written as a PNG (exec --frame-out),
 # which must exist with that size; each probe then gives the colour of a pixel
 # of it, read back by `anyandroid image probe`.
 function(aa_e2e name)
   # DATA_OF <test>: runs on the data directory that test left (kept, not emptied): a second run
   # of the device after a restart. That test must be its fixture (FIXTURES_SETUP, _REQUIRED).
-  cmake_parse_arguments(T "" "CODE;GOLDEN;MATCH;ERROR_MATCH;DATA_OF" "FRAME;ARGS" ${ARGN})
+  cmake_parse_arguments(T "OWN_APEX_CACHE" "CODE;GOLDEN;MATCH;ERROR_MATCH;DATA_OF" "FRAME;ARGS" ${ARGN})
   set(args ${T_ARGS})
   set(defs "")
   list(GET args 0 command)
@@ -78,7 +80,12 @@ function(aa_e2e name)
     else()
       set(data ${CMAKE_CURRENT_BINARY_DIR}/e2e-data/${name})
     endif()
-    list(INSERT args 1 --data-dir ${data})
+    if(T_OWN_APEX_CACHE)
+      set(apex_cache ${data}/apex-cache)
+    else()
+      set(apex_cache ${PROJECT_BINARY_DIR}/apex-cache)
+    endif()
+    list(INSERT args 1 --data-dir ${data} --apex-cache ${apex_cache})
     list(APPEND defs -DFRESH_DIR=${data})
   endif()
   if(T_FRAME)
@@ -556,6 +563,24 @@ if(AA_LIBCORE_DIR)
               "300,300,#D6D7D7" "495,332,#30323A" "540,1000,#EDEDF6"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --until-resumed)
+      # The APEX modules decompressed by a first run (--apex-cache, here empty before it) serve
+      # the second: the same frame both times, ART's module inflated then read back.
+      foreach(aa_run cold warm)
+        if(aa_run STREQUAL "cold")
+          set(aa_cache_args ERROR_MATCH "com\\.android\\.art\\.capex en [0-9]+ ms\n")
+        else()
+          set(aa_cache_args ERROR_MATCH "com\\.android\\.art\\.capex en [0-9]+ ms \\(déjà décompressé\\)"
+              DATA_OF process-apex-cache-cold)
+        endif()
+        aa_e2e(process-apex-cache-${aa_run} CODE 0 GOLDEN process-launch.txt OWN_APEX_CACHE ${aa_cache_args}
+          FRAME 1080x1920 "540,28,#1A1B20" "48,75,#E1E1E2" "6,184,#787A84" "1000,185,#EDEDF6" "135,244,#787A84"
+                "300,300,#D6D7D7" "495,332,#30323A" "540,1000,#EDEDF6"
+          ARGS exec --log-level debug --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE}
+               --host-dex ${AA_HOST_DEX}
+               ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --until-resumed)
+      endforeach()
+      set_tests_properties(e2e-process-apex-cache-cold PROPERTIES FIXTURES_SETUP apex-cache)
+      set_tests_properties(e2e-process-apex-cache-warm PROPERTIES FIXTURES_REQUIRED apex-cache)
       # G4 (J6, J7): native-lib's real lib/x86_64/libnative.so, served at its nativeLibraryDir
       # (/data/app/<package>/lib/x86_64) and loaded by System.loadLibrary through the real
       # framework and libcore (BaseDexClassLoader.findLibrary, Runtime.nativeLoad) on the bionic

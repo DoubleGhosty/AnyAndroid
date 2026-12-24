@@ -165,7 +165,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j5                               # 152 suites, environ 25 min ; rien d'autre sur la machine
+ctest -j5                               # 154 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -285,10 +285,10 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **152 suites** en configuration complète (147 e2e) et **252 tests unitaires**. La CI
+- `main` compte **154 suites** en configuration complète (149 e2e) et **254 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **Les 152 suites sont vertes en un seul passage** sur le code actuel (`249d0d4`, 24 décembre, `ctest -j5`,
-  1494 s, aucune sautée). Le code d'avant l'accélération (`b680dc5`) l'était aussi, en deux passages.
+- **Les 154 suites sont vertes en un seul passage** avec le cache des modules APEX (24 décembre, `ctest -j5`,
+  1434 s, aucune sautée).
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
 
@@ -332,6 +332,13 @@ les mêmes octets et les mêmes erreurs que l'ancienne sur 1,2 million de flux, 
 en touchant à l'interpréteur : `Insn::ic_*` suppose qu'une classe n'est jamais déchargée et que
 `vcache`/`overrides` ne sont jamais invalidés ; `Runtime::array` suppose que seul `new_array` crée un objet
 d'une classe tableau. Pour profiler : `tools/dev/sample.cpp`.
+
+**Modules APEX décompressés, gardés d'un lancement à l'autre (24 décembre).** DeskClock jusqu'à `onResume` : de
+5,7 s à 3,9 s (trois paires alternées ; 7,9 s au lancement qui remplit le cache), sortie identique.
+Le cache est dans `%LOCALAPPDATA%\AnyAndroid\apex` (431 Mo pour la GSI, un dossier par image), partagé par
+tous les `--data-dir` ; `--apex-cache <dossier|none>` le déplace ou l'enlève. Les tests ont le leur dans
+`build-aa/apex-cache`. Un module gardé est relu et vérifié (taille, CRC-32) à chaque ouverture ; abîmé, il est
+refait. Une image inutilisée depuis 30 jours perd le sien ([ADR-005](adr/ADR-005-systeme-de-fichiers-virtuel.md)).
 
 Les autres dossiers `build-*` de l'arbre principal (`build-extract`, `build-media`, `build-perm`,
 `build-exec`, `build-clip`, `build-arm64`…) sont des constructions d'agents terminés, ignorées par git.
@@ -449,9 +456,8 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 
 ## 9. Prochaines étapes, dans l'ordre
 
-1. **Démarrage, suite** : garder les `.capex` décompressés d'un lancement à l'autre (environ 4 s cumulées
-   par démarrage), comme `/data/apex/decompressed` d'apexd. À trancher : la place disque, et un emplacement
-   hors du `--data-dir` des tests, sinon chaque test repart de zéro. Puis une image préchargée des classes.
+1. **Démarrage, suite** : refaire un profil (`tools/dev/sample.cpp`) maintenant que les modules APEX sont
+   gardés décompressés, puis une image préchargée des classes.
 2. **Corriger les défauts 1 à 4 du §8.5** (EGL et GLES) : petits, et ils touchent toute application GL.
 3. **GL3** (ADR-014) : `libEGL.so` et `libGLESv2.so` pour le code natif x86_64 puis arm64 (table de
    signatures : flottants, plus de huit arguments), puis `NativeActivity`. Aujourd'hui

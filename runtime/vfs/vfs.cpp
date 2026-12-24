@@ -272,7 +272,8 @@ class MemoryMount final : public Mount {
 
 class ApexMount final : public Mount {
  public:
-  explicit ApexMount(std::shared_ptr<image::SystemImage> system) : system_(std::move(system)) {}
+  ApexMount(std::shared_ptr<image::SystemImage> system, std::shared_ptr<const image::ApexCache> cache)
+      : system_(std::move(system)), cache_(std::move(cache)) {}
 
   std::optional<VStat> lstat(const std::string& rel) override {
     if (rel == "/") return root_stat();
@@ -344,7 +345,7 @@ class ApexMount final : public Mount {
         if (st.type == image::FileType::kDirectory) {
           name = image::parse_apex_manifest(system_->fs().read_file(dir + "/" + e.name + "/apex_manifest.pb", 1u << 20)).name;
         } else if (text::ends_with(e.name, ".apex") || text::ends_with(e.name, ".capex")) {
-          name = image::read_apex_manifest(system_->fs().read_file(dir + "/" + e.name, 1ull << 30)).name;
+          name = image::read_apex_manifest(system_->fs().open_inode(e.inode, 1ull << 30)).name;
         }
         if (!name.empty() && !index_.count(name)) index_[name] = e.name;
       } catch (const FormatError&) {
@@ -381,10 +382,11 @@ class ApexMount final : public Mount {
         }
         if (!text::ends_with(e.name, ".apex") && !text::ends_with(e.name, ".capex")) continue;
         const auto start = std::chrono::steady_clock::now();
-        auto apex = std::make_shared<image::Apex>(image::open_apex(system_->fs().read_file(dir + "/" + e.name, 1ull << 30)));
+        auto apex = std::make_shared<image::Apex>(image::open_apex(system_->fs().open_inode(e.inode, 1ull << 30), cache_.get()));
         log::debug("vfs", "module APEX ouvert : " + e.name + " en " +
                               std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                                 std::chrono::steady_clock::now() - start).count()) + " ms");
+                                                 std::chrono::steady_clock::now() - start).count()) + " ms" +
+                              (apex->cached ? " (déjà décompressé)" : ""));
         if (apex->manifest.name != name) continue;
         found = image_mount(std::shared_ptr<image::FileSystem>(apex, apex->fs.get()), "/");
         break;
@@ -398,6 +400,7 @@ class ApexMount final : public Mount {
   }
 
   std::shared_ptr<image::SystemImage> system_;
+  std::shared_ptr<const image::ApexCache> cache_;
   std::map<std::string, std::unique_ptr<Mount>> modules_;
   std::map<std::string, std::string> index_;  // manifest name -> file of /system/apex
   bool indexed_ = false;
@@ -1189,8 +1192,8 @@ std::string decode_host_name(std::string_view name) {
 std::unique_ptr<Mount> image_mount(std::shared_ptr<image::FileSystem> fs, std::string root) {
   return std::make_unique<ImageMount>(std::move(fs), std::move(root));
 }
-std::unique_ptr<Mount> apex_mount(std::shared_ptr<image::SystemImage> system) {
-  return std::make_unique<ApexMount>(std::move(system));
+std::unique_ptr<Mount> apex_mount(std::shared_ptr<image::SystemImage> system, std::shared_ptr<const image::ApexCache> cache) {
+  return std::make_unique<ApexMount>(std::move(system), std::move(cache));
 }
 std::unique_ptr<Mount> alias_mount(std::shared_ptr<image::FileSystem> fs, const std::map<std::string, std::string>& files) {
   std::map<std::string, std::string> present;
@@ -1808,7 +1811,7 @@ std::shared_ptr<Vfs> make_android_vfs(const LayoutOptions& o) {
       vfs->mount("/", host_mount(o.data_root / "root", false));
       vfs->mount("/system", image_mount(fs, "/"));
     }
-    vfs->mount("/apex", apex_mount(o.system));
+    vfs->mount("/apex", apex_mount(o.system, o.apex_cache));
     // aconfig flag storage, laid out by aconfigd at boot from each partition's
     // etc/aconfig: /metadata/aconfig/maps/<container>.package.map and
     // .flag.map, /metadata/aconfig/boot/<container>.val and .info (the

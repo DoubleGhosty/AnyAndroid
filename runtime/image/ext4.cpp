@@ -146,6 +146,51 @@ class Ext4 final : public FileSystem {
     return read_data(in, max_size);
   }
 
+  std::shared_ptr<const Source> open_inode(uint64_t ino, uint64_t max_size) const override {
+    Inode in = load(ino);
+    if (type_of_mode(in.mode) != FileType::kRegular) {
+      throw_format("ext4 : l'inode " + std::to_string(ino) + " n'est pas un fichier");
+    }
+    check_readable(in, max_size);
+    const uint64_t nblocks = (in.size + block_size_ - 1) / block_size_;
+    struct Run {
+      uint64_t logical, physical, count;
+    };
+    std::vector<Run> runs;
+    bool overlap = false;  // more blocks mapped than the file has: only a crafted image
+    uint64_t mapped = 0;
+    walk_data(in, [&](uint64_t logical, uint64_t physical, uint64_t count) {
+      if (overlap || count == 0) return;
+      mapped += count;
+      if (mapped > nblocks) {
+        overlap = true;
+        return;
+      }
+      if (!runs.empty() && runs.back().logical + runs.back().count == logical &&
+          runs.back().physical + runs.back().count == physical) {
+        runs.back().count += count;
+      } else {
+        runs.push_back({logical, physical, count});
+      }
+    });
+    std::sort(runs.begin(), runs.end(), [](const Run& a, const Run& b) { return a.logical < b.logical; });
+    std::vector<ExtentSource::Extent> extents;
+    uint64_t pos = 0;
+    for (const Run& run : runs) {
+      const uint64_t start = run.logical * block_size_;
+      if (start < pos) overlap = true;
+      if (overlap) break;
+      if (start > pos) extents.push_back({pos, start - pos, true, 0});  // hole: reads as zeros
+      const uint64_t len = std::min<uint64_t>(run.count * block_size_, in.size - start);
+      extents.push_back({start, len, false, run.physical * block_size_});
+      pos = start + len;
+    }
+    // Overlapping extents have the meaning read_data gives them.
+    if (overlap) return std::make_shared<MemorySource>(read_data(in, max_size));
+    if (pos < in.size) extents.push_back({pos, in.size - pos, true, 0});
+    return std::make_shared<ExtentSource>(src_, std::move(extents));
+  }
+
  private:
   struct Inode {
     uint16_t mode = 0;
@@ -239,34 +284,46 @@ class Ext4 final : public FileSystem {
     }
   }
 
-  std::vector<uint8_t> read_data(const Inode& in, uint64_t max_size) const {
+  void check_readable(const Inode& in, uint64_t max_size) const {
     if (in.flags & kFlagInlineData) throw_format("ext4 : données en ligne (inline_data) non prises en charge");
     if (in.size > max_size) {
       throw_format("ext4 : fichier trop volumineux (" + std::to_string(in.size) + " octets, limite " +
                    std::to_string(max_size) + ")");
     }
-    std::vector<uint8_t> out(size_t(in.size), 0);
-    uint64_t nblocks = (in.size + block_size_ - 1) / block_size_;
-    RunFn copy = [&](uint64_t logical, uint64_t physical, uint64_t count) {
+  }
+
+  // Calls fn for each run of blocks holding the file's data, cut at its size and checked against
+  // the volume.
+  void walk_data(const Inode& in, const RunFn& fn) const {
+    const uint64_t nblocks = (in.size + block_size_ - 1) / block_size_;
+    RunFn checked = [&](uint64_t logical, uint64_t physical, uint64_t count) {
       if (logical >= nblocks) return;
       count = std::min(count, nblocks - logical);
       if (physical >= blocks_count_ || count > blocks_count_ - physical) throw_format("ext4 : extent hors du volume");
-      uint64_t off = logical * block_size_;
-      uint64_t len = std::min<uint64_t>(count * block_size_, in.size - off);
-      src_->read(physical * block_size_, std::span(out.data() + off, size_t(len)));
+      fn(logical, physical, count);
     };
     if (in.flags & kFlagExtents) {
-      walk_extents(in.block, sizeof in.block, 5, copy);
+      walk_extents(in.block, sizeof in.block, 5, checked);
     } else {
       uint64_t logical = 0;
       for (int i = 0; i < 12 && logical < nblocks; ++i, ++logical) {
         uint32_t b = load_u32(in.block + 4 * i);
-        if (b) copy(logical, b, 1);
+        if (b) checked(logical, b, 1);
       }
       for (int level = 0; level < 3 && logical < nblocks; ++level) {
-        walk_indirect(load_u32(in.block + 48 + 4 * level), level, logical, nblocks, copy);
+        walk_indirect(load_u32(in.block + 48 + 4 * level), level, logical, nblocks, checked);
       }
     }
+  }
+
+  std::vector<uint8_t> read_data(const Inode& in, uint64_t max_size) const {
+    check_readable(in, max_size);
+    std::vector<uint8_t> out(size_t(in.size), 0);
+    walk_data(in, [&](uint64_t logical, uint64_t physical, uint64_t count) {
+      uint64_t off = logical * block_size_;
+      uint64_t len = std::min<uint64_t>(count * block_size_, in.size - off);
+      src_->read(physical * block_size_, std::span(out.data() + off, size_t(len)));
+    });
     return out;
   }
 

@@ -23,18 +23,23 @@ struct ApexManifest {
 };
 ApexManifest parse_apex_manifest(std::span<const uint8_t> pb);
 
-// An APEX package (or compressed .capex) opened from its bytes.
+class ApexCache;
+
+// An APEX package (or compressed .capex). Its payload is read on demand from the package.
 struct Apex {
   ApexManifest manifest;
   bool compressed = false;
+  bool cached = false;     // compressed, and read from the cache without inflating it
   std::string payload_fs;  // "ext4" or "erofs"
   std::unique_ptr<FileSystem> fs;
 };
+// With `cache`, the APEX inside a .capex is read from there, or inflated and kept there.
+Apex open_apex(std::shared_ptr<const Source> package, const ApexCache* cache = nullptr);
 Apex open_apex(std::vector<uint8_t> bytes);
 // The manifest of an APEX or .capex without opening its payload: a .capex keeps a copy of
 // apex_manifest.pb beside original_apex (apexer), read without inflating the inner APEX;
 // otherwise the inner APEX is read.
-ApexManifest read_apex_manifest(std::vector<uint8_t> bytes);
+ApexManifest read_apex_manifest(std::shared_ptr<const Source> package);
 
 // --- classpaths.pb (packages/modules/common/proto/classpaths.proto) ----------------
 

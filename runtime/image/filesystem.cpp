@@ -28,6 +28,10 @@ std::unique_ptr<FileSystem> open_filesystem(std::shared_ptr<const Source> src) {
   throw_format("système de fichiers non reconnu (ni ext4 ni EROFS)");
 }
 
+std::shared_ptr<const Source> FileSystem::open_inode(uint64_t inode, uint64_t max_size) const {
+  return std::make_shared<MemorySource>(read_inode(inode, max_size));
+}
+
 std::optional<uint64_t> FileSystem::resolve(std::string_view path, bool follow_last, int depth) const {
   if (depth > kMaxSymlinkDepth) throw_format("trop de liens symboliques imbriqués : " + text::printable(path));
   std::vector<uint64_t> stack{root()};
