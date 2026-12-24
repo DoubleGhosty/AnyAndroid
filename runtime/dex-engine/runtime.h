@@ -358,12 +358,15 @@ class RegisterStack {
     if (chunks_.empty() || top_ + n > sizes_[chunk_]) {
       size_t next = chunks_.empty() ? 0 : chunk_ + 1;
       if (next == chunks_.size()) {
+        sizes_.resize(next + 1, 0);  // first: a failure then leaves chunks_ as it was
         chunks_.emplace_back();
-        sizes_.push_back(0);
       }
       if (sizes_[next] < n) {
-        sizes_[next] = std::max<size_t>(kChunkWords, n);
-        chunks_[next] = std::make_unique<uint32_t[]>(sizes_[next]);
+        // The size only once the memory is there: a failed allocation must not leave a chunk
+        // that claims registers it does not have.
+        const size_t size = std::max<size_t>(kChunkWords, n);
+        chunks_[next] = std::make_unique<uint32_t[]>(size);
+        sizes_[next] = size;
       }
       chunk_ = next;
       top_ = 0;
