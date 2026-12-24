@@ -286,6 +286,7 @@ int* AA_SYSV bi_errno() { return &error_number(); }
 }  // namespace
 
 void* allocate(size_t n) { return bi_malloc(n); }
+void* reallocate(void* p, size_t n) { return bi_realloc(p, n); }
 
 void add_memory(Table& t) {
   t["malloc"] = addr(&bi_malloc);

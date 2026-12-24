@@ -305,6 +305,120 @@ TEST(bionic_events_timers_cronet_imports) {
   CHECK_EQ(fn<int(AA_SYSV*)(const char*)>(lib, "cronet_imports")("/data"), 0);
 }
 
+// getdelim, getline and posix_fallocate (imports of the Play Store's libraries).
+TEST(bionic_lines_and_posix_fallocate) {
+  Fixture f;
+  auto open_file = shim<void*(AA_SYSV*)(const char*, const char*)>("fopen");
+  auto close_file = shim<int(AA_SYSV*)(void*)>("fclose");
+  auto line = shim<int64_t(AA_SYSV*)(char**, size_t*, void*)>("getline");
+  auto part = shim<int64_t(AA_SYSV*)(char**, size_t*, int, void*)>("getdelim");
+  auto release = shim<void(AA_SYSV*)(void*)>("free");
+  void* out = open_file("/data/lignes", "w");
+  CHECK(out != nullptr);
+  const std::string wide(5000, 'x');  // more than the stream reads at once
+  const std::string text = "un\n\n" + wide + "\na:b";
+  CHECK_EQ(shim<size_t(AA_SYSV*)(const void*, size_t, size_t, void*)>("fwrite")(text.data(), 1, text.size(), out), text.size());
+  CHECK_EQ(close_file(out), 0);
+
+  void* in = open_file("/data/lignes", "r");
+  CHECK(in != nullptr);
+  char* buffer = nullptr;
+  size_t size = 77;  // ignored: there is no buffer yet
+  CHECK_EQ(line(&buffer, &size, in), 3);
+  CHECK_EQ(std::string(buffer), std::string("un\n"));
+  CHECK_EQ(size, size_t(128));
+  CHECK_EQ(line(&buffer, &size, in), 1);
+  CHECK_EQ(line(&buffer, &size, in), 5001);
+  CHECK_EQ(std::string(buffer), wide + "\n");
+  CHECK_EQ(size, size_t(8192));
+  CHECK_EQ(part(&buffer, &size, ':', in), 2);
+  CHECK_EQ(std::string(buffer), std::string("a:"));
+  CHECK_EQ(line(&buffer, &size, in), 1);  // the last line has no end
+  CHECK_EQ(std::string(buffer), std::string("b"));
+  CHECK_EQ(line(&buffer, &size, in), -1);
+  CHECK_EQ(line(nullptr, &size, in), -1);
+  CHECK_EQ(bionic::error_number(), 22);  // EINVAL
+  release(buffer);
+  CHECK_EQ(close_file(in), 0);
+
+  auto allocate = shim<int(AA_SYSV*)(int, int64_t, int64_t)>("posix_fallocate");
+  int fd = shim<int(AA_SYSV*)(const char*, int, ...)>("open")("/data/lignes", 2 /* O_RDWR */);
+  CHECK(fd >= 0);
+  bionic::error_number() = 5;
+  CHECK_EQ(allocate(fd, 0, 9000), 0);
+  CHECK_EQ(shim<int64_t(AA_SYSV*)(int, int64_t, int)>("lseek")(fd, 0, 2 /* SEEK_END */), 9000);
+  CHECK_EQ(allocate(fd, 0, 10), 0);  // never shortens
+  CHECK_EQ(shim<int64_t(AA_SYSV*)(int, int64_t, int)>("lseek")(fd, 0, 2), 9000);
+  CHECK_EQ(allocate(fd, 0, 0), 22);
+  CHECK_EQ(allocate(-1, 0, 10), 9);  // EBADF, returned and not in errno
+  CHECK_EQ(bionic::error_number(), 5);
+  shim<int(AA_SYSV*)(int)>("close")(fd);
+}
+
+// Functions the libraries of GmsCore, the Play Store and microG import (Mapbox, OpenCV, WebRTC).
+TEST(bionic_dates_divisions_rounding) {
+  Fixture f;
+  const int64_t moment = 951782400;  // 2000-02-29 00:00:00 UTC
+  char text[26];
+  CHECK_EQ(std::string(shim<char*(AA_SYSV*)(const int64_t*, char*)>("ctime_r")(&moment, text)),
+           std::string("Tue Feb 29 00:00:00 2000\n"));
+  CHECK_EQ(std::string(shim<char*(AA_SYSV*)(const int64_t*)>("ctime")(&moment)), std::string(text));
+  const int64_t distant = 253402300800;  // the year 10000 does not fit
+  CHECK(shim<char*(AA_SYSV*)(const int64_t*, char*)>("ctime_r")(&distant, text) == nullptr);
+  CHECK_EQ(bionic::error_number(), 75);  // EOVERFLOW
+
+  struct Quotient {
+    int64_t quot, rem;
+  };
+  Quotient q = shim<Quotient(AA_SYSV*)(int64_t, int64_t)>("ldiv")(-7000000000, 3);
+  CHECK_EQ(q.quot, -2333333333);
+  CHECK_EQ(q.rem, -1);
+  struct Small {
+    int quot, rem;
+  };
+  Small s = shim<Small(AA_SYSV*)(int, int)>("div")(17, -5);
+  CHECK_EQ(s.quot, -3);
+  CHECK_EQ(s.rem, 2);
+
+  auto get = shim<int(AA_SYSV*)()>("fegetround");
+  auto set = shim<int(AA_SYSV*)(int)>("fesetround");
+  volatile double one = 1, three = 3;
+  CHECK_EQ(get(), 0);  // FE_TONEAREST
+  CHECK_EQ(set(0x800), 0);  // FE_UPWARD
+  const int mode = get();
+  const double up = one / three;
+  CHECK_EQ(set(0x400), 0);  // FE_DOWNWARD
+  const double down = one / three;
+  CHECK_EQ(set(0), 0);
+  CHECK_EQ(mode, 0x800);
+  CHECK(up > down);
+  CHECK_EQ(set(1), -1);
+
+  auto find = shim<char*(AA_SYSV*)(const char*, const char*)>("strcasestr");
+  const char* where = "Content-TYPE: text";
+  CHECK(find(where, "type:") == where + 8);
+  CHECK(find(where, "text") == where + 14);
+  CHECK(find(where, "texte") == nullptr);
+  CHECK(find(where, "") == where);
+  char list[] = ",a,,bc,";
+  auto next = shim<char*(AA_SYSV*)(char*, const char*)>("strtok");
+  CHECK_EQ(std::string(next(list, ",")), std::string("a"));
+  CHECK_EQ(std::string(next(nullptr, ",")), std::string("bc"));
+  CHECK(next(nullptr, ",") == nullptr);
+
+  int fd = shim<int(AA_SYSV*)(const char*, int, ...)>("open")("/data/date", 0101 /* O_CREAT | O_WRONLY */, 0600);
+  CHECK(fd >= 0);
+  shim<int(AA_SYSV*)(int)>("close")(fd);
+  auto touch = shim<int(AA_SYSV*)(const char*, const int64_t*)>("utimes");
+  const int64_t times[4] = {5, 0, moment, 999999}, wrong[4] = {5, 0, moment, 1000000};
+  CHECK_EQ(touch("/data/date", times), 0);
+  CHECK_EQ(f.vfs.stat("/data/date", true).mtime, moment);
+  CHECK_EQ(touch("/data/date", wrong), -1);
+  CHECK_EQ(bionic::error_number(), 22);  // EINVAL
+  CHECK_EQ(touch("/data/absent", times), -1);
+  CHECK_EQ(bionic::error_number(), 2);  // ENOENT
+}
+
 // Native threads, memory mappings and sockets of the shims (libaa_posixtest.so).
 TEST(bionic_posix_threads_mappings_sockets) {
   Fixture f;

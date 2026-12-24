@@ -1656,6 +1656,7 @@ int cmd_native(const Args& a) {
   bionic::Process p;
   p.vfs = vfs.get();
   p.linker = &linker;
+  p.symbols = &bridge::platform_symbol;
   bionic::attach(std::move(p));
   int failed = 0;
   for (const std::string& name : order) {
@@ -1667,6 +1668,11 @@ int cmd_native(const Args& a) {
           " dépendances)\n");
     } catch (const elf::LoadError& e) {
       out(std::string("échec : ") + e.what() + "\n");
+      if (e.missing.size() > 1) {
+        out("  " + std::to_string(e.missing.size()) + " symboles manquants :");
+        for (const std::string& symbol : e.missing) out(" " + symbol);
+        out("\n");
+      }
       ++failed;
     }
   }

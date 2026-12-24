@@ -47,6 +47,9 @@ namespace aa::elf {
 
 struct LoadError : std::runtime_error {
   using std::runtime_error::runtime_error;
+  // After "cannot locate symbol", which names the first: all of them, in the order of the
+  // relocations.
+  std::vector<std::string> missing;
 };
 
 // Address of an undefined symbol, or nullptr when unknown.

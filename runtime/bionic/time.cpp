@@ -6,6 +6,8 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 
 #include "bionic/internal.h"
 #include "common/clock.h"
@@ -157,6 +159,30 @@ int64_t AA_SYSV bi_timegm(Tm* tm) {
   to_tm(t, tm);
   return t;
 }
+// asctime_r and ctime_r (tzcode's asctime.c): "Thu Jan  1 00:00:00 1970\n", 26 bytes at least.
+char* AA_SYSV bi_asctime_r(const Tm* tm, char* out) {
+  if (!tm) return set_errno(kEINVAL), std::strcpy(out, "??? ??? ?? ??:??:?? ????\n");
+  static const char days[] = "SunMonTueWedThuFriSat", months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  const char* day = tm->tm_wday >= 0 && tm->tm_wday < 7 ? days + 3 * tm->tm_wday : "???";
+  const char* month = tm->tm_mon >= 0 && tm->tm_mon < 12 ? months + 3 * tm->tm_mon : "???";
+  char text[80];
+  const int n = std::snprintf(text, sizeof text, "%.3s %.3s%3d %.2d:%.2d:%.2d %lld\n", day, month, tm->tm_mday, tm->tm_hour,
+                              tm->tm_min, tm->tm_sec, 1900ll + tm->tm_year);
+  if (n >= 26) return set_errno(kEOVERFLOW), nullptr;  // more than the 26 bytes a caller must give
+  return static_cast<char*>(std::memcpy(out, text, size_t(n) + 1));
+}
+char* AA_SYSV bi_asctime(const Tm* tm) {
+  thread_local char text[32];
+  return bi_asctime_r(tm, text);
+}
+char* AA_SYSV bi_ctime_r(const int64_t* t, char* out) {
+  Tm tm;
+  return to_tm(*t, &tm) ? bi_asctime_r(&tm, out) : nullptr;
+}
+char* AA_SYSV bi_ctime(const int64_t* t) {
+  Tm tm;
+  return to_tm(*t, &tm) ? bi_asctime(&tm) : nullptr;
+}
 
 }  // namespace
 
@@ -168,6 +194,10 @@ void add_time(Table& t) {
   t["timegm"] = addr(&bi_timegm);
   t["timegm64"] = addr(&bi_timegm);
   t["mktime"] = addr(&bi_timegm);
+  t["asctime"] = addr(&bi_asctime);
+  t["asctime_r"] = addr(&bi_asctime_r);
+  t["ctime"] = addr(&bi_ctime);
+  t["ctime_r"] = addr(&bi_ctime_r);
   t["clock_gettime"] = addr(&bi_clock_gettime);
   t["clock_getres"] = addr(&bi_clock_getres);
   t["gettimeofday"] = addr(&bi_gettimeofday);

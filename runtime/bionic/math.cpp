@@ -5,6 +5,7 @@
 #include <math.h>
 
 #include <cmath>
+#include <cstdint>
 
 #include "bionic/internal.h"
 
@@ -26,6 +27,26 @@ int64_t AA_SYSV bi_lround(double v) { return int64_t(::llround(v)); }
 int64_t AA_SYSV bi_lroundf(float v) { return int64_t(::llroundf(v)); }
 int64_t AA_SYSV bi_lrint(double v) { return int64_t(::llrint(v)); }
 int64_t AA_SYSV bi_lrintf(float v) { return int64_t(::llrintf(v)); }
+// The rounding mode (fenv.h), in the control words of the x87 and SSE units: bits/fenv_x86_64.h's
+// values are the x87's own. AArch64 code has its own functions (runtime/arm64/guest_abi.cpp).
+constexpr int kRoundingMask = 0xc00;
+int AA_SYSV bi_fegetround() {
+  uint16_t control;
+  __asm__ volatile("fnstcw %0" : "=m"(control));
+  return control & kRoundingMask;
+}
+int AA_SYSV bi_fesetround(int mode) {
+  if (mode & ~kRoundingMask) return -1;
+  uint16_t control;
+  uint32_t mxcsr;
+  __asm__ volatile("fnstcw %0" : "=m"(control));
+  control = uint16_t((control & ~kRoundingMask) | mode);
+  __asm__ volatile("fldcw %0" : : "m"(control));
+  __asm__ volatile("stmxcsr %0" : "=m"(mxcsr));
+  mxcsr = (mxcsr & ~(uint32_t(kRoundingMask) << 3)) | (uint32_t(mode) << 3);
+  __asm__ volatile("ldmxcsr %0" : : "m"(mxcsr));
+  return 0;
+}
 double AA_SYSV bi_ldexp(double v, int e) { return ::ldexp(v, e); }
 float AA_SYSV bi_ldexpf(float v, int e) { return ::ldexpf(v, e); }
 double AA_SYSV bi_frexp(double v, int* e) { return ::frexp(v, e); }
@@ -68,6 +89,8 @@ void add_math(Table& t) {
   t["lrintf"] = addr(&bi_lrintf);
   t["llrint"] = addr(&bi_lrint);
   t["llrintf"] = addr(&bi_lrintf);
+  t["fegetround"] = addr(&bi_fegetround);
+  t["fesetround"] = addr(&bi_fesetround);
   t["ldexp"] = addr(&bi_ldexp);
   t["ldexpf"] = addr(&bi_ldexpf);
   t["scalbn"] = addr(&bi_ldexp);

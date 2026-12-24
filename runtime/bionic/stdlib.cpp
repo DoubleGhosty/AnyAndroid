@@ -53,6 +53,14 @@ int64_t AA_SYSV bi_atol(const char* s) { return std::strtoll(s, nullptr, 10); }
 double AA_SYSV bi_atof(const char* s) { return std::strtod(s, nullptr); }
 int AA_SYSV bi_abs(int v) { return v < 0 ? -v : v; }
 int64_t AA_SYSV bi_labs(int64_t v) { return v < 0 ? -v : v; }
+template <typename T>
+struct Quotient {  // div_t, ldiv_t, lldiv_t
+  T quot, rem;
+};
+template <typename T>
+Quotient<T> AA_SYSV bi_div(T a, T b) {
+  return {a / b, a % b};
+}
 
 // qsort and bsearch: the comparator is the .so's, System V.
 using Compare = int(AA_SYSV*)(const void*, const void*);
@@ -270,6 +278,9 @@ void add_stdlib(Table& t) {
   t["labs"] = addr(&bi_labs);
   t["llabs"] = addr(&bi_labs);
   t["imaxabs"] = addr(&bi_labs);
+  t["div"] = addr(&bi_div<int32_t>);
+  t["ldiv"] = addr(&bi_div<int64_t>);
+  t["lldiv"] = addr(&bi_div<int64_t>);
   t["qsort"] = addr(&bi_qsort);
   t["bsearch"] = addr(&bi_bsearch);
   t["getenv"] = addr(&bi_getenv);

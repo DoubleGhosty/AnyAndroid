@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "dex-engine/runtime.h"
@@ -141,6 +142,9 @@ struct LibcoreConfig {
 int32_t shared_user_uid(const std::string& shared_user_id);
 LibcoreConfig& libcore_config();
 void register_libcore_natives(rt::NativeRegistry& registry);
+// A function of the platform's native libraries that this bridge provides (libEGL, libGLESv2, most of
+// libandroid; the others are runtime/bionic's), null for any other name: bionic::Process::symbols.
+void* platform_symbol(std::string_view name);
 // Start-up sequence of ART for the boot class path: initialises the classes
 // libcore expects to be ready first (java.lang.System before anything that
 // reaches dalvik.system.VMRuntime). Call inside a Runtime::Scope.

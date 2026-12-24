@@ -579,12 +579,11 @@ void* AA_SYSV eg_GetProcAddress(const char* name) {
 
 }  // namespace
 
-std::function<void*(std::string_view)> graphics_symbols(rt::Runtime& rt) {
-  g_runtime = &rt;
-  return [](std::string_view name) -> void* {
-    auto it = symbols().find(name);
-    return it == symbols().end() ? nullptr : it->second;
-  };
+void* graphics_symbol(std::string_view name) {
+  auto it = symbols().find(name);
+  return it == symbols().end() ? nullptr : it->second;
 }
+
+void attach_native_graphics(rt::Runtime& rt) { g_runtime = &rt; }
 
 }  // namespace aa::bridge

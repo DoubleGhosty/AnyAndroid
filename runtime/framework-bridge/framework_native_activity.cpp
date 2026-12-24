@@ -928,13 +928,12 @@ const Symbols& symbols() {
 
 }  // namespace
 
-std::function<void*(std::string_view)> activity_symbols(rt::Runtime& rt) {
-  g_runtime = &rt;
-  return [](std::string_view name) -> void* {
-    auto it = symbols().find(name);
-    return it == symbols().end() ? nullptr : it->second;
-  };
+void* activity_symbol(std::string_view name) {
+  auto it = symbols().find(name);
+  return it == symbols().end() ? nullptr : it->second;
 }
+
+void attach_native_activities(rt::Runtime& rt) { g_runtime = &rt; }
 
 void register_framework_native_activity(rt::NativeRegistry& r) {
   const char* k = "Landroid/app/NativeActivity;";

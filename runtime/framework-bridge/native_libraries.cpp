@@ -150,10 +150,9 @@ elf::Linker& linker(rt::Runtime& rt) {
     std::tie(p.bitmap, p.unlock_bitmap) = bitmap_hooks(rt);  // libjnigraphics (framework_images.cpp)
     // libEGL, libGLESv2, ANativeWindow (gles_native.cpp); the rest of libandroid
     // (framework_native_activity.cpp).
-    p.symbols = [graphics = graphics_symbols(rt), activity = activity_symbols(rt)](std::string_view name) {
-      void* fn = graphics(name);
-      return fn ? fn : activity(name);
-    };
+    attach_native_graphics(rt);
+    attach_native_activities(rt);
+    p.symbols = &platform_symbol;
     p.linker = l.linker.get();
     // The GIL guards the VFS and the Linker; native code runs without it (invoke_jni). No C++
     // exception may cross the native frames that called the shim, as for a JNI function
@@ -252,6 +251,11 @@ elf::Library& load_library(rt::Runtime& rt, const std::string& path) {
 }  // namespace
 
 void attach_native_libraries(rt::Runtime& rt) { linker(rt); }
+
+void* platform_symbol(std::string_view name) {
+  void* fn = graphics_symbol(name);
+  return fn ? fn : activity_symbol(name);
+}
 
 void* native_library_symbol(rt::Runtime& rt, const std::string& path, const std::string& symbol, std::string& error) {
   try {

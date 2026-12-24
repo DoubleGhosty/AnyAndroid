@@ -322,7 +322,9 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
   for (uint64_t n : needed) lib->needed_.push_back(str(n));
   if (soname != UINT64_MAX) lib->soname_ = str(soname);
 
-  // Symbols of relocations, each resolved once.
+  // Symbols of relocations, each resolved once. The strong ones not found are gathered: the load
+  // fails once the relocations are read, before any code of the library runs.
+  std::vector<std::string> missing;
   std::vector<std::pair<bool, uintptr_t>> resolved;
   auto symbol_value = [&](uint32_t index) -> uintptr_t {
     if (index < resolved.size() && resolved[index].first) return resolved[index].second;
@@ -333,7 +335,7 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
     uintptr_t v = 0;
     if (s.shndx != 0) {  // defined here
       v = base + s.value;
-      if (type == kSttGnuIfunc) v = call_resolver(lib->aarch64_, v);
+      if (type == kSttGnuIfunc && missing.empty()) v = call_resolver(lib->aarch64_, v);
     } else {
       std::string sym = str(s.name);
       void* found = resolve ? resolve(sym) : nullptr;
@@ -343,7 +345,7 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
       if (found) {
         v = reinterpret_cast<uintptr_t>(found);
       } else if (bind != kStbWeak) {
-        fail(name, "cannot locate symbol \"" + sym + "\" referenced by \"" + name + "\"");
+        missing.push_back(std::move(sym));
       }
     }
     (void)kStbLocal;
@@ -444,7 +446,7 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
     switch (type) {
       case kRRelative: value = base + uint64_t(addend); break;
       case kR64: case kRGlobDat: case kRJumpSlot: value = symbol_value(index) + uint64_t(addend); break;
-      case kRIRelative: value = call_resolver(lib->aarch64_, base + uint64_t(addend)); break;
+      case kRIRelative: value = missing.empty() ? call_resolver(lib->aarch64_, base + uint64_t(addend)) : 0; break;
       case kRCopy: fail(name, "relocation R_X86_64_COPY dans une bibliothèque partagée");
       case kRDtpMod64: value = tls_target(index, type).module; break;
       case kRDtpOff64: value = tls_target(index, type).value + uint64_t(addend); break;  // TLS_DTV_OFFSET 0
@@ -529,6 +531,11 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
   }
   apply_table(rela, relasz);
   apply_table(jmprel, pltrelsz);
+  if (!missing.empty()) {
+    LoadError e("\"" + name + "\" : cannot locate symbol \"" + missing.front() + "\" referenced by \"" + name + "\"");
+    e.missing = std::move(missing);
+    throw e;
+  }
 
   // Page protections: union of the flags of the segments sharing a page, then PT_GNU_RELRO
   // read-only (rounded as bionic's phdr_table_protect_gnu_relro).

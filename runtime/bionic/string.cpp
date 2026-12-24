@@ -159,6 +159,18 @@ void* AA_SYSV bi_memchr(const void* s, int c, size_t n) { return const_cast<void
 char* AA_SYSV bi_strchr(const char* s, int c) { return const_cast<char*>(std::strchr(s, c)); }
 char* AA_SYSV bi_strrchr(const char* s, int c) { return const_cast<char*>(std::strrchr(s, c)); }
 char* AA_SYSV bi_strstr(const char* h, const char* n) { return const_cast<char*>(std::strstr(h, n)); }
+char* AA_SYSV bi_strcasestr(const char* h, const char* n) {
+  const size_t length = std::strlen(n);
+  for (; bi_strncasecmp(h, n, length) != 0; ++h) {
+    if (!*h) return nullptr;
+  }
+  return const_cast<char*>(h);
+}
+// strtok: strtok_r whose place is the process's.
+char* AA_SYSV bi_strtok(char* s, const char* delim) {
+  static char* place = nullptr;
+  return bi_strtok_r(s, delim, &place);
+}
 char* AA_SYSV bi_strpbrk(const char* s, const char* a) { return const_cast<char*>(std::strpbrk(s, a)); }
 
 // --- FORTIFY ------------------------------------------------------------------------------------
@@ -464,6 +476,8 @@ void add_string(Table& t) {
   t["strchr"] = addr(&bi_strchr);
   t["strrchr"] = addr(&bi_strrchr);
   t["strstr"] = addr(&bi_strstr);
+  t["strcasestr"] = addr(&bi_strcasestr);
+  t["strtok"] = addr(&bi_strtok);
   t["strpbrk"] = addr(&bi_strpbrk);
   t["strspn"] = WRAP(&std::strspn);
   t["strcspn"] = WRAP(&std::strcspn);

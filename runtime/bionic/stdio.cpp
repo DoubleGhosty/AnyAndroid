@@ -4,8 +4,11 @@
 // stdin, stdout and stderr are the FILE* variables bionic exports since API 23.
 // Not here: scanf on streams, wide-character streams, popen, tmpfile.
 
+#include <algorithm>
+#include <bit>
 #include <climits>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <new>
 #include <set>
@@ -241,6 +244,36 @@ char* AA_SYSV bi_fgets(char* s, int size, Stream* f) {
   s[i] = '\0';
   return s;
 }
+
+// getdelim, getline (OpenBSD's getdelim.c): the bytes up to `sep` included, or to the end, in a
+// buffer of malloc that grows; -1 when there is none, or on an error.
+int64_t AA_SYSV bi_getdelim(char** buf, size_t* size, int sep, Stream* f) {
+  std::lock_guard<std::recursive_mutex> l(f->lock);
+  if (!buf || !size) return f->error = true, fail(kEINVAL);
+  if (!*buf) *size = 0;
+  size_t used = 0;
+  bool found = false;
+  while (!found && fill(f)) {
+    const char* from = f->in.data() + f->in_pos;
+    size_t n = f->in.size() - f->in_pos;
+    if (const void* end = std::memchr(from, sep, n)) {
+      n = size_t(static_cast<const char*>(end) - from) + 1;
+      found = true;
+    }
+    if (used + n + 1 > *size) {
+      const size_t wanted = std::max<size_t>(128, std::bit_ceil(used + n + 1));
+      auto* grown = static_cast<char*>(reallocate(*buf, wanted));
+      if (!grown) return f->error = true, fail(kENOMEM);
+      *buf = grown, *size = wanted;
+    }
+    std::memcpy(*buf + used, from, n);
+    f->in_pos += n, used += n;
+  }
+  if (used == 0 || (!found && f->error)) return -1;
+  (*buf)[used] = '\0';
+  return int64_t(used);
+}
+int64_t AA_SYSV bi_getline(char** buf, size_t* size, Stream* f) { return bi_getdelim(buf, size, '\n', f); }
 
 // fgetwc, getwc, ungetwc, fputwc, putwc: wide characters through the stream's bytes, in UTF-8 (the
 // encoding of bionic's C.UTF-8 locale and of its multibyte functions here). WEOF is 0xffffffff;
@@ -510,6 +543,8 @@ void add_stdio(Table& t) {
   t["getc"] = addr(&bi_fgetc);
   t["ungetc"] = addr(&bi_ungetc);
   t["fgets"] = addr(&bi_fgets);
+  t["getdelim"] = addr(&bi_getdelim);
+  t["getline"] = addr(&bi_getline);
   t["fputc"] = addr(&bi_fputc);
   t["fgetwc"] = addr(&bi_fgetwc);
   t["getwc"] = addr(&bi_fgetwc);

@@ -741,6 +741,14 @@ int AA_SYSV bi_fallocate(int fd, int mode, int64_t offset, int64_t len) {
   return bi_ftruncate(fd, offset + len);
 }
 
+// posix_fallocate: the error itself is returned, errno is untouched.
+int AA_SYSV bi_posix_fallocate(int fd, int64_t offset, int64_t len) {
+  const int saved = error_number();
+  const int e = bi_fallocate(fd, 0, offset, len) == 0 ? 0 : error_number();
+  error_number() = saved;
+  return e;
+}
+
 // posix_fadvise: advice only, ignored (returns the error, not -1).
 int AA_SYSV bi_posix_fadvise(int, int64_t, int64_t, int) { return 0; }
 
@@ -753,6 +761,25 @@ int AA_SYSV bi_futimens(int fd, const int64_t* times) {
   std::string path = on_vfs<std::string>(std::string(), [&](vfs::Vfs& v) { return v.fd_path(fd); });
   if (path.empty()) return -1;
   return bi_utimensat(kAtFdCwd, path.c_str(), times, 0);
+}
+
+// utimes and futimes: utimensat with microseconds, checked first (bionic's timeval_to_timespec).
+bool nanoseconds(const int64_t* us, int64_t* ns) {
+  for (int i = 0; i < 2; ++i) {
+    if (us[2 * i + 1] < 0 || us[2 * i + 1] >= 1000000) return set_errno(kEINVAL), false;
+    ns[2 * i] = us[2 * i], ns[2 * i + 1] = us[2 * i + 1] * 1000;
+  }
+  return true;
+}
+int AA_SYSV bi_utimes(const char* path, const int64_t* times) {
+  int64_t ns[4];
+  if (times && !nanoseconds(times, ns)) return -1;
+  return bi_utimensat(kAtFdCwd, path, times ? ns : nullptr, 0);
+}
+int AA_SYSV bi_futimes(int fd, const int64_t* times) {
+  int64_t ns[4];
+  if (times && !nanoseconds(times, ns)) return -1;
+  return bi_futimens(fd, times ? ns : nullptr);
 }
 
 // mkdtemp: like mkstemp, a new directory (0700).
@@ -854,6 +881,8 @@ void add_files(Table& t) {
   t["__pwrite_chk"] = addr(&bi_pwrite_chk);
   t["fallocate"] = addr(&bi_fallocate);
   t["fallocate64"] = addr(&bi_fallocate);
+  t["posix_fallocate"] = addr(&bi_posix_fallocate);
+  t["posix_fallocate64"] = addr(&bi_posix_fallocate);
   t["posix_fadvise"] = addr(&bi_posix_fadvise);
   t["posix_fadvise64"] = addr(&bi_posix_fadvise);
   t["fchown"] = addr(&bi_fchown);
@@ -933,6 +962,8 @@ void add_files(Table& t) {
   t["symlink"] = addr(&bi_symlink);
   t["truncate"] = addr(&bi_truncate);
   t["truncate64"] = addr(&bi_truncate);
+  t["utimes"] = addr(&bi_utimes);
+  t["futimes"] = addr(&bi_futimes);
   t["utimensat"] = addr(&bi_utimensat);
   t["realpath"] = addr(&bi_realpath);
   t["pathconf"] = addr(&bi_pathconf);

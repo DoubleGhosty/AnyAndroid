@@ -213,11 +213,13 @@ bool post_native_surface_frame(rt::Runtime& rt, int64_t handle, std::vector<uint
 bool retain_native_surface(int64_t handle);
 void release_native_surface(int64_t handle);
 // The functions of libEGL, libGLESv2 and libandroid's ANativeWindow for native code, by name
-// (gles_native.cpp); null for any other name.
-std::function<void*(std::string_view)> graphics_symbols(rt::Runtime& rt);
+// (gles_native.cpp); null for any other name. They run on the runtime attached.
+void* graphics_symbol(std::string_view name);
+void attach_native_graphics(rt::Runtime& rt);
 // The same for the rest of libandroid: ANativeActivity, AInputQueue, AInputEvent, AAssetManager,
 // AConfiguration (framework_native_activity.cpp).
-std::function<void*(std::string_view)> activity_symbols(rt::Runtime& rt);
+void* activity_symbol(std::string_view name);
+void attach_native_activities(rt::Runtime& rt);
 void register_framework_native_activity(rt::NativeRegistry& r);
 // What AAssetManager and AConfiguration read of an AssetManager's native object
 // (framework_resources.cpp): an asset's bytes, where a file of assets/ lies in its APK, the names

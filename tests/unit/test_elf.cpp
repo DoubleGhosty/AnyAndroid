@@ -127,6 +127,19 @@ TEST(elf_loads_and_runs_android_x86_64_libraries) {
 TEST(elf_refuses_what_bionic_refuses) {
   CHECK_EQ(load_error("libaa_elfunresolved.so"),
            std::string("\"libaa_elfunresolved.so\" : cannot locate symbol \"nowhere\" referenced by \"libaa_elfunresolved.so\""));
+  {
+    elf::Linker linker = make_linker();
+    std::vector<std::string> missing;
+    try {
+      linker.load("libaa_elfunresolved.so");
+    } catch (const elf::LoadError& e) {
+      missing = e.missing;
+    }
+    CHECK_EQ(missing.size(), size_t(2));
+    CHECK_EQ(missing[0], std::string("nowhere"));
+    CHECK_EQ(missing[1], std::string("elsewhere"));
+    CHECK(linker.find_loaded("libaa_elfunresolved.so") == nullptr);
+  }
   CHECK_EQ(load_error("libaa_elftls_ie.so"),
            std::string("\"libaa_elftls_ie.so\" : TLS symbol \"ie\" in dlopened \"libaa_elftls_ie.so\" referenced from "
                        "\"libaa_elftls_ie.so\" using IE access model"));

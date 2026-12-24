@@ -150,6 +150,7 @@ void run_key_destructors();
 
 // malloc as the .so's (errno ENOMEM on failure): memory the .so may free().
 void* allocate(size_t n);
+void* reallocate(void* p, size_t n);
 
 // --- System V va_list (x86_64 psABI 3.5.7) -----------------------------------------------------
 // What a va_list of the .so is: a pointer to this structure. The register save area holds rdi,
