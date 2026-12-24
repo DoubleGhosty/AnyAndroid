@@ -1020,6 +1020,9 @@ bool native_surface_size(int64_t handle, int32_t& width, int32_t& height) {
   return width > 0 && height > 0;
 }
 
+bool retain_native_surface(int64_t handle) { return surfaces().retain(handle); }
+void release_native_surface(int64_t handle) { surfaces().remove(handle); }
+
 bool post_native_surface_frame(Runtime& rt, int64_t handle, std::vector<uint32_t> pixels, int32_t width,
                                int32_t height) {
   auto s = surfaces().get(handle);

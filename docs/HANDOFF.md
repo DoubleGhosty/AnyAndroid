@@ -362,7 +362,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 - `eglCreateSync` attend le pilote (`glFinish`) : la barrière est signalée dès sa création.
   `eglPresentationTimeANDROID` accepte l'heure sans s'en servir. Images EGL et `HardwareBuffer` : refusés.
 
-5. **Framebuffers** : `resize_surface` ne libère pas l'ancien ; il vit jusqu'à la fin du contexte.
+5. ~~Framebuffers de `resize_surface` jamais libérés~~ : corrigé le 24 décembre.
 6. **MediaProvider** : son `PickerSyncManager` échoue sur « FOREIGN KEY constraint failed » (787) en
    planifiant une tâche `androidx.work`. Vu avec Gallery2, sans effet visible, cause inconnue.
 7. **`TextureView`** ne peut rien afficher : elle exige le rendu matériel des vues, que l'ADR-006

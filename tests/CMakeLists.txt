@@ -690,6 +690,30 @@ if(AA_LIBCORE_DIR)
         FRAME 1080x1920 "540,70,#1A1B20" "390,165,#787A84" "414,170,#787A84" "1000,175,#EDEDF6" "540,500,#EDEDF6"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/native-lib.apk aa.host.ProcessLauncher com.anyandroid.samples.nativelib --until-resumed)
+      # OpenGL ES, EGL and ANativeWindow from native code (ADR-014, GL3; samples/gl-native): two
+      # SurfaceViews, each drawn by a thread of pthread_create. The upper one through its own EGL
+      # context: a yellow triangle (upper right), a round point of gl_PointSize (upper left: its
+      # centre magenta, the corner of its square the background), four texels blitted from a
+      # texture (lower left); the lower one by ANativeWindow_lock in 4x2 RGB565 pixels, enlarged.
+      # In x86_64 code, then in arm64 code by translation.
+      set(gl_native_abis "gl-native:x86_64")
+      if(AA_ARM64)
+        list(APPEND gl_native_abis "gl-native-arm64:arm64-v8a")
+      endif()
+      foreach(entry ${gl_native_abis})
+        string(REPLACE ":" ";" entry ${entry})
+        list(GET entry 0 apk)
+        list(GET entry 1 abi)
+        aa_e2e(process-${apk} CODE 0 MATCH "activité au premier plan"
+          ERROR_MATCH "I/gl-native: fenêtre obtenue 1, la même 1, sans Surface 1.*I/gl-native: ANativeWindow : 1080 pixels de large, géométrie 0, tampon 4x2 pas 4 format 4, zone 0,0,4,2, verrou 0 puis -38.*I/gl-native: ANativeWindow : envoyé 0 puis -38, format 4, hauteur d'origine rendue 1.*I/gl-native: ${abi} : EGL 1.4 \\(1.4 Android META-EGL\\), OpenGL ES 3.0 AnyAndroid, contexte courant 1 1, 0x3000.*I/gl-native: fenêtre : même taille 1, viewport initial 1, format 1 . extensions énumérées 1.*I/gl-native: dlsym : vsnprintf « 7 1.50 ok ».*I/gl-native: dlsym : glClear identique 1, eglGetProcAddress : glGenVertexArraysOES 1, nom inconnu 1.*I/gl-native: framebuffer 0 : lié 1, type par défaut 1, glGetError 0x0.*I/gl-native: géométrie 0 : surface de 64x32, puis celle de la fenêtre 1, glGetError 0x0.*I/gl-native: texture attachée : complète 1.*I/gl-native: 20 images échangées, au rythme de l'écran 1 . pixel relu FF0000FF, glGetError 0x0"
+          FRAME 1080x1920 "810,400,#FFFF00" "270,368,#FF00FF" "180,278,#003366" "100,700,#0000FF" "400,700,#FFFFFF"
+                "100,900,#FF0000" "400,900,#00FF00" "60,1100,#FF0000" "405,1100,#00FF00" "675,1100,#0000FF"
+                "1020,1100,#FFFFFF" "60,1850,#000000" "405,1850,#FFFF00" "675,1850,#FF00FF" "1020,1850,#00FFFF"
+          ARGS exec --input "after-frames 1\nsettle 2000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+               --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.glnative)
+        set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      endforeach()
       # J8 (input scripts: steps on separate lines, ';' being CMake's list
       # separator): two taps on the button reach View.onClick through the input
       # dispatcher; the label reads "Clics : 2" (the "2": ink on its base at

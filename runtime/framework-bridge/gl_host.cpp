@@ -4,6 +4,7 @@
 #include "framework-bridge/gl_host.h"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -28,11 +29,14 @@ namespace aa::bridge::gl {
 namespace {
 
 // The few GL and WGL constants used here (glcorearb.h, wglext.h).
-constexpr unsigned kVersion = 0x1F02, kRenderer = 0x1F01, kFramebuffer = 0x8D40, kRenderbuffer = 0x8D41,
+constexpr unsigned kVersion = 0x1F02, kRenderer = 0x1F01, kRenderbuffer = 0x8D41,
                    kRgba8 = 0x8058, kDepth24Stencil8 = 0x88F0, kColorAttachment0 = 0x8CE0,
                    kDepthStencilAttachment = 0x821A, kRgba = 0x1908,
                    kUnsignedByte = 0x1401, kPackAlignment = 0x0D05, kReadFramebuffer = 0x8CA8,
-                   kReadFramebufferBinding = 0x8CAA, kPixelPackBufferBinding = 0x88ED, kPixelPackBuffer = 0x88EB;
+                   kReadFramebufferBinding = 0x8CAA, kPixelPackBufferBinding = 0x88ED, kPixelPackBuffer = 0x88EB,
+                   kDrawFramebuffer = 0x8CA9, kDrawFramebufferBinding = 0x8CA6, kRenderbufferBinding = 0x8CA7,
+                   kProgramPointSize = 0x8642, kPointSprite = 0x8861, kFramebufferSrgb = 0x8DB9,
+                   kCubeMapSeamless = 0x884F;
 constexpr int kWglContextMajor = 0x2091, kWglContextMinor = 0x2092, kWglContextProfileMask = 0x9126,
               kWglCompatibilityProfile = 0x2;
 
@@ -41,11 +45,12 @@ using GenObjects = void(WINAPI*)(int, unsigned*);
 using BindObject = void(WINAPI*)(unsigned, unsigned);
 using RenderbufferStorage = void(WINAPI*)(unsigned, unsigned, int, int);
 using FramebufferRenderbuffer = void(WINAPI*)(unsigned, unsigned, unsigned, unsigned);
-using CheckFramebufferStatus = unsigned(WINAPI*)(unsigned);
 using DeleteObjects = void(WINAPI*)(int, const unsigned*);
 using ReadPixels = void(WINAPI*)(int, int, int, int, unsigned, unsigned, void*);
 using PixelStorei = void(WINAPI*)(unsigned, int);
 using GetIntegerv = void(WINAPI*)(unsigned, int*);
+using SetCapability = void(WINAPI*)(unsigned);
+using SetBox = void(WINAPI*)(int, int, int, int);
 using CreateContextAttribs = HGLRC(WINAPI*)(HDC, HGLRC, const int*);
 
 HMODULE opengl32() {
@@ -144,9 +149,12 @@ HDC prepare_dc(HWND window) {
 }  // namespace
 
 struct Context {
+  uint64_t id = 0;  // never used twice
+  int32_t es_version = 2;
   HWND window = nullptr;
   HDC dc = nullptr;
   HGLRC rc = nullptr;
+  unsigned window_fbo = 0;  // what the application's framebuffer 0 was last, 0 before any surface
   ~Context() {
     if (rc) wglDeleteContext(rc);
   }
@@ -156,7 +164,7 @@ struct Surface {
   int32_t width = 0, height = 0;
   bool depth_stencil = false;
   // The framebuffer and its renderbuffers in the context that made them (FBOs are not shared).
-  const Context* owner = nullptr;
+  uint64_t owner = 0;  // that context's id
   unsigned fbo = 0, color = 0, depth = 0;
 };
 
@@ -219,19 +227,28 @@ F fn(const char* name) {
   return reinterpret_cast<F>(raw_proc(name));
 }
 
-// The surface's framebuffer in the current context, (re)made when another context owns it.
+int integer(unsigned name) {
+  int v = 0;
+  if (auto get = fn<GetIntegerv>("glGetIntegerv")) get(name, &v);
+  return v;
+}
+
+// The surface's framebuffer in the current context, (re)made when another context owns it. The
+// application's bindings are left as they were.
 void ensure_framebuffer(Surface& s) {
   const Context* c = t_context.get();
-  if (s.owner == c && s.fbo) return;
+  if (s.owner == c->id && s.fbo) return;
   auto gen_fb = fn<GenObjects>("glGenFramebuffers");
   auto gen_rb = fn<GenObjects>("glGenRenderbuffers");
   auto bind_rb = fn<BindObject>("glBindRenderbuffer");
   auto storage = fn<RenderbufferStorage>("glRenderbufferStorage");
   auto bind_fb = fn<BindObject>("glBindFramebuffer");
   auto attach = fn<FramebufferRenderbuffer>("glFramebufferRenderbuffer");
-  auto status = fn<CheckFramebufferStatus>("glCheckFramebufferStatus");
-  if (!gen_fb || !gen_rb || !bind_rb || !storage || !bind_fb || !attach || !status) return;
-  s.owner = c;
+  if (!gen_fb || !gen_rb || !bind_rb || !storage || !bind_fb || !attach) return;
+  const unsigned renderbuffer = unsigned(integer(kRenderbufferBinding));
+  const unsigned framebuffer = unsigned(integer(kDrawFramebufferBinding));
+  s.owner = c->id;
+  s.depth = 0;
   gen_fb(1, &s.fbo);
   gen_rb(1, &s.color);
   bind_rb(kRenderbuffer, s.color);
@@ -241,11 +258,33 @@ void ensure_framebuffer(Surface& s) {
     bind_rb(kRenderbuffer, s.depth);
     storage(kRenderbuffer, kDepth24Stencil8, s.width, s.height);
   }
-  bind_fb(kFramebuffer, s.fbo);
-  attach(kFramebuffer, kColorAttachment0, kRenderbuffer, s.color);
-  if (s.depth) attach(kFramebuffer, kDepthStencilAttachment, kRenderbuffer, s.depth);
-  bind_rb(kRenderbuffer, 0);
-  status(kFramebuffer);
+  bind_fb(kDrawFramebuffer, s.fbo);
+  attach(kDrawFramebuffer, kColorAttachment0, kRenderbuffer, s.color);
+  if (s.depth) attach(kDrawFramebuffer, kDepthStencilAttachment, kRenderbuffer, s.depth);
+  bind_rb(kRenderbuffer, renderbuffer);
+  bind_fb(kDrawFramebuffer, framebuffer);
+}
+
+// The current surface's framebuffer where the application has its framebuffer 0 bound.
+void bind_window_framebuffer(unsigned fbo) {
+  auto bind = fn<BindObject>("glBindFramebuffer");
+  if (!bind) return;
+  Context& c = *t_context;
+  const unsigned draw = unsigned(integer(kDrawFramebufferBinding)), read = unsigned(integer(kReadFramebufferBinding));
+  if (draw == 0 || draw == c.window_fbo) bind(kDrawFramebuffer, fbo);
+  if (read == 0 || read == c.window_fbo) bind(kReadFramebuffer, fbo);
+  c.window_fbo = fbo;
+}
+
+// State desktop OpenGL turns off where OpenGL ES has it always on: gl_PointSize and gl_PointCoord,
+// the conversion to an sRGB attachment, filtering across the faces of a cube map (ES 3.0).
+void enable_es_state(int32_t es_version) {
+  auto enable = fn<SetCapability>("glEnable");
+  if (!enable || es_version < 2) return;
+  enable(kProgramPointSize);
+  enable(kPointSprite);
+  enable(kFramebufferSrgb);
+  if (es_version >= 3) enable(kCubeMapSeamless);
 }
 
 }  // namespace
@@ -271,10 +310,13 @@ std::shared_ptr<Context> create_context(const std::shared_ptr<Context>& share, i
   auto create = fn<CreateContextAttribs>("wglCreateContextAttribsARB");
   const int attribs[] = {kWglContextMajor, 4, kWglContextMinor, 3, kWglContextProfileMask, kWglCompatibilityProfile, 0};
   c->rc = create ? create(c->dc, share ? share->rc : nullptr, attribs) : nullptr;
+  if (c->rc && wglMakeCurrent(c->dc, c->rc)) enable_es_state(es_version);
   wglMakeCurrent(previous_dc, previous_rc);
   wglDeleteContext(bare);
-  (void)es_version;  // 4.3's compatibility profile serves GLES 2.0 and 3.0 alike
   if (!c->rc) return nullptr;
+  static std::atomic<uint64_t> ids{0};
+  c->id = ++ids;
+  c->es_version = es_version;  // 4.3's compatibility profile serves GLES 1.1, 2.0 and 3.0 alike
   return c;
 }
 
@@ -289,9 +331,18 @@ void resize_surface(Surface& s, int32_t width, int32_t height) {
   width = std::max(1, width), height = std::max(1, height);
   if (s.width == width && s.height == height) return;
   s.width = width, s.height = height;
-  s.owner = nullptr;  // remade at the next make_current (the old one leaks until its context ends)
+  const unsigned fbo = s.fbo, buffers[] = {s.color, s.depth};
+  const bool here = t_context && s.owner == t_context->id;
+  s.owner = 0;  // remade now, or at the next make_current
   s.fbo = s.color = s.depth = 0;
-  if (t_surface.get() == &s && t_context) ensure_framebuffer(s);
+  if (t_surface.get() == &s && t_context) {
+    ensure_framebuffer(s);
+    bind_window_framebuffer(s.fbo);
+  }
+  if (here && fbo) {  // in another context, they go with it
+    if (auto remove = fn<DeleteObjects>("glDeleteFramebuffers")) remove(1, &fbo);
+    if (auto remove = fn<DeleteObjects>("glDeleteRenderbuffers")) remove(2, buffers);
+  }
 }
 
 int32_t surface_width(const Surface& s) { return s.width; }
@@ -308,19 +359,25 @@ bool make_current(const std::shared_ptr<Context>& c, const std::shared_ptr<Surfa
   t_context = c;
   t_surface = draw;
   if (draw) {
+    const bool first = c->window_fbo == 0;
     ensure_framebuffer(*draw);
-    auto bind_fb = fn<BindObject>("glBindFramebuffer");
-    if (bind_fb) bind_fb(kFramebuffer, draw->fbo);
+    bind_window_framebuffer(draw->fbo);
+    if (first) {
+      for (const char* name : {"glViewport", "glScissor"}) {
+        if (auto set = fn<SetBox>(name)) set(0, 0, draw->width, draw->height);
+      }
+    }
   }
   return true;
 }
 
 std::shared_ptr<Context> current_context() { return t_context; }
 std::shared_ptr<Surface> current_surface() { return t_surface; }
+int32_t context_version() { return t_context ? t_context->es_version : 0; }
 
 std::vector<uint32_t> read_back(Surface& s) {
   std::vector<uint32_t> out(size_t(s.width) * size_t(s.height), 0);
-  if (!t_context || s.owner != t_context.get() || !s.fbo) return out;
+  if (!t_context || s.owner != t_context->id || !s.fbo) return out;
   auto bind_fb = fn<BindObject>("glBindFramebuffer");
   auto read = fn<ReadPixels>("glReadPixels");
   auto store = fn<PixelStorei>("glPixelStorei");
@@ -374,6 +431,7 @@ int32_t surface_height(const Surface& s) { return s.height; }
 bool make_current(const std::shared_ptr<Context>&, const std::shared_ptr<Surface>&) { return false; }
 std::shared_ptr<Context> current_context() { return nullptr; }
 std::shared_ptr<Surface> current_surface() { return nullptr; }
+int32_t context_version() { return 0; }
 std::vector<uint32_t> read_back(Surface&) { return {}; }
 void* proc(const char*) { return nullptr; }
 uint32_t default_framebuffer() { return 0; }

@@ -13,6 +13,8 @@ import java.nio.ShortBuffer;
  * without a context, destroyed) and the errors around them; EGLExt; the sizes AOSP's bindings
  * check, with their exceptions and messages; names of several values read into a buffer; the buffer
  * of the vertices in use, kept from the collector until the next one; the vertex arrays of OpenGL ES 1.x.
+ * Then what desktop OpenGL does not know as such: framebuffer 0 under its ES names, the texture
+ * formats of ES extensions, the float and fixed-point functions of ES 1.x.
  * One line for each group. Skipped without an OpenGL driver.
  */
 public final class GlChecksProbe {
@@ -26,7 +28,14 @@ public final class GlChecksProbe {
       GL_TRIANGLE_STRIP = 5, GL_TRIANGLES = 4, GL_UNSIGNED_SHORT = 0x1403, GL_VERTEX_SHADER = 0x8B31, GL_FRAGMENT_SHADER = 0x8B30,
       GL_RGBA = 0x1908, GL_UNSIGNED_BYTE = 0x1401, GL_VERTEX_ARRAY = 0x8074, GL_COLOR_ARRAY = 0x8076;
 
-  private static Class<?> egl14, egl15, eglExt, gles20, gles10;
+  private static final int GL_BACK = 0x0405, GL_READ_BUFFER = 0x0C02, GL_DRAW_BUFFER0 = 0x8825, GL_FRAMEBUFFER = 0x8D40,
+      GL_FRAMEBUFFER_BINDING = 0x8CA6, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE = 0x8CD0, GL_TEXTURE_2D = 0x0DE1,
+      GL_BGRA_EXT = 0x80E1, GL_HALF_FLOAT_OES = 0x8D61, GL_ETC1_RGB8_OES = 0x8D64, GL_TEXTURE_MIN_FILTER = 0x2801,
+      GL_TEXTURE_MAG_FILTER = 0x2800, GL_NEAREST = 0x2600, GL_PROJECTION = 0x1701, GL_MODELVIEW = 0x1700,
+      GL_CLIP_PLANE0 = 0x3000, GL_LIGHT0 = 0x4000, GL_SPOT_CUTOFF = 0x1206, GL_TEXTURE_ENV = 0x2300,
+      GL_TEXTURE_ENV_MODE = 0x2200, GL_REPLACE = 0x1E01, GL_VERSION = 0x1F02;
+
+  private static Class<?> egl14, egl15, eglExt, gles20, gles30, gles10, gles11;
 
   private interface Call {
     void run() throws Exception;
@@ -62,8 +71,12 @@ public final class GlChecksProbe {
 
   /** The pixel at the middle of the pbuffer, read by GLES20 or GLES10. */
   private static String pixel(Class<?> api) {
+    return pixel(api, 4);
+  }
+
+  private static String pixel(Class<?> api, int x) {
     ByteBuffer p = direct(4);
-    Reflect.callStatic(api, "glReadPixels", 4, 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p);
+    Reflect.callStatic(api, "glReadPixels", x, 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p);
     return String.format("%02X%02X%02X%02X", p.get(0), p.get(1), p.get(2), p.get(3));
   }
 
@@ -73,7 +86,9 @@ public final class GlChecksProbe {
     egl15 = Class.forName("android.opengl.EGL15");
     eglExt = Class.forName("android.opengl.EGLExt");
     gles20 = Class.forName("android.opengl.GLES20");
+    gles30 = Class.forName("android.opengl.GLES30");
     gles10 = Class.forName("android.opengl.GLES10");
+    gles11 = Class.forName("android.opengl.GLES11");
     Object display = Reflect.callStatic(egl15, "eglGetPlatformDisplay", EGL_PLATFORM_ANDROID, 0L, new long[] {EGL_NONE}, 0);
     if (display.equals(Reflect.getStatic(egl14, "EGL_NO_DISPLAY"))) {
       System.out.println("gl-checks : [SKIP] pas de pilote OpenGL : EGL_NO_DISPLAY");
@@ -86,8 +101,10 @@ public final class GlChecksProbe {
     Object pbuffer = Reflect.callStatic(egl14, "eglCreatePbufferSurface", display, configs[0],
         new int[] {EGL_WIDTH, 8, EGL_HEIGHT, 8, EGL_NONE}, 0);
     fences(display, configs[0], pbuffer);
+    windowNames();
     sizes();
     vertices();
+    textures();
     fixedFunction(display, configs[0], pbuffer);
     return Boolean.TRUE;
   }
@@ -130,6 +147,26 @@ public final class GlChecksProbe {
     boolean time = (Boolean) Reflect.callStatic(eglExt, "eglPresentationTimeANDROID", display, pbuffer, 1L);
     System.out.println("gl-checks EGLExt : SyncFence valide " + valid + ", heure sur un pbuffer " + time + " " + error() + ", "
         + thrown(() -> Reflect.callStatic(egl15, "eglCreateSync", display, EGL_SYNC_FENCE, none, -1)));
+  }
+
+  private static int integer(int name) {
+    int[] value = new int[1];
+    gl("glGetIntegerv", name, value, 0);
+    return value[0];
+  }
+
+  /** The surface's framebuffer, 0 with one GL_BACK buffer for the application; the viewport is the surface's at first. */
+  private static void windowNames() {
+    int[] viewport = new int[4], type = new int[1], back = {GL_BACK};
+    gl("glGetIntegerv", GL_VIEWPORT, viewport, 0);
+    Reflect.callStatic(gles30, "glDrawBuffers", 1, back, 0);
+    Reflect.callStatic(gles30, "glReadBuffer", GL_BACK);
+    Reflect.callStatic(gles30, "glGetFramebufferAttachmentParameteriv", GL_FRAMEBUFFER, GL_BACK,
+        GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, type, 0);
+    System.out.println("gl-checks framebuffer 0 : viewport " + java.util.Arrays.toString(viewport) + ", lié "
+        + integer(GL_FRAMEBUFFER_BINDING) + ", tracé 0x" + Integer.toHexString(integer(GL_DRAW_BUFFER0)) + ", lu 0x"
+        + Integer.toHexString(integer(GL_READ_BUFFER)) + ", type 0x" + Integer.toHexString(type[0]) + ", glGetError "
+        + gl("glGetError"));
   }
 
   private static void sizes() throws Exception {
@@ -183,6 +220,41 @@ public final class GlChecksProbe {
         + " " + pixel + " puis libéré " + collect(drawn) + ", glGetError " + gl("glGetError"));
   }
 
+  /** One texel of each format of an ES extension, drawn over the pbuffer. */
+  private static void textures() {
+    int p = (Integer) gl("glCreateProgram");
+    gl("glAttachShader", p, shader(GL_VERTEX_SHADER, "attribute vec4 position;\nvoid main() { gl_Position = position; }\n"));
+    gl("glAttachShader", p, shader(GL_FRAGMENT_SHADER,
+        "precision mediump float;\nuniform sampler2D image;\nvoid main() { gl_FragColor = texture2D(image, vec2(0.5)); }\n"));
+    gl("glBindAttribLocation", p, 0, "position");
+    gl("glLinkProgram", p);
+    gl("glUseProgram", p);
+    int[] texture = new int[1];
+    gl("glGenTextures", 1, texture, 0);
+    gl("glBindTexture", GL_TEXTURE_2D, texture[0]);
+    gl("glTexParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    gl("glTexParameteri", GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    ByteBuffer bgra = direct(4);
+    bgra.put(new byte[] {0x40, (byte) 0x80, (byte) 0xFF, (byte) 0xFF}).position(0);
+    gl("glTexImage2D", GL_TEXTURE_2D, 0, GL_BGRA_EXT, 1, 1, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, bgra);
+    String first = draw();
+    ShortBuffer half = direct(8).asShortBuffer();
+    half.put(new short[] {0, 0x3C00, 0x3C00, 0x3C00}).position(0);
+    gl("glTexImage2D", GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_HALF_FLOAT_OES, half);
+    String second = draw();
+    // A block of red, each component raised by the smallest modifier (2).
+    ByteBuffer etc1 = direct(8);
+    etc1.put(0, (byte) 0xFF);
+    gl("glCompressedTexImage2D", GL_TEXTURE_2D, 0, GL_ETC1_RGB8_OES, 4, 4, 0, 8, etc1);
+    System.out.println("gl-checks textures : BGRA " + first + ", demi-flottants " + second + ", ETC1 " + draw() + ", glGetError "
+        + gl("glGetError"));
+  }
+
+  private static String draw() {
+    gl("glDrawArrays", GL_TRIANGLE_STRIP, 0, 4);
+    return pixel(gles20);
+  }
+
   /** A full-screen quad in a buffer this frame alone holds, given to the driver or not. */
   private static WeakReference<Object> quad(boolean give) {
     FloatBuffer b = floats(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f);
@@ -216,5 +288,33 @@ public final class GlChecksProbe {
     Reflect.callStatic(gles10, "glColorPointer", 4, GL_FLOAT, 0, floats(1f, 0f, 0f, 1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f, 1f));
     Reflect.callStatic(gles10, "glDrawArrays", GL_TRIANGLE_STRIP, 0, 4);
     System.out.println("gl-checks ES 1.x : " + pixel(gles10) + ", glGetError " + Reflect.callStatic(gles10, "glGetError"));
+    fixedPoint();
+  }
+
+  /** A quad of the right half placed by glOrthof and the 16.16 functions, then values given and read back in both forms. */
+  private static void fixedPoint() {
+    final int one = 1 << 16;
+    Reflect.callStatic(gles10, "glMatrixMode", GL_PROJECTION);
+    Reflect.callStatic(gles10, "glOrthof", 0f, 8f, 8f, 0f, -1f, 1f);
+    Reflect.callStatic(gles10, "glMatrixMode", GL_MODELVIEW);
+    Reflect.callStatic(gles10, "glTranslatex", 4 * one, 0, 0);
+    Reflect.callStatic(gles10, "glScalex", 4 * one, 8 * one, one);
+    Reflect.callStatic(gles10, "glDisableClientState", GL_COLOR_ARRAY);
+    Reflect.callStatic(gles10, "glColor4x", 0, one, 0, one);
+    Reflect.callStatic(gles10, "glVertexPointer", 2, GL_FLOAT, 0, floats(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f));
+    Reflect.callStatic(gles10, "glDrawArrays", GL_TRIANGLE_STRIP, 0, 4);
+    String pixels = pixel(gles10, 3) + " " + pixel(gles10, 4);
+    Reflect.callStatic(gles10, "glLoadIdentity");
+    Reflect.callStatic(gles11, "glClipPlanex", GL_CLIP_PLANE0, new int[] {one, 0, 0, -2 * one}, 0);
+    float[] plane = new float[4];
+    Reflect.callStatic(gles11, "glGetClipPlanef", GL_CLIP_PLANE0, plane, 0);
+    Reflect.callStatic(gles10, "glLightx", GL_LIGHT0, GL_SPOT_CUTOFF, 45 * one);
+    int[] cutoff = new int[1], mode = new int[1];
+    Reflect.callStatic(gles11, "glGetLightxv", GL_LIGHT0, GL_SPOT_CUTOFF, cutoff, 0);
+    Reflect.callStatic(gles10, "glTexEnvx", GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    Reflect.callStatic(gles11, "glGetTexEnvxv", GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, mode, 0);
+    System.out.println("gl-checks virgule fixe : " + pixels + ", plan " + java.util.Arrays.toString(plane) + ", angle "
+        + cutoff[0] / (double) one + ", mode 0x" + Integer.toHexString(mode[0]) + ", "
+        + Reflect.callStatic(gles10, "glGetString", GL_VERSION) + ", glGetError " + Reflect.callStatic(gles10, "glGetError"));
   }
 }

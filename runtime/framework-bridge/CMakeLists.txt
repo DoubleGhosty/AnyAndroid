@@ -25,7 +25,10 @@ add_library(aa_bridge STATIC
   framework_region.cpp
   framework_surface.cpp
   host_notifications.cpp
+  egl_core.cpp
   gl_host.cpp
+  gles_host.cpp
+  gles_native.cpp
   framework_gles.cpp
   framework_text.cpp
   framework_vector_drawable.cpp

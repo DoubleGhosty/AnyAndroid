@@ -121,6 +121,9 @@ struct Process {
   // Default: none (ANDROID_BITMAP_RESULT_BAD_PARAMETER).
   std::function<bool(void* env, void* bitmap, bool lock, BitmapPixels* out)> bitmap;
   std::function<bool(void* env, void* bitmap)> unlock_bitmap;
+  // The functions of the platform libraries whose code is not here (libEGL, libGLESv2, libandroid's
+  // ANativeWindow: the bridge), by name; null for one it does not have. Default: none.
+  std::function<void*(std::string_view)> symbols;
 };
 
 // The process's name as native code sees it (__progname, getprogname): "app_process64" until

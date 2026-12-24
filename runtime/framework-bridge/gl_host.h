@@ -26,11 +26,14 @@ void resize_surface(Surface& s, int32_t width, int32_t height);
 int32_t surface_width(const Surface& s);
 int32_t surface_height(const Surface& s);
 
-// eglMakeCurrent on the calling thread: the context's framebuffer becomes the surface's (its
-// FBO bound as framebuffer 0 for the application). Null context: none current.
+// eglMakeCurrent on the calling thread: the surface's FBO becomes the application's framebuffer 0
+// (bound where 0 was; a framebuffer of the application's stays bound). The first surface of a
+// context gives its viewport and scissor box. Null context: none current.
 bool make_current(const std::shared_ptr<Context>& c, const std::shared_ptr<Surface>& draw);
 std::shared_ptr<Context> current_context();
 std::shared_ptr<Surface> current_surface();
+// The current context's EGL_CONTEXT_CLIENT_VERSION (1, 2 or 3); 0 without one.
+int32_t context_version();
 
 // The surface's image, top row first, in RGBA bytes (Skia's N32 in this build, as the compositor's
 // buffers hold it), premultiplied as GL leaves it.

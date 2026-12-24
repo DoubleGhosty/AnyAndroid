@@ -65,61 +65,59 @@ aa_sample(jobs-demo)
 aa_sample(resources-demo)
 aa_sample(net-demo)
 aa_sample(permission-demo)
-# native-lib: a real lib/x86_64/libnative.so (jni/native.c, G4), built by clang and lld for
-# x86_64-linux-android26 without the NDK, against empty stand-ins of libc.so and liblog.so so that
-# its DT_NEEDED names them; the arm64-v8a one stays a stub (not runnable yet). Built as the NDK
-# builds: -fstack-protector-strong (bionic's guard at %fs:0x28, G4-J8), and ELF TLS for its
-# __thread counter (-fno-emulated-tls, as from API 29: __tls_get_addr).
+# A native library of a sample, <name>.so for lib/<abi>, built by clang and lld for
+# <arch>-linux-android26 without the NDK, against empty stand-ins of the platform libraries it names
+# (LIBS) so that its DT_NEEDED has them. Built as the NDK builds: -fstack-protector-strong (bionic's
+# guard at %fs:0x28, G4-J8), and ELF TLS for __thread (-fno-emulated-tls, as from API 29:
+# __tls_get_addr). OUT is given its path.
 find_program(AA_CLANG clang REQUIRED)
-set(native_dir ${CMAKE_CURRENT_BINARY_DIR}/native-lib)
-set(native_flags --target=x86_64-linux-android26 -fPIC -O2 -nostdlib -shared -fuse-ld=lld
-    -Wl,-z,max-page-size=16384 -fstack-protector-strong -fno-emulated-tls)
-set(native_stubs)
-foreach(name c log)
-  set(stub ${native_dir}/system/lib${name}.so)
-  add_custom_command(OUTPUT ${stub}
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${native_dir}/system
-    COMMAND ${AA_CLANG} ${native_flags} -Wl,-soname,lib${name}.so ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/jni/empty.c -o ${stub}
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/jni/empty.c
-    COMMENT "clang : lib${name}.so (vide)"
+set(AA_ABI_x86_64 x86_64)
+set(AA_ABI_arm64-v8a aarch64)
+function(aa_native_library name)
+  cmake_parse_arguments(N "" "OUT;ABI;SOURCE" "LIBS" ${ARGN})
+  set(dir ${CMAKE_CURRENT_BINARY_DIR}/native/${N_ABI})
+  set(empty ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/jni/empty.c)
+  set(flags --target=${AA_ABI_${N_ABI}}-linux-android26 -fPIC -O2 -nostdlib -shared -fuse-ld=lld
+      -Wl,-z,max-page-size=16384 -fstack-protector-strong -fno-emulated-tls)
+  set(stubs)
+  foreach(lib ${N_LIBS})
+    set(stub ${dir}/${name}-system/lib${lib}.so)
+    add_custom_command(OUTPUT ${stub}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${dir}/${name}-system
+      COMMAND ${AA_CLANG} ${flags} -Wl,-soname,lib${lib}.so ${empty} -o ${stub}
+      DEPENDS ${empty}
+      COMMENT "clang : lib${lib}.so ${N_ABI} (vide, pour ${name})"
+      VERBATIM)
+    list(APPEND stubs ${stub})
+  endforeach()
+  set(so ${dir}/${name}.so)
+  set(source ${CMAKE_CURRENT_SOURCE_DIR}/${N_SOURCE})
+  add_custom_command(OUTPUT ${so}
+    COMMAND ${AA_CLANG} ${flags} -Wl,-soname,${name}.so -Wl,--no-as-needed ${source} ${stubs} -o ${so}
+    DEPENDS ${source} ${stubs}
+    COMMENT "clang : ${name}.so ${N_ABI}"
     VERBATIM)
-  list(APPEND native_stubs ${stub})
-endforeach()
-set(native_so ${native_dir}/libnative.so)
-add_custom_command(OUTPUT ${native_so}
-  COMMAND ${AA_CLANG} ${native_flags} -Wl,-soname,libnative.so -Wl,--no-as-needed
-          ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/jni/native.c ${native_stubs} -o ${native_so}
-  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/jni/native.c ${native_stubs}
-  COMMENT "clang : libnative.so"
-  VERBATIM)
+  set(${N_OUT} ${so} PARENT_SCOPE)
+endfunction()
+
+# native-lib: a real lib/x86_64/libnative.so (jni/native.c, G4); its arm64-v8a one stays a stub.
+# native-lib-arm64: the same application with only lib/arm64-v8a/libnative.so, the same source run by
+# translation (ADR-013, -DAA_ARM64=ON).
+# gl-native: OpenGL ES, EGL and ANativeWindow from native threads (ADR-014, GL3), alike.
+aa_native_library(libnative OUT native_so ABI x86_64 SOURCE native-lib/jni/native.c LIBS c log)
 aa_sample(native-lib DEPENDS ${native_so} EXTRA_ARGS
   --stub-lib lib/arm64-v8a/libnative.so:aarch64
   --asset ${native_so}=lib/x86_64/libnative.so)
-# native-lib-arm64: the same application with only lib/arm64-v8a/libnative.so, the same jni/native.c
-# built for aarch64-linux-android26, run by translation (ADR-013, -DAA_ARM64=ON).
+set(gl_native SOURCE gl-native/jni/glnative.c LIBS c log android EGL GLESv2)
+aa_native_library(libglnative OUT gl_so ABI x86_64 ${gl_native})
+aa_sample(gl-native DEPENDS ${gl_so} EXTRA_ARGS --asset ${gl_so}=lib/x86_64/libglnative.so)
 if(AA_ARM64)
-  set(arm_flags --target=aarch64-linux-android26 -fPIC -O2 -nostdlib -shared -fuse-ld=lld
-      -Wl,-z,max-page-size=16384 -fstack-protector-strong -fno-emulated-tls)
-  set(arm_stubs)
-  foreach(name c log)
-    set(stub ${native_dir}/arm64/system/lib${name}.so)
-    add_custom_command(OUTPUT ${stub}
-      COMMAND ${CMAKE_COMMAND} -E make_directory ${native_dir}/arm64/system
-      COMMAND ${AA_CLANG} ${arm_flags} -Wl,-soname,lib${name}.so ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/jni/empty.c -o ${stub}
-      DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/jni/empty.c
-      COMMENT "clang : lib${name}.so arm64 (vide)"
-      VERBATIM)
-    list(APPEND arm_stubs ${stub})
-  endforeach()
-  set(arm_so ${native_dir}/arm64/libnative.so)
-  add_custom_command(OUTPUT ${arm_so}
-    COMMAND ${AA_CLANG} ${arm_flags} -Wl,-soname,libnative.so -Wl,--no-as-needed
-            ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/jni/native.c ${arm_stubs} -o ${arm_so}
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/jni/native.c ${arm_stubs}
-    COMMENT "clang : libnative.so arm64"
-    VERBATIM)
-  aa_sample(native-lib-arm64 DIR native-lib DEPENDS ${arm_so} EXTRA_ARGS
-    --asset ${arm_so}=lib/arm64-v8a/libnative.so)
+  aa_native_library(libnative OUT native_arm_so ABI arm64-v8a SOURCE native-lib/jni/native.c LIBS c log)
+  aa_sample(native-lib-arm64 DIR native-lib DEPENDS ${native_arm_so} EXTRA_ARGS
+    --asset ${native_arm_so}=lib/arm64-v8a/libnative.so)
+  aa_native_library(libglnative OUT gl_arm_so ABI arm64-v8a ${gl_native})
+  aa_sample(gl-native-arm64 DIR gl-native DEPENDS ${gl_arm_so} EXTRA_ARGS
+    --asset ${gl_arm_so}=lib/arm64-v8a/libglnative.so)
 endif()
 
 # GMS-like profile delivered as an app bundle: base + per-ABI config splits.

@@ -52,9 +52,14 @@ La voie 3, sans téléchargement :
    d'`EGL_KHR_fence_sync` attendent le pilote à leur création (`glFinish`) : n'importe quel fil,
    avec ou sans contexte, peut ensuite les attendre, et elles sont déjà signalées.
 4. **Bibliothèques natives** : `libEGL.so`, `libGLESv2.so`, `libGLESv3.so` des shims de bionic
-   exposent les mêmes fonctions aux `.so` x86_64 ; pour l'arm64, la table des signatures (entiers,
-   flottants, pointeurs) fait la conversion AAPCS64 vers System V comme pour les autres imports
-   (ADR-013).
+   exposent les mêmes fonctions aux `.so` x86_64 et arm64. Fait le 24 décembre 2026
+   (`gles_native.cpp`) : environ 560 fonctions `gl*` et `egl*`, générées par
+   `tools/dev/gen_gles_native.py` depuis les noms de `framework.jar` et les prototypes de `glext.h`,
+   et `ANativeWindow`. Les classes Java et les `.so` partagent un seul cœur EGL (`egl_core.cpp`) et
+   un seul passage vers le pilote (`gles_host.cpp`), où vivent les différences entre OpenGL ES et
+   l'OpenGL de bureau : framebuffer 0 et `GL_BACK`, extensions, formats BGRA, demi-flottants et ETC1,
+   virgule fixe d'ES 1.x. La table de signatures prévue pour l'arm64 est inutile : le traducteur passe
+   les registres entiers, flottants et la pile sans connaître la fonction (ADR-013).
 5. **Sans GPU** (Windows Server de la CI, bureau à distance sans pilote) : l'OpenGL de Windows n'est
    que le 1.1 de GDI ; `eglGetDisplay` garde alors le comportement actuel (pas de pilote) et les
    tests se marquent sautés, comme ceux de Media Foundation.

@@ -204,6 +204,13 @@ int64_t current_message_queue();
 bool native_surface_size(int64_t handle, int32_t& width, int32_t& height);
 bool post_native_surface_frame(rt::Runtime& rt, int64_t handle, std::vector<uint32_t> pixels, int32_t width,
                                int32_t height);
+// A reference of a Surface's native object (Surface::incStrong, decStrong), which outlives
+// Surface.release() for an EGLSurface or an ANativeWindow; false when it is already gone.
+bool retain_native_surface(int64_t handle);
+void release_native_surface(int64_t handle);
+// The functions of libEGL, libGLESv2 and libandroid's ANativeWindow for native code, by name
+// (gles_native.cpp); null for any other name.
+std::function<void*(std::string_view)> graphics_symbols(rt::Runtime& rt);
 // Linux poll revents of each (descriptor, events) at once, without waiting; -1 for one that is not
 // a socket or pipe, which epoll would refuse (libcore_net.cpp).
 std::vector<int32_t> poll_watched_now(const std::vector<std::pair<int32_t, int16_t>>& fds);

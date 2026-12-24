@@ -6,6 +6,7 @@
 // checks its handle.
 // Not here: dladdr's symbol name, android_dlopen_ext, namespaces.
 
+#include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <string>
@@ -86,6 +87,18 @@ void* dlopen_locked(const char* name, int flags) {
   return nullptr;
 }
 
+// What dlsym gives AArch64 code for a function of the shims: the address its imports of that name
+// are bound to, whose calls follow the function's arm64 ABI (a va_list, the stand-ins of
+// arm64/guest_abi.h), not the x86_64 function. A caller outside every library is a translated one.
+void* for_caller(void* p, const char* name, uintptr_t caller) {
+  elf::Linker* l = process().linker;
+  const elf::AArch64Translator* translator = elf::aarch64_translator();
+  if (!l || !translator || l->library_at(caller) || l->library_at(reinterpret_cast<uintptr_t>(p))) return p;
+  const auto& all = l->libraries();
+  if (std::none_of(all.begin(), all.end(), [](const auto& lib) { return lib->aarch64(); })) return p;
+  return reinterpret_cast<void*>(translator->import(reinterpret_cast<uintptr_t>(p), name));
+}
+
 void* dlsym_locked(void* handle, const char* name, uintptr_t caller) {
   if (!name) {
     set_error("dlsym failed: symbol name is null");
@@ -107,6 +120,7 @@ void* dlsym_locked(void* handle, const char* name, uintptr_t caller) {
   } else {
     p = process().linker->symbol(*static_cast<elf::Library*>(handle), name);
   }
+  p = for_caller(p, name, caller);
   if (!p) set_error(std::string("undefined symbol: ") + name);
   return p;
 }

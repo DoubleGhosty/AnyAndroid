@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "framework-bridge/gl_host.h"
+#include "framework-bridge/gles_host.h"
 #include "framework-bridge/internal.h"
 #include "framework-bridge/native_memory.h"
 
@@ -31,30 +32,7 @@ using rt::Runtime;
 
 namespace {
 
-// A driver entry point, found once (wglGetProcAddress answers the same for every context of a
-// driver).
-template <typename Fn>
-class GlProc {
- public:
-  explicit GlProc(const char* name) : name_(name) {}
-  Fn get() {
-    void* p = p_.load(std::memory_order_acquire);
-    if (!p) {
-      p = gl::proc(name_);
-      p_.store(p, std::memory_order_release);
-    }
-    return reinterpret_cast<Fn>(p);
-  }
-  explicit operator bool() { return get() != nullptr; }
-  template <typename... A>
-  auto operator()(A... args) {
-    return get()(args...);
-  }
-
- private:
-  const char* name_;
-  std::atomic<void*> p_{nullptr};
-};
+using gl::GlProc;  // the ES function of a name (gles_host.h)
 
 uint64_t no_context(const char* name) {
   static std::atomic<bool> logged{false};
@@ -312,42 +290,15 @@ class VertexPointerArg {
   void* ptr_ = nullptr;
 };
 
-constexpr uint32_t kGlVendor = 0x1F00, kGlRenderer = 0x1F01, kGlVersion = 0x1F02, kGlExtensions = 0x1F03,
-                   kGlShadingLanguageVersion = 0x8B8C, kGlFramebufferBinding = 0x8CA6, kGlReadFramebufferBinding = 0x8CAA, kGlInfoLogLength = 0x8B84,
+constexpr uint32_t kGlInfoLogLength = 0x8B84,
                    kGlShaderSourceLength = 0x8B88, kGlActiveAttributeMaxLength = 0x8B8A,
                    kGlActiveUniformMaxLength = 0x8B87;
-
-// The extensions a GLES 3.0 driver of a desktop GPU offers that this layer passes through.
-const char* const kExtensions =
-    "GL_OES_element_index_uint GL_OES_texture_npot GL_OES_rgb8_rgba8 GL_OES_depth24 GL_OES_depth_texture "
-    "GL_OES_packed_depth_stencil GL_OES_standard_derivatives GL_OES_vertex_array_object GL_OES_vertex_half_float "
-    "GL_OES_texture_float GL_OES_texture_half_float GL_OES_mapbuffer GL_EXT_texture_format_BGRA8888 "
-    "GL_EXT_read_format_bgra GL_EXT_color_buffer_float GL_EXT_texture_filter_anisotropic GL_EXT_blend_minmax";
-
-// A shader without #version is ES 1.00 on Android; a desktop driver would read it as GLSL 1.10.
-std::string es_source(std::string source) {
-  size_t i = 0;
-  while (i < source.size() && (source[i] == ' ' || source[i] == '\t' || source[i] == '\r' || source[i] == '\n')) ++i;
-  if (source.compare(i, 8, "#version") == 0) return source;
-  return "#version 100\n#line 1\n" + source;  // ARB_ES2_compatibility reads ES 1.00 shaders
-}
-
-// Framebuffer 0 of the application is the current surface's; the driver's name back as 0.
-uint32_t to_driver_framebuffer(uint32_t fb) { return fb == 0 ? gl::default_framebuffer() : fb; }
-int32_t from_driver_framebuffer(int32_t fb) {
-  return fb != 0 && uint32_t(fb) == gl::default_framebuffer() ? 0 : fb;
-}
-
-void fix_integers(uint32_t pname, int32_t* values) {
-  if (pname == kGlFramebufferBinding || pname == kGlReadFramebufferBinding) values[0] = from_driver_framebuffer(values[0]);
-}
 
 template <typename Arg>
 uint64_t get_integers(uint32_t pname, Arg& params) {
   static GlProc<GetIntegerv> f("glGetIntegerv");
   auto* values = static_cast<int32_t*>(params.ptr());
   f(pname, values);
-  fix_integers(pname, values);
   params.write_back();
   return 0;
 }
@@ -398,22 +349,12 @@ std::string active(uint32_t program, uint32_t index, bool uniform, int32_t* size
   return name;
 }
 
-// glGetString (GLES10 and GLES20): what a GLES 3.0 driver answers (apps read the version), the
-// driver's vendor and renderer.
+// glGetString (GLES10 and GLES20) and glGetStringi: null where the driver sets an error.
 uint64_t get_string(Runtime& rt, NativeArgs& a) {
   if (!gl::current_context()) return no_context("glGetString"), rt::ret_obj(kNull);
-  using GetString = const char* (*)(uint32_t);
-  static GlProc<GetString> f("glGetString");
-  switch (uint32_t(a.i32(0))) {
-    case kGlVersion: return rt::ret_obj(rt.new_string_utf8("OpenGL ES 3.0 AnyAndroid"));
-    case kGlShadingLanguageVersion: return rt::ret_obj(rt.new_string_utf8("OpenGL ES GLSL ES 3.00"));
-    case kGlExtensions: return rt::ret_obj(rt.new_string_utf8(kExtensions));
-    case kGlVendor: case kGlRenderer: {
-      const char* s = f(uint32_t(a.i32(0)));
-      return rt::ret_obj(s ? rt.new_string_utf8(s) : kNull);
-    }
-    default: return rt::ret_obj(kNull);  // GL_INVALID_ENUM
-  }
+  static GlProc<const char* (*)(uint32_t)> f("glGetString");
+  const char* s = f(uint32_t(a.i32(0)));
+  return rt::ret_obj(s ? rt.new_string_utf8(s) : kNull);
 }
 
 }  // namespace
@@ -428,7 +369,7 @@ void register_framework_gles(rt::NativeRegistry& r) {
     using ShaderSource = void (*)(uint32_t, int32_t, const char* const*, const int32_t*);
     static GlProc<ShaderSource> f("glShaderSource");
     if (a.h(1) == kNull) throw_iae(rt, "string == null");
-    std::string source = es_source(rt.string_utf8(a.h(1)));
+    std::string source = rt.string_utf8(a.h(1));
     const char* text = source.c_str();
     f(uint32_t(a.i32(0)), 1, &text, nullptr);
     return 0;
@@ -516,7 +457,7 @@ void register_framework_gles(rt::NativeRegistry& r) {
     if (!gl::current_context()) return no_context("glBindFramebuffer");
     using Fn = void (*)(uint32_t, uint32_t);
     static GlProc<Fn> f("glBindFramebuffer");
-    f(uint32_t(a.i32(0)), to_driver_framebuffer(uint32_t(a.i32(1))));
+    f(uint32_t(a.i32(0)), uint32_t(a.i32(1)));
     return 0;
   });
   r.bind(k, "glGetIntegerv", "(I[II)V", get_integers_array);
@@ -563,7 +504,7 @@ std::string named_string(uint32_t program, uint32_t index, uint32_t length_pname
   std::string name(size_t(std::max(1, max)), '\0');
   int32_t written = 0;
   using GetName = void (*)(uint32_t, uint32_t, int32_t, int32_t*, char*);
-  auto f = reinterpret_cast<GetName>(gl::proc(name_fn));
+  auto f = reinterpret_cast<GetName>(gl::es_proc(name_fn));
   if (f) f(program, index, int32_t(name.size()), &written, name.data());
   name.resize(size_t(std::max(0, written)));
   return name;
@@ -661,21 +602,11 @@ void register_framework_gles30(rt::NativeRegistry& r) {
     static GlProc<Fn> f("glFenceSync");
     return rt::ret_long(int64_t(reinterpret_cast<intptr_t>(f(uint32_t(a.i32(0)), uint32_t(a.i32(1))))));
   });
-  // glGetStringi(GL_EXTENSIONS, i): the GLES extensions of glGetString, one by one.
   r.bind(k, "glGetStringi", "(II)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!gl::current_context()) return no_context("glGetStringi"), rt::ret_obj(kNull);
-    if (uint32_t(a.i32(0)) != kGlExtensions) return rt::ret_obj(kNull);
-    std::vector<std::string> names;
-    std::string all = kExtensions;
-    for (size_t at = 0; at < all.size();) {
-      size_t end = all.find(' ', at);
-      if (end == std::string::npos) end = all.size();
-      names.push_back(all.substr(at, end - at));
-      at = end + 1;
-    }
-    int32_t i = a.i32(1);
-    if (i < 0 || size_t(i) >= names.size()) return rt::ret_obj(kNull);  // GL_INVALID_VALUE
-    return rt::ret_obj(rt.new_string_utf8(names[size_t(i)]));
+    static GlProc<const char* (*)(uint32_t, uint32_t)> f("glGetStringi");
+    const char* s = f(uint32_t(a.i32(0)), uint32_t(a.i32(1)));
+    return rt::ret_obj(s ? rt.new_string_utf8(s) : kNull);
   });
   r.bind(k, "glGetActiveUniformBlockName", "(II)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!gl::current_context()) return no_context("glGetActiveUniformBlockName"), rt::ret_obj(kNull);
