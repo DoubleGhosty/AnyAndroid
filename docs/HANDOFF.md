@@ -287,16 +287,14 @@ test automatique.
 
 - `main` compte **152 suites** en configuration complète (147 e2e) et **248 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **Aucune campagne complète n'a tourné sur le `main` actuel.** La dernière (150 suites, avant GLES
-  3.0 et EGL14) a donné **145 vertes et 5 rouges** :
-  - `host-platform` et `net-gmscore-fcm` : causes trouvées et corrigées (`a93f536`, `cd7af68`), vertes
-    depuis ;
-  - `process-gmscore-add-account` et `process-messaging-new` : vertes relancées seules ;
-  - `process-gmscore-add-account-single-process` : vert relancé seul (233 s), mais **seulement après
-    coup** : le message de `a37c339` l'annonçait sans l'avoir fait.
-- Depuis, seuls les tests voisins de chaque changement ont été relancés. **Première chose à faire en
-  reprenant : une campagne complète** (35 à 45 minutes avec `-j5`, rien d'autre sur la machine).
-- La CI est verte jusqu'à `a37c339`. Celle de `1dd2dec` (EGL14) était encore en cours : la relire.
+- **Les 152 suites sont vertes sur le code actuel** (`b680dc5`), aucune sautée, en deux passages :
+  - 23 décembre, `ctest -j5` : 141 vertes, puis la session a été arrêtée par erreur. Neuf tests n'ont pas pu
+    démarrer (`0xc0000142`) ; `process-playstore-launch` et `process-deskclock-stopwatch` attendaient encore
+    leur première image ;
+  - 24 décembre, `ctest -j4` sur ces onze-là : tous verts (787 s avec leurs préparations).
+- Aucun passage unique n'a donc donné 152 sur 152. La cause des deux attentes d'image n'est pas prouvée
+  (l'arrêt est probable) : si elles reviennent, cherche-la.
+- La CI est verte sur `b680dc5`.
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
 
@@ -463,20 +461,19 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 
 ## 9. Prochaines étapes, dans l'ordre
 
-1. **Campagne complète** sur `main` (§8.2), puis traiter chaque rouge.
-2. **Valider et fusionner `dev-perf`** (§8.4). Suite naturelle : garder les `.capex` décompressés d'un
+1. **Valider et fusionner `dev-perf`** (§8.4). Suite naturelle : garder les `.capex` décompressés d'un
    lancement à l'autre (environ 4 s par démarrage), puis une image préchargée des classes.
-3. **Corriger les défauts 1 à 4 du §8.5** (EGL et GLES) : petits, et ils touchent toute application GL.
-4. **GL3** (ADR-014) : `libEGL.so` et `libGLESv2.so` pour le code natif x86_64 puis arm64 (table de
+2. **Corriger les défauts 1 à 4 du §8.5** (EGL et GLES) : petits, et ils touchent toute application GL.
+3. **GL3** (ADR-014) : `libEGL.so` et `libGLESv2.so` pour le code natif x86_64 puis arm64 (table de
    signatures : flottants, plus de huit arguments), puis `NativeActivity`. Aujourd'hui
    `runtime/bionic/core.cpp` ne connaît que le nom de ces bibliothèques. La plupart des jeux en
    dépendent.
-5. **Gallery2 en e2e** avec une vraie photo, puis relecture asynchrone des images (GL4).
-6. **`SurfaceTexture`**, sortie vidéo de `MediaCodec` sur une `Surface`.
-7. **G4** : signaux de l'invité ARM64, `libandroid` complète, versions de symboles ELF, état AF_UNIX entre
+4. **Gallery2 en e2e** avec une vraie photo, puis relecture asynchrone des images (GL4).
+5. **`SurfaceTexture`**, sortie vidéo de `MediaCodec` sur une `Surface`.
+6. **G4** : signaux de l'invité ARM64, `libandroid` complète, versions de symboles ELF, état AF_UNIX entre
    processus.
-8. **Média** : MP4 fragmenté, extracteurs MP3, Ogg, Matroska et TS, encodeurs.
-9. **Intégration** : saisie composée (TSF), actions et icônes des notifications, plusieurs fenêtres.
+7. **Média** : MP4 fragmenté, extracteurs MP3, Ogg, Matroska et TS, encodeurs.
+8. **Intégration** : saisie composée (TSF), actions et icônes des notifications, plusieurs fenêtres.
 
 **Avec le propriétaire** (compte ou projet Firebase) : installer une application depuis le Play Store ;
 recevoir un message FCM (critère de sortie de G5) ; Gmail.
@@ -485,7 +482,7 @@ recevoir un message FCM (critère de sortie de G5) ; Gmail.
 rendu matériel des vues (`TextureView`), ARM 32 bits, téléchargement d'ANGLE, fusion de `dev-perf`.
 
 Pourcentages : G0 à G3 100 %, G4 91 %, G5 52 %, total ≈ 88 %. Ils n'ont pas été relevés pour le travail
-du 23 décembre ; attends la campagne complète. OpenGL, le média et la vitesse ne comptent dans aucune
+du 23 décembre. OpenGL, le média et la vitesse ne comptent dans aucune
 étape.
 
 ### 9.1 Historique détaillé des étapes (jusqu'au 23 décembre)

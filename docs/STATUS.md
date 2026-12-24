@@ -1,9 +1,8 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 23 décembre 2026.* `main` compte 152 suites (`ctest`, configuration complète) et 248
-tests unitaires. Dernière campagne complète le 23 décembre, sur 150 suites et avant GLES 3.0 et EGL14 :
-145 vertes, 5 rouges, détaillées dans [HANDOFF.md §8.2](HANDOFF.md). Aucune campagne complète n'a encore
-tourné sur le `main` actuel. Ce qui marche, ce qui n'est pas testé et les défauts connus :
+*Mis à jour le 24 décembre 2026.* `main` compte 152 suites (`ctest`, configuration complète) et 248
+tests unitaires, **toutes vertes** sur `b680dc5`, aucune sautée : 141 le 23 décembre, puis, après un arrêt
+accidentel, les onze restantes le 24. Ce qui marche, ce qui n'est pas testé et les défauts connus :
 [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
