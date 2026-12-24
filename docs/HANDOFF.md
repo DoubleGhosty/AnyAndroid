@@ -165,7 +165,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j5                               # 152 suites, 35 à 45 min ; rien d'autre sur la machine
+ctest -j5                               # 152 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -285,16 +285,10 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **152 suites** en configuration complète (147 e2e) et **248 tests unitaires**. La CI
+- `main` compte **152 suites** en configuration complète (147 e2e) et **252 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **Les 152 suites sont vertes sur le code actuel** (`b680dc5`), aucune sautée, en deux passages :
-  - 23 décembre, `ctest -j5` : 141 vertes, puis la session a été arrêtée par erreur. Neuf tests n'ont pas pu
-    démarrer (`0xc0000142`) ; `process-playstore-launch` et `process-deskclock-stopwatch` attendaient encore
-    leur première image ;
-  - 24 décembre, `ctest -j4` sur ces onze-là : tous verts (787 s avec leurs préparations).
-- Aucun passage unique n'a donc donné 152 sur 152. La cause des deux attentes d'image n'est pas prouvée
-  (l'arrêt est probable) : si elles reviennent, cherche-la.
-- La CI est verte sur `b680dc5`.
+- **Les 152 suites sont vertes en un seul passage** sur le code actuel (`249d0d4`, 24 décembre, `ctest -j5`,
+  1494 s, aucune sautée). Le code d'avant l'accélération (`b680dc5`) l'était aussi, en deux passages.
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
 
@@ -326,24 +320,18 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
 | Dossier | Branche | Contenu | Que faire |
 |---|---|---|---|
 | `C:\AnyAndroid` | `main` | l'arbre principal (jonction vers `Downloads\AnyAndroid-main (1)\AnyAndroid-main`), construction `build-aa` | travailler ici |
-| `C:\aa-perf` | `dev-perf` | **9 commits non poussés** et une modification non commitée de `RESTE-A-FAIRE.md` | **à valider puis fusionner** |
+| `C:\aa-perf` | `dev-perf` | fusionné dans `main` le 24 décembre (`dev-perf-avant-rebase` garde l'original) | supprimable |
 | `C:\aa-gl3` | `dev-gl3` | rien : l'agent a été arrêté pendant la première construction | GL3 est à commencer |
 | `C:\aa-dev` | `dev-egl14` | déjà dans `main` | supprimable |
 
-**`dev-perf` est le travail le plus utile en attente.** Son profil montre que 66 % du démarrage de
-DeskClock passaient à ouvrir les modules APEX (décompression, CRC), pas dans l'interpréteur. Mesures
-de l'agent, non refaites : première image de `basic-activity` de 20,9-31,4 s à 7,8-9,9 s, DeskClock
-jusqu'à `onResume` de 23,9-30,6 s à 9,4-12,1 s. État des tests :
-- premier passage : six échecs (`net-gmscore-cronet-quic`, `process-godroid-arm64`,
-  `process-webview-page`, `process-webview-input`, `process-messaging-new`, `process-documentsui`),
-  tous verts à la relance ;
-- second passage **interrompu** : 126 verts, 2 rouges sur 146. `process-contacts` est vert seul ;
-  `process-gmscore-add-account-single-process` n'a pas été relancé sur cette branche.
-
-La branche part de `4ef73cc`, donc d'avant OpenGL et `MediaExtractor` ; un essai de fusion avec `main`
-ne donne aucun conflit. Avant de pousser : rebase, campagne complète, et relecture attentive de
-`d1de9b6` et `af3cc4f`, qui touchent au cœur de l'interpréteur (caches en ligne, registres, racines du
-ramasse-miettes). Ces neuf commits n'existent que sur cette machine.
+**Accélération fusionnée le 24 décembre.** 66 % du démarrage de DeskClock passaient à ouvrir les modules
+APEX (décompression, CRC), pas dans l'interpréteur. Mesures refaites, trois paires alternées, machine au
+repos : première image de `basic-activity` de 20,8-21,7 s à 8,4-9,3 s (image identique octet pour octet) ;
+DeskClock jusqu'à `onResume` de 13,6 s (23,2 s au premier lancement) à 5,8 s. La décompression neuve rend
+les mêmes octets et les mêmes erreurs que l'ancienne sur 1,2 million de flux, la plupart abîmés. À savoir
+en touchant à l'interpréteur : `Insn::ic_*` suppose qu'une classe n'est jamais déchargée et que
+`vcache`/`overrides` ne sont jamais invalidés ; `Runtime::array` suppose que seul `new_array` crée un objet
+d'une classe tableau. Pour profiler : `tools/dev/sample.cpp`.
 
 Les autres dossiers `build-*` de l'arbre principal (`build-extract`, `build-media`, `build-perm`,
 `build-exec`, `build-clip`, `build-arm64`…) sont des constructions d'agents terminés, ignorées par git.
@@ -461,8 +449,8 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 
 ## 9. Prochaines étapes, dans l'ordre
 
-1. **Valider et fusionner `dev-perf`** (§8.4). Suite naturelle : garder les `.capex` décompressés d'un
-   lancement à l'autre (environ 4 s par démarrage), puis une image préchargée des classes.
+1. **Démarrage, suite** : garder les `.capex` décompressés d'un lancement à l'autre (environ 4 s cumulées
+   par démarrage), puis une image préchargée des classes.
 2. **Corriger les défauts 1 à 4 du §8.5** (EGL et GLES) : petits, et ils touchent toute application GL.
 3. **GL3** (ADR-014) : `libEGL.so` et `libGLESv2.so` pour le code natif x86_64 puis arm64 (table de
    signatures : flottants, plus de huit arguments), puis `NativeActivity`. Aujourd'hui
@@ -479,7 +467,7 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 recevoir un message FCM (critère de sortie de G5) ; Gmail.
 
 **Décisions du propriétaire** : licence du projet, lanceur et installateur, isolation par AppContainer,
-rendu matériel des vues (`TextureView`), ARM 32 bits, téléchargement d'ANGLE, fusion de `dev-perf`.
+rendu matériel des vues (`TextureView`), ARM 32 bits, téléchargement d'ANGLE.
 
 Pourcentages : G0 à G3 100 %, G4 91 %, G5 52 %, total ≈ 88 %. Ils n'ont pas été relevés pour le travail
 du 23 décembre. OpenGL, le média et la vitesse ne comptent dans aucune
@@ -922,7 +910,7 @@ liste ci-dessus fait foi : une « suite » annoncée ci-dessous est souvent déj
   des commits du robot à chaque push (horodatage), une lecture fragile de STATUS.md, du SVG non
   échappé, `progress.json` qui duplique la matrice d'API, et un lien de tableau de bord vers un
   autre compte (`boykopovar`). À corriger en une fois, avec des tests.
-- **Branches locales** : `dev-fd`, `dev-gl2` et `dev-egl14` sont dans `main` ; `dev-perf` ne l'est pas (§8.4).
+- **Branches locales** : `dev-fd`, `dev-gl2`, `dev-egl14` et `dev-perf` sont dans `main`.
 - **Branches distantes** : nettoyées le 9 décembre ; seule `main` reste (`claude/funny-allen-6r5l5g`
   et `worktree-j4-launch-test` étaient déjà fusionnées ; `worktree-j5-looper-driven`, le pilote de
   Looper à horloge virtuelle abandonné pour `common/clock.h`, a été supprimée).

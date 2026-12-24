@@ -1,9 +1,8 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 24 décembre 2026.* `main` compte 152 suites (`ctest`, configuration complète) et 248
-tests unitaires, **toutes vertes** sur `b680dc5`, aucune sautée : 141 le 23 décembre, puis, après un arrêt
-accidentel, les onze restantes le 24. Ce qui marche, ce qui n'est pas testé et les défauts connus :
-[HANDOFF.md §8](HANDOFF.md).
+*Mis à jour le 24 décembre 2026.* `main` compte 152 suites (`ctest`, configuration complète) et 252
+tests unitaires, **toutes vertes en un seul passage** (`249d0d4`, 1494 s, aucune sautée). Ce qui marche, ce
+qui n'est pas testé et les défauts connus : [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
 
