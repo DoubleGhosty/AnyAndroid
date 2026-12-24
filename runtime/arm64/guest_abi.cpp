@@ -376,6 +376,12 @@ uintptr_t guest_override(std::string_view name) {
 
 bool guest_indirect_result(std::string_view name) { return name == "mallinfo"; }
 
+ByValue guest_by_value(std::string_view name) {
+  // media_status_t (AMediaCodec*, AMediaCodecOnAsyncNotifyCallback /* four pointers */, void*)
+  if (name == "AMediaCodec_setAsyncNotifyCallback") return {1, 4};
+  return {};
+}
+
 // Arm64's numbers (asm-generic/unistd.h) to the shims; futex, gettid and getrandom through the
 // shim's syscall, at x86_64's numbers (asm-x86/unistd_64.h: 202, 186, 318).
 int64_t guest_syscall(int64_t number, const uint64_t a[6]) {

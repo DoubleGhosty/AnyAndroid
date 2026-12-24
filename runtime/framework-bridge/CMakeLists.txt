@@ -42,6 +42,7 @@ add_library(aa_bridge STATIC
   media_codec_mf.cpp
   framework_media_extractor.cpp
   media_extractor.cpp
+  mediandk_native.cpp
   framework_velocity_tracker.cpp
   input_dispatcher.cpp
   input_routing.cpp

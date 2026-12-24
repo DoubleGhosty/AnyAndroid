@@ -254,8 +254,10 @@ elf::Library& load_library(rt::Runtime& rt, const std::string& path) {
 void attach_native_libraries(rt::Runtime& rt) { linker(rt); }
 
 void* platform_symbol(std::string_view name) {
-  void* fn = graphics_symbol(name);
-  return fn ? fn : activity_symbol(name);
+  for (auto* library : {&graphics_symbol, &activity_symbol, &media_symbol}) {
+    if (void* symbol = library(name)) return symbol;
+  }
+  return nullptr;
 }
 
 void* native_library_symbol(rt::Runtime& rt, const std::string& path, const std::string& symbol, std::string& error) {

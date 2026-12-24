@@ -1,7 +1,7 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 24 décembre 2026.* `main` compte 159 suites (`ctest`, configuration complète) et 259
-tests unitaires, **toutes vertes en un seul passage** (1511 s, aucune sautée, avant `AChoreographer`). Ce qui marche, ce
+*Mis à jour le 24 décembre 2026.* `main` compte 161 suites (`ctest`, configuration complète) et 264
+tests unitaires ; 160 des 161 suites sont vertes en un passage (1799 s), voir HANDOFF §8.2. Ce qui marche, ce
 qui n'est pas testé et les défauts connus : [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
@@ -576,6 +576,20 @@ d'échantillons (`mp4v`, `samr`, Opus, FLAC, AV1, VP9… rendues `application/oc
 de couleur (`colr`) et HDR, autres extracteurs (MP3, Ogg, WAV, Matroska, MPEG-2 TS) ; dans
 `MediaPlayer`, le retard et le remplissage de l'encodeur ne sont pas retirés.
 
+**`libmediandk` pour le code natif** (24 décembre). `mediandk_native.cpp` donne aux `.so` x86_64 et
+arm64 `AMediaFormat` (valeurs typées d'`AMessage`, texte de `toString`, 163 clés avec leurs vraies
+valeurs), `AMediaExtractor` (plage d'un descripteur, chemin, `AMediaDataSource` de l'application) et
+`AMediaCodec` sur les mêmes décodeurs et extracteurs que Java : appels synchrones avec leurs délais,
+rappels de `setAsyncNotifyCallback` sur un fil du codec (aucun après `stop` ou `flush` ; `stop` les
+oublie), erreurs par état. Comportements repris des sources du NDK à `android-17.0.0_r1` ; les états de
+`MediaCodec.cpp`, illisibles à cette balise, viennent de la branche `lineage-23.0`. La structure de rappels passée
+par valeur a demandé une conversion de plus entre AAPCS64 et System V (`guest_by_value`). Preuves : 5
+tests unitaires `mediandk_*` et les e2e `process-native-media` et `-arm64` (application sans code Java,
+trois passages chacun) : le MP4 de ses assets donne 5 images, la première de CRC-32 26f85dc8, et 10 240
+échantillons à 440 Hz par les rappels. WebRTC (`libjingle_peerconnection_so`) se charge : 38
+bibliothèques de GmsCore sur 38. Non faits : sortie vers une `Surface` (`configure` la refuse),
+encodeurs et `AMediaMuxer` (rendent `NULL`), `AMediaCrypto`, `AMediaDrm`, `AImageReader`, sources http.
+
 **J9 fait : navigation, toasts et dialogues, fenêtres composées comme sur un téléphone.**
 - Le service `notification` de l'hôte (`NotificationService`) reprend la file de
   NotificationManagerService : un toast à la fois, au plus 5 par paquet, 2 s (`LENGTH_SHORT`) ou
@@ -1000,8 +1014,9 @@ vrais gestionnaires d'`ActivityThread`.
    donne à un jeu simple : `AChoreographer` (images et rappels au rythme de l'écran, sur un fil natif comme
    sur le fil principal), `ASensorManager` d'un appareil sans capteur, événements passés de Java au natif et
    retour (`AInputEvent_toJava`, `AMotionEvent_fromJava`…). `anyandroid native load`, qui nomme maintenant
-   tous les symboles manquants, charge 37 des 38 bibliothèques x86_64 de GmsCore (30 avant) et 5 des 6 de
-   microG, dont Mapbox ; il manque `libmediandk` à WebRTC et à OpenCV. Aucun vrai jeu essayé. Restent
+   tous les symboles manquants, charge les 38 bibliothèques x86_64 de GmsCore (30 avant), dont WebRTC avec
+   `libmediandk` (voir « `libmediandk` pour le code natif »), et 5 des 6 de microG, dont Mapbox ; il manque
+   9 fonctions de zlib et de stdio à OpenCV. Aucun vrai jeu essayé. Restent
    `TextureView`/`SurfaceTexture` (GL2), ce jeu (GL3) et GL4 (Gallery2, relecture asynchrone).
 2. **Fin de G2** (réseau, NIO réseau, AF_UNIX, `UnixNativeDispatcher`, `VMDebug` faits) : les
    natives de libcore : toutes liées (Expat, `LinuxWatchService`, `mkfifo` ; fils virtuels désactivés comme dans Android 17)

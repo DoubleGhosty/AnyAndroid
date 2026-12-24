@@ -165,7 +165,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j5                               # 159 suites, environ 25 min ; rien d'autre sur la machine
+ctest -j5                               # 161 suites, environ 27 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -279,6 +279,7 @@ test automatique.
 | Descripteurs surveillés | `MessageQueue.addOnFileDescriptorEventListener` (sockets, tubes) | e2e `host-fd-events` |
 | Images | PNG, JPEG, WebP, GIF, BMP, ICO, HEIF lus par WIC ; `compress` en JPEG et PNG | test `graphics_platform_codecs_*` ; `compress` seulement par CrossWords |
 | Média | `MediaCodec` AAC et H.264, `MediaExtractor` MP4/M4A/ADTS, `MediaPlayer` WAV, Ogg, MP3, AAC | e2e `host-media-*`, `process-media-player-aac` |
+| `libmediandk` | `AMediaFormat`, `AMediaExtractor`, `AMediaCodec` (synchrone et par rappels) pour les `.so` x86_64 et arm64 | e2e `process-native-media`, `-arm64` ; tests `mediandk_*` |
 | OpenGL ES (ADR-014) | EGL10, EGL14, GLES 2.0 et 3.0, `GLUtils`, `SurfaceView` ; `libEGL`, `libGLESv2`, `ANativeWindow` natifs | e2e `process-gl-triangle`, `-texture`, `-egl14`, `-native`, `-native-arm64` |
 | `NativeActivity` | application sans code Java : fenêtre, `AInputQueue`, `ALooper_pollOnce`, `AAssetManager`, `AConfiguration`, état gardé à la rotation | e2e `process-native-activity`, `-arm64` |
 | Affichage | activité visible sous une activité translucide, région transparente, images dans l'ordre | e2e `process-permission-dialog`, `process-gl-*` |
@@ -286,10 +287,11 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **159 suites** en configuration complète (154 e2e) et **259 tests unitaires**. La CI
+- `main` compte **161 suites** en configuration complète (156 e2e) et **264 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **Les 159 suites sont vertes en un seul passage** avec EGL, GLES et `NativeActivity` natifs (24 décembre,
-  `ctest -j5`, 1511 s, aucune sautée).
+- **160 des 161 suites sont vertes en un seul passage** avec EGL, GLES, `NativeActivity` et `libmediandk`
+  natifs (24 décembre, `ctest -j5`, 1799 s, aucune sautée). `process-playstore-sign-in` a échoué : son
+  écran n'était pas encore là après l'attente fixe de 33 s ; relancé seul, un échec et deux succès.
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
 - Ne lance pas `ctest` sous `timeout` : à l'échéance, `timeout` tue les programmes en cours et `ctest` les
@@ -326,6 +328,9 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
   terminent pas son `ALooper_pollOnce`.
 - **Bibliothèques réelles chargées par `native load`** (GmsCore, Play Store, microG, Mapbox) : édition des
   liens et initialiseurs seulement, aucune de leurs fonctions n'a été appelée.
+- **`libmediandk`** : essayée avec notre échantillon et les tests unitaires, jamais par WebRTC ni un vrai
+  lecteur. Pas de sortie vers une `Surface`, d'encodeur ni d'`AMediaMuxer`. Les règles d'état du codec
+  viennent de `MediaCodec.cpp` de la branche `lineage-23.0`, pas de la balise d'Android 17.
 - **`AChoreographer`** : 60 Hz fixes, une seule échéance par image (Android en donne jusqu'à 7).
 - **GPU** : la machine a une NVIDIA RTX 3050 et un AMD Radeon. Lequel a servi n'a pas été relevé ;
   aucun essai sur Intel. Aucune mesure d'images par seconde.
@@ -487,11 +492,10 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    `NativeActivity`~~ : faits le 24 décembre. Reste son critère : un jeu d'F-Droid qui dessine en GLES
    (téléchargement à demander au propriétaire). D'ici là, ce que les vraies bibliothèques de GmsCore, du
    Play Store et de microG demandent encore (`anyandroid native load <apk>` donne la liste complète) :
-   `libmediandk` (`AMediaFormat`, `AMediaCodec`, `AMediaExtractor`, `AMediaMuxer` : WebRTC et OpenCV), les
-   `gz*` de zlib avec `deflateParams` et `inflateReset2`, `fscanf` (OpenCV), `regcomp` et sa famille,
+   les `gz*` de zlib avec `deflateParams` et `inflateReset2`, `fscanf` (OpenCV), `regcomp` et sa famille,
    `execvp`, `umask` (`libapkanalysis` du Play Store), `libdataloader`.
 4. **Gallery2 en e2e** avec une vraie photo, puis relecture asynchrone des images (GL4).
-5. **`SurfaceTexture`**, sortie vidéo de `MediaCodec` sur une `Surface`.
+5. **`SurfaceTexture`**, sortie vidéo de `MediaCodec` et d'`AMediaCodec` sur une `Surface`.
 6. **G4** : signaux de l'invité ARM64, `libandroid` complète, versions de symboles ELF, état AF_UNIX entre
    processus.
 7. **Média** : MP4 fragmenté, extracteurs MP3, Ogg, Matroska et TS, encodeurs.

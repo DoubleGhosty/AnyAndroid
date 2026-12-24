@@ -62,11 +62,13 @@ constexpr size_t kExtraStackWords = 8;
 enum class VaKind : uint8_t { kNone, kPrintf, kWidePrintf, kScanf, kJni };
 // indirect_result: the function returns a structure in memory (guest_indirect_result), at the
 // address AAPCS64 passes in X8 and System V as a hidden first argument.
+// by_value: an argument that is a structure on the stack for System V (guest_by_value).
 struct Import {
   uintptr_t host = 0;
   VaKind va = VaKind::kNone;
   uint8_t format_arg = 0, va_arg = 0;
   bool indirect_result = false;
+  ByValue by_value;
   std::string name;
 };
 
@@ -139,6 +141,7 @@ uintptr_t import_symbol(uintptr_t host, std::string_view name) {
   entry.host = host;
   entry.name = std::string(name);
   entry.indirect_result = guest_indirect_result(name);
+  entry.by_value = guest_by_value(name);
   for (const VaFunction& f : kVaFunctions) {
     if (f.name == name) {
       entry.va = f.kind;
@@ -881,7 +884,8 @@ void Translator::tls_descriptor() {
 // An import: AAPCS64 (X0-X7, V0-V7, then the stack) to System V (six integer registers, eight
 // vector registers, then the stack, in the same order: X6, X7, then the guest's stack words), the
 // results back (RAX, RDX to X0, X1; XMM0, XMM1 to V0, V1). A va_list argument is converted. The
-// address of a result in memory (X8) becomes System V's hidden first argument, before X0.
+// address of a result in memory (X8) becomes System V's hidden first argument, before X0; a large
+// structure passed by value, an address here, is copied on the host's stack.
 void Translator::call_host(const Import& im) {
   HostCall c{};
   c.fn = im.host;
@@ -890,15 +894,22 @@ void Translator::call_host(const Import& im) {
   uint64_t integers[9];
   size_t n = 0;
   if (im.indirect_result) integers[n++] = jit_->GetRegister(8);
-  for (size_t i = 0; i < 8; ++i) integers[n++] = x[i];
+  uint64_t stack[kMaxByValueWords + 3 + kExtraStackWords];
+  size_t count = 0;
+  for (size_t i = 0; i < 8; ++i) {
+    if (im.by_value.words && i == im.by_value.index) {  // before the arguments past the registers
+      std::memcpy(stack, reinterpret_cast<const void*>(uintptr_t(x[i])), size_t(im.by_value.words) * 8);
+      count = im.by_value.words;
+    } else {
+      integers[n++] = x[i];
+    }
+  }
   for (size_t i = 0; i < 6; ++i) c.gpr[i] = integers[i];
   for (size_t i = 0; i < 8; ++i) {
     Dynarmic::A64::Vector v = jit_->GetVector(i);
     c.xmm[i][0] = v[0];
     c.xmm[i][1] = v[1];
   }
-  uint64_t stack[3 + kExtraStackWords];
-  size_t count = 0;
   for (size_t i = 6; i < n; ++i) stack[count++] = integers[i];
   std::memcpy(stack + count, reinterpret_cast<const void*>(uintptr_t(jit_->GetSP())), kExtraStackWords * 8);
   count += kExtraStackWords;

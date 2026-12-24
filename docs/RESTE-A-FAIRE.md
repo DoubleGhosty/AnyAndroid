@@ -18,7 +18,7 @@ qu'il doit accepter, ou une décision qui lui revient.
 | G1 Runtime | 100 % | fait |
 | G2 libcore AOSP | 100 % | fait (0 native manquante) |
 | G3 framework.jar, application AOSP | 100 % | fait (DeskClock, Calendar, Settings…) |
-| G4 Couche native ELF | 91 % | les écarts de l'ABI ARM64, les signaux, la mémoire partagée, `libandroid`/`libmediandk` |
+| G4 Couche native ELF | 91 % | les écarts de l'ABI ARM64, les signaux, la mémoire partagée, `libandroid` |
 | G5 microG puis GApps | 52 % | critère de l'ADR-002 : « GSF + GmsCore démarrent, connexion d'un compte de test, **notification FCM reçue** » ; puis le Play Store qui installe |
 | **Total pondéré** | **≈ 88 %** | |
 
@@ -83,12 +83,14 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 - *Manque* : `libjnigraphics` ne gère que les `Bitmap` ARGB_8888. `libandroid` a
   `ALooper`, `ANativeWindow`, `ANativeActivity`, `AInputQueue`, `AAssetManager`, `AConfiguration`,
   `AChoreographer` et `ASensorManager` (sans capteur) depuis le 24 décembre ; il lui manque
-  `AHardwareBuffer`, `ASurfaceControl`, `AFont`, `APerformanceHint`… `libmediandk` est absente. Relevé du
-  24 décembre : CameraX et Mapbox se chargent ; il manque 54 symboles à OpenCV et 24 à WebRTC, surtout
-  `libmediandk`.
+  `AHardwareBuffer`, `ASurfaceControl`, `AFont`, `APerformanceHint`… `libmediandk` a
+  `AMediaFormat`, `AMediaCodec` et `AMediaExtractor` depuis le même jour ; il lui manque la sortie vers une
+  `Surface`, les encodeurs, `AMediaMuxer`, `AMediaCrypto`, `AMediaDrm` et `AImageReader`. Relevé du
+  24 décembre : CameraX, Mapbox et WebRTC se chargent ; il manque 9 symboles à OpenCV (`gz*`,
+  `deflateParams`, `inflateReset2`, `fscanf`).
 - *Comment* : `runtime/bionic/jnigraphics.cpp` et `looper.cpp` servent de modèles ;
   `anyandroid native load <apk|.so>` donne la liste exacte des symboles manquants.
-- *Effort* : M pour `libandroid`. `libmediandk` dépend des codecs (§2.3). *Utilisateur* : non.
+- *Effort* : M pour `libandroid`. Le reste de `libmediandk` dépend des codecs (§2.3). *Utilisateur* : non.
 
 **Chargeur ELF.** Il manque les versions de symboles et l'ordre `DT_SYMBOLIC`
 (`elf_loader.h:31`). Il n'y a qu'un espace de noms par processus, et les `DT_NEEDED` ne sont pas

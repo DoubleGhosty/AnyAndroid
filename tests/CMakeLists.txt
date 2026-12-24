@@ -22,6 +22,7 @@ add_executable(aa_unit_tests
   unit/test_media_codec.cpp
   unit/test_gl.cpp
   unit/test_media_extractor.cpp
+  unit/test_mediandk.cpp
   unit/test_elf.cpp
   unit/test_elf_tls.cpp
   unit/test_bionic.cpp)
@@ -730,6 +731,22 @@ if(AA_LIBCORE_DIR)
           ARGS exec --input "after-frames 1\nsettle 500\ntap 300 700\nsettle 500\nrotate 90\nsettle 1000\nkey BACK\nsleep 1000\nquit"
                --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativeactivity)
+        set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      endforeach()
+      # libmediandk (samples/native-media): an application without Java code decodes the MP4 of its
+      # assets, a range of the APK's descriptor: the pictures by AMediaCodec's synchronous calls
+      # (their CRC-32 as FFmpeg decodes them), the 440 Hz tone (6144 samples: 122.6 crossings) by its
+      # callbacks, on the codec's thread; then the MP4 again through an AMediaDataSource. It ends when
+      # the activity finishes. Skipped without Media Foundation.
+      set(media_abis native-media)
+      if(AA_ARM64)
+        list(APPEND media_abis native-media-arm64)
+      endif()
+      foreach(apk ${media_abis})
+        aa_e2e(process-${apk} CODE 0 MATCH "activité au premier plan.*pile d'activités vide"
+          ERROR_MATCH "I/native-media: piste 0 sur 2, plage de l'APK 1 : mime: string\\(video/avc\\), .*I/native-media: codec c2.android.avc.decoder, durée 500 ms, csd-0 de 28 octets, types respectés 1.*I/native-media: images : mime: string\\(video/raw\\), width: int32\\(80\\), height: int32\\(60\\), stride: int32\\(80\\), slice-height: int32\\(60\\), color-format: int32\\(19\\), crop: Rect\\(0, 0, 79, 59\\)}.*I/native-media: 5 images, dernière à 400000 us, CRC-32 de la première 26f85dc8 . configure 0, start 0, stop 0.*I/native-media: piste 1 sur 2, plage de l'APK 1 : mime: string\\(audio/mp4a-latm\\), .*I/native-media: son : mime: string\\(audio/raw\\), sample-rate: int32\\(44100\\), channel-count: int32\\(1\\), pcm-encoding: int32\\(2\\)}.*I/native-media: 10 tampons, 10240 échantillons, 123 passages par zéro en 6144, erreurs 0, autre fil 1 . appel synchrone -10000, états 0 0 0 0.*I/native-media: source de l'application : 0, lue 1 . 5 images, 2230 octets . à la fin -1 et -1 . retour 0 : temps 0, clé 1.*I/native-media: encodeur 0, codec inconnu 0, multiplexeur 0.*I/native-media: fin"
+          ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativemedia)
         set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       endforeach()
       # J8 (input scripts: steps on separate lines, ';' being CMake's list

@@ -18,6 +18,15 @@ uintptr_t guest_override(std::string_view name);
 // the result's address in X8, System V as a hidden first argument (mallinfo).
 bool guest_indirect_result(std::string_view name);
 
+// The argument of the import `name` that is a structure larger than 16 bytes passed by value:
+// AAPCS64 passes the address of a copy, System V the structure itself, on the stack. `index`: its
+// place among the integer arguments; `words`: its size in 8-byte words, 0 when there is none.
+struct ByValue {
+  uint8_t index = 0, words = 0;
+};
+constexpr uint8_t kMaxByValueWords = 8;
+ByValue guest_by_value(std::string_view name);
+
 // A system call of AArch64 code (SVC #0: the number in X8, the arguments in X0-X5) with the
 // kernel's convention: the result, or a negative errno (errno itself is left untouched). Numbers
 // without a stand-in give -ENOSYS.
