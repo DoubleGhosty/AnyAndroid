@@ -286,7 +286,7 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **159 suites** en configuration complète (154 e2e) et **258 tests unitaires**. La CI
+- `main` compte **159 suites** en configuration complète (154 e2e) et **259 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
 - **Les 159 suites sont vertes en un seul passage** avec EGL, GLES et `NativeActivity` natifs (24 décembre,
   `ctest -j5`, 1511 s, aucune sautée).
@@ -296,6 +296,11 @@ test automatique.
   compte comme des échecs (code de sortie 143). Les tests unitaires partagent des dossiers temporaires à
   nom fixe : deux copies en même temps se gênent, sauf avec un `TEMP` différent. S'ils finissent sans leur
   dernière ligne, `AA_TEST_TRACE=1` écrit le nom de chaque test avant de le lancer.
+- Dans un script d'entrée, un `sleep` de durée fixe avant une image attendue échoue un jour sous charge :
+  `process-messaging-new` a échoué ainsi le 24 décembre (l'onglet « All contacts » vient en moins d'une
+  seconde sur une machine libre, en 7 à 10 s sur une machine saturée, pour un `sleep 8000`). Écris
+  `wait-pixel X Y #RRVVBB MS`, qui attend la couleur voulue et dit celle qu'il a vue si elle ne vient pas,
+  ou `settle` quand l'écran finit par ne plus bouger.
 
 ### 8.3 Ce qui n'est pas testé, ou pas vérifié
 

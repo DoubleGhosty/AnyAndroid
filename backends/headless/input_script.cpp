@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <chrono>
+#include <cstdio>
 #include <thread>
 
 #include "common/text.h"
@@ -117,6 +118,27 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     if (!n) return "durée invalide : " + std::string(w[1]);
     out.kind = InputStep::Kind::kSettle;
     out.count = *n;
+  } else if (command == "wait-pixel") {
+    if (!expect_args(4)) return "attendu « wait-pixel X Y #RRGGBB MS »";
+    auto x = parse_count(w[1], uint64_t(width) - 1), y = parse_count(w[2], uint64_t(height) - 1);
+    if (!x || !y) {
+      return "point invalide ou hors de l'écran (" + std::to_string(width) + "x" + std::to_string(height) + ")";
+    }
+    uint32_t rgb = 0;
+    const char* last = w[3].data() + w[3].size();
+    bool color = w[3].size() == 7 && w[3][0] == '#';
+    if (color) {
+      auto [end, ec] = std::from_chars(w[3].data() + 1, last, rgb, 16);
+      color = ec == std::errc() && end == last;
+    }
+    if (!color) return "couleur invalide : " + std::string(w[3]) + " (attendu #RRGGBB)";
+    auto n = parse_count(w[4], kMaxSleepMs);
+    if (!n) return "durée invalide : " + std::string(w[4]);
+    out.kind = InputStep::Kind::kWaitPixel;
+    out.x = float(*x);
+    out.y = float(*y);
+    out.rgb = rgb;
+    out.count = *n;
   } else if (command == "rotate") {
     if (!expect_args(1)) return "attendu « rotate DEGRÉS »";
     if (w[1] != "0" && w[1] != "90" && w[1] != "180" && w[1] != "270") {
@@ -129,7 +151,7 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     out.kind = InputStep::Kind::kQuit;
   } else {
     return "étape inconnue « " + std::string(command) +
-           " » (attendu after-frames, tap, key, text, sleep, settle, rotate ou quit)";
+           " » (attendu after-frames, tap, press, key, text, sleep, settle, wait-pixel, rotate ou quit)";
   }
   return {};
 }
@@ -209,6 +231,18 @@ void run_input_script(const std::vector<InputStep>& steps, const InputScriptHook
           return;
         }
         break;
+      case InputStep::Kind::kWaitPixel: {
+        std::string seen;
+        if (!hooks.wait_for_pixel(int32_t(s.x), int32_t(s.y), s.rgb, s.count, &seen)) {
+          char wanted[8];
+          std::snprintf(wanted, sizeof wanted, "#%06X", unsigned(s.rgb & 0xFFFFFF));
+          hooks.error("script d'entrée : délai dépassé en attendant " + std::string(wanted) + " en " +
+                      std::to_string(int32_t(s.x)) + "," + std::to_string(int32_t(s.y)) + " (" + seen + ")");
+          hooks.quit(1);
+          return;
+        }
+        break;
+      }
       case InputStep::Kind::kRotate:
         bridge::request_display_rotation(int32_t(s.count));
         break;

@@ -126,6 +126,7 @@ void usage() {
       "      --input \"<étapes>\" : entrées scriptées, étapes séparées par ';' ou des retours à la ligne :\n"
       "        after-frames N (attend N images publiées), tap X Y, key NOM|CODE, text <caractères>,\n"
       "        sleep MS, settle MS (attend la fin des événements puis MS ms sans nouvelle image),\n"
+      "        wait-pixel X Y #RRVVBB MS (attend cette couleur sur l'écran, MS ms au plus),\n"
       "        rotate 0|90|180|270 (tourne l'appareil ; touchers suivants dans l'écran tourné), quit.\n"
       "      --trace-input : écrit sur stdout une ligne par événement d'entrée terminé.\n"
       "      --host-notifications : montre les notifications Android dans celles de Windows\n"
@@ -568,12 +569,21 @@ using bridge::kDisplayWidth;
 // How long an input script's `after-frames` waits.
 constexpr int64_t kInputFramesTimeoutSeconds = 240;
 
-// Frames posted since the start, for the input script (`after-frames`). Shared
-// with the script's thread, which may outlive cmd_exec.
+// Frames posted since the start and the latest one, for the input script (`after-frames`,
+// `wait-pixel`). Shared with the script's thread, which may outlive cmd_exec.
 struct FrameCounter {
   std::mutex lock;
   std::condition_variable posted;
   uint64_t count = 0;
+  bridge::PostedFrame latest;  // by its number, as the file of --frame-out
+
+  // The latest frame's pixel as 0xRRGGBB (its bytes in memory: R, G, B, A); nullopt without a
+  // frame or outside it. Called with the lock held.
+  std::optional<uint32_t> pixel(int32_t x, int32_t y) const {
+    if (!latest.pixels || x < 0 || y < 0 || x >= latest.width || y >= latest.height) return std::nullopt;
+    uint32_t p = (*latest.pixels)[size_t(y) * size_t(latest.width) + size_t(x)];
+    return (p & 0xFF) << 16 | (p & 0xFF00) | ((p >> 16) & 0xFF);
+  }
 };
 
 // `exec --input`: the script runs on its own thread, the events going
@@ -596,6 +606,17 @@ void start_input_script(std::vector<backend::InputStep> steps, std::shared_ptr<F
         auto changed = [&] { return frames->count != seen; };
         if (!frames->posted.wait_for(guard, std::chrono::milliseconds(quiet_ms), changed)) return true;
       }
+      return false;
+    };
+    hooks.wait_for_pixel = [frames](int32_t x, int32_t y, uint32_t rgb, uint64_t timeout_ms, std::string* seen) {
+      std::unique_lock<std::mutex> guard(frames->lock);
+      if (frames->posted.wait_for(guard, std::chrono::milliseconds(timeout_ms),
+                                  [&] { return frames->pixel(x, y) == rgb; })) {
+        return true;
+      }
+      char text[16] = "aucune image";
+      if (auto p = frames->pixel(x, y)) std::snprintf(text, sizeof text, "#%06X", unsigned(*p));
+      *seen = text;
       return false;
     };
     hooks.quit = [](int code) {
@@ -867,6 +888,7 @@ int cmd_exec(const Args& a) {
       {
         std::lock_guard<std::mutex> guard(frames->lock);
         frames->count++;
+        if (f.frame_number > frames->latest.frame_number) frames->latest = f;
       }
       frames->posted.notify_all();
     });

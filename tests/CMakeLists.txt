@@ -1185,8 +1185,10 @@ quit"
           ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
       endif()
       # Messaging, usage: "+" opens ConversationActivity on the contact picker (its empty-state
-      # image decoded by BitmapFactory.nativeDecodeAsset). The caret of the "To" field blinks,
-      # so the script sleeps instead of waiting for a still screen. Probes: the toolbar, the
+      # image decoded by BitmapFactory.nativeDecodeAsset). The picker opens on FREQUENTS and goes to
+      # ALL CONTACTS once the contacts provider, in two processes this starts, says there is none:
+      # under a second later on a free machine, up to ten on a loaded one. The caret of the "To"
+      # field blinks, so the script waits for that page's pixels, not for a still screen. Probes: the toolbar, the
       # field's underline, ALL CONTACTS selected (its white indicator, FREQUENTS without one),
       # the image (grey frame, white mountain, light grey second bubble), the white page, the
       # dialpad button.
@@ -1194,7 +1196,7 @@ quit"
         FRAME 1080x1920 "500,150,#689F38" "540,126,#C6DBB4" "700,290,#FFFFFF" "300,290,#689F38" "380,950,#C6C6C6"
               "490,1020,#FFFFFF" "650,1150,#D8D8D8" "540,1500,#FFFFFF" "1012,48,#FFFFFF"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-             --input "after-frames 1\nsettle 6000\ntap 930 1805\nsleep 8000\nquit"
+             --input "after-frames 1\nsettle 6000\ntap 930 1805\nwait-pixel 700 290 #FFFFFF 90000\nwait-pixel 300 290 #689F38 90000\nwait-pixel 650 1150 #D8D8D8 90000\nsleep 2000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/messaging.apk aa.host.ProcessLauncher com.android.messaging)
       set_tests_properties(e2e-process-messaging-new PROPERTIES FIXTURES_REQUIRED gsi-apps)
       # DocumentsUI: LauncherActivity (getAppTasks) then FilesActivity on the providers of

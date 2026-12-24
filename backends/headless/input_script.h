@@ -22,16 +22,21 @@ namespace aa::backend {
 //   sleep MS         wait MS milliseconds
 //   settle MS        wait for the events sent to be finished, then for MS
 //                    milliseconds without a new frame (the screen has settled)
+//   wait-pixel X Y #RRGGBB MS
+//                    wait until the latest frame has that color at (X, Y), at most MS
+//                    milliseconds (then the script fails): for a screen whose content comes
+//                    after an unknown time, and which never settles (a blinking caret)
 //   rotate DEGREES   turns the device to 0, 90, 180 or 270 degrees (as its
 //                    sensor would): later taps are in the rotated display's
 //                    pixels (at 90 and 270, width and height swap)
 //   quit             wait for the events sent to be finished, flush the
 //                    standard streams and end the process (code 0)
 struct InputStep {
-  enum class Kind { kAfterFrames, kTap, kPress, kKey, kText, kSleep, kSettle, kRotate, kQuit };
+  enum class Kind { kAfterFrames, kTap, kPress, kKey, kText, kSleep, kSettle, kWaitPixel, kRotate, kQuit };
   Kind kind = Kind::kQuit;
-  uint64_t count = 0;    // after-frames: frames; press, sleep, settle: milliseconds; rotate: Surface.ROTATION_*
-  float x = 0, y = 0;    // tap, press
+  uint64_t count = 0;    // after-frames: frames; press, sleep, settle, wait-pixel: milliseconds; rotate: Surface.ROTATION_*
+  float x = 0, y = 0;    // tap, press, wait-pixel
+  uint32_t rgb = 0;      // wait-pixel: 0xRRGGBB
   int32_t key_code = 0;  // key
   std::u16string text;   // text
   bool operator==(const InputStep&) const = default;
@@ -47,6 +52,9 @@ struct InputScriptHooks {
   std::function<bool(uint64_t frames)> wait_for_frames;
   // Waits until no frame was posted for `quiet_ms` milliseconds; false on timeout.
   std::function<bool(uint64_t quiet_ms)> wait_for_quiet_frames;
+  // Waits until the latest frame's pixel (x, y) is `rgb` (0xRRGGBB), at most `timeout_ms`
+  // milliseconds; false on timeout, *seen then says what the pixel was (French).
+  std::function<bool(int32_t x, int32_t y, uint32_t rgb, uint64_t timeout_ms, std::string* seen)> wait_for_pixel;
   // Ends the process with this code (the message, if any, already reported).
   std::function<void(int code)> quit;
   // Reports an error of the script's run (French).

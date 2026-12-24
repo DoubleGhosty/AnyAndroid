@@ -1,6 +1,6 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 24 décembre 2026.* `main` compte 159 suites (`ctest`, configuration complète) et 258
+*Mis à jour le 24 décembre 2026.* `main` compte 159 suites (`ctest`, configuration complète) et 259
 tests unitaires, **toutes vertes en un seul passage** (1511 s, aucune sautée, avant `AChoreographer`). Ce qui marche, ce
 qui n'est pas testé et les défauts connus : [HANDOFF.md §8](HANDOFF.md).
 

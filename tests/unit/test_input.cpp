@@ -305,6 +305,38 @@ TEST(input_scripts_are_parsed_up_front) {
         (*press)[0].y == 1010.0f && (*press)[0].count == 800u);
   CHECK(fails("press 10 20", "attendu « press X Y MS »"));
   CHECK(fails("press 10 2000 500", "hors de l'écran"));
+  auto pixel = backend::parse_input_script("wait-pixel 700 290 #ffA001 60000", 1080, 1920, &error);
+  CHECK(pixel.has_value() && (*pixel)[0].kind == Kind::kWaitPixel && (*pixel)[0].x == 700.0f &&
+        (*pixel)[0].y == 290.0f && (*pixel)[0].rgb == 0xFFA001u && (*pixel)[0].count == 60000u);
+  CHECK(fails("wait-pixel 700 290 #FFFFFF", "attendu « wait-pixel X Y #RRGGBB MS »"));
+  CHECK(fails("wait-pixel 1080 290 #FFFFFF 10", "hors de l'écran"));
+  CHECK(fails("wait-pixel 700 290 FFFFFF 10", "couleur invalide"));
+  CHECK(fails("wait-pixel 700 290 #FFFFFG 10", "couleur invalide"));
+}
+
+// `wait-pixel` goes on once the pixel is there; on a timeout it says what the pixel was and ends
+// the process with an error, without the steps after it.
+TEST(input_script_waits_for_a_pixel) {
+  std::string error;
+  auto steps = backend::parse_input_script("wait-pixel 7 9 #102030 50; quit", 1080, 1920, &error);
+  CHECK(steps.has_value());
+  bool there = true;
+  std::vector<int> codes;
+  std::string reported;
+  backend::InputScriptHooks hooks;
+  hooks.wait_for_pixel = [&](int32_t x, int32_t y, uint32_t rgb, uint64_t timeout_ms, std::string* seen) {
+    CHECK(x == 7 && y == 9 && rgb == 0x102030u && timeout_ms == 50u);
+    *seen = "#FFFFFF";
+    return there;
+  };
+  hooks.quit = [&](int code) { codes.push_back(code); };
+  hooks.error = [&](const std::string& message) { reported = message; };
+  backend::run_input_script(*steps, hooks);
+  CHECK(codes == std::vector<int>{0} && reported.empty());
+  there = false;
+  backend::run_input_script(*steps, hooks);
+  CHECK((codes == std::vector<int>{0, 1}));
+  CHECK(reported.find("#102030 en 7,9 (#FFFFFF)") != std::string::npos);
 }
 
 // The display (1080 x 1920) in a square window: bands on the sides, the
