@@ -304,9 +304,9 @@ TEST(arm64_positional_printf_arguments) {
 
 namespace {
 
-// libaa_arm64abi.so with /data (a host directory) and /dev mounted; `body` runs with it loaded.
+// The library `file_name` with /data (a host directory) and /dev mounted; `body` runs with it loaded.
 template <typename Body>
-void with_abi_library(const char* tag, Body body) {
+void with_library(const char* file_name, const char* tag, Body body) {
   arm64::install();
   std::filesystem::path dir =
       std::filesystem::temp_directory_path() / ("aa-arm64-" + std::string(tag) + std::to_string(GetCurrentProcessId()));
@@ -317,15 +317,19 @@ void with_abi_library(const char* tag, Body body) {
   bionic::Process p;
   p.vfs = &fs;
   bionic::attach(std::move(p));
-  std::vector<uint8_t> file = arm64_lib("libaa_arm64abi.so");
+  std::vector<uint8_t> file = arm64_lib(file_name);
   CHECK(file.size() > 1000);
-  auto lib = elf::Library::load(file, "libaa_arm64abi.so", [](std::string_view sym) { return bionic::lookup(sym); });
+  auto lib = elf::Library::load(file, file_name, [](std::string_view sym) { return bionic::lookup(sym); });
   lib->run_initializers();
   body(*lib);
   lib.reset();
   bionic::attach({});
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
+}
+template <typename Body>
+void with_abi_library(const char* tag, Body body) {
+  with_library("libaa_arm64abi.so", tag, body);
 }
 
 }  // namespace
@@ -361,5 +365,20 @@ TEST(arm64_results_in_memory) {
   with_abi_library("mallinfo", [](const elf::Library& lib) {
     // mallinfo returns 80 bytes at the address in X8 (System V's hidden first argument).
     CHECK_EQ(int64_t(call(lib, "mallinfo_counts")), int64_t(1));
+  });
+}
+
+// The checks of test_bionic.cpp on libz, scanf and regex.h (compress.c, regex.c), built for arm64:
+// their variadic calls (fscanf, gzprintf), structures and callbacks through the translator.
+TEST(arm64_zlib_scanf_and_regex) {
+  const auto data = reinterpret_cast<uintptr_t>("/data");
+  with_library("libaa_arm64compress.so", "zlib", [&](const elf::Library& lib) {
+    CHECK_EQ(int32_t(call(lib, "gzip_streams")), 0);
+    CHECK_EQ(int32_t(call(lib, "written_streams")), 0);
+    CHECK_EQ(int32_t(call(lib, "gzip_files", {data})), 0);
+    CHECK_EQ(int32_t(call(lib, "stream_scanf", {data})), 0);
+  });
+  with_library("libaa_arm64regex.so", "regex", [&](const elf::Library& lib) {
+    CHECK_EQ(int32_t(call(lib, "regular_expressions")), 0);
   });
 }

@@ -290,6 +290,68 @@ TEST(bionic_posix_locales_wide_scanf_directories) {
   CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "misc")(), 0);
 }
 
+// libz.so (libaa_compresstest.so): a gzip member made by zlib read in pieces of any size, its errors,
+// every frame written then read back, dictionaries, the parameters changed in the middle; gzip files
+// (several members, what follows them, a file cut short, one that is not gzip); fscanf.
+TEST(bionic_zlib_streams_and_gzip_files) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_compresstest.so");
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "gzip_streams")(), 0);
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "written_streams")(), 0);
+  CHECK_EQ(fn<int(AA_SYSV*)(const char*)>(lib, "gzip_files")("/data"), 0);
+}
+TEST(bionic_scanf_on_streams) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_compresstest.so");
+  CHECK_EQ(fn<int(AA_SYSV*)(const char*)>(lib, "stream_scanf")("/data"), 0);
+}
+// strtol, strtoul, atoi and wcstol as bionic's strtol.cpp: "0b", a prefix only before a digit, the
+// bounds and errno, atoi cut to 32 bits.
+TEST(bionic_integers_from_text) {
+  Fixture f;
+  auto strtol_ = shim<int64_t(AA_SYSV*)(const char*, char**, int)>("strtol");
+  auto strtoul_ = shim<uint64_t(AA_SYSV*)(const char*, char**, int)>("strtoul");
+  auto wcstol_ = shim<int64_t(AA_SYSV*)(const char32_t*, char32_t**, int)>("wcstol");
+  auto atoi_ = shim<int(AA_SYSV*)(const char*)>("atoi");
+  int& error = *shim<int*(AA_SYSV*)()>("__errno")();
+  auto reads = [&](const char* text, int base, int64_t value, size_t length) {
+    char* end = nullptr;
+    error = 0;
+    return strtol_(text, &end, base) == value && size_t(end - text) == length;
+  };
+  CHECK(reads(" \t\n-42xyz", 10, -42, 6) && error == 0);
+  CHECK(reads("0b101", 0, 5, 5) && reads("0B11", 2, 3, 4) && reads("0b", 0, 0, 1) && reads("0b2", 0, 0, 0));
+  CHECK(reads("0x1F", 0, 31, 4) && reads("+0xg", 16, 0, 2) && reads("0777", 0, 511, 4) && reads("z", 36, 35, 1));
+  CHECK(reads("", 10, 0, 0) && reads("-", 10, 0, 0) && reads("  x", 10, 0, 0) && error == 0);
+  CHECK(reads("9223372036854775807", 10, INT64_MAX, 19) && reads("-9223372036854775808", 10, INT64_MIN, 20) && error == 0);
+  CHECK(reads("9223372036854775808z", 10, INT64_MAX, 19) && error == 34);
+  CHECK(reads("-99999999999999999999999", 10, INT64_MIN, 24) && error == 34);
+  CHECK(reads("12", 1, 0, 0) && error == 22);
+  error = 0;
+  CHECK(strtoul_("18446744073709551615", nullptr, 10) == UINT64_MAX && strtoul_("-1", nullptr, 10) == UINT64_MAX && error == 0);
+  CHECK(strtoul_("18446744073709551616", nullptr, 10) == UINT64_MAX && error == 34);
+  CHECK_EQ(atoi_("4294967297"), 1);
+  char32_t* end = nullptr;
+  const char32_t wide[] = U" -0b110é";
+  CHECK_EQ(wcstol_(wide, &end, 0), int64_t(-6));
+  CHECK_EQ(end - wide, 7);
+}
+
+// regcomp, regexec, regerror (libaa_regextest.so): matches, groups and errors, basic and extended.
+TEST(bionic_regular_expressions) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_regextest.so");
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "regular_expressions")(), 0);
+}
+TEST(bionic_umask_and_exec) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_regextest.so");
+  int fd = shim<int(AA_SYSV*)(const char*, int, ...)>("open")("/data/program", 0101 /* O_CREAT | O_WRONLY */, 0700);
+  CHECK(fd >= 0);
+  shim<int(AA_SYSV*)(int)>("close")(fd);
+  CHECK_EQ(fn<int(AA_SYSV*)(const char*)>(lib, "umask_and_exec")("/data/program"), 0);
+}
+
 // What Chromium's Cronet needs of libc (libaa_eventstest.so, stack protector): eventfd (counter,
 // EFD_SEMAPHORE, EAGAIN), epoll (errors, level-triggered readiness of eventfds and pipes, the
 // timeout, EPOLLONESHOT, a closed descriptor, a wake from another thread), timerfd (one-shot,

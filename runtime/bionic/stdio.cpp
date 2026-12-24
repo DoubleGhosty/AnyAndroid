@@ -2,7 +2,7 @@
 // (format.cpp), after bionic's libc/stdio/stdio.cpp (android-17.0.0_r1). FILE is opaque to an
 // LP64 .so (stdio.h declares struct __sFILE only), so the stream is the shims' own structure;
 // stdin, stdout and stderr are the FILE* variables bionic exports since API 23.
-// Not here: scanf on streams, wide-character streams, popen, tmpfile.
+// Not here: wide-character scanf and printf on streams, popen, tmpfile.
 
 #include <algorithm>
 #include <bit>
@@ -389,6 +389,35 @@ int AA_SYSV bi_setvbuf(Stream* f, char*, int mode, size_t) {
 // none without a buffer.
 void AA_SYSV bi_setbuf(Stream* f, char* buf) { bi_setvbuf(f, buf, buf != nullptr ? 0 : 2, 1024); }
 
+// --- scanf (scan.cpp) -----------------------------------------------------------------------------
+
+struct StreamSource final : Source {
+  explicit StreamSource(Stream* f) : f_(f) {}
+  int peek() override { return fill(f_) ? uint8_t(f_->in[f_->in_pos]) : -1; }
+  void next() override { ++f_->in_pos; }
+  void back(char c) override { bi_ungetc(uint8_t(c), f_); }
+  void fail() override { f_->error = true; }
+  Stream* f_;
+};
+int AA_SYSV bi_vfscanf(Stream* f, const char* fmt, SysvVaList* ap) {
+  std::lock_guard<std::recursive_mutex> l(f->lock);
+  StreamSource source(f);
+  return scan(source, fmt, ap);
+}
+int AA_SYSV bi_fscanf(Stream* f, const char* fmt, ...) {
+  AA_SYSV_VA_START(ap, fmt);
+  int r = bi_vfscanf(f, fmt, AA_SYSV_VA_PTR(ap));
+  AA_SYSV_VA_END(ap);
+  return r;
+}
+int AA_SYSV bi_vscanf(const char* fmt, SysvVaList* ap) { return bi_vfscanf(&g_stdin, fmt, ap); }
+int AA_SYSV bi_scanf(const char* fmt, ...) {
+  AA_SYSV_VA_START(ap, fmt);
+  int r = bi_vfscanf(&g_stdin, fmt, AA_SYSV_VA_PTR(ap));
+  AA_SYSV_VA_END(ap);
+  return r;
+}
+
 // --- printf ---------------------------------------------------------------------------------------
 
 // The number of characters, or -1 with EOVERFLOW past INT_MAX (bionic's __vfprintf).
@@ -569,6 +598,10 @@ void add_stdio(Table& t) {
   t["rewind"] = addr(&bi_rewind);
   t["setvbuf"] = addr(&bi_setvbuf);
   t["setbuf"] = addr(&bi_setbuf);
+  t["fscanf"] = addr(&bi_fscanf);
+  t["vfscanf"] = addr(&bi_vfscanf);
+  t["scanf"] = addr(&bi_scanf);
+  t["vscanf"] = addr(&bi_vscanf);
   t["vsnprintf"] = addr(&bi_vsnprintf);
   t["snprintf"] = addr(&bi_snprintf);
   t["vsprintf"] = addr(&bi_vsprintf);

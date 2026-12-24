@@ -107,6 +107,7 @@ constexpr VaFunction kVaFunctions[] = {
     {"__android_log_vprint", VaKind::kPrintf, 2, 3}, {"vsyslog", VaKind::kPrintf, 1, 2},
     {"vswprintf", VaKind::kWidePrintf, 2, 3},    {"vsscanf", VaKind::kScanf, 1, 2},
     {"vfscanf", VaKind::kScanf, 1, 2},           {"vscanf", VaKind::kScanf, 0, 1},
+    {"gzvprintf", VaKind::kPrintf, 1, 2},
 };
 
 struct Imports {

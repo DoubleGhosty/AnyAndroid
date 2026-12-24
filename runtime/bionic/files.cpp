@@ -7,6 +7,7 @@
 #include <bcrypt.h>
 #include <io.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -218,6 +219,42 @@ int AA_SYSV bi_mkdir(const char* path, uint32_t mode) {
     return 0;
   });
 }
+// The mask is shared with Java's Os.umask; as there, the VFS keeps its own permissions.
+unsigned AA_SYSV bi_umask(unsigned mask) { return exchange_umask(mask); }
+
+// exec: this process cannot become another program (one Windows process, ADR-003) and has no
+// children to do it in (fork: ENOSYS). A file that cannot be run gets execve's error, any other
+// ENOSYS, as posix_spawn.
+int AA_SYSV bi_execve(const char* path, char* const*, char* const*) {
+  return on_vfs(-1, [&](vfs::Vfs& v) -> int {
+    if (!path) throw vfs::VfsError{kEFAULT, "execve"};
+    const std::string p = absolute(path);
+    if (v.stat(p, true).type != vfs::NodeType::kFile) throw vfs::VfsError{kEACCES, p};
+    throw vfs::VfsError{kENOSYS, p};
+  });
+}
+int AA_SYSV bi_execv(const char* path, char* const* argv) { return bi_execve(path, argv, nullptr); }
+// execvpe (exec.cpp): a name without '/' is looked for in PATH.
+int AA_SYSV bi_execvpe(const char* name, char* const* argv, char* const* envp) {
+  if (!name || !*name) return fail(kENOENT);
+  if (std::strchr(name, '/')) return bi_execve(name, argv, envp);
+  std::string path = environment_value("PATH").value_or(
+      "/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/apex/com.android.virt/bin:"
+      "/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin");  // _PATH_DEFPATH
+  path += ':';
+  bool refused = false;
+  for (size_t at = 0, colon; (colon = path.find(':', at)) != path.npos; at = colon + 1) {
+    const std::string dir = path.substr(at, colon - at);
+    bi_execve(((dir.empty() ? "." : dir) + "/" + name).c_str(), argv, envp);
+    const int e = error_number();
+    if (e == kEACCES) refused = true;
+    else if (e != kENOENT && e != kENOTDIR && e != kEISDIR && e != kELOOP && e != kENAMETOOLONG) return -1;
+  }
+  if (refused) set_errno(kEACCES);
+  return -1;
+}
+int AA_SYSV bi_execvp(const char* name, char* const* argv) { return bi_execvpe(name, argv, nullptr); }
+
 int AA_SYSV bi_rename(const char* from, const char* to) {
   return on_vfs(-1, [&](vfs::Vfs& v) {
     v.rename(absolute(from), absolute(to));
@@ -324,6 +361,11 @@ int64_t AA_SYSV bi_write_chk(int fd, const void* buf, size_t n, size_t buf_size)
 }
 
 }  // namespace
+
+uint32_t exchange_umask(uint32_t mask) {
+  static std::atomic<uint32_t> current{077};
+  return current.exchange(mask & 0777);
+}
 
 int fd_open(const char* path, int flags, uint32_t mode) {
   if (!path) return fail(kEFAULT);
@@ -933,6 +975,11 @@ void add_files(Table& t) {
   t["rmdir"] = addr(&bi_rmdir);
   t["remove"] = addr(&bi_remove);
   t["mkdir"] = addr(&bi_mkdir);
+  t["umask"] = addr(&bi_umask);
+  t["execve"] = addr(&bi_execve);
+  t["execv"] = addr(&bi_execv);
+  t["execvpe"] = addr(&bi_execvpe);
+  t["execvp"] = addr(&bi_execvp);
   t["rename"] = addr(&bi_rename);
   t["readlink"] = addr(&bi_readlink);
   t["fsync"] = addr(&bi_fsync);

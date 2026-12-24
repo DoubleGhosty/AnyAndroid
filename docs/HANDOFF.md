@@ -165,7 +165,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j5                               # 161 suites, environ 27 min ; rien d'autre sur la machine
+ctest -j5                               # 161 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -287,11 +287,10 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **161 suites** en configuration complète (156 e2e) et **264 tests unitaires**. La CI
+- `main` compte **161 suites** en configuration complète (156 e2e) et **270 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **160 des 161 suites sont vertes en un seul passage** avec EGL, GLES, `NativeActivity` et `libmediandk`
-  natifs (24 décembre, `ctest -j5`, 1799 s, aucune sautée). `process-playstore-sign-in` a échoué : son
-  écran n'était pas encore là après l'attente fixe de 33 s ; relancé seul, un échec et deux succès.
+- **Les 161 suites sont vertes en un seul passage** avec EGL, GLES, `NativeActivity` et `libmediandk` natifs
+  (24 décembre, `ctest -j5`, 1441 s, aucune sautée).
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
 - Ne lance pas `ctest` sous `timeout` : à l'échéance, `timeout` tue les programmes en cours et `ctest` les
@@ -332,7 +331,8 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
   `AConfiguration_diff`, `match` et `isBetterThan`. Les messages Java d'un fil qui a un `Looper` Java ne
   terminent pas son `ALooper_pollOnce`.
 - **Bibliothèques réelles chargées par `native load`** (GmsCore, Play Store, microG, Mapbox) : édition des
-  liens et initialiseurs seulement, aucune de leurs fonctions n'a été appelée.
+  liens et initialiseurs seulement, aucune de leurs fonctions n'a été appelée. Les fonctions de zlib, de
+  `scanf` et de `regex.h` écrites pour elles ne sont appelées que par nos tests.
 - **`libmediandk`** : essayée avec notre échantillon et les tests unitaires, jamais par WebRTC ni un vrai
   lecteur. Pas de sortie vers une `Surface`, d'encodeur ni d'`AMediaMuxer`. Les règles d'état du codec
   viennent de `MediaCodec.cpp` de la branche `lineage-23.0`, pas de la balise d'Android 17.
@@ -496,9 +496,8 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 3. **GL3** (ADR-014) : ~~`libEGL.so`, `libGLESv2.so` et `ANativeWindow` pour le code natif, puis
    `NativeActivity`~~ : faits le 24 décembre. Reste son critère : un jeu d'F-Droid qui dessine en GLES
    (téléchargement à demander au propriétaire). D'ici là, ce que les vraies bibliothèques de GmsCore, du
-   Play Store et de microG demandent encore (`anyandroid native load <apk>` donne la liste complète) :
-   les `gz*` de zlib avec `deflateParams` et `inflateReset2`, `fscanf` (OpenCV), `regcomp` et sa famille,
-   `execvp`, `umask` (`libapkanalysis` du Play Store), `libdataloader`.
+   Play Store et de microG demandent encore se réduit à `libdataloader.so` (une bibliothèque du Play
+   Store) ; `anyandroid native load <apk>` donne la liste complète pour une autre application.
 4. **Gallery2 en e2e** avec une vraie photo, puis relecture asynchrone des images (GL4).
 5. **`SurfaceTexture`**, sortie vidéo de `MediaCodec` et d'`AMediaCodec` sur une `Surface`.
 6. **G4** : signaux de l'invité ARM64, `libandroid` complète, versions de symboles ELF, état AF_UNIX entre

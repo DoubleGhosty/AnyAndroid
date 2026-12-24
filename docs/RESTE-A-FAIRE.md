@@ -86,8 +86,8 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
   `AHardwareBuffer`, `ASurfaceControl`, `AFont`, `APerformanceHint`… `libmediandk` a
   `AMediaFormat`, `AMediaCodec` et `AMediaExtractor` depuis le même jour ; il lui manque la sortie vers une
   `Surface`, les encodeurs, `AMediaMuxer`, `AMediaCrypto`, `AMediaDrm` et `AImageReader`. Relevé du
-  24 décembre : CameraX, Mapbox et WebRTC se chargent ; il manque 9 symboles à OpenCV (`gz*`,
-  `deflateParams`, `inflateReset2`, `fscanf`).
+  24 décembre : CameraX, Mapbox, OpenCV et WebRTC se chargent ; il manque `libdataloader.so` à une
+  bibliothèque du Play Store.
 - *Comment* : `runtime/bionic/jnigraphics.cpp` et `looper.cpp` servent de modèles ;
   `anyandroid native load <apk|.so>` donne la liste exacte des symboles manquants.
 - *Effort* : M pour `libandroid`. Le reste de `libmediandk` dépend des codecs (§2.3). *Utilisateur* : non.

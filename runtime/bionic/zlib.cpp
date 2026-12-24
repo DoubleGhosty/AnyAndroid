@@ -1,17 +1,22 @@
-// libz.so (zlib 1.3, /system/lib64 on Android) over miniz: inflate and deflate streams, crc32 and
-// adler32. Linux's z_stream (LP64: uLong is 8 bytes) is copied to and from miniz's mz_stream
-// (whose mz_ulong is 4 bytes on Windows) around each call; miniz's return and flush codes are
-// zlib's. Not here: gzip framing (windowBits + 16), the gz* file functions, custom allocators
-// (zalloc and zfree are ignored, as a null one is in zlib).
+// libz.so (zlib 1.3.2.1 on Android 17, /system/lib64): the streams of zlib_stream.h behind Linux's
+// z_stream (LP64: uLong is 8 bytes), the one-call functions, the checks. The gz* functions are in
+// gzfile.cpp. Not here: inflateBack, inflateSync, inflatePrime, inflateMark, inflateCopy,
+// deflatePrime, deflateCopy, deflatePending, deflateTune, the gzip headers of deflateSetHeader and
+// inflateGetHeader; the caller's allocators (zalloc, zfree) are not called.
+#include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 
 #include "internal.h"
 #include "miniz.h"
+#include "zlib_stream.h"
 
 namespace aa::bionic {
 
 namespace {
+
+using zlib::kOk, zlib::kStreamError, zlib::kVersionError, zlib::kBufError, zlib::kStreamEnd, zlib::kDataError, zlib::kNeedDict;
 
 // zlib.h's z_stream on x86_64 Linux (112 bytes).
 struct ZStream {
@@ -32,110 +37,141 @@ struct ZStream {
 };
 static_assert(sizeof(ZStream) == 112);
 
-constexpr int kZStreamError = -2, kZVersionError = -6;
-
+// One of the two.
 struct State {
-  mz_stream mz{};
-  bool deflate = false;
+  std::unique_ptr<zlib::Inflate> inflate;
+  std::unique_ptr<zlib::Deflate> deflate;
 };
+zlib::Inflate* inflate_of(ZStream* s) { return s && s->state ? static_cast<State*>(s->state)->inflate.get() : nullptr; }
+zlib::Deflate* deflate_of(ZStream* s) { return s && s->state ? static_cast<State*>(s->state)->deflate.get() : nullptr; }
 
-State* state_of(ZStream* s) { return s ? static_cast<State*>(s->state) : nullptr; }
+const char* error_name(int e) {  // zlib's z_errmsg
+  switch (e) {
+    case 2: return "need dictionary";
+    case 1: return "stream end";
+    case 0: return "";
+    case -1: return "file error";
+    case -2: return "stream error";
+    case -3: return "data error";
+    case -4: return "insufficient memory";
+    case -5: return "buffer error";
+    case -6: return "incompatible version";
+    default: return "";
+  }
+}
 
-// Runs `op` on the miniz stream with the caller's buffers, then gives the progress back.
-template <typename Op>
-int step(ZStream* s, Op op) {
-  State* st = state_of(s);
-  if (!st) return kZStreamError;
-  mz_stream& m = st->mz;
-  m.next_in = s->next_in;
-  m.avail_in = s->avail_in;
-  m.next_out = s->next_out;
-  m.avail_out = s->avail_out;
-  uint32_t in_before = m.avail_in, out_before = m.avail_out;
-  int r = op(m);
-  s->total_in += in_before - m.avail_in;
-  s->total_out += out_before - m.avail_out;
-  s->next_in = m.next_in;
-  s->avail_in = m.avail_in;
-  s->next_out = m.next_out;
-  s->avail_out = m.avail_out;
-  s->adler = m.adler;
-  s->data_type = m.data_type;
-  s->msg = m.msg;
+// Runs `op` on the caller's buffers, then gives the progress back.
+template <typename Coder, typename Op>
+int step(ZStream* s, Coder* coder, Op op) {
+  if (!coder) return kStreamError;
+  zlib::Io io{s->next_in, s->avail_in, s->next_out, s->avail_out};
+  const int r = op(io);
+  s->total_in += s->avail_in - io.in_size;
+  s->total_out += s->avail_out - io.out_size;
+  s->next_in = io.in, s->avail_in = uint32_t(io.in_size);
+  s->next_out = io.out, s->avail_out = uint32_t(io.out_size);
+  if (!coder->raw()) s->adler = coder->check();
   return r;
 }
 
-int start(ZStream* s, const char* version, int size, bool deflate, int level, int window_bits) {
-  if (!version || version[0] != '1') return kZVersionError;
-  if (!s || size != int(sizeof(ZStream))) return kZStreamError;
-  if (window_bits > 15 || window_bits < -15 || (window_bits > 0 && window_bits < 8)) return kZStreamError;  // gzip: +16
-  auto* st = new State();
-  st->deflate = deflate;
-  int r = deflate ? mz_deflateInit2(&st->mz, level, MZ_DEFLATED, window_bits, 8, MZ_DEFAULT_STRATEGY)
-                  : mz_inflateInit2(&st->mz, window_bits);
-  if (r != MZ_OK) {
-    delete st;
-    return r;
-  }
-  s->state = st;
+void restart(ZStream* s, uint32_t check, bool raw) {
   s->total_in = s->total_out = 0;
   s->msg = nullptr;
-  s->adler = st->mz.adler;
-  return 0;
+  if (!raw) s->adler = check;
 }
 
-int AA_SYSV bi_inflateInit_(ZStream* s, const char* version, int size) {
-  return start(s, version, size, false, 0, MZ_DEFAULT_WINDOW_BITS);
+int version_error(const char* version, int size) {
+  return !version || version[0] != '1' || size != int(sizeof(ZStream)) ? kVersionError : kOk;
 }
+
 int AA_SYSV bi_inflateInit2_(ZStream* s, int window_bits, const char* version, int size) {
-  return start(s, version, size, false, 0, window_bits);
+  if (int r = version_error(version, size)) return r;
+  if (!s) return kStreamError;
+  s->state = nullptr;
+  auto coder = std::make_unique<zlib::Inflate>();
+  if (!coder->reset(window_bits)) return kStreamError;
+  restart(s, coder->check(), coder->raw());
+  s->state = new State{std::move(coder), nullptr};
+  return kOk;
 }
-int AA_SYSV bi_deflateInit_(ZStream* s, int level, const char* version, int size) {
-  return start(s, version, size, true, level, MZ_DEFAULT_WINDOW_BITS);
-}
+int AA_SYSV bi_inflateInit_(ZStream* s, const char* version, int size) { return bi_inflateInit2_(s, 15, version, size); }
 int AA_SYSV bi_deflateInit2_(ZStream* s, int level, int method, int window_bits, int mem_level, int strategy,
                              const char* version, int size) {
-  if (method != MZ_DEFLATED || mem_level < 1 || mem_level > 9) return kZStreamError;
-  (void)strategy;
-  return start(s, version, size, true, level, window_bits);
+  if (int r = version_error(version, size)) return r;
+  if (!s || method != 8 /* Z_DEFLATED */ || mem_level < 1 || mem_level > 9) return kStreamError;
+  s->state = nullptr;
+  auto coder = std::make_unique<zlib::Deflate>();
+  if (!coder->reset(window_bits, level, strategy)) return kStreamError;
+  restart(s, coder->check(), coder->raw());
+  s->state = new State{nullptr, std::move(coder)};
+  return kOk;
+}
+int AA_SYSV bi_deflateInit_(ZStream* s, int level, const char* version, int size) {
+  return bi_deflateInit2_(s, level, 8, 15, 8, 0, version, size);
 }
 int AA_SYSV bi_inflate(ZStream* s, int flush) {
-  State* st = state_of(s);
-  if (!st || st->deflate) return kZStreamError;
-  return step(s, [&](mz_stream& m) { return mz_inflate(&m, flush); });
-}
-int AA_SYSV bi_deflate(ZStream* s, int flush) {
-  State* st = state_of(s);
-  if (!st || !st->deflate) return kZStreamError;
-  return step(s, [&](mz_stream& m) { return mz_deflate(&m, flush); });
-}
-int end(ZStream* s, bool deflate) {
-  State* st = state_of(s);
-  if (!st || st->deflate != deflate) return kZStreamError;
-  int r = deflate ? mz_deflateEnd(&st->mz) : mz_inflateEnd(&st->mz);
-  delete st;
-  s->state = nullptr;
+  zlib::Inflate* coder = inflate_of(s);
+  const int r = step(s, coder, [&](zlib::Io& io) { return coder->run(io, flush); });
+  if (r == kDataError) s->msg = coder->message();
   return r;
 }
-int AA_SYSV bi_inflateEnd(ZStream* s) { return end(s, false); }
-int AA_SYSV bi_deflateEnd(ZStream* s) { return end(s, true); }
+int AA_SYSV bi_deflate(ZStream* s, int flush) {
+  zlib::Deflate* coder = deflate_of(s);
+  const int r = step(s, coder, [&](zlib::Io& io) { return coder->run(io, flush); });
+  if (coder && r < 0) s->msg = error_name(r);
+  return r;
+}
+int AA_SYSV bi_inflateEnd(ZStream* s) {
+  if (!inflate_of(s)) return kStreamError;
+  delete static_cast<State*>(s->state);
+  s->state = nullptr;
+  return kOk;
+}
+int AA_SYSV bi_deflateEnd(ZStream* s) {
+  zlib::Deflate* coder = deflate_of(s);
+  if (!coder) return kStreamError;
+  const bool dropped = coder->unfinished();
+  delete static_cast<State*>(s->state);
+  s->state = nullptr;
+  return dropped ? kDataError : kOk;
+}
 int AA_SYSV bi_inflateReset(ZStream* s) {
-  State* st = state_of(s);
-  if (!st || st->deflate) return kZStreamError;
-  s->total_in = s->total_out = 0;
-  return mz_inflateReset(&st->mz);
+  zlib::Inflate* coder = inflate_of(s);
+  if (!coder) return kStreamError;
+  coder->reset();
+  restart(s, coder->check(), coder->raw());
+  return kOk;
+}
+int AA_SYSV bi_inflateReset2(ZStream* s, int window_bits) {
+  zlib::Inflate* coder = inflate_of(s);
+  if (!coder || !coder->reset(window_bits)) return kStreamError;
+  restart(s, coder->check(), coder->raw());
+  return kOk;
 }
 int AA_SYSV bi_deflateReset(ZStream* s) {
-  State* st = state_of(s);
-  if (!st || !st->deflate) return kZStreamError;
-  s->total_in = s->total_out = 0;
-  return mz_deflateReset(&st->mz);
+  zlib::Deflate* coder = deflate_of(s);
+  if (!coder) return kStreamError;
+  coder->reset();
+  restart(s, coder->check(), coder->raw());
+  return kOk;
 }
-uint64_t AA_SYSV bi_deflateBound(ZStream* s, uint64_t len) {
-  State* st = state_of(s);
-  // zlib's bound when the stream is not initialised: the stored-block worst case.
-  if (!st) return len + (len >> 12) + (len >> 14) + (len >> 25) + 13 + 6;
-  return mz_deflateBound(&st->mz, mz_ulong(len));
+int AA_SYSV bi_inflateSetDictionary(ZStream* s, const uint8_t* data, uint32_t size) {
+  zlib::Inflate* coder = inflate_of(s);
+  return coder ? coder->set_dictionary(data, size) : kStreamError;
+}
+int AA_SYSV bi_deflateSetDictionary(ZStream* s, const uint8_t* data, uint32_t size) {
+  zlib::Deflate* coder = deflate_of(s);
+  const int r = coder ? coder->set_dictionary(data, size) : kStreamError;
+  if (r == kOk && !coder->raw()) s->adler = coder->dictionary_check();
+  return r;
+}
+int AA_SYSV bi_deflateParams(ZStream* s, int level, int strategy) {
+  zlib::Deflate* coder = deflate_of(s);
+  return step(s, coder, [&](zlib::Io& io) { return coder->params(io, level, strategy); });
+}
+uint64_t AA_SYSV bi_deflateBound(ZStream* s, uint64_t size) {
+  zlib::Deflate* coder = deflate_of(s);
+  return coder ? coder->bound(size) : zlib::Deflate().bound(size);
 }
 
 uint64_t AA_SYSV bi_crc32(uint64_t crc, const uint8_t* buf, uint32_t len) {
@@ -181,25 +217,63 @@ uint64_t AA_SYSV bi_crc32_combine(uint64_t crc1, uint64_t crc2, int64_t len2) {
   return c1 ^ uint32_t(crc2);
 }
 
-const char* AA_SYSV bi_zlibVersion() { return "1.3.1"; }
+const char* AA_SYSV bi_zlibVersion() { return "1.3.2.1-motley"; }
 
-// compress, compress2, compressBound, uncompress (zlib's compress.c and uncompr.c): one call, a
-// zlib stream; uLong is 64 bits on LP64. compressBound is zlib 1.3.1's formula.
-uint64_t AA_SYSV bi_compressBound(uint64_t len) { return len + (len >> 12) + (len >> 14) + (len >> 25) + 13; }
+uint64_t AA_SYSV bi_crc32_z(uint64_t crc, const uint8_t* buf, size_t len) { return buf ? mz_crc32(mz_ulong(crc), buf, len) : 0; }
+uint64_t AA_SYSV bi_adler32_z(uint64_t adler, const uint8_t* buf, size_t len) {
+  return buf ? mz_adler32(mz_ulong(adler), buf, len) : 1;
+}
+const uint32_t* AA_SYSV bi_get_crc_table() {
+  static const auto table = [] {
+    std::array<uint32_t, 256> t{};
+    for (uint32_t i = 0; i < 256; ++i) {
+      uint32_t c = i;
+      for (int k = 0; k < 8; ++k) c = c & 1 ? 0xedb88320u ^ (c >> 1) : c >> 1;
+      t[i] = c;
+    }
+    return t;
+  }();
+  return table.data();
+}
+const char* AA_SYSV bi_zError(int e) { return error_name(e); }
+
+// compress, compress2, compressBound, uncompress, uncompress2 (zlib's compress.c and uncompr.c): one
+// call, a zlib stream; uLong is 64 bits on LP64. compressBound is Android 17's formula (0.8 % more
+// than zlib's).
+uint64_t AA_SYSV bi_compressBound(uint64_t len) {
+  uint64_t bound = len + (len >> 12) + (len >> 14) + (len >> 25) + 13;
+  bound += bound >> 7;
+  return bound < len ? UINT64_MAX : bound;
+}
 int AA_SYSV bi_compress2(uint8_t* dest, uint64_t* dest_len, const uint8_t* source, uint64_t source_len, int level) {
-  mz_ulong n = mz_ulong(*dest_len);
-  int r = mz_compress2(dest, &n, source, mz_ulong(source_len), level);
-  *dest_len = n;
-  return r;
+  if ((source_len && !source) || !dest_len || (*dest_len && !dest)) return kStreamError;
+  zlib::Deflate coder;
+  if (!coder.reset(15, level, 0)) return kStreamError;
+  zlib::Io io{source, size_t(source_len), dest, size_t(*dest_len)};
+  const int r = coder.run(io, zlib::kFinish);
+  *dest_len -= io.out_size;
+  return r == kStreamEnd ? kOk : r == kOk ? kBufError : r;
 }
 int AA_SYSV bi_compress(uint8_t* dest, uint64_t* dest_len, const uint8_t* source, uint64_t source_len) {
-  return bi_compress2(dest, dest_len, source, source_len, MZ_DEFAULT_COMPRESSION);
+  return bi_compress2(dest, dest_len, source, source_len, -1);
+}
+// *source_len: what was read. A stream that wants more output, or more input than there is, fails
+// as zlib says: Z_BUF_ERROR, Z_DATA_ERROR.
+int AA_SYSV bi_uncompress2(uint8_t* dest, uint64_t* dest_len, const uint8_t* source, uint64_t* source_len) {
+  if (!source_len || (*source_len && !source) || !dest_len || (*dest_len && !dest)) return kStreamError;
+  zlib::Inflate coder;
+  coder.reset(15);
+  uint8_t none;
+  zlib::Io io{source, size_t(*source_len), *dest_len ? dest : &none, size_t(*dest_len)};
+  const int r = coder.run(io, zlib::kNoFlush);
+  *source_len -= io.in_size;
+  *dest_len -= io.out_size;
+  if (r == kStreamEnd) return kOk;
+  if (r == kNeedDict) return kDataError;
+  return r == kOk || r == kBufError ? (io.in_size ? kBufError : kDataError) : r;
 }
 int AA_SYSV bi_uncompress(uint8_t* dest, uint64_t* dest_len, const uint8_t* source, uint64_t source_len) {
-  mz_ulong n = mz_ulong(*dest_len);
-  int r = mz_uncompress(dest, &n, source, mz_ulong(source_len));
-  *dest_len = n;
-  return r;
+  return bi_uncompress2(dest, dest_len, source, &source_len);
 }
 
 }  // namespace
@@ -216,7 +290,15 @@ void add_zlib(Table& t) {
   t["inflateReset"] = addr(&bi_inflateReset);
   t["deflateReset"] = addr(&bi_deflateReset);
   t["deflateBound"] = addr(&bi_deflateBound);
+  t["inflateReset2"] = addr(&bi_inflateReset2);
+  t["inflateSetDictionary"] = addr(&bi_inflateSetDictionary);
+  t["deflateSetDictionary"] = addr(&bi_deflateSetDictionary);
+  t["deflateParams"] = addr(&bi_deflateParams);
   t["crc32"] = addr(&bi_crc32);
+  t["crc32_z"] = addr(&bi_crc32_z);
+  t["adler32_z"] = addr(&bi_adler32_z);
+  t["get_crc_table"] = addr(&bi_get_crc_table);
+  t["zError"] = addr(&bi_zError);
   t["adler32"] = addr(&bi_adler32);
   t["crc32_combine"] = addr(&bi_crc32_combine);
   t["zlibVersion"] = addr(&bi_zlibVersion);
@@ -224,6 +306,7 @@ void add_zlib(Table& t) {
   t["compress2"] = addr(&bi_compress2);
   t["compress"] = addr(&bi_compress);
   t["uncompress"] = addr(&bi_uncompress);
+  t["uncompress2"] = addr(&bi_uncompress2);
 }
 
 }  // namespace aa::bionic

@@ -7,8 +7,11 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 
 #include "bionic/bionic.h"
@@ -22,7 +25,7 @@ enum : int {
   kEPERM = 1, kENOENT = 2, kESRCH = 3, kEINTR = 4, kEIO = 5, kEBADF = 9, kEAGAIN = 11, kENOMEM = 12,
   kEACCES = 13, kEFAULT = 14, kEBUSY = 16, kEEXIST = 17, kENOTDIR = 20, kEISDIR = 21,
   kEINVAL = 22, kEMFILE = 24, kENOTTY = 25, kENOSPC = 28, kESPIPE = 29, kERANGE = 34, kEDEADLK = 35,
-  kENAMETOOLONG = 36, kENOSYS = 38, kEOVERFLOW = 75,
+  kENAMETOOLONG = 36, kENOSYS = 38, kELOOP = 40, kEOVERFLOW = 75,
 };
 
 Process& process();
@@ -73,6 +76,8 @@ void add_signals(Table& t);
 int signal_thread(uint32_t tid, int sig);
 void raise_abort();
 void add_zlib(Table& t);
+void add_gzfile(Table& t);
+void add_regex(Table& t);
 void add_jnigraphics(Table& t);
 void add_looper(Table& t);
 void add_sensor(Table& t);
@@ -226,6 +231,55 @@ inline double va_next_long_double(SysvVaList* ap) {
 #define AA_SYSV_VA_PTR(list) reinterpret_cast<::aa::bionic::SysvVaList*>(&(list)[0])
 #define AA_SYSV_VA_END(list) __builtin_sysv_va_end(list)
 
+// strtol, strtoul, wcstol... as bionic's StrToI (strtol.cpp at android-17.0.0_r1): "0b" too, a
+// prefix only before a digit, EINVAL for an impossible base, ERANGE with the type's bound.
+template <typename T, typename Char>
+T parse_integer(const Char* s, Char** end, int base) {
+  constexpr bool is_signed = std::is_signed_v<T>;
+  if (base < 0 || base == 1 || base > 36) {
+    if (end) *end = const_cast<Char*>(s);
+    set_errno(kEINVAL);
+    return 0;
+  }
+  const auto digit = [](Char c) -> int {
+    if (c >= Char('0') && c <= Char('9')) return int(c) - '0';
+    if (c >= Char('a') && c <= Char('z')) return int(c) - 'a' + 10;
+    return c >= Char('A') && c <= Char('Z') ? int(c) - 'A' + 10 : 36;
+  };
+  const Char* p = s;
+  while (*p == Char(' ') || (*p >= Char(9) && *p <= Char(13))) ++p;
+  const bool negative = *p == Char('-');
+  if (negative || *p == Char('+')) ++p;
+  if (*p == Char('0')) {
+    if ((base == 0 || base == 16) && (p[1] == Char('x') || p[1] == Char('X')) && digit(p[2]) < 16) p += 2, base = 16;
+    else if ((base == 0 || base == 2) && (p[1] == Char('b') || p[1] == Char('B')) && digit(p[2]) < 10) p += 2, base = 2;
+    else if (base == 0) base = 8;
+  } else if (base == 0) {
+    base = 10;
+  }
+  uint64_t value = 0;
+  bool any = false, overflow = false;
+  for (int d; (d = digit(*p)) < base; ++p) {
+    any = true;
+    overflow |= __builtin_mul_overflow(value, uint64_t(base), &value) || __builtin_add_overflow(value, uint64_t(d), &value);
+  }
+  if (end) *end = const_cast<Char*>(any ? p : s);
+  if constexpr (is_signed) {
+    const uint64_t most = uint64_t(std::numeric_limits<T>::max()) + (negative ? 1 : 0);
+    if (overflow || value > most) {
+      set_errno(kERANGE);
+      return negative ? std::numeric_limits<T>::min() : std::numeric_limits<T>::max();
+    }
+  } else if (overflow) {
+    set_errno(kERANGE);
+    return std::numeric_limits<T>::max();
+  }
+  return T(negative ? 0 - value : value);
+}
+
+// A variable of the process's environment (stdlib.cpp).
+std::optional<std::string> environment_value(const char* name);
+
 // Descriptors on the process's VFS (files.cpp), for stdio: -1 with errno on failure.
 int fd_open(const char* path, int flags, uint32_t mode);
 int64_t fd_read(int fd, void* buf, size_t n);
@@ -236,6 +290,23 @@ int64_t fd_seek(int fd, int64_t offset, int whence);
 // printf formatting as bionic's vfprintf does it, arguments taken from a System V va_list
 // (format.cpp). A %n aborts ("FORTIFY: %n not allowed on Android"), %m is strerror(errno).
 std::string format(const char* fmt, SysvVaList* ap);
+
+// scan.cpp: scanf on what gives its characters one by one, the arguments from a System V va_list.
+class Source {
+ public:
+  virtual int peek() = 0;         // the next character, -1 at the end
+  virtual void next() = 0;        // past it
+  virtual void back(char c) = 0;  // the last character read, given back (ungetc)
+  virtual void fail() {}          // an invalid multibyte sequence: a stream's error indicator
+
+ protected:
+  ~Source() = default;
+};
+int scan(Source& source, const char* fmt, SysvVaList* ap);
+
+// locale.cpp: mbrtowc on a new state: the length read (0 for NUL), size_t(-1) when invalid with
+// EILSEQ, size_t(-2) when cut short.
+size_t decode_utf8(char32_t* c, const char* s, size_t n);
 
 // strerror's text for a Linux errno, as bionic's (strerror.cpp).
 const char* error_text(int e);

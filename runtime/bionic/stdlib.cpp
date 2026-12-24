@@ -1,5 +1,5 @@
 // stdlib.h (numbers, sorting, environment, randomness, exit handlers) and assert.h. long is 64
-// bits for the .so: strtol and friends are the host's long long ones.
+// bits for the .so.
 
 #include <windows.h>
 // bcrypt.h needs windows.h first.
@@ -22,17 +22,8 @@ namespace aa::bionic {
 
 namespace {
 
-// strtol & co: the host's, errno (ERANGE, EINVAL) carried over (same values below 35).
-template <typename T, typename F>
-T convert(F f, const char* s, char** end, int base) {
-  errno = 0;
-  T v = f(s, end, base);
-  if (errno) set_errno(errno);
-  return v;
-}
-
-int64_t AA_SYSV bi_strtol(const char* s, char** end, int base) { return convert<int64_t>(&std::strtoll, s, end, base); }
-uint64_t AA_SYSV bi_strtoul(const char* s, char** end, int base) { return convert<uint64_t>(&std::strtoull, s, end, base); }
+int64_t AA_SYSV bi_strtol(const char* s, char** end, int base) { return parse_integer<int64_t>(s, end, base); }
+uint64_t AA_SYSV bi_strtoul(const char* s, char** end, int base) { return parse_integer<uint64_t>(s, end, base); }
 int64_t AA_SYSV bi_strtoimax(const char* s, char** end, int base) { return bi_strtol(s, end, base); }
 uint64_t AA_SYSV bi_strtoumax(const char* s, char** end, int base) { return bi_strtoul(s, end, base); }
 
@@ -48,8 +39,9 @@ float AA_SYSV bi_strtof(const char* s, char** end) {
   if (errno) set_errno(errno);
   return v;
 }
-int AA_SYSV bi_atoi(const char* s) { return int(std::strtol(s, nullptr, 10)); }
-int64_t AA_SYSV bi_atol(const char* s) { return std::strtoll(s, nullptr, 10); }
+// atoi: the low 32 bits of strtol.
+int AA_SYSV bi_atoi(const char* s) { return int(bi_strtol(s, nullptr, 10)); }
+int64_t AA_SYSV bi_atol(const char* s) { return bi_strtol(s, nullptr, 10); }
 double AA_SYSV bi_atof(const char* s) { return std::strtod(s, nullptr); }
 int AA_SYSV bi_abs(int v) { return v < 0 ? -v : v; }
 int64_t AA_SYSV bi_labs(int64_t v) { return v < 0 ? -v : v; }
@@ -142,6 +134,12 @@ char* AA_SYSV bi_getenv(const char* name) {
   auto it = environment().find(name);
   return it == environment().end() ? nullptr : const_cast<char*>(it->second);
 }
+}  // namespace
+std::optional<std::string> environment_value(const char* name) {
+  const char* v = bi_getenv(name);
+  return v ? std::optional<std::string>(v) : std::nullopt;
+}
+namespace {
 int AA_SYSV bi_setenv(const char* name, const char* value, int overwrite) {
   if (!name || !*name || std::strchr(name, '=')) return fail(kEINVAL);
   std::lock_guard<std::mutex> lock(g_env_lock);

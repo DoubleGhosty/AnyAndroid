@@ -18,6 +18,9 @@ add_library(aa_bionic STATIC
   process.cpp
   signals.cpp
   zlib.cpp
+  zlib_stream.cpp
+  gzfile.cpp
+  regex.cpp
   mman.cpp
   pthread.cpp
   scan.cpp

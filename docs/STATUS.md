@@ -1,7 +1,7 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 24 décembre 2026.* `main` compte 161 suites (`ctest`, configuration complète) et 264
-tests unitaires ; 160 des 161 suites sont vertes en un passage (1799 s), voir HANDOFF §8.2. Ce qui marche, ce
+*Mis à jour le 24 décembre 2026.* `main` compte 161 suites (`ctest`, configuration complète) et 270
+tests unitaires, **toutes vertes en un seul passage** (1441 s, aucune sautée). Ce qui marche, ce
 qui n'est pas testé et les défauts connus : [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
@@ -590,6 +590,21 @@ trois passages chacun) : le MP4 de ses assets donne 5 images, la première de CR
 bibliothèques de GmsCore sur 38. Non faits : sortie vers une `Surface` (`configure` la refuse),
 encodeurs et `AMediaMuxer` (rendent `NULL`), `AMediaCrypto`, `AMediaDrm`, `AImageReader`, sources http.
 
+**Le reste de la libc que ces bibliothèques demandaient** (24 décembre). Les flux de zlib
+(`deflate`, `inflate`, `deflateParams`, `inflateReset2`, dictionnaires) et ses fichiers (`gzopen` à
+`gzvprintf`), `fscanf` et sa famille sur un flux avec les règles de bionic
+(`%w8d`, `%b`, `%m[`, au plus un caractère rendu), `regcomp` et `regexec` avec la grammaire de NetBSD
+qu'Android compile, `umask` partagé avec Java, `execvp` et sa famille (ENOENT, EACCES ou ENOSYS : aucun
+programme n'est lancé). `strtol`, `atoi` et `wcstol` suivent `strtol.cpp` d'Android 17 et non plus la
+fonction de Windows (`0b101`, bornes, `errno`). Preuves : tests unitaires `bionic_zlib_streams_and_gzip_files`,
+`bionic_scanf_on_streams`, `bionic_regular_expressions`, `bionic_umask_and_exec`,
+`bionic_integers_from_text` et `arm64_zlib_scanf_and_regex`, qui rejoue zlib, `scanf` et `regex.h` en ARM64
+traduit ; hors dépôt, 20 000 flux aléatoires échangés dans les deux sens avec le vrai zlib et
+41 000 expressions comparées à celles de bash et de GNU sed, sans écart. Les octets compressés diffèrent
+de ceux de zlib (même contenu une fois lu), et `Z_BLOCK` et `Z_TREES` ne s'arrêtent pas aux limites
+de bloc. Absents, dits dans l'en-tête de `zlib.cpp` : `inflateBack`, `inflateSync`, les copies de flux et
+les en-têtes gzip choisis par l'application.
+
 **J9 fait : navigation, toasts et dialogues, fenêtres composées comme sur un téléphone.**
 - Le service `notification` de l'hôte (`NotificationService`) reprend la file de
   NotificationManagerService : un toast à la fois, au plus 5 par paquet, 2 s (`LENGTH_SHORT`) ou
@@ -1015,8 +1030,8 @@ vrais gestionnaires d'`ActivityThread`.
    sur le fil principal), `ASensorManager` d'un appareil sans capteur, événements passés de Java au natif et
    retour (`AInputEvent_toJava`, `AMotionEvent_fromJava`…). `anyandroid native load`, qui nomme maintenant
    tous les symboles manquants, charge les 38 bibliothèques x86_64 de GmsCore (30 avant), dont WebRTC avec
-   `libmediandk` (voir « `libmediandk` pour le code natif »), et 5 des 6 de microG, dont Mapbox ; il manque
-   9 fonctions de zlib et de stdio à OpenCV. Aucun vrai jeu essayé. Restent
+   `libmediandk` (voir « `libmediandk` pour le code natif »), les 6 de microG, dont Mapbox et OpenCV, et 8 des
+   9 du Play Store (la neuvième veut `libdataloader.so`). Aucun vrai jeu essayé. Restent
    `TextureView`/`SurfaceTexture` (GL2), ce jeu (GL3) et GL4 (Gallery2, relecture asynchrone).
 2. **Fin de G2** (réseau, NIO réseau, AF_UNIX, `UnixNativeDispatcher`, `VMDebug` faits) : les
    natives de libcore : toutes liées (Expat, `LinuxWatchService`, `mkfifo` ; fils virtuels désactivés comme dans Android 17)

@@ -378,10 +378,10 @@ T wide_number(const char32_t* s, char32_t** end, F convert) {
   return v;
 }
 int64_t AA_SYSV bi_wcstol(const char32_t* s, char32_t** e, int base) {
-  return wide_number<int64_t>(s, e, [base](const char* n, char** x) { return std::strtoll(n, x, base); });
+  return parse_integer<int64_t>(s, e, base);
 }
 uint64_t AA_SYSV bi_wcstoul(const char32_t* s, char32_t** e, int base) {
-  return wide_number<uint64_t>(s, e, [base](const char* n, char** x) { return std::strtoull(n, x, base); });
+  return parse_integer<uint64_t>(s, e, base);
 }
 double AA_SYSV bi_wcstod(const char32_t* s, char32_t** e) {
   return wide_number<double>(s, e, [](const char* n, char** x) { return std::strtod(n, x); });
@@ -626,6 +626,11 @@ size_t AA_SYSV bi_iconv(void*, char**, size_t*, char**, size_t*) {
 int AA_SYSV bi_iconv_close(void*) { return fail(kEBADF); }
 
 }  // namespace
+
+size_t decode_utf8(char32_t* c, const char* s, size_t n) {
+  MbState state{};
+  return bi_mbrtowc(c, s, n, &state);
+}
 
 void add_locale(Table& t) {
   t["nl_langinfo"] = addr(&bi_nl_langinfo);

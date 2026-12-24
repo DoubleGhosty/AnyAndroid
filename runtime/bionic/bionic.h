@@ -133,6 +133,10 @@ struct Process {
 // the runtime names the process (Process.setArgV0, as zygote renames argv[0] for an app).
 void set_program_name(std::string_view name);
 
+// umask(2): the process's file mode creation mask (077 at start, as zygote leaves it to an
+// application), replaced by `mask`; the previous one. Remembered only: the VFS decides its permissions.
+uint32_t exchange_umask(uint32_t mask);
+
 // The arguments of the program the process runs (a dynamic executable started by the host,
 // anyandroid elf-exec): what __libc_init passes to its main, argv[0] first (its basename also
 // becomes the program name).

@@ -55,6 +55,12 @@ aa_elf_test_lib(libaa_posixtest.so SOURCES posix.c DEPENDS ${system_libs}
 # fnmatch, _ctype_...), built as the NDK builds (stack protector).
 aa_elf_test_lib(libaa_eventstest.so SOURCES events.c DEPENDS ${system_libs}
   OPTIONS -fstack-protector-strong -Wno-format -Wl,--no-as-needed ${system_libs})
+# libz.so (streams, gzip files) and scanf on streams.
+aa_elf_test_lib(libaa_compresstest.so SOURCES compress.c DEPENDS ${system_libs}
+  OPTIONS -fstack-protector-strong -Wno-format -Wl,--no-as-needed ${system_libs})
+# regex.h, umask and exec.
+aa_elf_test_lib(libaa_regextest.so SOURCES regex.c DEPENDS ${system_libs}
+  OPTIONS -fstack-protector-strong -Wl,--no-as-needed ${system_libs})
 # ELF TLS and bionic's %fs slots (test_elf_tls.cpp): with a stack protector in every function.
 aa_elf_test_lib(libaa_elftls.so SOURCES tls.c OPTIONS -fno-emulated-tls -fstack-protector-all)
 aa_elf_test_lib(libaa_elftls_ie.so SOURCES tls_ie.c OPTIONS -fno-emulated-tls)
@@ -130,6 +136,18 @@ add_custom_command(OUTPUT ${arm_abi}
   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/arm64_abi.c
   COMMENT "clang : libaa_arm64abi.so"
   VERBATIM)
+# The checks of libz, scanf and regex.h again, called through the translator.
+set(arm_libc)
+foreach(lib compress regex)
+  set(out ${CMAKE_CURRENT_BINARY_DIR}/libaa_arm64${lib}.so)
+  add_custom_command(OUTPUT ${out}
+    COMMAND ${AA_CLANG} --target=aarch64-linux-android29 -fPIC -O2 -nostdlib -shared -fuse-ld=lld
+            -fno-builtin -Wno-format -Wl,-soname,libaa_arm64${lib}.so ${CMAKE_CURRENT_SOURCE_DIR}/${lib}.c -o ${out}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${lib}.c
+    COMMENT "clang : libaa_arm64${lib}.so"
+    VERBATIM)
+  list(APPEND arm_libc ${out})
+endforeach()
 # A dynamic executable (PIE with PT_INTERP, as the NDK links one) for UNIXProcess.forkAndExec and
 # elf-exec (e2e-host-exec, e2e-host-exec-arm64): exec_echo_<abi>, linked against a stand-in of
 # libc.so (exec_libc.c) of its ABI for its DT_NEEDED.
@@ -159,5 +177,5 @@ foreach(abi x86_64 arm64)
     VERBATIM)
   list(APPEND exec_outputs ${exe})
 endforeach()
-add_custom_target(aa_elf_test_libs ALL DEPENDS ${outputs} ${arm} ${arm_calc} ${arm_imports} ${arm_callbacks} ${arm_atomics} ${arm_abi}
+add_custom_target(aa_elf_test_libs ALL DEPENDS ${outputs} ${arm} ${arm_calc} ${arm_imports} ${arm_callbacks} ${arm_atomics} ${arm_abi} ${arm_libc}
                   ${exec_outputs})

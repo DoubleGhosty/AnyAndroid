@@ -40,6 +40,8 @@ const Table& table() {
     add_process(t);
     add_signals(t);
     add_zlib(t);
+    add_gzfile(t);
+    add_regex(t);
     add_jnigraphics(t);
     add_looper(t);
     add_sensor(t);
