@@ -450,7 +450,8 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 ## 9. Prochaines étapes, dans l'ordre
 
 1. **Démarrage, suite** : garder les `.capex` décompressés d'un lancement à l'autre (environ 4 s cumulées
-   par démarrage), puis une image préchargée des classes.
+   par démarrage), comme `/data/apex/decompressed` d'apexd. À trancher : la place disque, et un emplacement
+   hors du `--data-dir` des tests, sinon chaque test repart de zéro. Puis une image préchargée des classes.
 2. **Corriger les défauts 1 à 4 du §8.5** (EGL et GLES) : petits, et ils touchent toute application GL.
 3. **GL3** (ADR-014) : `libEGL.so` et `libGLESv2.so` pour le code natif x86_64 puis arm64 (table de
    signatures : flottants, plus de huit arguments), puis `NativeActivity`. Aujourd'hui
@@ -462,6 +463,18 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    processus.
 7. **Média** : MP4 fragmenté, extracteurs MP3, Ogg, Matroska et TS, encodeurs.
 8. **Intégration** : saisie composée (TSF), actions et icônes des notifications, plusieurs fenêtres.
+9. **Permissions** : défaut 9 du §8.5, rôles et octrois par défaut des paquets de l'image, écran de
+   réglage des permissions d'une application.
+10. **Vitesse de fond** : mesurer d'abord le débit de l'interpréteur et la mémoire sur une application
+    lourde (jamais fait), puis un JIT x86_64 ou une compilation à l'avance.
+11. **Matériel** : position, capteurs, caméra (tous absents) ; puis Vulkan et l'accessibilité (pont vers
+    UI Automation).
+12. **Tests** : l'échec d'allocation de `RegisterStack::take` (corrigé dans `249d0d4`) n'a pas de test ;
+    la CI Windows n'exécute pas le vrai framework (il faudrait un exécuteur auto-hébergé, décision du
+    propriétaire) ; `tools/progress.py` a ses chiffres codés en dur.
+
+Le détail, l'effort estimé et les risques de chaque sujet sont dans [RESTE-A-FAIRE.md](RESTE-A-FAIRE.md)
+§2 et §4. **L'ordre du travail est celui d'ici**, pas celui de son §3, plus ancien.
 
 **Avec le propriétaire** (compte ou projet Firebase) : installer une application depuis le Play Store ;
 recevoir un message FCM (critère de sortie de G5) ; Gmail.

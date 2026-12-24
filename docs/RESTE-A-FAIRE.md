@@ -219,8 +219,8 @@ profileur par échantillonnage) : le premier poste n'était pas l'interpréteur 
 modules APEX (66 % du temps de calcul du démarrage de DeskClock : décompression des `.capex` et
 CRC). Après inflate par table et boucle rapide, CRC par PCLMULQDQ, image des APEX lue en place,
 chaînes DEX ASCII sans conversion, caches en ligne des appels et registres sans allocation :
-basic-activity jusqu'à sa 1re image 20,9-31,4 s -> 7,8-9,9 s, DeskClock jusqu'à `onResume`
-23,9-30,6 s -> 9,4-12,1 s (3 exécutions alternées, mêmes images). Reste en tête : l'ouverture des
+basic-activity jusqu'à sa 1re image 20,8-21,7 s -> 8,4-9,3 s, DeskClock jusqu'à `onResume`
+13,6 s (23,2 s au premier lancement) -> 5,8 s (24 décembre, 3 paires alternées, machine au repos, même image). Reste en tête : l'ouverture des
 APEX (environ 4 s cumulés sur les trois processus de DeskClock : `VMClassLoader` ouvre chaque jar
 du `BOOTCLASSPATH`, donc décompresse chaque `.capex`, dans chaque processus). *Comment* : un cache
 des `.capex` décompressés comme `/data/apex/decompressed` d'apexd (décision : place disque,
@@ -249,16 +249,18 @@ distribué avant. *Utilisateur* : **oui**.
   STATUS.
 - `tools/progress.py` : chiffres codés en dur, SVG non échappé, lien vers un autre compte
   (HANDOFF §11). *S à M*.
-- L'en-tête de STATUS.md date du 9 décembre (« 61 suites ») : à rafraîchir après la prochaine
-  campagne complète. *S*.
 
 ## 3. Priorités recommandées
+
+*Liste du 22 décembre, gardée pour suivre ce qui est fait. L'ordre à suivre est celui de
+[HANDOFF.md](HANDOFF.md) §9.*
 
 L'ordre suit la valeur pour l'objectif : d'abord la robustesse de ce qui existe, puis le Play
 Store qui installe, puis les applications natives ARM, puis les manques qui bloquent des familles
 entières d'applications.
 
-1. **Réparer `e2e-process-gmscore-add-account-single-process`** (S/M). Sans utilisateur.
+1. **Réparer `e2e-process-gmscore-add-account-single-process`** (S/M). Sans utilisateur. **Fait** :
+   vert dans la campagne complète du 24 décembre.
 2. **Supprimer les dépassements de délai sous `ctest -j6`** (verrous de ressources, délais) (S).
    Sans utilisateur.
 3. **Sessions de `PackageInstaller` et installation à l'exécution**, avec un e2e qui installe un
