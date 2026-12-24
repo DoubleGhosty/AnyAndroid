@@ -81,10 +81,11 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 
 **Bibliothèques NDK de la plateforme.**
 - *Manque* : `libjnigraphics` ne gère que les `Bitmap` ARGB_8888. `libandroid` a
-  `ALooper`, `ANativeWindow`, `ANativeActivity`, `AInputQueue`, `AAssetManager` et `AConfiguration`
-  depuis le 24 décembre ; il lui manque `ASensorManager`, `AChoreographer`, `AHardwareBuffer`,
-  `ASurfaceControl`… `libmediandk` est absente. Le relevé précédent (OpenCV 125 symboles manquants,
-  CameraX 7, Mapbox 142 dont EGL/GLES) date d'avant ces ajouts.
+  `ALooper`, `ANativeWindow`, `ANativeActivity`, `AInputQueue`, `AAssetManager`, `AConfiguration`,
+  `AChoreographer` et `ASensorManager` (sans capteur) depuis le 24 décembre ; il lui manque
+  `AHardwareBuffer`, `ASurfaceControl`, `AFont`, `APerformanceHint`… `libmediandk` est absente. Relevé du
+  24 décembre : CameraX et Mapbox se chargent ; il manque 54 symboles à OpenCV et 24 à WebRTC, surtout
+  `libmediandk`.
 - *Comment* : `runtime/bionic/jnigraphics.cpp` et `looper.cpp` servent de modèles ;
   `anyandroid native load <apk|.so>` donne la liste exacte des symboles manquants.
 - *Effort* : M pour `libandroid`. `libmediandk` dépend des codecs (§2.3). *Utilisateur* : non.

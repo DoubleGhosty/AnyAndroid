@@ -42,6 +42,8 @@ const Table& table() {
     add_zlib(t);
     add_jnigraphics(t);
     add_looper(t);
+    add_sensor(t);
+    add_choreographer(t);
     add_locale(t);
     // The *_l functions of an explicit locale: bionic ignores the locale (its only one is
     // "C.UTF-8", libc/bionic/locale.cpp) and calls the plain function. The locale is their last

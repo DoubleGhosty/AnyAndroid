@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -58,6 +59,8 @@ void add_files(Table& t);
 void add_threads(Table& t);
 void add_time(Table& t);
 void add_log(Table& t);
+// log.cpp: a message of the shims themselves in the application's log (priority as android/log.h).
+void shim_log(int priority, const char* tag, std::string message);
 void add_dl(Table& t);
 void add_scan(Table& t);
 void add_pthread(Table& t);
@@ -72,6 +75,13 @@ void raise_abort();
 void add_zlib(Table& t);
 void add_jnigraphics(Table& t);
 void add_looper(Table& t);
+void add_sensor(Table& t);
+void add_choreographer(Table& t);
+// looper.cpp: the calling thread's ALooper (null when it has none), and `work` run on the thread of
+// a looper once the monotonic clock reaches `due` (nanoseconds; 0: at once), as a message or a
+// descriptor's callback; false when its Java Looper has quit.
+void* looper_for_thread();
+bool run_on_looper(void* looper, int64_t due, std::function<void()> work);
 // __cxa_finalize(nullptr): every exit handler, before exit() ends the process (stdlib.cpp).
 void run_exit_handlers();
 // An exit handler of the whole process (__cxa_atexit with no DSO), and environ as it is now.

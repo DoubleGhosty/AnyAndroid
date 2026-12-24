@@ -419,6 +419,116 @@ TEST(bionic_dates_divisions_rounding) {
   CHECK_EQ(bionic::error_number(), 2);  // ENOENT
 }
 
+// libandroid's sensors on a device without any (native/android/sensor.cpp).
+TEST(bionic_sensors_of_a_device_without_any) {
+  Fixture f;
+  void* manager = shim<void*(AA_SYSV*)(const char*)>("ASensorManager_getInstanceForPackage")("com.example");
+  CHECK(manager != nullptr && manager == shim<void*(AA_SYSV*)()>("ASensorManager_getInstance")());
+  void* list = nullptr;
+  auto sensors = shim<int(AA_SYSV*)(void*, void**)>("ASensorManager_getSensorList");
+  CHECK_EQ(sensors(manager, &list), 0);
+  CHECK(list != nullptr);
+  CHECK_EQ(sensors(nullptr, &list), -22);  // BAD_VALUE
+  CHECK(shim<void*(AA_SYSV*)(void*, int)>("ASensorManager_getDefaultSensor")(manager, 1 /* ACCELEROMETER */) == nullptr);
+  void* looper = shim<void*(AA_SYSV*)(int)>("ALooper_prepare")(1 /* ALLOW_NON_CALLBACKS */);
+  auto create = shim<void*(AA_SYSV*)(void*, void*, int, void*, void*)>("ASensorManager_createEventQueue");
+  CHECK(create(manager, nullptr, 3, nullptr, nullptr) == nullptr);
+  void* queue = create(manager, looper, 3, nullptr, nullptr);
+  CHECK(queue != nullptr);
+  CHECK_EQ(shim<int(AA_SYSV*)(void*)>("ASensorEventQueue_hasEvents")(queue), -1);
+  char events[104];
+  CHECK_EQ(shim<int64_t(AA_SYSV*)(void*, void*, size_t)>("ASensorEventQueue_getEvents")(queue, events, 1), 0);
+  CHECK_EQ(shim<int(AA_SYSV*)(void*, void*)>("ASensorEventQueue_enableSensor")(queue, nullptr), -22);
+  CHECK_EQ(shim<int(AA_SYSV*)(int, int*, int*, void**)>("ALooper_pollOnce")(0, nullptr, nullptr, nullptr), -3);  // TIMEOUT
+  CHECK_EQ(shim<int(AA_SYSV*)(void*, void*)>("ASensorManager_destroyEventQueue")(manager, queue), 0);
+  CHECK_EQ(shim<int(AA_SYSV*)(void*)>("ASensor_getMinDelay")(nullptr), INT32_MIN);
+}
+
+// AChoreographer on a thread with a looper of its own: callbacks run from ALooper_pollOnce at the
+// vsyncs, multiples of the period, each once, those posted meanwhile at the next one.
+namespace {
+struct Frames {
+  void* choreographer = nullptr;
+  std::vector<int64_t> times;
+  int64_t presentation = 0, period = 0;
+  size_t timelines = 0;
+  int rates = 0;
+};
+void AA_SYSV next_frame(int64_t time, void* data) {
+  auto* f = static_cast<Frames*>(data);
+  f->times.push_back(time);
+  if (f->times.size() < 10) {
+    shim<void(AA_SYSV*)(void*, void*, void*)>("AChoreographer_postFrameCallback64")(
+        f->choreographer, reinterpret_cast<void*>(&next_frame), data);
+  }
+}
+void AA_SYSV one_vsync(const void* frame, void* data) {
+  auto* f = static_cast<Frames*>(data);
+  f->times.push_back(shim<int64_t(AA_SYSV*)(const void*)>("AChoreographerFrameCallbackData_getFrameTimeNanos")(frame));
+  f->timelines = shim<size_t(AA_SYSV*)(const void*)>("AChoreographerFrameCallbackData_getFrameTimelinesLength")(frame);
+  f->presentation = shim<int64_t(AA_SYSV*)(const void*, size_t)>(
+      "AChoreographerFrameCallbackData_getFrameTimelineExpectedPresentationTimeNanos")(frame, 0);
+}
+void AA_SYSV refresh_rate(int64_t period, void* data) {
+  auto* f = static_cast<Frames*>(data);
+  f->period = period;
+  ++f->rates;
+}
+}  // namespace
+
+TEST(bionic_choreographer_follows_the_vsync) {
+  Fixture f;
+  constexpr int64_t kPeriod = 16666667;
+  Frames frames, vsync, late, rate;
+  bool none = false;
+  std::vector<int> polls;
+  int timeout = 0;
+  int64_t posted = 0;
+  std::thread([&] {
+    auto instance = shim<void*(AA_SYSV*)()>("AChoreographer_getInstance");
+    none = instance() == nullptr;
+    shim<void*(AA_SYSV*)(int)>("ALooper_prepare")(0);
+    auto poll = shim<int(AA_SYSV*)(int, int*, int*, void**)>("ALooper_pollOnce");
+    void* c = instance();
+    if (!c || c != instance()) return;
+    auto post = shim<void(AA_SYSV*)(void*, void*, void*)>("AChoreographer_postFrameCallback64");
+    frames.choreographer = c;
+    posted = aa::clock::monotonic_nanos();
+    post(c, reinterpret_cast<void*>(&next_frame), &frames);
+    while (frames.times.size() < 10 && polls.size() < 100) polls.push_back(poll(1000, nullptr, nullptr, nullptr));
+    timeout = poll(40, nullptr, nullptr, nullptr);  // nothing left to call
+    shim<void(AA_SYSV*)(void*, void*, void*)>("AChoreographer_postVsyncCallback")(c, reinterpret_cast<void*>(&one_vsync), &vsync);
+    poll(1000, nullptr, nullptr, nullptr);
+    auto listen = shim<void(AA_SYSV*)(void*, void*, void*)>("AChoreographer_registerRefreshRateCallback");
+    listen(c, reinterpret_cast<void*>(&refresh_rate), &rate);
+    listen(c, reinterpret_cast<void*>(&refresh_rate), &rate);
+    poll(100, nullptr, nullptr, nullptr);
+    poll(20, nullptr, nullptr, nullptr);
+    late.choreographer = c;
+    late.times.assign(9, 0);  // next_frame adds the tenth and stops
+    late.period = aa::clock::monotonic_nanos();
+    shim<void(AA_SYSV*)(void*, void*, void*, uint32_t)>("AChoreographer_postFrameCallbackDelayed64")(
+        c, reinterpret_cast<void*>(&next_frame), &late, 50);
+    for (int i = 0; i < 10 && late.times.size() < 10; ++i) poll(1000, nullptr, nullptr, nullptr);
+  }).join();
+  CHECK(none);
+  CHECK_EQ(frames.times.size(), size_t(10));
+  CHECK(frames.times[0] > posted);
+  for (size_t i = 0; i < frames.times.size(); ++i) {
+    CHECK_EQ(frames.times[i] % kPeriod, 0);
+    if (i) CHECK(frames.times[i] > frames.times[i - 1]);
+  }
+  for (int result : polls) CHECK_EQ(result, -2);  // ALOOPER_POLL_CALLBACK
+  CHECK_EQ(timeout, -3);
+  CHECK_EQ(vsync.times.size(), size_t(1));
+  CHECK_EQ(vsync.timelines, size_t(1));
+  CHECK_EQ(vsync.presentation, vsync.times[0] + kPeriod);
+  CHECK_EQ(rate.rates, 1);
+  CHECK_EQ(rate.period, kPeriod);
+  CHECK_EQ(late.times.size(), size_t(10));
+  CHECK(late.times[9] >= late.period + 50000000);
+}
+
 // Native threads, memory mappings and sockets of the shims (libaa_posixtest.so).
 TEST(bionic_posix_threads_mappings_sockets) {
   Fixture f;

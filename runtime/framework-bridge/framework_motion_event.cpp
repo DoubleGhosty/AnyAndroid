@@ -563,13 +563,17 @@ void register_accessors(rt::NativeRegistry& r) {
 
 }  // namespace
 
+int64_t replace_motion_event(int64_t old, std::shared_ptr<MotionEvent> event) {
+  if (old) events().remove(old);  // a recycled event's
+  return events().add(std::move(event));
+}
+
 rt::Handle obtain_motion_event(Runtime& rt, const MotionEvent& event) {
   auto copy = std::make_shared<MotionEvent>();
   copy->copy_from(event, true);
   Handle obj = Handle(rt.call_static(kMotionEvent, "obtain", "()Landroid/view/MotionEvent;"));
   rt::Object& o = rt.nonnull(obj, "MotionEvent.obtain()");
-  if (int64_t old = get_long(rt, o, "mNativePtr")) events().remove(old);  // a recycled event's
-  set_long(rt, o, "mNativePtr", events().add(std::move(copy)));
+  set_long(rt, o, "mNativePtr", replace_motion_event(get_long(rt, o, "mNativePtr"), std::move(copy)));
   return obj;
 }
 

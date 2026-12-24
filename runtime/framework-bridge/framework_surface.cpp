@@ -78,9 +78,7 @@ struct Layer {
 // android.view.DisplayEventReceiver: the vsync of the display (60 Hz, the
 // refresh rate DisplayService reports), delivered as SurfaceFlinger's event
 // thread does through the receiver's Looper: scheduleVsync asks for the next
-// one, which pollOnce of that Looper dispatches at its time.
-constexpr int64_t kVsyncPeriod = 16666667;  // ns
-
+// one, which pollOnce of that Looper dispatches at its time (kVsyncPeriod, internal.h).
 struct Receiver {
   std::mutex lock;
   std::shared_ptr<rt::GlobalRef> receiver;  // WeakReference<DisplayEventReceiver>

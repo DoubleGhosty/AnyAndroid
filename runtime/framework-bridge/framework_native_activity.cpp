@@ -9,9 +9,11 @@
 // ANativeWindow gles_native.cpp's, both reached by name (bionic::lookup).
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -121,8 +123,9 @@ constexpr int32_t kFlagPredispatch = 0x20000000;  // AKEY_EVENT_FLAG_PREDISPATCH
 struct InputEvent {
   int32_t type = kTypeKey;
   // KeyEvent (times in nanoseconds, as its Java fields).
-  int32_t device_id = 0, source = 0, action = 0, flags = 0, key_code = 0, scan_code = 0, meta_state = 0,
-          repeat_count = 0;
+  int32_t id = 0, device_id = 0, source = 0, display_id = 0, action = 0, flags = 0, key_code = 0, scan_code = 0,
+          meta_state = 0, repeat_count = 0;
+  std::array<jbyte, 32> hmac{};  // INVALID_HMAC
   int64_t down_time = 0, event_time = 0;
   std::shared_ptr<const MotionEvent> motion;
 };
@@ -197,6 +200,90 @@ float AA_SYSV me_raw_axis(const InputEvent* e, size_t pointer) {
 template <int32_t Axis>
 float AA_SYSV me_historical_raw_axis(const InputEvent* e, size_t pointer, size_t sample) {
   return of_motion(e, [&](const MotionEvent& m) { return m.historical_raw_axis_value(Axis, pointer, sample); });
+}
+
+// android_view_KeyEvent_obtainAsCopy: a native copy of a Java KeyEvent.
+std::unique_ptr<InputEvent> key_of(const Jni& j, jobject key) {
+  jclass c = j.f->GetObjectClass(j.e, key);
+  auto e = std::make_unique<InputEvent>();
+  e->id = j.int_field(key, c, "mId"), e->display_id = j.int_field(key, c, "mDisplayId");
+  e->device_id = j.int_field(key, c, "mDeviceId"), e->source = j.int_field(key, c, "mSource");
+  e->action = j.int_field(key, c, "mAction"), e->key_code = j.int_field(key, c, "mKeyCode");
+  e->scan_code = j.int_field(key, c, "mScanCode"), e->meta_state = j.int_field(key, c, "mMetaState");
+  e->repeat_count = j.int_field(key, c, "mRepeatCount"), e->flags = j.int_field(key, c, "mFlags");
+  e->down_time = j.long_field(key, c, "mDownTime"), e->event_time = j.long_field(key, c, "mEventTime");
+  if (jobject hmac = j.f->GetObjectField(j.e, key, j.f->GetFieldID(j.e, c, "mHmac", "[B"))) {
+    const auto size = jsize(e->hmac.size());
+    if (j.f->GetArrayLength(j.e, hmac) == size) j.f->GetByteArrayRegion(j.e, hmac, 0, size, e->hmac.data());
+    j.f->DeleteLocalRef(j.e, hmac);
+  }
+  j.f->DeleteLocalRef(j.e, c);
+  return e;
+}
+
+// A native copy of a Java MotionEvent with its history; null for null or a recycled one.
+std::unique_ptr<InputEvent> motion_of(const Jni& j, jobject motion) {
+  if (!motion) return nullptr;
+  jclass c = j.f->GetObjectClass(j.e, motion);
+  auto original = motion_event_of(j.long_field(motion, c, "mNativePtr"));
+  j.f->DeleteLocalRef(j.e, c);
+  if (!original) return nullptr;
+  auto copy = std::make_shared<MotionEvent>();
+  copy->copy_from(*original, true);
+  auto e = std::make_unique<InputEvent>();
+  e->type = kTypeMotion;
+  e->motion = std::move(copy);
+  return e;
+}
+
+const InputEvent* AA_SYSV ke_from_java(JNIEnv* env, jobject key) { return key_of(Jni(env), key).release(); }
+const InputEvent* AA_SYSV me_from_java(JNIEnv* env, jobject motion) { return motion_of(Jni(env), motion).release(); }
+void AA_SYSV ie_release(const InputEvent* e) { delete e; }
+
+[[noreturn]] void fatal(const char* message) {
+  shim<void AA_SYSV(const char*, const char*, const char*, ...)>("__android_log_assert")(nullptr, nullptr, "%s", message);
+  std::abort();
+}
+
+// AInputEvent_toJava: a Java event from the pool of its class, holding a copy.
+jobject AA_SYSV ie_to_java(JNIEnv* env, const InputEvent* e) {
+  if (!e) fatal("Expected aInputEvent to be non-null");
+  Jni j(env);
+  if (e->type == kTypeMotion) {
+    jclass c = j.f->FindClass(env, "android/view/MotionEvent");
+    jobject event = j.f->CallStaticObjectMethodA(
+        env, c, j.f->GetStaticMethodID(env, c, "obtain", "()Landroid/view/MotionEvent;"), nullptr);
+    if (j.f->ExceptionCheck(env) || !event) {
+      j.f->ExceptionDescribe(env);
+      fatal("An exception occurred while obtaining a Java motion event.");
+    }
+    auto copy = std::make_shared<MotionEvent>();
+    copy->copy_from(*e->motion, true);
+    const int64_t handle = replace_motion_event(j.long_field(event, c, "mNativePtr"), std::move(copy));
+    j.f->SetLongField(env, event, j.f->GetFieldID(env, c, "mNativePtr", "J"), handle);
+    j.f->DeleteLocalRef(env, c);
+    return event;
+  }
+  jclass c = j.f->FindClass(env, "android/view/KeyEvent");
+  jbyteArray hmac = j.f->NewByteArray(env, jsize(e->hmac.size()));
+  if (hmac) j.f->SetByteArrayRegion(env, hmac, 0, jsize(e->hmac.size()), e->hmac.data());
+  jvalue args[14] = {};
+  args[0].i = e->id, args[1].j = e->down_time, args[2].j = e->event_time;
+  const int32_t ints[] = {e->action,    e->key_code, e->repeat_count, e->meta_state, e->device_id,
+                          e->scan_code, e->flags,    e->source,       e->display_id};
+  for (size_t i = 0; i < std::size(ints); ++i) args[3 + i].i = ints[i];
+  args[12].l = hmac;  // then the characters: null
+  jobject event = j.f->CallStaticObjectMethodA(
+      env, c,
+      j.f->GetStaticMethodID(env, c, "obtain", "(IJJIIIIIIIII[BLjava/lang/String;)Landroid/view/KeyEvent;"), args);
+  if (j.f->ExceptionCheck(env)) {
+    j.f->ExceptionDescribe(env);
+    j.f->ExceptionClear(env);
+    event = nullptr;
+  }
+  j.f->DeleteLocalRef(env, hmac);
+  j.f->DeleteLocalRef(env, c);
+  return event;
 }
 
 // --- AInputQueue ----------------------------------------------------------------------------------------
@@ -394,31 +481,18 @@ void AA_SYSV queue_dispose(JNIEnv* env, jclass, jlong ptr) {
 }
 
 jlong AA_SYSV queue_send_key(JNIEnv* env, jclass, jlong ptr, jobject key, jboolean predispatch) {
-  Jni j(env);
-  jclass c = j.f->GetObjectClass(env, key);
-  auto e = std::make_unique<InputEvent>();
-  e->device_id = j.int_field(key, c, "mDeviceId"), e->source = j.int_field(key, c, "mSource");
-  e->action = j.int_field(key, c, "mAction"), e->key_code = j.int_field(key, c, "mKeyCode");
-  e->scan_code = j.int_field(key, c, "mScanCode"), e->meta_state = j.int_field(key, c, "mMetaState");
-  e->repeat_count = j.int_field(key, c, "mRepeatCount");
-  e->flags = j.int_field(key, c, "mFlags") | (predispatch ? kFlagPredispatch : 0);
-  e->down_time = j.long_field(key, c, "mDownTime"), e->event_time = j.long_field(key, c, "mEventTime");
+  auto e = key_of(Jni(env), key);
+  if (predispatch) e->flags |= kFlagPredispatch;
   return enqueue(queue_of(ptr), std::move(e));
 }
 
 jlong AA_SYSV queue_send_motion(JNIEnv* env, jclass, jlong ptr, jobject motion) {
   Jni j(env);
-  jclass c = j.f->GetObjectClass(env, motion);
-  auto original = motion_event_of(j.long_field(motion, c, "mNativePtr"));
-  if (!original) {
+  auto e = motion_of(j, motion);
+  if (!e) {
     j.f->ThrowNew(env, j.f->FindClass(env, "java/lang/RuntimeException"), "Could not obtain MotionEvent pointer.");
     return -1;
   }
-  auto copy = std::make_shared<MotionEvent>();
-  copy->copy_from(*original, true);
-  auto e = std::make_unique<InputEvent>();
-  e->type = kTypeMotion;
-  e->motion = std::move(copy);
   return enqueue(queue_of(ptr), std::move(e));
 }
 
@@ -823,6 +897,10 @@ const Symbols& symbols() {
       {"AInputEvent_getType", addr(&ie_type)},
       {"AInputEvent_getDeviceId", addr(&ie_device)},
       {"AInputEvent_getSource", addr(&ie_source)},
+      {"AInputEvent_toJava", addr(&ie_to_java)},
+      {"AInputEvent_release", addr(&ie_release)},
+      {"AKeyEvent_fromJava", addr(&ke_from_java)},
+      {"AMotionEvent_fromJava", addr(&me_from_java)},
       {"AKeyEvent_getAction", addr(&ke_int<&E::action>)},
       {"AKeyEvent_getFlags", addr(&ke_int<&E::flags>)},
       {"AKeyEvent_getKeyCode", addr(&ke_int<&E::key_code>)},

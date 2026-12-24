@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <mutex>
 #include <string>
+#include <utility>
 
 #include "bionic/internal.h"
 
@@ -198,6 +199,8 @@ void AA_SYSV bi_stats_event_ignore() {}
 int AA_SYSV bi_stats_event_write(StatsEvent*) { return 0; }
 
 }  // namespace
+
+void shim_log(int priority, const char* tag, std::string message) { sink(priority, tag, std::move(message)); }
 
 void add_log(Table& t) {
   t["__android_log_write_log_message"] = addr(&bi_log_write_log_message);

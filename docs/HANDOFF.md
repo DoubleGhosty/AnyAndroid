@@ -286,12 +286,16 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **159 suites** en configuration complète (154 e2e) et **254 tests unitaires**. La CI
+- `main` compte **159 suites** en configuration complète (154 e2e) et **258 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
 - **Les 159 suites sont vertes en un seul passage** avec EGL, GLES et `NativeActivity` natifs (24 décembre,
   `ctest -j5`, 1511 s, aucune sautée).
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
+- Ne lance pas `ctest` sous `timeout` : à l'échéance, `timeout` tue les programmes en cours et `ctest` les
+  compte comme des échecs (code de sortie 143). Les tests unitaires partagent des dossiers temporaires à
+  nom fixe : deux copies en même temps se gênent, sauf avec un `TEMP` différent. S'ils finissent sans leur
+  dernière ligne, `AA_TEST_TRACE=1` écrit le nom de chaque test avant de le lancer.
 
 ### 8.3 Ce qui n'est pas testé, ou pas vérifié
 
@@ -315,6 +319,9 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
   `ANativeActivity_showSoftInput` et `hideSoftInput`, l'historique et les axes d'`AMotionEvent`,
   `AConfiguration_diff`, `match` et `isBetterThan`. Les messages Java d'un fil qui a un `Looper` Java ne
   terminent pas son `ALooper_pollOnce`.
+- **Bibliothèques réelles chargées par `native load`** (GmsCore, Play Store, microG, Mapbox) : édition des
+  liens et initialiseurs seulement, aucune de leurs fonctions n'a été appelée.
+- **`AChoreographer`** : 60 Hz fixes, une seule échéance par image (Android en donne jusqu'à 7).
 - **GPU** : la machine a une NVIDIA RTX 3050 et un AMD Radeon. Lequel a servi n'a pas été relevé ;
   aucun essai sur Intel. Aucune mesure d'images par seconde.
 - **HEIF, ICO, HE-AAC, `WEBP` sur Windows Server** : HEIF, ICO et HE-AAC sans échantillon de test ;
@@ -473,11 +480,11 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 2. ~~Défauts 1 à 4 du §8.5 (EGL et GLES)~~ : faits le 24 décembre.
 3. **GL3** (ADR-014) : ~~`libEGL.so`, `libGLESv2.so` et `ANativeWindow` pour le code natif, puis
    `NativeActivity`~~ : faits le 24 décembre. Reste son critère : un jeu d'F-Droid qui dessine en GLES
-   (téléchargement à demander au propriétaire). D'ici là, les symboles que les vraies bibliothèques
-   de GmsCore, du Play Store et de microG demandent encore (`anyandroid native load <apk>`) :
-   `ASensorManager_*`, `AMEDIAFORMAT_KEY_*` (`libmediandk`), `getline`, `posix_fallocate`,
-   `libdataloader`. Cette commande ne connaît pas encore les fonctions EGL, GLES et `ANativeWindow`,
-   que seul le vrai framework attache : elle les dit manquantes à tort.
+   (téléchargement à demander au propriétaire). D'ici là, ce que les vraies bibliothèques de GmsCore, du
+   Play Store et de microG demandent encore (`anyandroid native load <apk>` donne la liste complète) :
+   `libmediandk` (`AMediaFormat`, `AMediaCodec`, `AMediaExtractor`, `AMediaMuxer` : WebRTC et OpenCV), les
+   `gz*` de zlib avec `deflateParams` et `inflateReset2`, `fscanf` (OpenCV), `regcomp` et sa famille,
+   `execvp`, `umask` (`libapkanalysis` du Play Store), `libdataloader`.
 4. **Gallery2 en e2e** avec une vraie photo, puis relecture asynchrone des images (GL4).
 5. **`SurfaceTexture`**, sortie vidéo de `MediaCodec` sur une `Surface`.
 6. **G4** : signaux de l'invité ARM64, `libandroid` complète, versions de symboles ELF, état AF_UNIX entre

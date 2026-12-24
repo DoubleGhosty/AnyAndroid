@@ -109,9 +109,12 @@ struct Process {
   // libandroid's ALooper on the threads' Java Loopers: the MessageQueue of the calling thread (0
   // when it has none), and `work` run on the thread of a queue from its MessageQueue.nativePollOnce,
   // as Looper::pollOnce runs the callbacks of watched descriptors (without the runtime's lock,
-  // as native code runs); false when that queue no longer exists. Default: no Java Looper.
+  // as native code runs) once the monotonic clock reaches `due` (nanoseconds; 0: at once); false
+  // when that queue no longer exists. Default: no Java Looper.
   std::function<intptr_t()> current_looper;
-  std::function<bool(intptr_t queue, std::function<void()> work)> post_to_looper;
+  std::function<bool(intptr_t queue, int64_t due, std::function<void()> work)> post_to_looper;
+  // The display's vsync period in nanoseconds (AChoreographer); vsyncs fall on its multiples.
+  int64_t vsync_period = 16666667;
   // AF_UNIX (socket(AF_UNIX), socketpair, SCM_RIGHTS): the libcore's. Default: none
   // (EAFNOSUPPORT, socketpair as a pair of plain loopback sockets).
   UnixSockets unix_sockets;

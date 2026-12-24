@@ -390,6 +390,8 @@ class MotionEvent {
 // The native event of a MotionEvent handle (MotionEvent.mNativePtr), null if invalid
 // (framework_motion_event.cpp).
 std::shared_ptr<const MotionEvent> motion_event_of(int64_t handle);
+// The handle of `event`, for the mNativePtr of a Java MotionEvent whose native event was `old` (0: none).
+int64_t replace_motion_event(int64_t old, std::shared_ptr<MotionEvent> event);
 
 // android.view.VelocityTracker (framework_velocity_tracker.cpp).
 void register_framework_velocity_tracker(rt::NativeRegistry& r);

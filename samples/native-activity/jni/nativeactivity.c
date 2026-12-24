@@ -66,6 +66,8 @@ extern int32_t AInputQueue_getEvent(AInputQueue*, AInputEvent**);
 extern int32_t AInputQueue_preDispatchEvent(AInputQueue*, AInputEvent*);
 extern void AInputQueue_finishEvent(AInputQueue*, AInputEvent*, int);
 extern int32_t AInputEvent_getType(const AInputEvent*);
+extern int32_t AInputEvent_getDeviceId(const AInputEvent*);
+extern int32_t AInputEvent_getSource(const AInputEvent*);
 extern int32_t AKeyEvent_getAction(const AInputEvent*);
 extern int32_t AKeyEvent_getKeyCode(const AInputEvent*);
 extern int32_t AMotionEvent_getAction(const AInputEvent*);
@@ -86,6 +88,21 @@ extern const void* AAsset_getBuffer(AAsset*);
 extern int AAsset_isAllocated(AAsset*);
 extern int AAsset_openFileDescriptor(AAsset*, long*, long*);
 extern void AAsset_close(AAsset*);
+extern void* AInputEvent_toJava(void* env, const AInputEvent*);
+extern void AInputEvent_release(const AInputEvent*);
+extern const AInputEvent* AKeyEvent_fromJava(void* env, void* event);
+extern const AInputEvent* AMotionEvent_fromJava(void* env, void* event);
+typedef struct AChoreographer AChoreographer;
+extern AChoreographer* AChoreographer_getInstance(void);
+extern void AChoreographer_postFrameCallback64(AChoreographer*, void (*)(int64_t, void*), void*);
+extern void AChoreographer_postFrameCallbackDelayed64(AChoreographer*, void (*)(int64_t, void*), void*, uint32_t);
+typedef struct ASensorManager ASensorManager;
+typedef struct ASensorEventQueue ASensorEventQueue;
+extern ASensorManager* ASensorManager_getInstanceForPackage(const char*);
+extern const void* ASensorManager_getDefaultSensor(ASensorManager*, int);
+extern ASensorEventQueue* ASensorManager_createEventQueue(ASensorManager*, ALooper*, int, int (*)(int, int, void*), void*);
+extern int ASensorManager_destroyEventQueue(ASensorManager*, ASensorEventQueue*);
+extern int ASensorEventQueue_hasEvents(ASensorEventQueue*);
 extern AConfiguration* AConfiguration_new(void);
 extern void AConfiguration_delete(AConfiguration*);
 extern void AConfiguration_fromAssetManager(AConfiguration*, AAssetManager*);
@@ -152,6 +169,8 @@ typedef struct {
   EGLSurface surface;
   EGLContext context;
   int touch_x, touch_y;  // -1 before any
+  int main_frames;
+  void* env;  // the JNIEnv of the application's thread
 } App;
 
 static App* app_of(ANativeActivity* a) { return a->instance; }
@@ -237,6 +256,28 @@ static void run_command(App* app, char command) {
   pthread_mutex_unlock(&app->lock);
 }
 
+// The event made a Java one, then a native one again: the same content, in another object.
+static int same_through_java(App* app, const AInputEvent* event) {
+  int motion = AInputEvent_getType(event) == 2;
+  void* java = AInputEvent_toJava(app->env, event);
+  const AInputEvent* copy = !java ? 0 : motion ? AMotionEvent_fromJava(app->env, java) : AKeyEvent_fromJava(app->env, java);
+  if (!copy || copy == event) return 0;
+  int same = AInputEvent_getType(copy) == AInputEvent_getType(event) &&
+             AInputEvent_getSource(copy) == AInputEvent_getSource(event) &&
+             AInputEvent_getDeviceId(copy) == AInputEvent_getDeviceId(event);
+  if (motion) {
+    same = same && AMotionEvent_getAction(copy) == AMotionEvent_getAction(event) &&
+           AMotionEvent_getX(copy, 0) == AMotionEvent_getX(event, 0) &&
+           AMotionEvent_getY(copy, 0) == AMotionEvent_getY(event, 0) &&
+           AMotionEvent_getEventTime(copy) == AMotionEvent_getEventTime(event);
+  } else {
+    same = same && AKeyEvent_getAction(copy) == AKeyEvent_getAction(event) &&
+           AKeyEvent_getKeyCode(copy) == AKeyEvent_getKeyCode(event);
+  }
+  AInputEvent_release(copy);
+  return same;
+}
+
 static void read_input(App* app) {
   AInputEvent* event = 0;
   while (app->input && AInputQueue_getEvent(app->input, &event) >= 0) {
@@ -249,11 +290,13 @@ static void read_input(App* app) {
         app->touch_y = (int)AMotionEvent_getY(event, 0);
         LOG("doigt levé en %d,%d, %d pointeur, après l'appui %d", app->touch_x, app->touch_y,
             (int)AMotionEvent_getPointerCount(event), AMotionEvent_getEventTime(event) >= AMotionEvent_getDownTime(event));
+        LOG("mouvement passé par Java : identique %d", same_through_java(app, event));
         draw(app);
       }
     } else if (AKeyEvent_getKeyCode(event) == 4 /* BACK */) {
       handled = 1;
       if (AKeyEvent_getAction(event) == 1 /* UP */) {
+        LOG("touche passée par Java : identique %d", same_through_java(app, event));
         LOG("touche Retour : fin demandée");
         ANativeActivity_finish(app->activity);
       }
@@ -317,8 +360,44 @@ static void check_looper(ALooper* looper) {
   close(ends[1]);
 }
 
+// What the NDK's native-activity sample asks for; a PC has no accelerometer.
+static void check_sensors(ALooper* looper) {
+  ASensorManager* manager = ASensorManager_getInstanceForPackage("com.anyandroid.samples.nativeactivity");
+  const void* accelerometer = ASensorManager_getDefaultSensor(manager, 1 /* ACCELEROMETER */);
+  ASensorEventQueue* queue = ASensorManager_createEventQueue(manager, looper, 3, 0, 0);
+  int events = ASensorEventQueue_hasEvents(queue), end = ASensorManager_destroyEventQueue(manager, queue);
+  LOG("capteurs : accéléromètre %d, file %d, événements %d, fin %d", accelerometer != 0, queue != 0, events, end);
+}
+
+// Ten frames at the display's rhythm on this thread, which has only a native looper.
+typedef struct {
+  AChoreographer* choreographer;
+  int count, regular;
+  int64_t last;
+} Rhythm;
+static void on_frame(int64_t time, void* data) {
+  Rhythm* r = data;
+  if (r->count++) r->regular += time > r->last && (time - r->last) % 16666667 == 0;
+  r->last = time;
+  if (r->count < 10) AChoreographer_postFrameCallback64(r->choreographer, on_frame, r);
+}
+static void check_choreographer(void) {
+  Rhythm rhythm = {AChoreographer_getInstance(), 0, 0, 0};
+  int calls = 0;
+  AChoreographer_postFrameCallback64(rhythm.choreographer, on_frame, &rhythm);
+  while (rhythm.count < 10 && ALooper_pollOnce(1000, 0, 0, 0) == -2 /* CALLBACK */) ++calls;
+  LOG("cadence : %d images, %d écarts réguliers, %d rappels", rhythm.count, rhythm.regular, calls);
+}
+// The same on the main thread, whose looper is Java's.
+static void on_main_frame(int64_t time, void* data) {
+  *(int*)data += time > 0;
+}
+
 static void* android_main(void* arg) {
   App* app = arg;
+  void* vm = app->activity->vm;
+  int (**invoke)(void*, void**, void*) = *(void**)vm;  // JNIInvokeInterface
+  invoke[4](vm, &app->env, 0);                         // AttachCurrentThread
   AConfiguration* config = AConfiguration_new();
   AConfiguration_fromAssetManager(config, app->activity->assetManager);
   LOG("configuration : %d ppp, orientation %d, largeur %d dp, API %d (activité : %d)", AConfiguration_getDensity(config),
@@ -328,6 +407,8 @@ static void* android_main(void* arg) {
   read_assets(app);
   app->looper = ALooper_prepare(1 /* ALOOPER_PREPARE_ALLOW_NON_CALLBACKS */);
   check_looper(app->looper);
+  check_sensors(app->looper);
+  check_choreographer();
   ALooper_addFd(app->looper, app->commands[0], kIdentCommand, 1 /* INPUT */, 0, app);
   while (!app->destroyed) {
     void* data = 0;
@@ -339,6 +420,7 @@ static void* android_main(void* arg) {
       read_input(data);
     }
   }
+  invoke[5](vm, 0, 0);  // DetachCurrentThread
   LOG("fin du fil de l'application");
   return 0;
 }
@@ -374,7 +456,7 @@ static void on_destroy(ANativeActivity* a) {
   pthread_join(app->thread, 0);
   close(app->commands[0]);
   close(app->commands[1]);
-  LOG("activité détruite");
+  LOG("activité détruite, images du fil principal : %d", app->main_frames);
 }
 
 void ANativeActivity_onCreate(ANativeActivity* activity, void* saved, size_t saved_size) {
@@ -397,6 +479,8 @@ void ANativeActivity_onCreate(ANativeActivity* activity, void* saved, size_t sav
       app->touch_y, activity->externalDataPath && activity->obbPath, activity->internalDataPath);
   ANativeActivity_setWindowFlags(activity, 0x80 /* FLAG_KEEP_SCREEN_ON */, 0);
   ANativeActivity_setWindowFormat(activity, 1 /* RGBA_8888; the activity asks for RGB_565 */);
+  AChoreographer_postFrameCallback64(AChoreographer_getInstance(), on_main_frame, &app->main_frames);
+  AChoreographer_postFrameCallbackDelayed64(AChoreographer_getInstance(), on_main_frame, &app->main_frames, 30);
   pipe(app->commands);
   pthread_create(&app->thread, 0, android_main, app);
 }

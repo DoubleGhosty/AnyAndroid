@@ -197,6 +197,9 @@ void register_framework_interpolator(rt::NativeRegistry& r);
 bool ui_interpolator_exists(int64_t handle);
 void ui_interpolator_release(int64_t handle);
 std::optional<float> ui_interpolate(int64_t handle, float input);
+// The display's vsync period (60 Hz), in nanoseconds; vsyncs fall on its multiples of the
+// monotonic clock.
+constexpr int64_t kVsyncPeriod = 16666667;
 // Runs fn on the thread of a MessageQueue (its mPtr), from its nativePollOnce,
 // once `deadline` (monotonic nanoseconds) passes, as Looper::pollOnce runs the
 // callbacks of watched descriptors (framework_natives.cpp). Wakes the poller.

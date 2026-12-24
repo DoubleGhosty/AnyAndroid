@@ -132,10 +132,10 @@ elf::Linker& linker(rt::Runtime& rt) {
     // ALooper (libandroid): a ready descriptor's callback runs on its Looper's thread, from
     // nativePollOnce, without the GIL and with the thread's ELF area, as a native method runs.
     p.current_looper = [] { return intptr_t(current_message_queue()); };
-    p.post_to_looper = [&rt](intptr_t queue, std::function<void()> work) {
+    p.post_to_looper = [&rt](intptr_t queue, int64_t due, std::function<void()> work) {
       rt::Runtime::Scope scope(rt, "ALooper");
       try {
-        post_queue_callback(rt, int64_t(queue), 0, [work = std::move(work)](rt::Runtime& r) {
+        post_queue_callback(rt, int64_t(queue), due, [work = std::move(work)](rt::Runtime& r) {
           r.run_blocking([&] {
             elf::attach_thread();
             work();
@@ -146,6 +146,7 @@ elf::Linker& linker(rt::Runtime& rt) {
         return false;
       }
     };
+    p.vsync_period = kVsyncPeriod;
     p.unix_sockets = unix_socket_hooks(rt);  // AF_UNIX: the libcore's sockets (libcore_net.cpp)
     std::tie(p.bitmap, p.unlock_bitmap) = bitmap_hooks(rt);  // libjnigraphics (framework_images.cpp)
     // libEGL, libGLESv2, ANativeWindow (gles_native.cpp); the rest of libandroid

@@ -1,7 +1,7 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 24 décembre 2026.* `main` compte 159 suites (`ctest`, configuration complète) et 254
-tests unitaires, **toutes vertes en un seul passage** (1511 s, aucune sautée). Ce qui marche, ce
+*Mis à jour le 24 décembre 2026.* `main` compte 159 suites (`ctest`, configuration complète) et 258
+tests unitaires, **toutes vertes en un seul passage** (1511 s, aucune sautée, avant `AChoreographer`). Ce qui marche, ce
 qui n'est pas testé et les défauts connus : [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
@@ -996,7 +996,12 @@ vrais gestionnaires d'`ActivityThread`.
    `ALooper_pollOnce` les commandes de l'activité et son `AInputQueue`, lit ses fichiers
    (`AAssetManager`) et sa configuration (`AConfiguration`), dessine en GLES, garde son état à la
    rotation et finit par `ANativeActivity_finish` (e2e `process-native-activity`, `-arm64` : journal et
-   six pixels, la même image dans les deux architectures). Aucun vrai jeu essayé. Restent
+   six pixels, la même image dans les deux architectures). Le même jour, le reste de ce que `libandroid`
+   donne à un jeu simple : `AChoreographer` (images et rappels au rythme de l'écran, sur un fil natif comme
+   sur le fil principal), `ASensorManager` d'un appareil sans capteur, événements passés de Java au natif et
+   retour (`AInputEvent_toJava`, `AMotionEvent_fromJava`…). `anyandroid native load`, qui nomme maintenant
+   tous les symboles manquants, charge 37 des 38 bibliothèques x86_64 de GmsCore (30 avant) et 5 des 6 de
+   microG, dont Mapbox ; il manque `libmediandk` à WebRTC et à OpenCV. Aucun vrai jeu essayé. Restent
    `TextureView`/`SurfaceTexture` (GL2), ce jeu (GL3) et GL4 (Gallery2, relecture asynchrone).
 2. **Fin de G2** (réseau, NIO réseau, AF_UNIX, `UnixNativeDispatcher`, `VMDebug` faits) : les
    natives de libcore : toutes liées (Expat, `LinuxWatchService`, `mkfifo` ; fils virtuels désactivés comme dans Android 17)

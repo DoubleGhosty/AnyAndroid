@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -27,6 +28,7 @@
 #include <vector>
 
 #include "bionic/internal.h"
+#include "common/clock.h"
 #include "common/linux_net.h"
 #include "vfs/vfs.h"
 
@@ -55,6 +57,8 @@ struct Looper {
     void* data;
   };
   std::deque<Ready> ready;
+  // run_on_looper: work by its due time, under g_lock (a looper without a Java queue).
+  std::multimap<int64_t, std::function<void()>> timed;
 };
 
 struct Registration {
@@ -193,7 +197,7 @@ void watch() {
       int fd = watched[i].fd;
       uint64_t serial = watched[i].serial;
       bool posted = process().post_to_looper &&
-                    process().post_to_looper(looper->queue, [=] { dispatch(looper, fd, serial, events); });
+                    process().post_to_looper(looper->queue, 0, [=] { dispatch(looper, fd, serial, events); });
       if (!posted) {  // the Looper quit: its descriptors go with it
         std::lock_guard<std::mutex> guard(g_lock);
         auto it = g_registrations.find({looper, fd});
@@ -260,7 +264,7 @@ int AA_SYSV bi_alooper_remove_fd(Looper* l, int fd) {
 // ALooper_wake: the Looper's thread returns from its poll (a callback that does nothing).
 void AA_SYSV bi_alooper_wake(Looper* l) {
   if (!l) return;
-  if (l->queue && process().post_to_looper) process().post_to_looper(l->queue, [] {});
+  if (l->queue && process().post_to_looper) process().post_to_looper(l->queue, 0, [] {});
   l->woken = true;
   std::lock_guard<std::mutex> guard(g_lock);
   wake_poll(l);
@@ -273,6 +277,7 @@ int poll_inner(Looper* l, int timeout) {
   const auto deadline = Clock::now() + std::chrono::milliseconds(timeout < 0 ? 0 : timeout);
   l->ready.clear();
   for (;;) {
+    int64_t next_timed = INT64_MAX;
     std::vector<Registration> watched;
     std::vector<std::shared_ptr<vfs::OpenFile>> files;
     std::vector<WSAPOLLFD> fds;
@@ -283,6 +288,7 @@ int poll_inner(Looper* l, int timeout) {
         u_long on = 1;
         ioctlsocket(SOCKET(l->wake[0]), FIONBIO, &on);
       }
+      if (!l->timed.empty()) next_timed = l->timed.begin()->first;
       for (auto it = g_registrations.lower_bound({l, 0}); it != g_registrations.end() && it->first.first == l;) {
         auto file = it->second.file.lock();
         if (!file) {  // closed: epoll forgets it
@@ -312,9 +318,21 @@ int poll_inner(Looper* l, int timeout) {
       const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
       wait = left < 0 ? 0 : left < wait ? left : wait;
     }
+    if (next_timed != INT64_MAX) {  // rounded up: not before it is due
+      const int64_t left = (next_timed - clock::monotonic_nanos() + 999999) / 1000000;
+      wait = left < 0 ? 0 : left < wait ? left : wait;
+    }
     if (WSAPoll(fds.data(), ULONG(fds.size()), INT(wait)) < 0) return kPollError;
     if (fds.back().revents) drain(l->wake[0]);
     int result = l->woken.exchange(false) ? kPollWake : 0;
+    std::vector<std::function<void()>> due;
+    {
+      std::lock_guard<std::mutex> guard(g_lock);
+      const auto end = l->timed.upper_bound(clock::monotonic_nanos());
+      for (auto it = l->timed.begin(); it != end; it = l->timed.erase(it)) due.push_back(std::move(it->second));
+    }
+    for (const auto& work : due) work();
+    if (!due.empty()) result = kPollCallback;
     for (size_t i = 0; i < watched.size(); ++i) {
       const Registration& r = watched[i];
       const int events = fds[i].revents ? looper_events(fds[i].revents, r.events) : 0;
@@ -381,6 +399,17 @@ int AA_SYSV bi_alooper_poll_all(int timeout, int* out_fd, int* out_events, void*
 }
 
 }  // namespace
+
+void* looper_for_thread() { return bi_alooper_for_thread(); }
+
+bool run_on_looper(void* looper, int64_t due, std::function<void()> work) {
+  auto* l = static_cast<Looper*>(looper);
+  if (l->queue) return process().post_to_looper && process().post_to_looper(l->queue, due, std::move(work));
+  std::lock_guard<std::mutex> guard(g_lock);
+  l->timed.emplace(due, std::move(work));
+  wake_poll(l);
+  return true;
+}
 
 void add_looper(Table& t) {
   t["ALooper_forThread"] = addr(&bi_alooper_for_thread);

@@ -2,6 +2,7 @@
 # objects loaded by runtime/elf.
 enable_language(ASM)  # setjmp.S
 add_library(aa_bionic STATIC
+  choreographer.cpp
   core.cpp
   dl.cpp
   error_text.cpp
@@ -20,6 +21,7 @@ add_library(aa_bionic STATIC
   mman.cpp
   pthread.cpp
   scan.cpp
+  sensor.cpp
   stdio.cpp
   stdlib.cpp
   string.cpp
