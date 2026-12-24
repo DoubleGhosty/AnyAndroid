@@ -43,7 +43,14 @@ La voie 3, sans téléchargement :
 3. **Liaisons Java** : les natives de `android.opengl.EGL14`, `EGL15`, `GLES20`, `GLES30`,
    `GLES31` (centaines de méthodes statiques) sont **générées** depuis leurs signatures du vrai
    `framework.jar` (outil `tools/dev/gen_gles.py`) avec les règles de `android_opengl_GLES20.cpp`
-   (tableaux avec décalage, tampons directs, `IllegalArgumentException` des tailles).
+   (tableaux avec décalage, tampons directs, `IllegalArgumentException` des tailles). Depuis le
+   24 décembre 2026, l'outil lit ces vérifications, leurs tailles et leurs messages dans les
+   sources C++ d'AOSP (`core/jni/android_opengl_*.cpp`, `com_google_android_gles_jni_*.cpp`) au lieu
+   de les deviner ; les natives qu'AOSP refuse lui-même lèvent la même exception. Un tampon direct
+   dont le pilote garde l'adresse (`glVertexAttribPointer`, tableaux d'OpenGL ES 1.x) est retenu
+   jusqu'à ce qu'un autre le remplace ou que son contexte finisse. Les barrières d'EGL 1.5 et
+   d'`EGL_KHR_fence_sync` attendent le pilote à leur création (`glFinish`) : n'importe quel fil,
+   avec ou sans contexte, peut ensuite les attendre, et elles sont déjà signalées.
 4. **Bibliothèques natives** : `libEGL.so`, `libGLESv2.so`, `libGLESv3.so` des shims de bionic
    exposent les mêmes fonctions aux `.so` x86_64 ; pour l'arm64, la table des signatures (entiers,
    flottants, pointeurs) fait la conversion AAPCS64 vers System V comme pour les autres imports

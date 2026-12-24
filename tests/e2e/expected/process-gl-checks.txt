@@ -1,0 +1,15 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+gl-checks barrières : true, sans contexte 0 0x3009, attributs 30f9 30f2 30f0, autre fil 0x30f6, serveur true, type inconnu 0x300c, détruite true puis false 0x300c
+gl-checks EGLExt : SyncFence valide false, heure sur un pbuffer false 0x300d, IllegalArgumentException(offset < 0)
+gl-checks valeurs : 1234 suite 0, IllegalArgumentException(length - offset < needed), IllegalArgumentException(remaining() < needed), dimensions -1 true
+gl-checks tailles : IllegalArgumentException(length - offset < n < needed), IllegalArgumentException(remaining() < n < needed), IllegalArgumentException(length - offset < count*4 < needed), IllegalArgumentException(textures == null), IllegalArgumentException(offset < 0), ArrayIndexOutOfBoundsException(remaining() < count < needed), glGetError 0
+gl-checks sommets : IllegalArgumentException(Must use a native order direct Buffer), tampon sans emploi libéré true, celui du pilote gardé true 00FF00FF puis libéré true, glGetError 0
+gl-checks ES 1.x : FF0000FF, glGetError 0
+boucle principale quittée

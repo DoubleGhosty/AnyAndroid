@@ -5,7 +5,8 @@
 // read-back image to the Android Surface's buffer queue, pbuffers. Without a hardware OpenGL
 // driver it behaves as Android's libEGL when no driver loads: eglGetDisplay answers
 // EGL_NO_DISPLAY and every call on a display fails with EGL_BAD_DISPLAY (microG's
-// DeviceConfiguration then lists no GL extension).
+// DeviceConfiguration then lists no GL extension). android.opengl.EGL14, EGL15 and EGLExt share
+// this core.
 
 #include <algorithm>
 #include <cstdint>
@@ -48,6 +49,10 @@ constexpr int32_t kBufferSize = 0x3020, kAlphaSize = 0x3021, kBlueSize = 0x3022,
                   kBackBuffer = 0x3084, kVendor = 0x3053, kVersion = 0x3054, kExtensions = 0x3055,
                   kClientApis = 0x308D, kRead = 0x305A, kOpenGlEsApi = 0x30A0, kRecordableAndroid = 0x3142, kFramebufferTargetAndroid = 0x3147,
                   kDontCare = -1;
+// EGL 1.5 (sync objects, platform displays).
+constexpr int32_t kPlatformAndroid = 0x3141, kSyncPriorCommandsComplete = 0x30F0, kSyncStatus = 0x30F1,
+                  kSignaled = 0x30F2, kConditionSatisfied = 0x30F6, kSyncType = 0x30F7, kSyncCondition = 0x30F8,
+                  kSyncFence = 0x30F9;
 constexpr int32_t kWindowBit = 0x4, kPbufferBit = 0x1, kOpenGlEsBit = 0x1, kOpenGlEs2Bit = 0x4,
                   kOpenGlEs3Bit = 0x40;
 
@@ -146,6 +151,9 @@ struct EglSurface {
   int64_t native_surface = 0;  // the Android Surface's native object for a window surface
 };
 
+// A fence sync object: signalled from its creation, which waits for the commands before it.
+struct EglSync {};
+
 // Kind tags: unique across the runtime (tests/check_handle_kinds.cmake).
 HandleTable<EglContext>& contexts() {
   static auto* t = new HandleTable<EglContext>(0x113C);  // never destroyed
@@ -154,6 +162,11 @@ HandleTable<EglContext>& contexts() {
 
 HandleTable<EglSurface>& egl_surfaces() {
   static auto* t = new HandleTable<EglSurface>(0x113D);  // never destroyed
+  return *t;
+}
+
+HandleTable<EglSync>& syncs() {
+  static auto* t = new HandleTable<EglSync>(0x1140);  // never destroyed
   return *t;
 }
 
@@ -328,13 +341,52 @@ void core_release_thread() {
   t_current_context = t_current_draw = t_current_read = 0;
 }
 
+// --- Fences (EGL_KHR_fence_sync, EGL_KHR_wait_sync, EGL 1.5). Any thread may wait for an EGL fence,
+// with or without a context, while a GL sync object is only known to its share group: creating the
+// fence waits for the driver instead, and every later wait finds it signalled. eglSwapBuffers
+// reads the image back and so waits for the driver at each frame already.
+int64_t core_create_sync(Runtime& rt, int32_t type, bool has_attributes) {
+  if (type != kSyncFence) return fail_long(kEglBadParameter), 0;
+  if (has_attributes) return fail_long(kEglBadAttribute), 0;
+  if (!t_current_context) return fail_long(kEglBadMatch), 0;
+  using Finish = void (*)();
+  auto finish = reinterpret_cast<Finish>(gl::proc("glFinish"));
+  if (!finish) return fail_long(kEglBadAlloc), 0;
+  rt.run_blocking([finish] { finish(); });
+  return syncs().add(std::make_shared<EglSync>());
+}
+
+bool core_sync_ok(int64_t sync) { return syncs().get(sync) ? true : (fail(kEglBadParameter), false); }
+
+bool core_sync_attribute(int64_t sync, int32_t attribute, int64_t& out) {
+  if (!core_sync_ok(sync)) return false;
+  switch (attribute) {
+    case kSyncType: out = kSyncFence; return true;
+    case kSyncStatus: out = kSignaled; return true;
+    case kSyncCondition: out = kSyncPriorCommandsComplete; return true;
+    default: return fail(kEglBadAttribute), false;
+  }
+}
+
+bool core_wait_sync(int64_t sync, int32_t flags) {
+  if (!t_current_context) return fail(kEglBadMatch), false;
+  if (!core_sync_ok(sync)) return false;
+  if (flags != 0) return fail(kEglBadParameter), false;
+  return true;
+}
+
+// Only what has its code here, among the names Android's libEGL shows to applications
+// (gBuiltinExtensionString, gExtensionString), which it ends with a space.
+constexpr const char* kDisplayExtensions =
+    "EGL_ANDROID_presentation_time EGL_ANDROID_recordable EGL_KHR_create_context EGL_KHR_fence_sync "
+    "EGL_KHR_surfaceless_context EGL_KHR_wait_sync ";
+constexpr const char* kClientExtensions = "EGL_EXT_client_extensions EGL_KHR_platform_android ";
+
 const char* core_query_string(int32_t name) {
   switch (name) {
     case kVendor: return "Android";
     case kVersion: return "1.4 Android META-EGL";
-    case kExtensions:
-      return "EGL_KHR_create_context EGL_KHR_surfaceless_context EGL_KHR_fence_sync EGL_ANDROID_recordable "
-             "EGL_ANDROID_framebuffer_target EGL_ANDROID_presentation_time";
+    case kExtensions: return kDisplayExtensions;
     case kClientApis: return "OpenGL_ES";
     default: fail(kEglBadParameter); return nullptr;
   }
@@ -485,6 +537,7 @@ void register_egl14(rt::NativeRegistry& r) {
     return rt::ret_bool(core_terminate(handle_of(rt, a.h(0))));
   });
   r.bind(k, "eglQueryString", sig({"(", D, "I)Ljava/lang/String;"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (handle_of(rt, a.h(0)) == 0 && a.i32(1) == kExtensions) return rt::ret_obj(rt.new_string_utf8(kClientExtensions));
     if (!display14_ok(rt, a.h(0))) return rt::ret_obj(kNull);
     const char* v = core_query_string(a.i32(1));
     return rt::ret_obj(v ? rt.new_string_utf8(v) : kNull);
@@ -603,6 +656,133 @@ void register_egl14(rt::NativeRegistry& r) {
     r.bind(k, name, "()Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(true); });
   }
   r.bind(k, "eglWaitNative", "(I)Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(true); });
+}
+
+// fromEGLHandle of EGL15 and EGLExt.
+int64_t required_handle(Runtime& rt, Handle object) {
+  if (object == kNull) rt.throw_new("Ljava/lang/IllegalArgumentException;", "Object is set to null.");
+  return handle_of(rt, object);
+}
+
+// A long[] and its offset (attrib_list, value): AOSP's checks, then the elements after the offset
+// (AOSP reads past a short array; a list without EGL_NONE ends with it here).
+std::vector<int64_t> long_elements(Runtime& rt, Handle array, int32_t offset, const char* null_message) {
+  if (array == kNull) rt.throw_new("Ljava/lang/IllegalArgumentException;", null_message);
+  if (offset < 0) rt.throw_new("Ljava/lang/IllegalArgumentException;", "offset < 0");
+  rt::ArrayObject& a = rt.array(array, "long[]");
+  std::vector<int64_t> out;
+  if (uint32_t(offset) < a.length) {
+    out.resize(a.length - uint32_t(offset));
+    std::memcpy(out.data(), a.data.data() + size_t(offset) * 8, out.size() * 8);
+  }
+  return out;
+}
+
+// android.opengl.EGL15 (android_opengl_EGL15.cpp): sync objects and the platform display. Images
+// and native windows in a buffer are not made.
+void register_egl15(rt::NativeRegistry& r) {
+  using S = rt::ApiStatus;
+  const char* k = "Landroid/opengl/EGL15;";
+  r.bind(k, "_nativeClassInit", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
+  r.bind(k, "eglCreateSync", "(Landroid/opengl/EGLDisplay;I[JI)Landroid/opengl/EGLSync;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int64_t display = required_handle(rt, a.h(0));
+    auto attributes = long_elements(rt, a.h(2), a.i32(3), "attrib_list == null");
+    bool some = !attributes.empty() && attributes[0] != kNone;
+    int64_t sync = core_display_ok(display) ? core_create_sync(rt, a.i32(1), some) : 0;
+    return rt::ret_obj(new_impl(rt, "Landroid/opengl/EGLSync;", sync));
+  }, S::kPartial, "la création attend le pilote (glFinish) : la barrière est signalée aussitôt");
+  r.bind(k, "eglDestroySync", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSync;)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int64_t display = required_handle(rt, a.h(0)), sync = required_handle(rt, a.h(1));
+    if (!core_display_ok(display) || !core_sync_ok(sync)) return rt::ret_bool(false);
+    syncs().remove(sync);
+    return rt::ret_bool(true);
+  });
+  r.bind(k, "eglClientWaitSync", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSync;IJ)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int64_t display = required_handle(rt, a.h(0)), sync = required_handle(rt, a.h(1));
+    return rt::ret_int(core_display_ok(display) && core_sync_ok(sync) ? kConditionSatisfied : 0);
+  });
+  r.bind(k, "eglWaitSync", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSync;I)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int64_t display = required_handle(rt, a.h(0)), sync = required_handle(rt, a.h(1));
+    return rt::ret_bool(core_display_ok(display) && core_wait_sync(sync, a.i32(2)));
+  });
+  r.bind(k, "eglGetSyncAttrib", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSync;I[JI)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int64_t display = required_handle(rt, a.h(0)), sync = required_handle(rt, a.h(1));
+    bool room = !long_elements(rt, a.h(3), a.i32(4), "value == null").empty();
+    int64_t value = 0;
+    if (!core_display_ok(display) || !core_sync_attribute(sync, a.i32(2), value)) return rt::ret_bool(false);
+    if (!room) rt.throw_new("Ljava/lang/IllegalArgumentException;", "length - offset < 1 < needed");  // AOSP writes past the end
+    std::memcpy(rt.array(a.h(3), "long[]").data.data() + size_t(a.i32(4)) * 8, &value, sizeof value);
+    return rt::ret_bool(true);
+  });
+  r.bind(k, "eglGetPlatformDisplay", "(IJ[JI)Landroid/opengl/EGLDisplay;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    long_elements(rt, a.h(3), a.i32(4), "attrib_list == null");
+    int64_t display = 0;
+    if (a.i32(0) != kPlatformAndroid || a.i64(1) != 0) {
+      fail(kEglBadParameter);
+    } else if (gl::available()) {
+      display = kDisplay;
+    }
+    return rt::ret_obj(new_impl(rt, kDisplayCls, display));
+  });
+  r.bind(k, "eglCreatePlatformWindowSurface",
+         "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLConfig;Ljava/nio/Buffer;[JI)Landroid/opengl/EGLSurface;",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           int64_t display = required_handle(rt, a.h(0));
+           required_handle(rt, a.h(1));
+           if (a.h(2) == kNull) rt.throw_new("Ljava/lang/IllegalArgumentException;", "native_window == null");
+           long_elements(rt, a.h(3), a.i32(4), "attrib_list == null");
+           if (core_display_ok(display)) fail(kEglBadNativeWindow);
+           return rt::ret_obj(new_impl(rt, kSurfaceCls, 0));
+         }, S::kUnsupported, "ANativeWindow dans un tampon : EGL_BAD_NATIVE_WINDOW (EGL14 prend la Surface)");
+  r.bind(k, "eglCreatePlatformPixmapSurface",
+         "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLConfig;Ljava/nio/Buffer;[JI)Landroid/opengl/EGLSurface;",
+         [](Runtime& rt, NativeArgs&) -> uint64_t {
+           rt.throw_new("Ljava/lang/UnsupportedOperationException;", "eglCreatePlatformPixmapSurface");
+         }, S::kUnsupported, "refusée par AOSP aussi");
+  // EGL_KHR_image_base is not announced: no source of an image is known.
+  r.bind(k, "eglCreateImage", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLContext;IJ[JI)Landroid/opengl/EGLImage;",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           int64_t display = required_handle(rt, a.h(0));
+           required_handle(rt, a.h(1));
+           long_elements(rt, a.h(5), a.i32(6), "attrib_list == null");
+           if (core_display_ok(display)) fail(kEglBadParameter);
+           rt::Class* c = rt.find_class("Landroid/opengl/EGL15;");
+           rt::Field* f = c->declared_field("EGL_NO_IMAGE", "Landroid/opengl/EGLImage;");
+           return rt::ret_obj(f ? Handle(c->statics.at(f->slot)) : kNull);
+         }, S::kUnsupported, "images EGL non prises en charge : EGL_NO_IMAGE, EGL_BAD_PARAMETER");
+  r.bind(k, "eglDestroyImage", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLImage;)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int64_t display = required_handle(rt, a.h(0));
+    required_handle(rt, a.h(1));
+    if (core_display_ok(display)) fail(kEglBadParameter);  // no image exists
+    return rt::ret_bool(false);
+  });
+}
+
+// android.opengl.EGLExt (android_opengl_EGLExt.cpp).
+void register_egl_ext(rt::NativeRegistry& r) {
+  using S = rt::ApiStatus;
+  const char* k = "Landroid/opengl/EGLExt;";
+  r.bind(k, "_nativeClassInit", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
+  // The timestamp of the next buffer of a window.
+  r.bind(k, "eglPresentationTimeANDROID", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;J)Z",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           int64_t display = required_handle(rt, a.h(0)), surface = required_handle(rt, a.h(1));
+           if (!core_display_ok(display)) return rt::ret_bool(false);
+           auto s = egl_surfaces().get(surface);
+           if (!s || !s->window) return fail(kEglBadSurface);
+           return rt::ret_bool(true);
+         }, S::kPartial, "heure acceptée ; l'image est montrée dès eglSwapBuffers, sans horodatage");
+  // EGL_ANDROID_native_fence_sync is not announced and no fence here has a descriptor:
+  // EGL_NO_NATIVE_FENCE_FD_ANDROID, of which EGLExt makes an empty SyncFence.
+  r.bind(k, "eglDupNativeFenceFDANDROIDImpl", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSync;)I",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           int64_t display = required_handle(rt, a.h(0)), sync = required_handle(rt, a.h(1));
+           if (core_display_ok(display) && core_sync_ok(sync)) fail(kEglBadParameter);
+           return rt::ret_int(-1);
+         });
+  r.bind(k, "eglGetNativeClientBufferANDROID", "(Landroid/hardware/HardwareBuffer;)J", [](Runtime&, NativeArgs&) -> uint64_t {
+    return fail_long(kEglBadParameter);
+  }, S::kUnsupported, "HardwareBuffer sans tampon GPU : EGL_BAD_PARAMETER");
 }
 
 }  // namespace
@@ -753,6 +933,8 @@ void register_framework_egl(rt::NativeRegistry& r) {
   r.bind(egl, "eglWaitGL", "()Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(true); });
   r.bind(egl, "eglWaitNative", "(ILjava/lang/Object;)Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(true); });
   register_egl14(r);
+  register_egl15(r);
+  register_egl_ext(r);
 }
 
 }  // namespace aa::bridge

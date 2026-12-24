@@ -1,7 +1,7 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 24 décembre 2026.* `main` compte 154 suites (`ctest`, configuration complète) et 254
-tests unitaires, **toutes vertes en un seul passage** (1434 s, aucune sautée). Ce qui marche, ce
+*Mis à jour le 24 décembre 2026.* `main` compte 155 suites (`ctest`, configuration complète) et 254
+tests unitaires, **toutes vertes en un seul passage** (1455 s, aucune sautée). Ce qui marche, ce
 qui n'est pas testé et les défauts connus : [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
@@ -983,8 +983,14 @@ vrais gestionnaires d'`ActivityThread`.
    par quart d'écran). `EGL14` aussi (même cœur qu'EGL10 : objets `EGLDisplay`, `EGLContext`,
    `EGLSurface` et `EGL_NO_*` créés par `_nativeClassInit`, tableaux à décalage ; e2e
    `process-gl-egl14` : pbuffer relu par `glReadPixels`, surface fenêtre d'un `SurfaceView`).
-   `EGL_KHR_fence_sync` et `EGL_ANDROID_presentation_time` sont annoncées à tort : `EGL15` et `EGLExt`
-   n'ont aucune native. Reste de GL2 `TextureView`/`SurfaceTexture` ; GL3
+   `EGL15` et `EGLExt` depuis le 24 décembre (barrières `eglCreateSync` : la création attend le pilote,
+   donc toute attente ultérieure, d'un autre fil ou sans contexte, est déjà satisfaite ; affichage de
+   plateforme ; heure de présentation acceptée mais sans effet), et la chaîne d'extensions ne nomme plus
+   que ce qui a son code. Les 9 classes `GLES*` sont générées avec les vérifications d'AOSP, lues dans
+   ses sources (nul, décalage, taille voulue, exception et message) ; un tampon de sommets côté client
+   doit être direct et vit tant que le contexte s'en sert ; les tableaux de sommets d'OpenGL ES 1.x
+   (`glVertexPointer`…), qui levaient toujours `UnsupportedOperationException`, dessinent ; e2e
+   `process-gl-checks`. Reste de GL2 `TextureView`/`SurfaceTexture` ; GL3
    (`libEGL`/`libGLESv2` natifs, `NativeActivity`) et GL4 (Gallery2, relecture asynchrone).
 2. **Fin de G2** (réseau, NIO réseau, AF_UNIX, `UnixNativeDispatcher`, `VMDebug` faits) : les
    natives de libcore : toutes liées (Expat, `LinuxWatchService`, `mkfifo` ; fils virtuels désactivés comme dans Android 17)

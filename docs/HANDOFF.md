@@ -165,7 +165,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j5                               # 154 suites, environ 25 min ; rien d'autre sur la machine
+ctest -j5                               # 155 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -285,10 +285,10 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **154 suites** en configuration complète (149 e2e) et **254 tests unitaires**. La CI
+- `main` compte **155 suites** en configuration complète (150 e2e) et **254 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **Les 154 suites sont vertes en un seul passage** avec le cache des modules APEX (24 décembre, `ctest -j5`,
-  1434 s, aucune sautée).
+- **Les 155 suites sont vertes en un seul passage** avec les corrections d'EGL et de GLES (24 décembre,
+  `ctest -j5`, 1455 s, aucune sautée).
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
 
@@ -304,8 +304,8 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
 - **Gallery2** : ouverte **une fois à la main**. Sa `GLRootView` reçoit sa surface et la barre
   « Albums » s'affiche, mais l'appareil n'avait aucune photo : ni vignette, ni album, ni défilement
   vérifiés. Pas de test e2e.
-- **GLES10, GLES11, GLES31, GLES32 et les classes `Ext`** : 663 liaisons générées, dont seule la
-  lecture de chaînes par GmsCore (`GLES10.glGetString`) a servi. La plupart des 150 de GLES30 n'ont
+- **GLES11, GLES31, GLES32 et les classes `Ext`** : liaisons générées, jamais appelées. GLES10 : seuls les
+  tableaux de sommets et de couleurs, `glDrawArrays` et `glGetString` ont servi. La plupart des 150 de GLES30 n'ont
   jamais été appelées non plus.
 - **GPU** : la machine a une NVIDIA RTX 3050 et un AMD Radeon. Lequel a servi n'a pas été relevé ;
   aucun essai sur Intel. Aucune mesure d'images par seconde.
@@ -348,16 +348,20 @@ supprimer, la copier, la commiter ni s'en servir dans un test automatique.
 
 ### 8.5 Défauts connus
 
-1. **EGL annonce deux extensions sans leur code** : `EGL_KHR_fence_sync` et
-   `EGL_ANDROID_presentation_time` (`core_query_string`, `framework_egl.cpp`), alors que `EGL15` et
-   `EGLExt` n'ont aucune native. Une application qui s'y fie recevra `UnsatisfiedLinkError`. Retirer les
-   deux noms, ou lier `EGLExt` (4 natives) et `EGL15` (11).
-2. **`GLES20.glGetIntegerv(int, IntBuffer)`** ne rend qu'une valeur : faux pour `GL_VIEWPORT` et les
-   autres noms à plusieurs valeurs. La forme à tableau est juste.
-3. **Tableaux GL** : les liaisons copient dans un tampon d'au moins 1024 éléments au lieu de vérifier la
-   taille voulue par chaque fonction comme AOSP. Une lecture plus grande déborderait.
-4. **Sommets côté client** : `glVertexAttribPointer` garde un pointeur vers un tampon Java ; rien ne
-   retient ce tampon jusqu'à `glDrawArrays`.
+1 à 4 : corrigés le 24 décembre (extensions EGL sans leur code, `glGetIntegerv` dans un tampon, tailles des
+tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tableaux de sommets d'OpenGL ES
+1.x levaient toujours une exception). Ce qu'il faut en savoir :
+- `tools/dev/gen_gles.py <framework.jar> <dossier core/jni d'AOSP>` régénère les 9 fichiers
+  `gles*_generated.inc` avec les vérifications lues dans `android_opengl_GLES*.cpp` (`android-17.0.0_r1`,
+  à fournir : ces sources ne sont pas dans le dépôt).
+- AOSP compte un tableau en éléments mais un tampon en **octets** (particularité de `getPointer`), et ne
+  vérifie pas tout. Là où le pilote toucherait plus que ce que l'application a donné, `Items`
+  (`framework_gles.cpp`) passe une copie complétée de zéros et ne réécrit que ce qui existe. Un
+  `java.nio.Buffer` de pixels trop petit (`glReadPixels`, `glTexImage2D`) n'est pas vérifié, comme sur
+  Android.
+- `eglCreateSync` attend le pilote (`glFinish`) : la barrière est signalée dès sa création.
+  `eglPresentationTimeANDROID` accepte l'heure sans s'en servir. Images EGL et `HardwareBuffer` : refusés.
+
 5. **Framebuffers** : `resize_surface` ne libère pas l'ancien ; il vit jusqu'à la fin du contexte.
 6. **MediaProvider** : son `PickerSyncManager` échoue sur « FOREIGN KEY constraint failed » (787) en
    planifiant une tâche `androidx.work`. Vu avec Gallery2, sans effet visible, cause inconnue.
@@ -373,7 +377,7 @@ supprimer, la copier, la commiter ni s'en servir dans un test automatique.
 
 ### 8.6 Relevé antérieur (octobre à mi-décembre) et étiquettes
 
-Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x1140**.
+Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x1141**.
 
 - G0-G2 : runtime Dalvik complet, threads, GC, JNI, libcore d'AOSP réelle, VFS, images.
 - G3/J0-J2 : DEX d'hôte (javac + D8), `ServiceManager` local, vrais `PathClassLoader`.
@@ -452,13 +456,13 @@ supprimer, la copier, la commiter ni s'en servir dans un test automatique.
 UnixNativeDispatcher), 0x112D interpolateurs natifs de HWUI (`NativeInterpolatorFactory`), 0x112E
 ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`, 0x1130 connexions SQLite, 0x1131 instructions SQLite, 0x1132
 `CursorWindow`, 0x1133 `VelocityTracker`, 0x1134 `MediaPlayer`, 0x1135 analyseurs Expat (`ExpatParser`), 0x1136 jeux d'attributs Expat. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
-(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). **Suivante : 0x1140.**
+(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL. **Suivante : 0x1141.**
 
 ## 9. Prochaines étapes, dans l'ordre
 
 1. **Démarrage, suite** : refaire un profil (`tools/dev/sample.cpp`) maintenant que les modules APEX sont
    gardés décompressés, puis une image préchargée des classes.
-2. **Corriger les défauts 1 à 4 du §8.5** (EGL et GLES) : petits, et ils touchent toute application GL.
+2. ~~Défauts 1 à 4 du §8.5 (EGL et GLES)~~ : faits le 24 décembre.
 3. **GL3** (ADR-014) : `libEGL.so` et `libGLESv2.so` pour le code natif x86_64 puis arm64 (table de
    signatures : flottants, plus de huit arguments), puis `NativeActivity`. Aujourd'hui
    `runtime/bionic/core.cpp` ne connaît que le nom de ces bibliothèques. La plupart des jeux en

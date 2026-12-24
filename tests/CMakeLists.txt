@@ -498,6 +498,13 @@ if(AA_LIBCORE_DIR)
              --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.Egl14Probe)
       set_tests_properties(e2e-process-gl-egl14 PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # Around the GL calls (ADR-014; GlChecksProbe): EGL 1.5 fences, EGLExt, the sizes AOSP's
+      # bindings check and their exceptions, names of several values read into a buffer, vertices
+      # whose buffer only the driver still knows, the vertex arrays of OpenGL ES 1.x.
+      aa_e2e(process-gl-checks CODE 0 GOLDEN process-gl-checks.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.GlChecksProbe)
+      set_tests_properties(e2e-process-gl-checks PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # MessageQueue.addOnFileDescriptorEventListener (FdEventsProbe): the read end of a pipe
       # watched by the main Looper, the bytes another thread writes read on the looper thread
       # (EVENT_INPUT), the end of the stream once the writer closes, the listener then removed;

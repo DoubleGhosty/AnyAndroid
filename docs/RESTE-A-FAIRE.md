@@ -167,9 +167,9 @@ les codecs. *Utilisateur* : APK venus de l'image GMS ou fournis par lui, et un c
 ### 2.3 Hors des étapes, mais nécessaire à l'objectif
 
 **OpenGL ES, EGL, Vulkan.** Depuis le 23 décembre, GLES tourne sur l'OpenGL du pilote
-([ADR-014](adr/ADR-014-opengl-es.md)) : EGL10, EGL14, GLES 2.0 et 3.0, `GLUtils`, `SurfaceView` (e2e
+([ADR-014](adr/ADR-014-opengl-es.md)) : EGL10, EGL14, EGL15, EGLExt, GLES 1.x à 3.0, `GLUtils`, `SurfaceView` (e2e
 `process-gl-*`). Restent : `libEGL` et `libGLESv2` pour le code natif et `NativeActivity` (GL3, la plupart
-des jeux), `SurfaceTexture`, `EGL15` et `EGLExt`, Gallery2 en e2e et la relecture asynchrone (GL4),
+des jeux), `SurfaceTexture`, les images EGL, Gallery2 en e2e et la relecture asynchrone (GL4),
 `TextureView` (décision), Vulkan. Défauts connus : HANDOFF §8.5. *Effort* : XL.
 
 **Codecs média.** `MediaCodec` décode AAC et H.264 sur Media Foundation depuis le 23 décembre
