@@ -774,7 +774,9 @@ int cmd_exec(const Args& a) {
     err("fichier illisible : " + std::string(e.what()));
     return kUsage;
   }
-  if (dex_files.empty()) {
+  // android:hasCode="false": an application of the platform's classes and of its own native code.
+  const bool codeless = apk && apk->manifest && apk->dex.empty() && a.has("--bootclasspath");
+  if (dex_files.empty() && !codeless) {
     err("aucun code DEX exécutable");
     return kUsage;
   }

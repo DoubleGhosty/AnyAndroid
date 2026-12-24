@@ -80,9 +80,11 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 - *Effort* : M. *Utilisateur* : non.
 
 **Bibliothèques NDK de la plateforme.**
-- *Manque* : `libjnigraphics` ne gère que les `Bitmap` ARGB_8888. `libandroid` est partielle
-  (`ANativeWindow`, `AAssetManager`, `ASensorManager`…). `libmediandk` est absente. Symboles
-  encore manquants, d'après STATUS : OpenCV 125, CameraX 7, Mapbox 142 (dont EGL/GLES).
+- *Manque* : `libjnigraphics` ne gère que les `Bitmap` ARGB_8888. `libandroid` a
+  `ALooper`, `ANativeWindow`, `ANativeActivity`, `AInputQueue`, `AAssetManager` et `AConfiguration`
+  depuis le 24 décembre ; il lui manque `ASensorManager`, `AChoreographer`, `AHardwareBuffer`,
+  `ASurfaceControl`… `libmediandk` est absente. Le relevé précédent (OpenCV 125 symboles manquants,
+  CameraX 7, Mapbox 142 dont EGL/GLES) date d'avant ces ajouts.
 - *Comment* : `runtime/bionic/jnigraphics.cpp` et `looper.cpp` servent de modèles ;
   `anyandroid native load <apk|.so>` donne la liste exacte des symboles manquants.
 - *Effort* : M pour `libandroid`. `libmediandk` dépend des codecs (§2.3). *Utilisateur* : non.
@@ -168,8 +170,9 @@ les codecs. *Utilisateur* : APK venus de l'image GMS ou fournis par lui, et un c
 
 **OpenGL ES, EGL, Vulkan.** Depuis le 23 décembre, GLES tourne sur l'OpenGL du pilote
 ([ADR-014](adr/ADR-014-opengl-es.md)) : EGL10, EGL14, EGL15, EGLExt, GLES 1.x à 3.0, `GLUtils`, `SurfaceView` (e2e
-`process-gl-*`). Restent : `libEGL` et `libGLESv2` pour le code natif et `NativeActivity` (GL3, la plupart
-des jeux), `SurfaceTexture`, les images EGL, Gallery2 en e2e et la relecture asynchrone (GL4),
+`process-gl-*`). Depuis le 24 décembre, `libEGL`, `libGLESv2` et `ANativeWindow` servent aussi le code
+natif x86_64 et arm64, et `NativeActivity` fonctionne (e2e `process-gl-native*`, `process-native-activity*`).
+Restent : un vrai jeu (critère de GL3), `SurfaceTexture`, les images EGL, Gallery2 en e2e et la relecture asynchrone (GL4),
 `TextureView` (décision), Vulkan. Défauts connus : HANDOFF §8.5. *Effort* : XL.
 
 **Codecs média.** `MediaCodec` décode AAC et H.264 sur Media Foundation depuis le 23 décembre

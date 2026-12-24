@@ -714,6 +714,24 @@ if(AA_LIBCORE_DIR)
                ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.glnative)
         set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       endforeach()
+      # android.app.NativeActivity (GL3; samples/native-activity): an application without Java
+      # code, whose own thread polls its looper (ALooper_pollOnce) for the commands of the
+      # activity's callbacks and for its AInputQueue. Its background is the colour an asset
+      # gives; the finger leaves a white square, which the instance state brings back when the
+      # rotation recreates the activity; the Back key ends it (ANativeActivity_finish).
+      set(activity_abis native-activity)
+      if(AA_ARM64)
+        list(APPEND activity_abis native-activity-arm64)
+      endif()
+      foreach(apk ${activity_abis})
+        aa_e2e(process-${apk} CODE 0 MATCH "activité au premier plan"
+          ERROR_MATCH "I/native-activity: ANativeActivity_onCreate : état 0 octets, carré en -1,-1, dossiers donnés 1.*I/native-activity: configuration : 420 ppp, orientation 1, largeur 411 dp, API 37 \\(activité : 37\\).*I/native-activity: fond.txt : 11 octets, 4 lus puis reste 7, retour 0, relu 11 ; nuances : 2 fichiers dont 2 connus ; absent 1.*I/native-activity: descripteur : compressé -1, stocké 1, 4 octets « bleu », tampon 1, alloué 0.*I/native-activity: boucle : rien -3, bornée -3, ajout 1, rappel -2 \\(1 appel\\), réveil -1, retrait 1 puis -3 \\(1 appel\\).*I/native-activity: fenêtre 1080x1920, format 1, contexte courant 1, glGetError 0x0.*I/native-activity: taille de la fenêtre : 1080x1920, la même fenêtre 1.*I/native-activity: doigt levé en 300,700, 1 pointeur, après l'appui 1.*I/native-activity: fenêtre rendue.*I/native-activity: fin du fil de l'application.*I/native-activity: activité détruite.*I/native-activity: ANativeActivity_onCreate : état 8 octets, carré en 300,700, dossiers donnés 1.*I/native-activity: configuration : 420 ppp, orientation 2, largeur 731 dp, API 37 \\(activité : 37\\).*I/native-activity: fond.txt : 11 octets, 4 lus puis reste 7, retour 0, relu 11 ; nuances : 2 fichiers dont 2 connus ; absent 1.*I/native-activity: descripteur : compressé -1, stocké 1, 4 octets « bleu », tampon 1, alloué 0.*I/native-activity: boucle : rien -3, bornée -3, ajout 1, rappel -2 \\(1 appel\\), réveil -1, retrait 1 puis -3 \\(1 appel\\).*I/native-activity: fenêtre 1920x1080, format 1, contexte courant 1, glGetError 0x0.*I/native-activity: taille de la fenêtre : 1920x1080, la même fenêtre 1.*I/native-activity: touche Retour : fin demandée.*I/native-activity: fenêtre rendue"
+          FRAME 1920x1080 "300,700,#FFFFFF" "210,610,#FFFFFF" "390,790,#FFFFFF" "190,700,#008080" "300,850,#008080" "900,300,#008080"
+          ARGS exec --input "after-frames 1\nsettle 500\ntap 300 700\nsettle 500\nrotate 90\nsettle 1000\nkey BACK\nsleep 1000\nquit"
+               --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativeactivity)
+        set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      endforeach()
       # J8 (input scripts: steps on separate lines, ';' being CMake's list
       # separator): two taps on the button reach View.onClick through the input
       # dispatcher; the label reads "Clics : 2" (the "2": ink on its base at

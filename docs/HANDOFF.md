@@ -165,7 +165,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j5                               # 155 suites, environ 25 min ; rien d'autre sur la machine
+ctest -j5                               # 159 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -279,16 +279,17 @@ test automatique.
 | Descripteurs surveillés | `MessageQueue.addOnFileDescriptorEventListener` (sockets, tubes) | e2e `host-fd-events` |
 | Images | PNG, JPEG, WebP, GIF, BMP, ICO, HEIF lus par WIC ; `compress` en JPEG et PNG | test `graphics_platform_codecs_*` ; `compress` seulement par CrossWords |
 | Média | `MediaCodec` AAC et H.264, `MediaExtractor` MP4/M4A/ADTS, `MediaPlayer` WAV, Ogg, MP3, AAC | e2e `host-media-*`, `process-media-player-aac` |
-| OpenGL ES (ADR-014) | EGL10, EGL14, GLES 2.0 et 3.0, `GLUtils`, `SurfaceView` | e2e `process-gl-triangle`, `-texture`, `-egl14` |
+| OpenGL ES (ADR-014) | EGL10, EGL14, GLES 2.0 et 3.0, `GLUtils`, `SurfaceView` ; `libEGL`, `libGLESv2`, `ANativeWindow` natifs | e2e `process-gl-triangle`, `-texture`, `-egl14`, `-native`, `-native-arm64` |
+| `NativeActivity` | application sans code Java : fenêtre, `AInputQueue`, `ALooper_pollOnce`, `AAssetManager`, `AConfiguration`, état gardé à la rotation | e2e `process-native-activity`, `-arm64` |
 | Affichage | activité visible sous une activité translucide, région transparente, images dans l'ordre | e2e `process-permission-dialog`, `process-gl-*` |
 | Windows | fenêtre, souris, clavier, presse-papiers, notifications affichées | e2e `process-input`, `process-clipboard`, `process-deskclock-windows-notification` |
 
 ### 8.2 État exact des tests
 
-- `main` compte **155 suites** en configuration complète (150 e2e) et **254 tests unitaires**. La CI
+- `main` compte **159 suites** en configuration complète (154 e2e) et **254 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **Les 155 suites sont vertes en un seul passage** avec les corrections d'EGL et de GLES (24 décembre,
-  `ctest -j5`, 1455 s, aucune sautée).
+- **Les 159 suites sont vertes en un seul passage** avec EGL, GLES et `NativeActivity` natifs (24 décembre,
+  `ctest -j5`, 1511 s, aucune sautée).
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
 
@@ -307,6 +308,13 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
 - **GLES11, GLES31, GLES32 et les classes `Ext`** : liaisons générées, jamais appelées. GLES10 : seuls les
   tableaux de sommets et de couleurs, `glDrawArrays` et `glGetString` ont servi. La plupart des 150 de GLES30 n'ont
   jamais été appelées non plus.
+- **Un vrai jeu en OpenGL ES natif** : aucun essayé. Des fonctions `gl*` natives, seules celles des deux
+  échantillons ont servi ; celles propres à ES 3.1 et 3.2, jamais.
+- **`NativeActivity`** : essayée avec notre échantillon, pas avec la vraie `android_native_app_glue` ni un
+  moteur. Jamais appelés : `AInputQueue_preDispatchEvent` avec un clavier logiciel ouvert,
+  `ANativeActivity_showSoftInput` et `hideSoftInput`, l'historique et les axes d'`AMotionEvent`,
+  `AConfiguration_diff`, `match` et `isBetterThan`. Les messages Java d'un fil qui a un `Looper` Java ne
+  terminent pas son `ALooper_pollOnce`.
 - **GPU** : la machine a une NVIDIA RTX 3050 et un AMD Radeon. Lequel a servi n'a pas été relevé ;
   aucun essai sur Intel. Aucune mesure d'images par seconde.
 - **HEIF, ICO, HE-AAC, `WEBP` sur Windows Server** : HEIF, ICO et HE-AAC sans échantillon de test ;
@@ -321,7 +329,7 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
 |---|---|---|---|
 | `C:\AnyAndroid` | `main` | l'arbre principal (jonction vers `Downloads\AnyAndroid-main (1)\AnyAndroid-main`), construction `build-aa` | travailler ici |
 | `C:\aa-perf` | `dev-perf` | fusionné dans `main` le 24 décembre (`dev-perf-avant-rebase` garde l'original) | supprimable |
-| `C:\aa-gl3` | `dev-gl3` | rien : l'agent a été arrêté pendant la première construction | GL3 est à commencer |
+| `C:\aa-gl3` | `dev-gl3` | rien : l'agent a été arrêté pendant la première construction ; GL3 a été fait dans `main` | supprimable |
 | `C:\aa-dev` | `dev-egl14` | déjà dans `main` | supprimable |
 
 **Accélération fusionnée le 24 décembre.** 66 % du démarrage de DeskClock passaient à ouvrir les modules
@@ -463,10 +471,13 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 1. **Démarrage, suite** : refaire un profil (`tools/dev/sample.cpp`) maintenant que les modules APEX sont
    gardés décompressés, puis une image préchargée des classes.
 2. ~~Défauts 1 à 4 du §8.5 (EGL et GLES)~~ : faits le 24 décembre.
-3. **GL3** (ADR-014) : `libEGL.so` et `libGLESv2.so` pour le code natif x86_64 puis arm64 (table de
-   signatures : flottants, plus de huit arguments), puis `NativeActivity`. Aujourd'hui
-   `runtime/bionic/core.cpp` ne connaît que le nom de ces bibliothèques. La plupart des jeux en
-   dépendent.
+3. **GL3** (ADR-014) : ~~`libEGL.so`, `libGLESv2.so` et `ANativeWindow` pour le code natif, puis
+   `NativeActivity`~~ : faits le 24 décembre. Reste son critère : un jeu d'F-Droid qui dessine en GLES
+   (téléchargement à demander au propriétaire). D'ici là, les symboles que les vraies bibliothèques
+   de GmsCore, du Play Store et de microG demandent encore (`anyandroid native load <apk>`) :
+   `ASensorManager_*`, `AMEDIAFORMAT_KEY_*` (`libmediandk`), `getline`, `posix_fallocate`,
+   `libdataloader`. Cette commande ne connaît pas encore les fonctions EGL, GLES et `ANativeWindow`,
+   que seul le vrai framework attache : elle les dit manquantes à tort.
 4. **Gallery2 en e2e** avec une vraie photo, puis relecture asynchrone des images (GL4).
 5. **`SurfaceTexture`**, sortie vidéo de `MediaCodec` sur une `Surface`.
 6. **G4** : signaux de l'invité ARM64, `libandroid` complète, versions de symboles ELF, état AF_UNIX entre

@@ -87,6 +87,7 @@ struct NativeBinding {
   ApiStatus status = ApiStatus::kSupported;
   std::string note;
   bool replaces_bytecode = false;
+  void* jni = nullptr;  // a JNI function in place of `fn` (bind_jni)
 };
 
 class ClassBuilder {
@@ -147,6 +148,10 @@ class NativeRegistry {
   // Implements the native method `name sig` of the bytecode class `cls`.
   void bind(std::string_view cls, std::string_view name, std::string_view sig, NativeFn fn,
             ApiStatus status = ApiStatus::kSupported, std::string note = {});
+  // The same by a JNI function of the host (sysv_abi, jni.h), called as a .so's: without the
+  // runtime's lock, its references in a local frame.
+  void bind_jni(std::string_view cls, std::string_view name, std::string_view sig, void* fn,
+                ApiStatus status = ApiStatus::kSupported, std::string note = {});
   // Replaces the bytecode body of a method by a native implementation.
   void intrinsic(std::string_view cls, std::string_view name, std::string_view sig, NativeFn fn, std::string note = {});
   const NativeBinding* binding(std::string_view cls, std::string_view name, std::string_view sig) const;

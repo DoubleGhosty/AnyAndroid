@@ -349,6 +349,8 @@ struct VmThread;
 // JNIEnv of the calling thread (attached to `rt`); valid inside a Scope.
 JNIEnv* jni_env(Runtime& rt);
 JavaVM* java_vm(Runtime& rt);
+// The runtime of a JNIEnv, for the host's own JNI functions (NativeRegistry::bind_jni).
+Runtime& runtime_of(JNIEnv* env);
 // Direct buffers for JNI (GetDirectBufferAddress, GetDirectBufferCapacity): the host bytes of a
 // java.nio direct buffer and its capacity, or nullptr when `buffer` is not one. The runtime does
 // not know how native memory is emulated; the bridge supplies this (one per process).

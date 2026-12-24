@@ -720,6 +720,7 @@ void Runtime::merge_boot_bytecode(Class* cls) {
         if (const NativeBinding* b = registry_.binding(cls->descriptor, name, sig)) {
           if ((m->access & dex::kAccNative) || b->replaces_bytecode) {
             m->native = b->fn;
+            m->jni_fn = b->jni;
             m->status = b->status;
             m->note = b->note;
           }
@@ -851,6 +852,7 @@ Class* Runtime::define_from_dex(DexCache& cache, uint32_t idx) {
       if (const NativeBinding* b = registry_.binding(desc, m->name, m->signature)) {
         if ((m->access & dex::kAccNative) || b->replaces_bytecode) {
           m->native = b->fn;
+          m->jni_fn = b->jni;
           m->status = b->status;
           m->note = b->note;
         }

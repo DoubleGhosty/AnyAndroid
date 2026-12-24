@@ -527,6 +527,38 @@ int64_t open_tree(Runtime& rt, const res::AssetManager& am, std::vector<uint8_t>
   }
 }
 
+}  // namespace
+
+std::optional<std::vector<uint8_t>> open_native_asset(int64_t manager, const std::string& name) {
+  auto m = tables().managers.get(manager);
+  return m ? m->am.open_asset(name, nullptr) : std::nullopt;
+}
+
+std::optional<AssetLocation> locate_native_asset(int64_t manager, const std::string& name) {
+  auto m = tables().managers.get(manager);
+  auto where = m ? m->am.locate_non_asset("assets/" + name, -1) : std::nullopt;
+  if (!where) return std::nullopt;
+  return AssetLocation{where->apk_path, where->span.stored, int64_t(where->span.offset)};
+}
+
+std::vector<std::string> native_asset_files(int64_t manager, const std::string& dir) {
+  std::vector<std::string> files;
+  auto m = tables().managers.get(manager);
+  if (!m) return files;
+  for (std::string& name : m->am.list_assets(dir)) {  // files and directories
+    if (m->am.locate_non_asset("assets/" + (dir.empty() ? name : dir + "/" + name), -1)) files.push_back(std::move(name));
+  }
+  return files;
+}
+
+std::optional<res::ResConfig> native_configuration(int64_t manager) {
+  auto m = tables().managers.get(manager);
+  if (!m) return std::nullopt;
+  return m->am.configuration();
+}
+
+namespace {
+
 void register_asset_files(rt::NativeRegistry& r) {
   const char* c = "Landroid/content/res/AssetManager;";
   r.bind(c, "nativeList", "(JLjava/lang/String;)[Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {

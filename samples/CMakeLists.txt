@@ -12,6 +12,10 @@ function(aa_sample name)
   endif()
   set(dir ${CMAKE_CURRENT_SOURCE_DIR}/${S_DIR})
   file(GLOB_RECURSE smali CONFIGURE_DEPENDS ${dir}/smali/*.smali)
+  set(smali_args "")
+  if(smali)  # none: an application without Java code
+    set(smali_args --smali ${dir}/smali)
+  endif()
   # Compiled resources (resources.arsc + binary layouts) when res/ exists.
   set(res_args "")
   set(res_files "")
@@ -34,7 +38,7 @@ function(aa_sample name)
   endif()
   set(out ${AA_SAMPLES_DIR}/${name}.apk)
   add_custom_command(OUTPUT ${out}
-    COMMAND apkgen build --manifest ${dir}/AndroidManifest.xml --smali ${dir}/smali ${res_args} ${asset_args} ${S_EXTRA_ARGS} -o ${out}
+    COMMAND apkgen build --manifest ${dir}/AndroidManifest.xml ${smali_args} ${res_args} ${asset_args} ${S_EXTRA_ARGS} -o ${out}
     DEPENDS apkgen ${dir}/AndroidManifest.xml ${smali} ${res_files} ${asset_files} ${S_DEPENDS}
     COMMENT "apkgen : ${name}.apk"
     VERBATIM)
@@ -111,6 +115,11 @@ aa_sample(native-lib DEPENDS ${native_so} EXTRA_ARGS
 set(gl_native SOURCE gl-native/jni/glnative.c LIBS c log android EGL GLESv2)
 aa_native_library(libglnative OUT gl_so ABI x86_64 ${gl_native})
 aa_sample(gl-native DEPENDS ${gl_so} EXTRA_ARGS --asset ${gl_so}=lib/x86_64/libglnative.so)
+# native-activity: no Java code, the platform's android.app.NativeActivity (GL3).
+set(activity_native SOURCE native-activity/jni/nativeactivity.c LIBS c log android EGL GLESv2)
+aa_native_library(libnativeactivity OUT activity_so ABI x86_64 ${activity_native})
+aa_sample(native-activity DEPENDS ${activity_so} EXTRA_ARGS
+  --asset ${activity_so}=lib/x86_64/libnativeactivity.so)
 if(AA_ARM64)
   aa_native_library(libnative OUT native_arm_so ABI arm64-v8a SOURCE native-lib/jni/native.c LIBS c log)
   aa_sample(native-lib-arm64 DIR native-lib DEPENDS ${native_arm_so} EXTRA_ARGS
@@ -118,6 +127,9 @@ if(AA_ARM64)
   aa_native_library(libglnative OUT gl_arm_so ABI arm64-v8a ${gl_native})
   aa_sample(gl-native-arm64 DIR gl-native DEPENDS ${gl_arm_so} EXTRA_ARGS
     --asset ${gl_arm_so}=lib/arm64-v8a/libglnative.so)
+  aa_native_library(libnativeactivity OUT activity_arm_so ABI arm64-v8a ${activity_native})
+  aa_sample(native-activity-arm64 DIR native-activity DEPENDS ${activity_arm_so} EXTRA_ARGS
+    --asset ${activity_arm_so}=lib/arm64-v8a/libnativeactivity.so)
 endif()
 
 # GMS-like profile delivered as an app bundle: base + per-ABI config splits.

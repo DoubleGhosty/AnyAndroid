@@ -16,6 +16,10 @@
 #include "text/layout.h"
 #include "vfs/vfs.h"
 
+namespace aa::res {
+struct ResConfig;
+}
+
 namespace aa::bridge {
 
 template <typename P>
@@ -211,6 +215,22 @@ void release_native_surface(int64_t handle);
 // The functions of libEGL, libGLESv2 and libandroid's ANativeWindow for native code, by name
 // (gles_native.cpp); null for any other name.
 std::function<void*(std::string_view)> graphics_symbols(rt::Runtime& rt);
+// The same for the rest of libandroid: ANativeActivity, AInputQueue, AInputEvent, AAssetManager,
+// AConfiguration (framework_native_activity.cpp).
+std::function<void*(std::string_view)> activity_symbols(rt::Runtime& rt);
+void register_framework_native_activity(rt::NativeRegistry& r);
+// What AAssetManager and AConfiguration read of an AssetManager's native object
+// (framework_resources.cpp): an asset's bytes, where a file of assets/ lies in its APK, the names
+// of the files directly in a directory of assets/, the configuration in use.
+struct AssetLocation {
+  std::string apk;
+  bool stored = false;
+  int64_t offset = 0;
+};
+std::optional<std::vector<uint8_t>> open_native_asset(int64_t manager, const std::string& name);
+std::optional<AssetLocation> locate_native_asset(int64_t manager, const std::string& name);
+std::vector<std::string> native_asset_files(int64_t manager, const std::string& dir);
+std::optional<res::ResConfig> native_configuration(int64_t manager);
 // Linux poll revents of each (descriptor, events) at once, without waiting; -1 for one that is not
 // a socket or pipe, which epoll would refuse (libcore_net.cpp).
 std::vector<int32_t> poll_watched_now(const std::vector<std::pair<int32_t, int16_t>>& fds);
@@ -329,6 +349,11 @@ vfs::Vfs& libcore_vfs();
 // Runtime.nativeLoad of an application's .so (native_libraries.cpp, G4-J6): loads `path` (a VFS
 // path) and its dependencies on the bionic shims, runs JNI_OnLoad; "" or the error ART reports.
 std::string load_native_library(rt::Runtime& rt, const std::string& path);
+// dlopen and dlsym for NativeActivity, which does not call JNI_OnLoad: the function, or null with
+// dlerror's message in `error`.
+void* native_library_symbol(rt::Runtime& rt, const std::string& path, const std::string& symbol, std::string& error);
+// The shims of the platform's native libraries ready (bionic::attach), before any .so is loaded.
+void attach_native_libraries(rt::Runtime& rt);
 
 // Descriptor I/O of the emulated process (libcore_files.cpp): 0-2 are the
 // host's standard streams, the other descriptors go through the Vfs. Errors

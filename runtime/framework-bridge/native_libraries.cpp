@@ -148,7 +148,12 @@ elf::Linker& linker(rt::Runtime& rt) {
     };
     p.unix_sockets = unix_socket_hooks(rt);  // AF_UNIX: the libcore's sockets (libcore_net.cpp)
     std::tie(p.bitmap, p.unlock_bitmap) = bitmap_hooks(rt);  // libjnigraphics (framework_images.cpp)
-    p.symbols = graphics_symbols(rt);  // libEGL, libGLESv2, ANativeWindow (gles_native.cpp)
+    // libEGL, libGLESv2, ANativeWindow (gles_native.cpp); the rest of libandroid
+    // (framework_native_activity.cpp).
+    p.symbols = [graphics = graphics_symbols(rt), activity = activity_symbols(rt)](std::string_view name) {
+      void* fn = graphics(name);
+      return fn ? fn : activity(name);
+    };
     p.linker = l.linker.get();
     // The GIL guards the VFS and the Linker; native code runs without it (invoke_jni). No C++
     // exception may cross the native frames that called the shim, as for a JNI function
@@ -218,9 +223,9 @@ void* find_native_method(rt::Runtime&, rt::Method* m, std::string& detail) {
   return nullptr;
 }
 
-}  // namespace
-
-std::string load_native_library(rt::Runtime& rt, const std::string& path) {
+// The library at `path` loaded, its directory searched for its dependencies from then on; throws
+// with dlerror's message.
+elf::Library& load_library(rt::Runtime& rt, const std::string& path) {
   static bool resolver_set = false;
   if (!resolver_set) {
     rt.set_native_method_resolver(&find_native_method);
@@ -228,10 +233,6 @@ std::string load_native_library(rt::Runtime& rt, const std::string& path) {
     resolver_set = true;
   }
   Libraries& l = libraries();
-  if (auto it = l.on_load.find(path); it != l.on_load.end()) {
-    return it->second ? std::string() : "JNI_OnLoad failed on a previous attempt to load \"" + path + "\"";
-  }
-  elf::Library* lib = nullptr;
   std::string dir = dir_of(path);
   bool added_dir = false;
   if (!dir.empty() && std::find(l.dirs.begin(), l.dirs.end(), dir) == l.dirs.end()) {
@@ -239,12 +240,40 @@ std::string load_native_library(rt::Runtime& rt, const std::string& path) {
     added_dir = true;
   }
   try {
-    lib = &linker(rt).load(path);
-  } catch (const std::exception& e) {
+    elf::Library& lib = linker(rt).load(path);
+    log::debug("jni", "bibliothèque native chargée : " + path);
+    return lib;
+  } catch (const std::exception&) {
     if (added_dir) l.dirs.pop_back();
+    throw;
+  }
+}
+
+}  // namespace
+
+void attach_native_libraries(rt::Runtime& rt) { linker(rt); }
+
+void* native_library_symbol(rt::Runtime& rt, const std::string& path, const std::string& symbol, std::string& error) {
+  try {
+    if (void* fn = load_library(rt, path).symbol(symbol)) return fn;
+    error = "undefined symbol: " + symbol;
+  } catch (const std::exception& e) {
+    error = std::string("dlopen failed: ") + e.what();
+  }
+  return nullptr;
+}
+
+std::string load_native_library(rt::Runtime& rt, const std::string& path) {
+  Libraries& l = libraries();
+  if (auto it = l.on_load.find(path); it != l.on_load.end()) {
+    return it->second ? std::string() : "JNI_OnLoad failed on a previous attempt to load \"" + path + "\"";
+  }
+  elf::Library* lib = nullptr;
+  try {
+    lib = &load_library(rt, path);
+  } catch (const std::exception& e) {
     return std::string("dlopen failed: ") + e.what();
   }
-  log::debug("jni", "bibliothèque native chargée : " + path);
   bool ok = true;
   std::string error;
   if (void* sym = lib->symbol("JNI_OnLoad")) {

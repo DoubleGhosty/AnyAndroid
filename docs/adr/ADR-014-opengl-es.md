@@ -74,7 +74,11 @@ ANGLE reste possible plus tard derrière la même interface (chargement de `libE
 - **GL2** : GLES 3.0 et les extensions courantes ; textures depuis des `Bitmap` (`GLUtils`) ;
   `TextureView` et `SurfaceTexture` alimentées par OpenGL.
 - **GL3** : `libEGL.so`/`libGLESv2.so` pour le code natif x86_64 puis arm64 ; `NativeActivity` et
-  `native_app_glue` ; un jeu d'F-Droid qui dessine en GLES.
+  `native_app_glue` ; un jeu d'F-Droid qui dessine en GLES. Fait le 24 décembre 2026, sauf le jeu :
+  les natives de `NativeActivity` et d'`InputQueue` sont des fonctions JNI de l'hôte
+  (`NativeRegistry::bind_jni`), appelées sans le verrou du runtime comme celles d'un `.so`. Un rappel
+  de l'activité peut ainsi attendre le fil de l'application, ce que fait `native_app_glue`, pendant
+  que ce fil se sert du runtime (`framework_native_activity.cpp`).
 - **GL4** : Gallery2 de la GSI affichée ; relecture asynchrone (PBO) pour la cadence.
 
 ## Conséquences

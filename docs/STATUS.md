@@ -1,7 +1,7 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 24 décembre 2026.* `main` compte 155 suites (`ctest`, configuration complète) et 254
-tests unitaires, **toutes vertes en un seul passage** (1455 s, aucune sautée). Ce qui marche, ce
+*Mis à jour le 24 décembre 2026.* `main` compte 159 suites (`ctest`, configuration complète) et 254
+tests unitaires, **toutes vertes en un seul passage** (1511 s, aucune sautée). Ce qui marche, ce
 qui n'est pas testé et les défauts connus : [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
@@ -990,8 +990,14 @@ vrais gestionnaires d'`ActivityThread`.
    ses sources (nul, décalage, taille voulue, exception et message) ; un tampon de sommets côté client
    doit être direct et vit tant que le contexte s'en sert ; les tableaux de sommets d'OpenGL ES 1.x
    (`glVertexPointer`…), qui levaient toujours `UnsupportedOperationException`, dessinent ; e2e
-   `process-gl-checks`. Reste de GL2 `TextureView`/`SurfaceTexture` ; GL3
-   (`libEGL`/`libGLESv2` natifs, `NativeActivity`) et GL4 (Gallery2, relecture asynchrone).
+   `process-gl-checks`. **GL3 sauf son jeu** (24 décembre) : `libEGL`, `libGLESv2` et `ANativeWindow`
+   pour les `.so` x86_64 et arm64 (e2e `process-gl-native`, `-arm64`), puis `NativeActivity` :
+   une application sans aucun code Java (`android:hasCode="false"`) dont le fil natif attend dans
+   `ALooper_pollOnce` les commandes de l'activité et son `AInputQueue`, lit ses fichiers
+   (`AAssetManager`) et sa configuration (`AConfiguration`), dessine en GLES, garde son état à la
+   rotation et finit par `ANativeActivity_finish` (e2e `process-native-activity`, `-arm64` : journal et
+   six pixels, la même image dans les deux architectures). Aucun vrai jeu essayé. Restent
+   `TextureView`/`SurfaceTexture` (GL2), ce jeu (GL3) et GL4 (Gallery2, relecture asynchrone).
 2. **Fin de G2** (réseau, NIO réseau, AF_UNIX, `UnixNativeDispatcher`, `VMDebug` faits) : les
    natives de libcore : toutes liées (Expat, `LinuxWatchService`, `mkfifo` ; fils virtuels désactivés comme dans Android 17)
    (finaliseurs et lecture seule du chargement dynamique de code faits le 9 décembre) ;

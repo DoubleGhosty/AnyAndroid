@@ -99,6 +99,12 @@ void NativeRegistry::bind(std::string_view cls, std::string_view name, std::stri
   }
 }
 
+void NativeRegistry::bind_jni(std::string_view cls, std::string_view name, std::string_view sig, void* fn,
+                              ApiStatus status, std::string note) {
+  bind(cls, name, sig, nullptr, status, std::move(note));
+  bindings_.find(std::string(cls) + "->" + std::string(name) + std::string(sig))->second.jni = fn;
+}
+
 void NativeRegistry::intrinsic(std::string_view cls, std::string_view name, std::string_view sig, NativeFn fn,
                                std::string note) {
   std::string key = std::string(cls) + "->" + std::string(name) + std::string(sig);

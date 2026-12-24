@@ -29,6 +29,7 @@ add_library(aa_bridge STATIC
   gl_host.cpp
   gles_host.cpp
   gles_native.cpp
+  framework_native_activity.cpp
   framework_gles.cpp
   framework_text.cpp
   framework_vector_drawable.cpp

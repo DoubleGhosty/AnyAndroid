@@ -1321,6 +1321,8 @@ JNIEnv* jni_env(Runtime& rt) {
 
 JavaVM* java_vm(Runtime& rt) { return &vm_of(rt)->vm; }
 
+Runtime& runtime_of(JNIEnv* env) { return *reinterpret_cast<JniEnvImpl*>(env)->rt; }
+
 void set_direct_buffer_resolver(DirectBufferResolver resolver) { g_direct_buffers = resolver; }
 
 void set_direct_buffer_factory(DirectBufferWrap wrap, DirectBufferTie tie) {
