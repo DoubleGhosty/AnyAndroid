@@ -303,6 +303,11 @@ test automatique.
   seconde sur une machine libre, en 7 à 10 s sur une machine saturée, pour un `sleep 8000`). Écris
   `wait-pixel X Y #RRVVBB MS`, qui attend la couleur voulue et dit celle qu'il a vue si elle ne vient pas,
   ou `settle` quand l'écran finit par ne plus bouger.
+- `--frame-out` écrit son PNG sur un fil à lui, quatre fois par seconde au plus et toujours la dernière image
+  avant une fin normale (`quit`, `System.exit`, fenêtre fermée). Il l'écrivait avant sur le fil qui lit les
+  messages d'un processus enfant : pendant la roue d'attente du Play Store, les appels Binder de
+  l'application attendaient jusqu'à 90 s derrière les images, et `process-playstore-sign-in` échouait de
+  temps en temps. Une fin brutale (`_exit` natif, signal, processus tué) peut perdre la dernière image.
 
 ### 8.3 Ce qui n'est pas testé, ou pas vérifié
 

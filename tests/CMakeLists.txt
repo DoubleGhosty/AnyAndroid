@@ -245,12 +245,13 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
     # CODE ANY: with GmsCore beside it (ADR-012), the Play Store's Dynamite client may restart its
     # process once GmsCore's modules are set up ("Module config changed, forcing restart"), as on
     # a fresh phone; its process is also system_server here, so the run ends with it (a separate
-    # system_server comes with activities in child processes, ADR-012 M2). The screen is tested.
+    # system_server comes with activities in child processes, ADR-012 M2). The screen is tested:
+    # the script waits for the logo's green, however long the start takes.
     aa_e2e(process-playstore-sign-in CODE ANY MATCH "cycle : com.google.android.finsky.unauthenticated.activity.UnauthenticatedMainActivity.onResume"
       FRAME 1080x1920 "540,300,#FFFFFF" "500,570,#34A853" "600,640,#FBBC04" "500,705,#EA4335" "470,640,#4285F4"
             "420,1342,#0B57D0" "660,1342,#0B57D0" "1043,95,#444746" "540,1700,#FFFFFF"
       ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-           --input "after-frames 1\nsleep 30000\nsettle 3000\nquit"
+           --input "after-frames 1\nwait-pixel 500 570 #34A853 240000\nsettle 3000\nquit"
            ${AA_GAPPS_DIR}/Phonesky.apk aa.host.ProcessLauncher com.android.vending)
     # ADR-012 M2d: "Sign in" on that screen asks GmsCore's com.google authenticator to add an
     # account; the intent it answers starts GmsCore's add-account activities in GmsCore's own
@@ -263,7 +264,7 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
         MATCH "cycle : auth.uiflows.addaccount.PreAddAccountActivity.onResume"
         ARGS exec --system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE}
              --host-dex ${AA_HOST_DEX}
-             --input "after-frames 1\nsleep 55000\nsettle 3000\ntap 540 1342\nsleep 120000\nquit"
+             --input "after-frames 1\nwait-pixel 500 570 #34A853 240000\nsleep 30000\nsettle 3000\ntap 540 1342\nsleep 120000\nquit"
              ${AA_GAPPS_DIR}/Phonesky.apk aa.host.ProcessLauncher com.android.vending)
       set_tests_properties(e2e-process-playstore-add-account PROPERTIES ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
     endif()

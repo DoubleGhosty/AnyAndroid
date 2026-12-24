@@ -566,6 +566,56 @@ int cmd_run(const Args& a) {
 // The display of the emulated device (DisplayService of the host code).
 using bridge::kDisplayHeight;
 using bridge::kDisplayWidth;
+
+// The file of --frame-out, written on a thread of its own: frames are presented on the threads that
+// read the other processes' messages, and a system call of an application that animates (the Play
+// Store's progress wheel) waited there behind the PNG of each of its frames, for up to 90 s. The
+// latest frame is kept, the ones it overtakes are skipped, and finish() writes the last one.
+class FrameFile {
+ public:
+  explicit FrameFile(fs::path path) : path_(std::move(path)) {
+    std::thread([this] { run(); }).detach();  // never destroyed: it lives as long as the process
+  }
+  void put(const bridge::PostedFrame& f) {
+    std::lock_guard<std::mutex> guard(lock_);
+    if (f.frame_number <= latest_.frame_number) return;
+    latest_ = f;
+    changed_.notify_all();
+  }
+  // Returns once the latest frame at the call is in the file.
+  void finish() {
+    std::unique_lock<std::mutex> guard(lock_);
+    finishing_ = true;
+    changed_.notify_all();
+    const int64_t last = latest_.frame_number;
+    changed_.wait(guard, [&] { return written_ >= last; });
+  }
+
+ private:
+  void run() {
+    std::unique_lock<std::mutex> guard(lock_);
+    for (;;) {
+      changed_.wait(guard, [&] { return latest_.frame_number > written_; });
+      const bridge::PostedFrame f = latest_;
+      guard.unlock();
+      write_frame_png(path_, f);
+      guard.lock();
+      written_ = f.frame_number;
+      changed_.notify_all();
+      // An animation: four files a second are enough to look at, and leave the processor to it.
+      changed_.wait_for(guard, std::chrono::milliseconds(250), [&] { return finishing_; });
+    }
+  }
+
+  const fs::path path_;
+  std::mutex lock_;
+  std::condition_variable changed_;
+  bridge::PostedFrame latest_;
+  int64_t written_ = 0;
+  bool finishing_ = false;
+};
+FrameFile* g_frame_file = nullptr;  // of `exec --frame-out`, set before any other thread
+
 // How long an input script's `after-frames` waits.
 constexpr int64_t kInputFramesTimeoutSeconds = 240;
 
@@ -589,6 +639,7 @@ struct FrameCounter {
 // `exec --input`: the script runs on its own thread, the events going
 // through the bridge's input dispatcher; `quit` ends the process.
 void print_audio_summary();
+[[noreturn]] void end_process(int code);
 
 void start_input_script(std::vector<backend::InputStep> steps, std::shared_ptr<FrameCounter> frames) {
   std::thread([steps = std::move(steps), frames] {
@@ -621,8 +672,7 @@ void start_input_script(std::vector<backend::InputStep> steps, std::shared_ptr<F
     };
     hooks.quit = [](int code) {
       print_audio_summary();
-      std::fflush(nullptr);
-      ExitProcess(UINT(code));
+      end_process(code);
     };
     hooks.error = [](const std::string& message) { err(message); };
     backend::run_input_script(steps, hooks);
@@ -639,6 +689,7 @@ void print_audio_summary() {
 // before anything they use is destroyed. Returning would destroy the runtime (its VFS, the
 // bridge's state) and then the static objects while they still run.
 [[noreturn]] void end_process(int code) {
+  if (g_frame_file) g_frame_file->finish();
   std::cout.flush();
   std::cerr.flush();
   std::fflush(nullptr);
@@ -856,10 +907,7 @@ int cmd_exec(const Args& a) {
       err("fenêtre impossible à créer (pas de bureau ?)");
       return kUsage;
     }
-    screen->set_on_close([] {
-      std::fflush(nullptr);
-      ExitProcess(0);
-    });
+    screen->set_on_close([] { end_process(0); });
     // The window's mouse and keyboard are the device's input (J8).
     screen->set_input({
         [](int32_t action, float x, float y) { bridge::inject_touch(bridge::TouchAction(action), x, y); },
@@ -871,17 +919,18 @@ int cmd_exec(const Args& a) {
   bridge::enable_host_notifications(screen != nullptr || a.has("--host-notifications"));
   auto frames = std::make_shared<FrameCounter>();
   if (a.has("--frame-out") || screen || input_steps) {
-    fs::path frame_path = a.has("--frame-out") ? path_from_utf8(a.get("--frame-out")) : fs::path();
+    if (a.has("--frame-out")) g_frame_file = new FrameFile(path_from_utf8(a.get("--frame-out")));
     // Frames are composed on the thread that presents them, several at once when two processes'
     // changes arrive together: a frame composed before another one may reach here after it. The
     // file and the window keep the latest frame (by its number), not the last one to arrive.
+    // The threads that present also carry the applications' system calls: nothing slow here.
     auto shown = std::make_shared<std::pair<std::mutex, int64_t>>();
-    bridge::set_frame_listener([frame_path, window = screen, frames, shown](const bridge::PostedFrame& f) {
+    bridge::set_frame_listener([window = screen, frames, shown](const bridge::PostedFrame& f) {
+      if (g_frame_file) g_frame_file->put(f);
       {
         std::lock_guard<std::mutex> guard(shown->first);
         if (f.frame_number > shown->second) {
           shown->second = f.frame_number;
-          if (!frame_path.empty()) write_frame_png(frame_path, f);
           if (window && f.pixels) window->present(f.width, f.height, f.pixels->data());
         }
       }
