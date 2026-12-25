@@ -1,6 +1,7 @@
 localhost : localhost/127.0.0.1, 1 adresse, nom inverse localhost
 TCP en boucle locale : BONJOUR, 262143 octets en écho, fin -1, 2 lignes puis fin de flux, pair /127.0.0.1, ports true, local /127.0.0.1
 options de socket : TCP_NODELAY true, SO_KEEPALIVE true, SO_LINGER 5, SO_REUSEADDR true, SO_TIMEOUT 1500
+étiquette de trafic : octet 7, retirée 0, encore -2, remise 0, hors socket -88, descripteur fermé -9
 délai de lecture : SocketTimeoutException après au moins 200 ms : true
 connexion refusée : ConnectException, ECONNREFUSED true
 connexion avec délai : connecté true, pair true

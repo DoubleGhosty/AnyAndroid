@@ -161,6 +161,7 @@ class NetSocket final : public vfs::OpenFile {
   uint64_t tx_bytes = 0, rx_bytes = 0;
   // Whether the connected peer is a loopback address (-1: not known yet), for the traffic count.
   std::atomic<int> loopback_peer{-1};
+  std::atomic<bool> tagged{false};  // in netd's cookie tag map (TrafficStats.tagSocket)
   std::deque<Passed> inbox, outbox;
 
  private:
@@ -253,6 +254,14 @@ std::shared_ptr<NetSocket> socket_arg(Runtime& rt, Handle java_fd, const char* f
   auto s = socket_of(fd);
   if (!s || s->pipe != NetSocket::Pipe::kNone) throw_errno(rt, function, lx::kENOTSOCK);
   return s;
+}
+
+// The same without an exception, for the natives that return the errno.
+std::shared_ptr<NetSocket> socket_to_tag(int32_t fd, int32_t& err) {
+  auto s = socket_of(fd);
+  if (s && s->pipe == NetSocket::Pipe::kNone) return s;
+  err = fd < 0 || (fd > 2 && !libcore_vfs().is_open(fd)) ? lx::kEBADF : lx::kENOTSOCK;
+  return nullptr;
 }
 
 // The Linux errno of a failed I/O on `s`: a pipe whose other end is closed
@@ -2684,6 +2693,25 @@ void register_nio_net(rt::NativeRegistry& r) {
     if (err) throw_socket_error(rt, err);
     return rt::ret_int(fd);
   }, S::kPartial, "AF_INET et AF_INET6 (TCP, UDP) sur Winsock");
+  // TrafficStats' SocketTagger, which every process attaches (RuntimeInit.commonInit): the checks
+  // of netd's BpfHandler::tagSocket and untagSocket, 0 or minus the errno. The bytes counted for
+  // the process are not split by tag.
+  constexpr const char* kTrafficStats = "Landroid/net/TrafficStats;";
+  r.bind(kTrafficStats, "native_tagSocketFd", "(Ljava/io/FileDescriptor;II)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int32_t err = 0;
+    const auto s = socket_to_tag(fd_of(rt, a.h(0)), err);
+    if (!s) return rt::ret_int(-err);
+    if (s->family != lx::kAfInet && s->family != lx::kAfInet6) return rt::ret_int(-lx::kEAFNOSUPPORT);
+    if (s->type != lx::kSockStream && s->type != lx::kSockDgram) return rt::ret_int(-lx::kEPROTONOSUPPORT);
+    s->tagged = true;
+    return rt::ret_int(0);
+  }, S::kPartial, "étiquette acceptée, octets non comptés par étiquette");
+  r.bind(kTrafficStats, "native_untagSocketFd", "(Ljava/io/FileDescriptor;)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    int32_t err = 0;
+    const auto s = socket_to_tag(fd_of(rt, a.h(0)), err);
+    if (!s) return rt::ret_int(-err);
+    return rt::ret_int(s->tagged.exchange(false) ? 0 : -lx::kENOENT);
+  }, S::kPartial, "étiquette acceptée, octets non comptés par étiquette");
   r.bind(net, "bind0", "(Ljava/io/FileDescriptor;ZZLjava/net/InetAddress;I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     int32_t fd = -1;
     auto s = nio_socket(rt, a.h(0), fd);

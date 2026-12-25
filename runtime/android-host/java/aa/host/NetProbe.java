@@ -74,6 +74,27 @@ public final class NetProbe {
             + s.getSoLinger() + ", SO_REUSEADDR " + s.getReuseAddress() + ", SO_TIMEOUT " + s.getSoTimeout();
       }
     });
+    check("étiquette de trafic", () -> {
+      // As GmsCore and OkHttp do: a tag for the thread, which each socket it opens then takes.
+      Class<?> stats = Class.forName("android.net.TrafficStats");
+      stats.getMethod("setThreadStatsTag", int.class).invoke(null, 0x1234);
+      try (ServerSocket server = new ServerSocket(0, 1, LOOPBACK);
+           Socket client = new Socket(LOOPBACK, server.getLocalPort());
+           Socket peer = server.accept()) {
+        client.getOutputStream().write(7);
+        int got = peer.getInputStream().read();
+        java.lang.reflect.Method tag = stats.getDeclaredMethod("native_tagSocketFd", java.io.FileDescriptor.class, int.class, int.class);
+        java.lang.reflect.Method untag = stats.getDeclaredMethod("native_untagSocketFd", java.io.FileDescriptor.class);
+        tag.setAccessible(true);
+        untag.setAccessible(true);
+        java.io.FileDescriptor fd = (java.io.FileDescriptor) Socket.class.getMethod("getFileDescriptor$").invoke(client);
+        return "octet " + got + ", retirée " + untag.invoke(null, fd) + ", encore " + untag.invoke(null, fd) + ", remise "
+            + tag.invoke(null, fd, 5, -1) + ", hors socket " + tag.invoke(null, java.io.FileDescriptor.out, 5, -1)
+            + ", descripteur fermé " + tag.invoke(null, new java.io.FileDescriptor(), 5, -1);
+      } finally {
+        stats.getMethod("clearThreadStatsTag").invoke(null);
+      }
+    });
     check("délai de lecture", () -> {
       try (ServerSocket server = new ServerSocket(0, 1, LOOPBACK);
            Socket client = new Socket(LOOPBACK, server.getLocalPort());
