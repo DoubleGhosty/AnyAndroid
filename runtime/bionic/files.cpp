@@ -756,10 +756,24 @@ struct LinuxIovec {
 };
 int64_t AA_SYSV bi_writev(int fd, const LinuxIovec* iov, int count) {
   if (count < 0 || count > 1024) return fail(kEINVAL);
+  if (int64_t r = socket_vector(fd, iov, count, true); r != -2) return r;
   int64_t total = 0;
   for (int i = 0; i < count; ++i) {
     if (iov[i].len == 0) continue;
     int64_t n = fd_write(fd, iov[i].base, iov[i].len);
+    if (n < 0) return total > 0 ? total : n;
+    total += n;
+    if (size_t(n) < iov[i].len) break;
+  }
+  return total;
+}
+int64_t AA_SYSV bi_readv(int fd, const LinuxIovec* iov, int count) {
+  if (count < 0 || count > 1024) return fail(kEINVAL);
+  if (int64_t r = socket_vector(fd, iov, count, false); r != -2) return r;
+  int64_t total = 0;
+  for (int i = 0; i < count; ++i) {
+    if (iov[i].len == 0) continue;
+    int64_t n = fd_read(fd, const_cast<void*>(iov[i].base), iov[i].len);
     if (n < 0) return total > 0 ? total : n;
     total += n;
     if (size_t(n) < iov[i].len) break;
@@ -919,6 +933,7 @@ int AA_SYSV bi_umount2(const char*, int) { return fail(kEPERM); }
 }  // namespace
 
 void add_files(Table& t) {
+  t["readv"] = addr(&bi_readv);
   t["writev"] = addr(&bi_writev);
   t["__pwrite_chk"] = addr(&bi_pwrite_chk);
   t["fallocate"] = addr(&bi_fallocate);

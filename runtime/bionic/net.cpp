@@ -7,10 +7,11 @@
 // Without the INTERNET permission socket() fails with EACCES and getaddrinfo with EAI_NODATA,
 // as Android's netd refuses them. Names are looked up in the image's /system/etc/hosts first,
 // then by Windows' resolver, as the libcore does.
-// pipe, pipe2 and socketpair make a pair of loopback sockets (Windows has no pipe that WSAPoll
-// waits on), as the libcore's pipes and OpenJDK's Windows PipeImpl.
-// Not here yet: AF_UNIX and AF_NETLINK sockets (EAFNOSUPPORT), ancillary data (SCM_RIGHTS), the
-// libcore's traffic accounting of these sockets; SOCK_SEQPACKET pairs keep no record boundaries.
+// pipe and pipe2 make a pair of loopback sockets (Windows has no pipe that WSAPoll waits on), as
+// the libcore's pipes and OpenJDK's Windows PipeImpl. AF_UNIX sockets are the libcore's
+// (Process::unix_sockets); without a runtime there is only socketpair, a pair of loopback sockets
+// whose SOCK_SEQPACKET keeps no record boundaries.
+// Not here yet: AF_NETLINK sockets (EAFNOSUPPORT), the libcore's traffic accounting of these sockets.
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
@@ -1520,6 +1521,7 @@ int64_t socket_read(int fd, void* buf, size_t n) {
       return fail(err.err);
     }
   }
+  if (is_unix_fd(fd)) return bi_recv(fd, buf, n, 0);  // records and datagrams whole
   int r = ::recv(h.s, static_cast<char*>(buf), int(n), 0);
   return r == SOCKET_ERROR ? wsa_fail() : r;
 }
@@ -1537,8 +1539,24 @@ int64_t socket_write(int fd, const void* buf, size_t n) {
       return fail(err.err);
     }
   }
+  if (is_unix_fd(fd)) return bi_send(fd, buf, n, 0);
   int r = ::send(h.s, static_cast<const char*>(buf), int(n), 0);
   return r == SOCKET_ERROR ? wsa_fail(true) : r;
+}
+
+// readv and writev of a socket: one message, -2 when `fd` is no socket (or a counter).
+int64_t socket_vector(int fd, const void* iov, int count, bool write) {
+  Held h;
+  int saved = error_number();
+  bool socket = fd > 2 && hold(fd, h) && !dynamic_cast<CounterFile*>(h.file.get());
+  if (!socket) {
+    error_number() = saved;
+    return -2;
+  }
+  Msghdr m{};
+  m.iov = static_cast<Iovec*>(const_cast<void*>(iov));  // struct iovec, which neither call changes
+  m.iovlen = size_t(count);
+  return write ? bi_sendmsg(fd, &m, 0) : bi_recvmsg(fd, &m, 0);
 }
 
 void add_net(Table& t) {

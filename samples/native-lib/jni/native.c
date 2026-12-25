@@ -62,6 +62,9 @@ extern long sendto(int, const void*, size_t, int, const void*, unsigned);
 extern long recvfrom(int, void*, size_t, int, void*, unsigned*);
 extern long sendmsg(int, const struct msghdr*, int);
 extern long recvmsg(int, struct msghdr*, int);
+extern long read(int, void*, size_t);
+extern long readv(int, const struct iovec*, int);
+extern long writev(int, const struct iovec*, int);
 extern int memcmp(const void*, const void*, size_t);
 extern void* memcpy(void*, const void*, size_t);
 extern size_t strlen(const char*);
@@ -130,7 +133,8 @@ jstring Java_com_anyandroid_samples_nativelib_MainActivity_stringFromJNI(JNIEnv*
 // AF_UNIX from native code: 0, or the number of the first check that failed. A connected pair,
 // a socket named by a path (bind, listen, connect, accept, the names Linux reports), a datagram to
 // an abstract name from an autobound socket, a descriptor passed with SCM_RIGHTS, and the
-// records of SOCK_SEQPACKET, SO_TYPE and SO_PEERCRED.
+// records of SOCK_SEQPACKET, SO_TYPE and SO_PEERCRED; read, write, readv and writev keep the same
+// records and datagrams as recv and send.
 static int unix_check(void) {
   char buf[64];
   int pair[2];
@@ -202,6 +206,19 @@ static int unix_check(void) {
   int cred[3] = {0, 0, 0};
   unsigned cred_len = sizeof cred;
   if (getsockopt(conn, 1, 17 /* SO_PEERCRED */, cred, &cred_len) != 0 || cred_len != 12 || cred[0] != getpid()) return 20;
+  // A record per write, one for the whole of a writev; read and readv take one each.
+  struct iovec two[2] = {{"trois", 5}, {"quatre", 6}};
+  if (write(seq[0], "un", 2) != 2 || writev(seq[0], two, 2) != 11 || writev(seq[0], two, 1) != 5) return 21;
+  if (read(seq[1], buf, sizeof buf) != 2 || memcmp(buf, "un", 2) != 0) return 22;
+  if (read(seq[1], buf, sizeof buf) != 11 || memcmp(buf, "troisquatre", 11) != 0) return 23;
+  struct iovec into[2] = {{buf, 2}, {buf + 8, 8}};
+  if (readv(seq[1], into, 2) != 5 || memcmp(buf, "tr", 2) != 0 || memcmp(buf + 8, "ois", 3) != 0) return 24;
+  int dgram[2];
+  if (socketpair(AF_UNIX, SOCK_DGRAM, 0, dgram) != 0) return 25;
+  if (writev(dgram[0], two, 2) != 11 || write(dgram[0], "fin", 3) != 3) return 26;
+  if (read(dgram[1], buf, sizeof buf) != 11 || memcmp(buf, "troisquatre", 11) != 0 || read(dgram[1], buf, 2) != 2) return 27;
+  close(dgram[0]);
+  close(dgram[1]);
   int fds[] = {pair[0], pair[1], server, client, conn, d1, d2, seq[0], seq[1]};
   for (int i = 0; i < 9; ++i) close(fds[i]);
   unlink(path);

@@ -157,6 +157,7 @@ R on_vfs(R failure, F f) {
 void socket_status_flags(int fd, int flags);
 int64_t socket_read(int fd, void* buf, size_t n);
 int64_t socket_write(int fd, const void* buf, size_t n);
+int64_t socket_vector(int fd, const void* iov, int count, bool write);  // readv, writev: struct iovec
 // net.cpp: a connected pair of loopback stream sockets (Windows SOCKETs), false on failure.
 bool loopback_socket_pair(uintptr_t out[2]);
 
