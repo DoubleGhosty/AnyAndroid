@@ -766,6 +766,8 @@ void register_process_binder(rt::NativeRegistry& r) {
          "priorités Linux sans effet");
   r.bind(proc, "getThreadPriority", "(I)I", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(proc, "getThreadScheduler", "(I)I", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
+  // No cgroup here: get_sched_policy says SP_FOREGROUND (1) of a thread that is in the root one.
+  r.bind(proc, "getProcessGroup", "(I)I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(1); });
   // Process.setArgV0: the process's name for native code (__progname of the bionic shims).
   r.bind(proc, "setArgV0Native", "(Ljava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (a.h(0) != kNull) bionic::set_program_name(rt.string_utf8(a.h(0)));

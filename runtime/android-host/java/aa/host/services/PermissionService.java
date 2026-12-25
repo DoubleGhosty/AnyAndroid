@@ -11,8 +11,8 @@ import java.util.Map;
 
 /**
  * The "permissionmgr" service (ADR-006 J3). Permission state is the package service's: the
- * permissions the manifest requests are granted. No split permissions are declared (the device
- * configuration's split-permission list is not read yet).
+ * permissions the manifest requests are granted. The split permissions are the image's
+ * (SplitPermissions).
  *
  * <p>The permission registry (PermissionRegistry) holds the platform's permissions, read from the
  * &lt;permission&gt; elements of framework-res's manifest as ParsedPermissionUtils.parsePermission
@@ -59,7 +59,13 @@ public final class PermissionService extends IPermissionManager.Stub {
   /** PackageManager.FLAG_PERMISSION_*. */
   private static final int FLAG_PERMISSION_USER_SET = 1, FLAG_PERMISSION_USER_FIXED = 2,
       FLAG_PERMISSION_POLICY_FIXED = 4, FLAG_PERMISSION_SYSTEM_FIXED = 0x10, FLAG_PERMISSION_GRANTED_BY_DEFAULT = 0x20,
-      FLAG_PERMISSION_APPLY_RESTRICTION = 0x4000, FLAGS_PERMISSION_RESTRICTION_ANY_EXEMPT = 0x3800;
+      FLAG_PERMISSION_REVOKE_WHEN_REQUESTED = 0x80, FLAG_PERMISSION_APPLY_RESTRICTION = 0x4000,
+      FLAGS_PERMISSION_RESTRICTION_ANY_EXEMPT = 0x3800;
+  /** AppIdPermissionPolicy.NO_IMPLICIT_FLAG_PERMISSIONS. */
+  private static final List<String> NO_IMPLICIT_FLAG_PERMISSIONS = java.util.Arrays.asList(
+      "android.permission.ACCESS_MEDIA_LOCATION", "android.permission.ACTIVITY_RECOGNITION",
+      "android.permission.READ_MEDIA_AUDIO", "android.permission.READ_MEDIA_IMAGES",
+      "android.permission.READ_MEDIA_VIDEO", "android.permission.READ_MEDIA_VISUAL_USER_SELECTED");
   /** Context.PERMISSION_REQUEST_STATE_GRANTED, REQUESTABLE, UNREQUESTABLE. */
   private static final int REQUEST_STATE_GRANTED = 0, REQUEST_STATE_REQUESTABLE = 1, REQUEST_STATE_UNREQUESTABLE = 2;
   /** PermissionManager.CACHE_KEY_PACKAGE_INFO_CACHE's api: checkPermission's cache in every process. */
@@ -96,7 +102,21 @@ public final class PermissionService extends IPermissionManager.Stub {
     if (p.requestedPermissions == null || !p.requestedPermissions.contains(permName)) {
       throw new SecurityException("Package " + packageName + " has not requested permission " + permName);
     }
-    return packages.isUserControlled(p, permName) ? p : null;
+    return userControlled(p, permName) ? p : null;
+  }
+
+  /**
+   * PackageService.isUserControlled, once the state of a permission the package has only by a split
+   * is there: PermissionFlags.IMPLICIT, FLAG_PERMISSION_REVOKE_WHEN_REQUESTED
+   * (AppIdPermissionPolicy.inheritImplicitPermissionStates).
+   */
+  private boolean userControlled(android.content.pm.PackageParser.Package p, String permName) {
+    if (!packages.isUserControlled(p, permName)) return false;
+    if (p.implicitPermissions != null && p.implicitPermissions.contains(permName)
+        && !NO_IMPLICIT_FLAG_PERMISSIONS.contains(permName)) {
+      runtime.initialFlags(p.packageName, permName, FLAG_PERMISSION_REVOKE_WHEN_REQUESTED);
+    }
+    return true;
   }
 
   /** IPermissionManager.grantRuntimePermission (setRuntimePermissionGranted, granted). */
@@ -142,7 +162,7 @@ public final class PermissionService extends IPermissionManager.Stub {
         "android.permission.REVOKE_RUNTIME_PERMISSIONS", "android.permission.GET_RUNTIME_PERMISSIONS");
     android.content.pm.PackageParser.Package p = packages.parsedPackage(packageName);
     if (p == null || registry().get(permName) == null) return 0;
-    if (!packages.isUserControlled(p, permName)) {
+    if (!userControlled(p, permName)) {
       // The image's packages hold their runtime permissions by default (DefaultPermissionGrantPolicy).
       return isRuntime(permName) && p.requestedPermissions != null && p.requestedPermissions.contains(permName)
           && (p.applicationInfo.flags & 1) != 0 ? FLAG_PERMISSION_GRANTED_BY_DEFAULT : 0;
@@ -179,7 +199,7 @@ public final class PermissionService extends IPermissionManager.Stub {
       System.err.println("E/PermissionManager: Permission " + permName + " isn't requested by package " + packageName);
       return;
     }
-    if (!packages.isUserControlled(p, permName)) return;
+    if (!userControlled(p, permName)) return;
     if (runtime.updateFlags(packageName, permName, flagMask, flagValues)) changed(p.applicationInfo.uid);
   }
 
@@ -276,8 +296,8 @@ public final class PermissionService extends IPermissionManager.Stub {
   }
 
   @Override
-  public List getSplitPermissions(boolean upgrade) {
-    return new ArrayList<>();
+  public List getSplitPermissions(boolean includeDisabled) {
+    return SplitPermissions.parcelables(includeDisabled);
   }
 
   @Override

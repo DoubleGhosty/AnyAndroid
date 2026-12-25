@@ -124,6 +124,8 @@ public final class ActivityService extends IActivityManager.Stub {
     this.broadcasts.setProcessList(processes);
     this.intentSenders = new PendingIntentController(packages, alarms, services, broadcasts);
     ActivityTaskService.sIntentSenders = intentSenders;
+    // MediaProvider scans the shared storage once its process is there (StorageSessionController).
+    this.processes.setAttachListener(new StorageSessions(packages, services)::processAttached);
     // The activities of a process that dies leave the history (ADR-012 M2c).
     this.processes.addDeathListener(ActivityTaskService::processDied);
   }

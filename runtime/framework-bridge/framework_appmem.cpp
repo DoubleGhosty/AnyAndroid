@@ -209,16 +209,27 @@ int32_t appmem_attach_region(rt::Runtime& rt, const std::string& name, bool read
 }
 
 void register_appmem_natives(rt::NativeRegistry& r) {
-  // android_os_storage_StorageManager.cpp setQuotaProjectId: the project quota id of a file, set
-  // by ioctl(FS_IOC_FSSETXATTR); NTFS has no project quotas, so the FS_IOC_FSGETXATTR the code
-  // does first fails and the answer is false, as on a file system without them.
+  // android_os_storage_StorageManager.cpp setQuotaProjectId: the project quota id of a file
+  // (FS_IOC_FSSETXATTR), which every device's /data accepts and MediaProvider sets on each file it
+  // indexes. Only the quota accounts of installd read it back, and there are none here: the file is
+  // opened as the original does, then the id is dropped.
   r.bind("Landroid/os/storage/StorageManager;", "setQuotaProjectId", "(Ljava/lang/String;J)Z",
          [](Runtime& rt, NativeArgs& a) -> uint64_t {
-           std::string path = a.h(0) != rt::kNull ? rt.string_utf8(a.h(0)) : std::string();
-           std::fprintf(stderr, "E/StorageManager: Failed to get extended attributes for %s to get project id.\n",
-                        path.c_str());
-           return rt::ret_bool(false);
-         }, S::kPartial, "pas de quotas par projet (NTFS)");
+           if (a.h(0) == rt::kNull) rt.throw_npe("path");
+           const std::string path = rt.string_utf8(a.h(0));
+           const int64_t project = a.i64(1);
+           if (project > int64_t(UINT32_MAX)) {
+             std::fprintf(stderr, "E/StorageManager: Invalid project id: %lld\n", static_cast<long long>(project));
+             return rt::ret_bool(false);
+           }
+           try {
+             libcore_vfs().stat(path);
+           } catch (const vfs::VfsError&) {
+             std::fprintf(stderr, "E/StorageManager: Failed to open %s to set project id.\n", path.c_str());
+             return rt::ret_bool(false);
+           }
+           return rt::ret_bool(true);
+         }, S::kPartial, "identifiant de quota non conservé : aucun compte d'espace par projet");
   // android.os.SharedMemory (android_os_SharedMemory.cpp): ashmem_create_region, its size and
   // its protection mask, on a Windows section (vfs::shared_memory): Os.mmap maps it, and a
   // descriptor of it travels to another process as the section, duplicated (process_ipc.cpp).

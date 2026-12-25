@@ -351,6 +351,15 @@ public final class ServicesProbe {
           .append(" arrière-plan ").append(Reflect.get(pi, "backgroundPermission")).append(";");
     }
     System.out.println(out);
+    // The image's split permissions, as PackageParser and PermissionController read them.
+    Method splits = Class.forName("android.permission.IPermissionManager").getMethod("getSplitPermissions", boolean.class);
+    StringBuilder derived = new StringBuilder();
+    for (Object split : (java.util.List<?>) splits.invoke(pm, false)) {
+      if (!"android.permission.WRITE_EXTERNAL_STORAGE".equals(Reflect.call(split, "getSplitPermission"))) continue;
+      derived.append(" ").append(Reflect.call(split, "getNewPermissions")).append(" sous ").append(Reflect.call(split, "getTargetSdk"));
+    }
+    System.out.println("permissions dérivées : " + ((java.util.List<?>) splits.invoke(pm, false)).size() + " règles, "
+        + ((java.util.List<?>) splits.invoke(pm, true)).size() + " avec les désactivées ; WRITE_EXTERNAL_STORAGE" + derived);
     ApplicationInfo platform = ActivityThread.getPackageManager().getApplicationInfo("android", 0, 0);
     System.out.println("plateforme : " + platform.packageName + ", uid " + platform.uid + ", " + platform.sourceDir
         + ", processus " + platform.processName);

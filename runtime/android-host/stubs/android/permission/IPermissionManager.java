@@ -11,7 +11,7 @@ import java.util.List;
 public interface IPermissionManager extends IInterface {
   android.content.pm.PermissionInfo getPermissionInfo(String permName, String packageName, int flags);
 
-  List getSplitPermissions(boolean upgrade) throws RemoteException;
+  List getSplitPermissions(boolean includeDisabled) throws RemoteException;
 
   int checkPermission(String packageName, String permissionName, String persistentDeviceId, int userId)
       throws RemoteException;

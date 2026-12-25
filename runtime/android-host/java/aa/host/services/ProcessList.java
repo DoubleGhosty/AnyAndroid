@@ -31,6 +31,7 @@ final class ProcessList {
   private final Map<String, List<Runnable>> failures = new HashMap<>();
   private final Set<String> starting = new HashSet<>();
   private final List<java.util.function.Consumer<String>> deathListeners = new ArrayList<>();
+  private java.util.function.Consumer<String> attachListener;
 
   ProcessList(PackageService packages) {
     this.packages = packages;
@@ -155,6 +156,12 @@ final class ProcessList {
       failures.remove(key);
     }
     if (run != null) for (Runnable r : run) r.run();
+    if (attachListener != null) attachListener.accept(packageOf(key));
+  }
+
+  /** Told the package of each process that attaches; set before any process starts. */
+  void setAttachListener(java.util.function.Consumer<String> listener) {
+    attachListener = listener;
   }
 
   /** Listeners of process deaths: they get the process's key ({@link #key}). */

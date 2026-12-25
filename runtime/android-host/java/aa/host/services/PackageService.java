@@ -1195,7 +1195,19 @@ public final class PackageService extends IPackageManager.Stub {
   private boolean holds(PackageParser.Package p, String permName) {
     if (p.requestedPermissions == null || !p.requestedPermissions.contains(permName)) return false;
     if (!isUserControlled(p, permName)) return true;
-    return runtimePermissions.isGranted(p.packageName, permName);
+    return runtimePermissions.isGranted(p.packageName, permName) || isGrantedByImplicit(p, permName);
+  }
+
+  /**
+   * PermissionFlags.IMPLICIT_GRANTED (AppIdPermissionPolicy.evaluatePermissionState): a permission
+   * the package has only by a split, one of whose sources is not a runtime permission (BLUETOOTH:
+   * BLUETOOTH_SCAN), is granted without asking. Not done: APP_OP_REVOKED, the user refusing it in
+   * the settings.
+   */
+  private boolean isGrantedByImplicit(PackageParser.Package p, String permName) {
+    if (p.implicitPermissions == null || !p.implicitPermissions.contains(permName)) return false;
+    for (String source : SplitPermissions.sources(permName)) if (!runtimePermission.test(source)) return true;
+    return false;
   }
 
   /** Permissions the manifest requests are granted, a runtime one when the user granted it. */

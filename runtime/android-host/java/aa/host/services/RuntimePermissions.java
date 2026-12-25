@@ -55,6 +55,11 @@ final class RuntimePermissions {
     return s == null ? 0 : s.flags;
   }
 
+  /** The flags of a permission without a state yet (not written until a change). */
+  synchronized void initialFlags(String packageName, String permission, int flags) {
+    if (state(packageName, permission, false) == null) state(packageName, permission, true).flags = flags;
+  }
+
   /** Sets the grant; returns whether it changed. */
   synchronized boolean setGranted(String packageName, String permission, boolean granted) {
     State s = state(packageName, permission, true);

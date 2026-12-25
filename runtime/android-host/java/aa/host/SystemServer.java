@@ -83,7 +83,7 @@ public final class SystemServer {
     ServiceManager.addService("shortcut", new ShortcutService());
     ServiceManager.addService("user", new UserService(packages));
     ServiceManager.addService("overlay", new aa.host.services.OverlayService());
-    ServiceManager.addService("mount", new aa.host.services.StorageService());
+    ServiceManager.addService("mount", new aa.host.services.StorageService(packages));
     ServiceManager.addService("telephony.registry", new aa.host.services.TelephonyRegistryService());
     ServiceManager.addService("statsmanager", new aa.host.services.StatsManagerService(packages));
     ServiceManager.addService("lock_settings", new aa.host.services.LockSettingsService(packages));

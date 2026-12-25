@@ -1,13 +1,111 @@
 package aa.host.services;
 
+import android.os.Binder;
+import java.io.File;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 /**
- * The "mount" service (StorageManagerService), reduced to the volumes: one, the user's primary
- * shared storage, emulated on /data/media (/storage/emulated/0 in the sandbox), always mounted,
- * as VolumeInfo.buildStorageVolume describes it. No removable or adopted storage.
+ * The "mount" service (StorageManagerService, android-17.0.0_r1), reduced to the volumes: one, the
+ * user's primary shared storage, emulated on /data/media (/storage/emulated/0 in the sandbox),
+ * always mounted, as VolumeInfo.buildStorageVolume describes it. No removable or adopted storage.
+ * mkdirs makes the applications' directories in it (Android/data/&lt;package&gt;...).
  */
 public final class StorageService extends android.os.storage.IStorageManager.Stub {
-  public StorageService() {
+  /** KNOWN_APP_DIR_PATHS: the user (2) and the package (3) of an application's directory. */
+  private static final Pattern KNOWN_APP_DIR_PATHS = Pattern.compile(
+      "(?i)(^/storage/[^/]+/(?:([0-9]+)/)?Android/(?:data|media|obb|sandbox)/)([^/]+)(/.*)?");
+
+  private final PackageService packages;
+  private String cloudMediaProvider;
+
+  public StorageService(PackageService packages) {
     super(LocalPermissionEnforcer.INSTANCE);
+    this.packages = packages;
+  }
+
+  /**
+   * mkdirs: a directory of the caller's own, which it cannot make itself where it does not exist
+   * yet (Context.getExternalCacheDir, getExternalFilesDirs). vold's setupAppDir makes the path;
+   * the sandbox has no owner, mode or project id to set. Not done: PROPERTY_NO_APP_DATA_STORAGE
+   * (getPropertyAsUser).
+   */
+  public void mkdirs(String callingPkg, String appPath) {
+    int uid = Binder.getCallingUid();
+    if (packages.getPackageUid(callingPkg, 0, 0) != uid && !sharesUid(callingPkg, uid)) {
+      throw new SecurityException("Package " + callingPkg + " does not belong to " + uid);  // AppOpsManager.checkPackage
+    }
+    File appFile;
+    try {
+      appFile = new File(appPath).getCanonicalFile();
+    } catch (java.io.IOException e) {
+      throw new IllegalStateException("Failed to resolve " + appPath + ": " + e);
+    }
+    Matcher matcher = KNOWN_APP_DIR_PATHS.matcher(appFile.getAbsolutePath() + "/");
+    if (!matcher.matches()) {
+      throw new SecurityException("Invalid mkdirs path: " + appFile + " is not a known app path.");
+    }
+    if (!matcher.group(3).equals(callingPkg)) {
+      throw new SecurityException("Invalid mkdirs path: " + appFile + " does not contain calling package " + callingPkg);
+    }
+    if (matcher.group(2) != null && !matcher.group(2).equals("0")) {
+      throw new SecurityException("Invalid mkdirs path: " + appFile + " does not match calling user id 0");
+    }
+    if (!appFile.mkdirs() && !appFile.isDirectory()) throw new IllegalStateException("Failed to prepare " + appFile + "/");
+  }
+
+  private boolean sharesUid(String packageName, int uid) {
+    String[] names = packages.getPackagesForUid(uid);
+    return names != null && java.util.Arrays.asList(names).contains(packageName);
+  }
+
+  /**
+   * fixupAppDir: vold gives an application's directory its owner and project id again. The sandbox
+   * has neither: the path is only checked.
+   */
+  public void fixupAppDir(String path) {
+    Matcher matcher = KNOWN_APP_DIR_PATHS.matcher(path);
+    if (!matcher.matches()) {
+      System.err.println("E/StorageManagerService: Path " + path + " is not a valid application-specific directory");
+    } else if (matcher.group(2) == null) {
+      System.err.println("E/StorageManagerService: Asked to fixup an app dir without a userId: " + path);
+    } else if (packages.getPackageUid(matcher.group(3), 0, 0) == -1) {
+      System.err.println("E/StorageManagerService: Couldn't find package to fixup app dir " + path);
+    }
+  }
+
+  /** registerListener, unregisterListener: the volumes never change state, there is nothing to tell. */
+  public void registerListener(android.os.storage.IStorageEventListener listener) {}
+
+  public void unregisterListener(android.os.storage.IStorageEventListener listener) {}
+
+  /** isCeStorageUnlocked: user 0's storage has no lock of its own here (UserService: unlocked). */
+  public boolean isCeStorageUnlocked(int userId) {
+    return userId == 0;
+  }
+
+  /** setCloudMediaProvider: for MediaProvider alone (enforceExternalStorageService). */
+  public void setCloudMediaProvider(String authority) {
+    int uid = Binder.getCallingUid();
+    if (packages.checkUidPermission("android.permission.WRITE_MEDIA_STORAGE", uid) != 0) {
+      throw new SecurityException("Neither user " + uid + " nor current process has android.permission.WRITE_MEDIA_STORAGE.");
+    }
+    android.content.pm.ProviderInfo media = packages.resolveContentProvider("media", 0, 0);
+    if (media == null || media.applicationInfo.uid != uid) {
+      throw new SecurityException("Only the ExternalStorageService is permitted");
+    }
+    synchronized (this) {
+      cloudMediaProvider = authority;
+    }
+  }
+
+  /** getCloudMediaProvider: null when none is set or when its package is not there. */
+  public String getCloudMediaProvider() {
+    String authority;
+    synchronized (this) {
+      authority = cloudMediaProvider;
+    }
+    return authority == null || packages.resolveContentProvider(authority, 0, 0) == null ? null : authority;
   }
 
   /** StorageManager.UUID_PRIVATE_INTERNAL: the primary storage is internal. */
@@ -20,22 +118,26 @@ public final class StorageService extends android.os.storage.IStorageManager.Stu
    * writable, mounted and visible).
    */
   public android.os.storage.StorageVolume[] getVolumeList(int userId, String callingPackage, int flags) {
+    android.os.storage.StorageVolume[] out = (android.os.storage.StorageVolume[])
+        java.lang.reflect.Array.newInstance(aa.host.Reflect.type("android.os.storage.StorageVolume"), 1);
+    out[0] = primaryVolume(userId);
+    return out;
+  }
+
+  /** VolumeInfo.buildStorageVolume of the emulated volume of `userId`. */
+  static android.os.storage.StorageVolume primaryVolume(int userId) {
     try {
       Object res = aa.host.Reflect.callStatic(aa.host.Reflect.type("android.content.res.Resources"), "getSystem");
       int label = (Integer) aa.host.Reflect.call(res, "getIdentifier", "storage_internal", "string", "android");
       String description = (String) aa.host.Reflect.call(res, "getString", label);
       Class<?> type = aa.host.Reflect.type("android.os.storage.StorageVolume");
       Object owner = aa.host.Reflect.callStatic(aa.host.Reflect.type("android.os.UserHandle"), "of", userId);
-      Object volume = type.getConstructor(String.class, java.io.File.class, java.io.File.class, String.class,
+      return (android.os.storage.StorageVolume) type.getConstructor(String.class, java.io.File.class, java.io.File.class, String.class,
           boolean.class, boolean.class, boolean.class, boolean.class, boolean.class, long.class,
           aa.host.Reflect.type("android.os.UserHandle"), java.util.UUID.class, String.class, String.class)
-          .newInstance("emulated;" + userId, new java.io.File("/storage/emulated/" + userId),
-              new java.io.File("/data/media/" + userId), description, true, false, true, false, false, 0L, owner,
+          .newInstance("emulated;" + userId, new File("/storage/emulated/" + userId),
+              new File("/data/media/" + userId), description, true, false, true, false, false, 0L, owner,
               null, null, "mounted");
-      android.os.storage.StorageVolume[] out =
-          (android.os.storage.StorageVolume[]) java.lang.reflect.Array.newInstance(type, 1);
-      out[0] = (android.os.storage.StorageVolume) volume;
-      return out;
     } catch (ReflectiveOperationException e) {
       throw new IllegalStateException(e);
     }

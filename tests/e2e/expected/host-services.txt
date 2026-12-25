@@ -160,6 +160,10 @@ service : PermissionService.getPermissionInfo
 service : PermissionService.getPermissionInfo
 service : PermissionService.getPermissionInfo
 permissions : ACCESS_COARSE_LOCATION niveau 0x1001 drapeaux 0x40000020 groupe android.permission-group.UNDEFINED paquet android libellé ressource arrière-plan android.permission.ACCESS_BACKGROUND_LOCATION; INTERNET niveau 0x1000 drapeaux 0x40000000 groupe null paquet android libellé ressource arrière-plan null; READ_SMS niveau 0x1 drapeaux 0x40000024 groupe android.permission-group.UNDEFINED paquet android libellé ressource arrière-plan null; INSTALL_PACKAGES niveau 0x12 drapeaux 0x40000000 groupe null paquet android libellé aucun arrière-plan null; PERMISSION inconnue
+service : PermissionService.getSplitPermissions
+service : PermissionService.getSplitPermissions
+service : PermissionService.getSplitPermissions
+permissions dérivées : 27 règles, 27 avec les désactivées ; WRITE_EXTERNAL_STORAGE [android.permission.READ_EXTERNAL_STORAGE] sous 10001 [android.permission.ACCESS_MEDIA_LOCATION] sous 29 [android.permission.READ_MEDIA_AUDIO] sous 33 [android.permission.READ_MEDIA_VIDEO] sous 33 [android.permission.READ_MEDIA_IMAGES] sous 33
 plateforme : android, uid 1000, /system/framework/framework-res.apk, processus system
 service : LocalServiceManager.checkService2
 service : LegacyPermissionService.checkDeviceIdentifierAccess
@@ -277,4 +281,4 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 772 méthodes dans 73 classes, toutes reconnues
+surcharges : 779 méthodes dans 73 classes, toutes reconnues

@@ -49,6 +49,7 @@ public class PackageParser {
     public ArrayList<Service> services;
     public ArrayList<Provider> providers;
     public ArrayList<String> requestedPermissions;
+    public ArrayList<String> implicitPermissions;
     public ArrayList<Permission> permissions;
     public ArrayList<String> usesLibraries;
     public ArrayList<String> usesOptionalLibraries;
