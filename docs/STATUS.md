@@ -1,7 +1,7 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 25 décembre 2026.* `main` compte 173 suites (`ctest`, configuration complète) et 282
-tests unitaires, **toutes vertes en un seul passage** (1457 s, aucune sautée). Ce qui marche, ce
+*Mis à jour le 25 décembre 2026.* `main` compte 176 suites (`ctest`, configuration complète) et 302
+tests unitaires, **toutes vertes en un seul passage** (1263 s, aucune sautée). Ce qui marche, ce
 qui n'est pas testé et les défauts connus : [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
@@ -528,11 +528,11 @@ accès bruts après l'AudioSpecificConfig et en ADTS ; cinq images H.264 80x60 d
 `host-media-codec` (`MediaCodecProbe` sur le vrai `MediaCodec` d'Android 17 : liste et
 `findDecoderForFormat`, noms et alias, décodage synchrone par index et par tableaux, tampon de
 configuration, NV12, mode asynchrone), lancé trois fois. Sans Media Foundation (Windows Server
-sans sa fonctionnalité, éditions N ; `AA_NO_MEDIA_FOUNDATION=1` pour le reproduire), la liste est
-vide comme sur un appareil sans codec : les tests le disent et l'e2e est sauté (vérifié). Non
+sans sa fonctionnalité, éditions N ; `AA_NO_MEDIA_FOUNDATION=1` pour le reproduire), la liste n'a
+plus que le MP3 (vide avant lui) : les tests le disent et l'e2e est sauté (vérifié). Non
 faits : encodeurs, `getOutputImage` (null), modèle par blocs (`LinearBlock`),
 `MediaCrypto`, tunnel (la sortie sur une `Surface` est faite, voir « Vidéo sur une `Surface` ») ; HE-AAC non vérifié ; le décodage se fait dans `queueInputBuffer`, verrou
-global tenu ; MP3, Vorbis, Opus, VP8/VP9, AV1 et HEVC n'ont pas de `MediaCodec`.
+global tenu ; Vorbis, Opus, VP8/VP9, AV1 et HEVC n'ont pas de `MediaCodec` (le MP3 : voir plus bas).
 
 **Conteneurs : `MediaExtractor` sur MP4 et ADTS, l'AAC dans `MediaPlayer`** (23 décembre).
 `media_extractor.cpp` reprend `MPEG4Extractor`, `SampleTable`, `AACExtractor` et
@@ -572,8 +572,22 @@ préparés, lus jusqu'au bout ; 232 ms, et 500 pour le MP4, dont les images dure
 sautés et `host-media-extractor` passe. Non faits : MP4 fragmenté (`moof`), pistes chiffrées
 (`getSampleCryptoInfo` : faux), sources http, `MediaCas`, Vorbis dans MP4, autres entrées
 d'échantillons (`mp4v`, `samr`, Opus, FLAC, AV1, VP9… rendues `application/octet-stream`), clés
-de couleur (`colr`) et HDR, autres extracteurs (MP3, Ogg, WAV, Matroska, MPEG-2 TS) ; dans
+de couleur (`colr`) et HDR, autres extracteurs (Ogg, WAV, Matroska, MPEG-2 TS) ; dans
 `MediaPlayer`, le retard et le remplissage de l'encodeur ne sont pas retirés.
+
+**MP3 dans `MediaExtractor` et `MediaCodec`** (25 décembre). `media_mp3_extractor.cpp` reprend
+`MP3Extractor` (resynchronisation sur quatre trames, balises ID3v2 sautées, tables Xing/Info et VBRI,
+délais LAME et `iTunSMPB`) : pas de table d'échantillons, les trames sont trouvées en lisant ; comme
+`MP3Source`, `seekTo` ne regarde pas son mode. `media_mp3_decoder.cpp` reprend `C2SoftMp3Dec` puis le
+`SkipCutBuffer` de `CCodec` (`c2.android.mp3.decoder`, alias `OMX.google.mp3.decoder`), sur le décodeur
+d'AOSP déjà utilisé par `MediaPlayer` : il existe sans Media Foundation, et `libmediandk` y passe aussi.
+Preuve : tests `media_mp3_*` et `mediandk_mp3` (positions et durées de `ffprobe` ; 22 050 échantillons,
+la sinusoïde d'origine retrouvée à 0,001 échantillon près ; 1 500 fichiers abîmés et 1 500 tampons
+hostiles sans plantage), avec et sans Media Foundation, et e2e `host-media-mp3` (vrais
+`MediaExtractor`, `MediaCodecList` et `MediaCodec`), lancé trois fois. Non faits : décodeurs des
+couches I et II (la piste est annoncée, sans codec), retrait des délais de l'encodeur pour l'AAC, qu'AOSP
+fait aussi. Non vérifiés : un VBRI d'un vrai encodeur (celui des tests est construit à la main), la
+comparaison avec un appareil.
 
 **`libmediandk` pour le code natif** (24 décembre). `mediandk_native.cpp` donne aux `.so` x86_64 et
 arm64 `AMediaFormat` (valeurs typées d'`AMessage`, texte de `toString`, 163 clés avec leurs vraies

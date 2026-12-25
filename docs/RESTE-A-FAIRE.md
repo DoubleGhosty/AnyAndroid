@@ -80,6 +80,11 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 - *Effort* : M. *Utilisateur* : non.
 
 **Bibliothèques NDK de la plateforme.**
+- *Mesure* : `tools/dev/ndk_coverage.py` compare les symboles des vraies bibliothèques de l'image aux
+  nôtres (une bibliothèque dont un symbole manque ne se charge pas). Le 25 décembre : `libm` 286/286,
+  `libc` 676/1454, `liblog` 18/56, `libz` 60/99, `libandroid` 215/459, `libmediandk` 237/379, GLES 2/3
+  409/846 ; rien pour `libaaudio`, `libOpenSLES`, `libvulkan`, `libbinder_ndk`, `libcamera2ndk`,
+  `libamidi` et `libsync`.
 - *Manque* : `libjnigraphics` ne gère que les `Bitmap` ARGB_8888. `libandroid` a
   `ALooper`, `ANativeWindow`, `ANativeActivity`, `AInputQueue`, `AAssetManager`, `AConfiguration`,
   `AChoreographer` et `ASensorManager` (sans capteur) depuis le 24 décembre ; il lui manque
@@ -179,9 +184,9 @@ Gallery2 et `SurfaceTexture` aussi depuis le 25 décembre (e2e `process-gallery-
 Restent : un vrai jeu (critère de GL3), les images EGL, `TextureView` (décision), Vulkan. Défauts connus : HANDOFF §8.5. *Effort* : XL.
 
 **Codecs média.** `MediaCodec` décode AAC et H.264 sur Media Foundation depuis le 23 décembre
-(`framework_media_codec.cpp`, `media_codec_mf.cpp`, e2e `host-media-codec`) ; `MediaPlayer` lit
-WAV, Ogg Vorbis, MP3 et AAC ; `MediaExtractor` lit MP4, M4A et ADTS (e2e `host-media-extractor*`,
-`process-media-player-aac`). La sortie vidéo sur une `Surface` est faite depuis le 25 décembre (e2e `process-video*`,
+(`framework_media_codec.cpp`, `media_codec_mf.cpp`, e2e `host-media-codec`), et MP3 sans elle depuis le
+25 décembre ; `MediaPlayer` lit WAV, Ogg Vorbis, MP3 et AAC ; `MediaExtractor` lit MP4, M4A, ADTS et MP3
+(e2e `host-media-extractor*`, `host-media-mp3`, `process-media-player-aac`). La sortie vidéo sur une `Surface` est faite depuis le 25 décembre (e2e `process-video*`,
 `process-native-video*`), celle de `MediaPlayer` et de `VideoView` aussi (e2e `process-video-view`,
 `process-media-player-video`). Restent : le MP4 fragmenté et les autres conteneurs, la vitesse de lecture et les
 sous-titres de `MediaPlayer`, ses flux réseau, les encodeurs, Opus, FLAC, VP8/VP9,
