@@ -311,24 +311,9 @@ class Reader {
     blit_(0, 0, w, h, 0, h, w, 0, kColorBufferBit, kNearest);
     attach_(kReadFramebuffer, kColorAttachment0, kRenderbuffer, 0);
     bind_framebuffer_(kReadFramebuffer, upright_);
-    std::shared_ptr<PixelBuffer> out = buffer(size_t(w) * size_t(h));
+    std::shared_ptr<PixelBuffer> out = buffers_.take(size_t(w) * size_t(h));
     read_pixels_(0, 0, w, h, kRgba, kUnsignedByte, out->data.data());
     return out;
-  }
-
-  // A buffer nobody else holds, or a new one: 8 MiB zeroed and mapped again for every image of a
-  // 1080x1920 window otherwise.
-  std::shared_ptr<PixelBuffer> buffer(size_t size) {
-    std::erase_if(buffers_, [&](const auto& b) { return b->data.size() != size; });
-    for (const auto& b : buffers_) {
-      if (b.use_count() != 1) continue;
-      std::atomic_thread_fence(std::memory_order_acquire);  // after what its last holder did
-      return b;
-    }
-    auto b = std::make_shared<PixelBuffer>();
-    b->data.resize(size);
-    if (buffers_.size() < size_t(kColorBuffers)) buffers_.push_back(b);
-    return b;
   }
 
   HDC dc_ = nullptr;
@@ -350,7 +335,7 @@ class Reader {
   DeleteObjects delete_renderbuffers_ = nullptr;
   unsigned source_ = 0, upright_ = 0, upright_color_ = 0;
   int32_t width_ = 0, height_ = 0;  // of upright_color_
-  std::vector<std::shared_ptr<PixelBuffer>> buffers_;
+  PixelBufferPool buffers_;
 };
 
 }  // namespace

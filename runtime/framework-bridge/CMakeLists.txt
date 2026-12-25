@@ -24,6 +24,7 @@ add_library(aa_bridge STATIC
   framework_path.cpp
   framework_region.cpp
   framework_surface.cpp
+  shared_frames.cpp
   host_notifications.cpp
   egl_core.cpp
   gl_host.cpp

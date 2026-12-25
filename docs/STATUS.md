@@ -605,6 +605,30 @@ de ceux de zlib (même contenu une fois lu), et `Z_BLOCK` et `Z_TREES` ne s'arr�
 de bloc. Absents, dits dans l'en-tête de `zlib.cpp` : `inflateBack`, `inflateSync`, les copies de flux et
 les en-têtes gzip choisis par l'application.
 
+**Cadence et couches des fenêtres** (25 décembre).
+- **OpenGL ne retient plus l'application** (GL4). `eglSwapBuffers` attendait le pilote, copiait l'image et la
+  postait : 9,1 ms du fil de l'application par image de 1080x1920. Une surface a maintenant trois tampons de
+  couleur et un fil à part lit les images : 0,05 à 0,2 ms.
+- **Les images passent d'un processus à l'autre sans copie ni attente** (`shared_frames.h`). L'enfant écrivait
+  dans deux tampons en alternance, sans savoir si le premier processus lisait encore : une image pouvait être
+  copiée pendant qu'elle était réécrite. Il y en a trois, échangés par une opération atomique, et le premier
+  processus compose l'image là où elle est. Sa prise passe de 3,9 ms à 3 µs (médianes), sur le fil qui porte
+  aussi les appels système de l'application.
+- **Une fenêtre fermée rend ses couches et sa mémoire.** Le premier processus les gardait toutes jusqu'à la mort de
+  l'application, et `WindowService` ne détachait pas l'ancienne surface d'une activité qui revient : après 25
+  allers et retours dans `two-screens`, il composait 26 fenêtres plein écran l'une sur l'autre à chaque
+  image et avait grossi de 405 Mio. Une seule est composée maintenant, et il a grossi de 8 Mio. Règles
+  d'Android 17 : `WindowState.setClientSurface` et `destroySurface` (lus dans le `services.jar` de l'image), et
+  `RequestedLayerState::canBeDestroyed` de SurfaceFlinger (ni `SurfaceControl` ni parent). Une couche que plus
+  personne ne tient est gardée 2 s : dans un `Parcel`, elle n'est ici qu'un numéro.
+
+Preuves : e2e `process-nav-layers` (deux couches dans l'arbre après trois allers et retours) et tous les
+`process-gl-*`, trois passages chacun ; tests unitaires `gl_images_are_delivered_in_order_while_drawing` et
+`shared_frames_*` (4 000 images écrites sans attendre : aucune déchirée, la dernière toujours lue). Mesures
+faites sur `aa.host.GlProbe`, une scène presque vide : une image toutes les 16,7 à 17,5 ms. L'écart à 60 images
+par seconde vient du ramasse-miettes, qui arrête cette application 42 ms toutes les 1,8 s. **Aucun vrai jeu n'a
+été mesuré.**
+
 **Stockage partagé, MediaStore et Gallery2** (25 décembre). Gallery2 de l'image montre deux photos
 posées dans `/sdcard/DCIM/Camera` : couverture de l'album, grille, photo en plein écran à sa pleine
 définition et dans le sens de son EXIF, glissement vers la suivante, zoom d'un double appui. Il a fallu :
@@ -1070,8 +1094,8 @@ vrais gestionnaires d'`ActivityThread`.
    tous les symboles manquants, charge les 38 bibliothèques x86_64 de GmsCore (30 avant), dont WebRTC avec
    `libmediandk` (voir « `libmediandk` pour le code natif »), les 6 de microG, dont Mapbox et OpenCV, et 8 des
    9 du Play Store (la neuvième veut `libdataloader.so`). Aucun vrai jeu essayé. Restent
-   `TextureView`/`SurfaceTexture` (GL2), ce jeu (GL3) et la relecture asynchrone de GL4, dont Gallery2 est
-   faite (25 décembre, e2e `process-gallery-*`).
+   `TextureView`/`SurfaceTexture` (GL2), ce jeu (GL3). **GL4 fait** le 25 décembre : Gallery2 (e2e `process-gallery-*`)
+   et la relecture des images sur un fil à part (voir « Cadence et couches des fenêtres »).
 2. **Fin de G2** (réseau, NIO réseau, AF_UNIX, `UnixNativeDispatcher`, `VMDebug` faits) : les
    natives de libcore : toutes liées (Expat, `LinuxWatchService`, `mkfifo` ; fils virtuels désactivés comme dans Android 17)
    (finaliseurs et lecture seule du chargement dynamique de code faits le 9 décembre) ;

@@ -138,6 +138,16 @@ NinePatchDivs nine_patch_divs(rt::Runtime& rt, int64_t chunk);
 struct PixelBuffer {
   std::vector<uint32_t> data;
 };
+// Buffers for images that follow each other (a window's, the display's): one that nobody else holds
+// any more is given again, instead of 8 MiB mapped and zeroed anew for every image of 1080x1920.
+// For one thread at a time; `data` holds an older image.
+class PixelBufferPool {
+ public:
+  std::shared_ptr<PixelBuffer> take(size_t pixels);
+
+ private:
+  std::vector<std::shared_ptr<PixelBuffer>> buffers_;
+};
 // A drawing target: width x height pixels, premultiplied unless said
 // otherwise, opaque when its format has no alpha (SkImageInfo::isOpaque).
 struct PixelTarget {
@@ -185,6 +195,8 @@ void register_framework_surface(rt::NativeRegistry& r);
 bool surface_send_to_parent(const std::string& payload);
 void surface_message(uint32_t from, const std::string& payload);
 void surface_child_died(uint32_t pid);
+// How long a layer without a SurfaceControl left is kept (2 s), for the unit tests.
+void keep_unheld_layers_for(int64_t nanos);
 // Input across processes (ADR-012 M2b): the messages of the dispatcher of the first process and of
 // a child's receivers (input_dispatcher.cpp), over their link (process_ipc.cpp). `pid` 0: the parent.
 bool input_send(uint32_t pid, const std::string& payload);

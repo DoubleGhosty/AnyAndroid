@@ -563,7 +563,7 @@ void register_framework_egl(rt::NativeRegistry& r) {
   r.bind(egl, "eglSwapBuffers", sig({"(", D, F, ")Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_bool(false);
     return rt::ret_bool(swap(rt, long_field_of(rt, a.h(2), "mEGLSurface")));
-  }, S::kPartial, "image relue (glReadPixels) et postée dans la file de la Surface");
+  }, S::kPartial, "image relue (glReadPixels) sur un fil à part et postée dans la file de la Surface");
   r.bind(egl, "eglDestroyContext", sig({"(", D, X, ")Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_bool(false);
     return rt::ret_bool(core_destroy_context(long_field_of(rt, a.h(2), "mEGLContext")));

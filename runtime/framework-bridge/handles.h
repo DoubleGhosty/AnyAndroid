@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 namespace aa::bridge {
@@ -49,10 +50,12 @@ class HandleTable {
   }
 
   bool remove(int64_t handle) {
+    std::shared_ptr<T> gone;  // destroyed without the lock
     std::lock_guard<std::mutex> guard(lock_);
     Slot* s = const_cast<Slot*>(slot(handle));
     if (!s) return false;
     if (--s->refs > 0) return true;
+    gone = std::move(s->value);
     s->value.reset();
     ++s->gen;
     free_.push_back(uint32_t(handle & 0xffffffff) - 1);

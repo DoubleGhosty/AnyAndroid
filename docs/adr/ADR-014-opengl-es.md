@@ -30,8 +30,8 @@ La voie 3, sans téléchargement :
 
 1. **EGL sur WGL** : un contexte OpenGL 4.3 (ou plus) de profil compatible par contexte EGL, créé
    sur une fenêtre cachée du fil ; une surface EGL (fenêtre, pbuffer) est un framebuffer de
-   l'hôte (FBO), dont `eglSwapBuffers` relit l'image (`glReadPixels`, en PBO asynchrone ensuite)
-   dans la file de tampons de la surface Android (`BLASTBufferQueue`) : le compositeur
+   l'hôte (FBO), dont l'image est relue à chaque `eglSwapBuffers` (`glReadPixels`, sur un fil à part
+   depuis GL4) dans la file de tampons de la surface Android (`BLASTBufferQueue`) : le compositeur
    (`framework_surface.cpp`) la compose comme les autres couches. Les contextes partagés,
    `eglMakeCurrent` par fil et les configurations (RGBA8888, RGB565, profondeur 24, gabarit 8,
    MSAA 4) suivent EGL 1.5.
@@ -79,16 +79,20 @@ ANGLE reste possible plus tard derrière la même interface (chargement de `libE
   (`NativeRegistry::bind_jni`), appelées sans le verrou du runtime comme celles d'un `.so`. Un rappel
   de l'activité peut ainsi attendre le fil de l'application, ce que fait `native_app_glue`, pendant
   que ce fil se sert du runtime (`framework_native_activity.cpp`).
-- **GL4** : Gallery2 de la GSI affichée (fait le 25 décembre 2026, e2e `process-gallery-*`) ; relecture
-  asynchrone (PBO) pour la cadence.
+- **GL4** : Gallery2 de la GSI affichée (e2e `process-gallery-*`) et relecture sans retenir l'application : faits
+  le 25 décembre 2026. Une surface a trois tampons de couleur ; `eglSwapBuffers` pose une barrière et passe
+  au suivant ; un fil par contexte, avec un contexte OpenGL qui partage ses objets, attend la barrière, lit
+  l'image et la poste, dans l'ordre. Pas de PBO : lus à l'échange suivant, ils retardent chaque image d'un
+  échange, et la dernière n'arrive jamais si l'application s'arrête de dessiner ; il faut aussi sauver et
+  rendre l'état de l'application à chaque image.
 
 ## Conséquences
 
 - Le rendu dépend du pilote de la machine : les écarts entre pilotes OpenGL de bureau et un GLES
   conforme (précision, extensions) peuvent faire varier l'image d'une machine à l'autre ; les
   sondes de pixels des tests prennent des zones de couleur franche.
-- La relecture de chaque image coûte une copie GPU → CPU (environ 8 Mio par image 1080x1920) :
-  suffisante pour l'interface et les jeux simples, pas pour 60 images par seconde en plein écran
-  avant la relecture asynchrone (GL4).
+- La relecture de chaque image coûte une copie GPU → CPU (environ 8 Mio par image 1080x1920). Depuis GL4,
+  elle ne prend plus que 0,05 à 0,2 ms du fil de l'application, au lieu de 9,1 ; 60 images par seconde en
+  plein écran sont tenues sur une scène presque vide. Un vrai jeu n'a pas été mesuré.
 - Vulkan n'est pas couvert (Android 17 l'exige des jeux récents) : `vk_swiftshader.dll` de
   WebView2 ou le Vulkan du pilote seraient une décision suivante.

@@ -21,6 +21,7 @@ add_executable(aa_unit_tests
   unit/test_text.cpp
   unit/test_media_codec.cpp
   unit/test_gl.cpp
+  unit/test_shared_frames.cpp
   unit/test_media_extractor.cpp
   unit/test_mediandk.cpp
   unit/test_elf.cpp
@@ -808,6 +809,15 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --trace-input
              --input "after-frames 1\nsettle 1500\ntap 540 261\nsettle 3000\ntap 540 261\nsettle 3000\ntap 540 261\nsettle 3000\nkey BACK\nsettle 3000\nquit"
+             ${S}/two-screens.apk aa.host.ProcessLauncher com.anyandroid.samples.nav)
+      # ... and what a closed window leaves (WindowState.setClientSurface and destroySurface,
+      # RequestedLayerState::canBeDestroyed): after three round trips, the tree has the two layers
+      # of the only window left, its container and the application's own.
+      aa_e2e(process-nav-layers CODE 0
+        ERROR_MATCH "couche\\(s\\) libérée\\(s\\), 2 dans l'arbre :[^\n]*DetailActivity"
+        FRAME 1080x1920 "540,28,#1A1B20" "245,77,#E1E1E2" "27,177,#EDEDF6" "670,261,#30323A" "540,1000,#EDEDF6"
+        ARGS exec --log-level debug --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 1500\ntap 540 261\nsettle 2000\nkey BACK\nsettle 2000\ntap 540 261\nsettle 2000\nkey BACK\nsettle 2000\ntap 540 261\nsettle 2000\nkey BACK\nsettle 6000\nquit"
              ${S}/two-screens.apk aa.host.ProcessLauncher com.anyandroid.samples.nav)
       # J10: broadcasts. The activity registers a receiver (priority 10, RECEIVER_NOT_EXPORTED),
       # the manifest declares another (priority 5), then: a broadcast for its package reaches

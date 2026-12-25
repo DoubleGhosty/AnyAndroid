@@ -195,6 +195,9 @@ public final class WindowService extends IWindowManager.Stub {
       }
       boolean visible = viewVisibility == VISIBLE;
       rec.placeSurface(visible ? surfaceControl : null, visible);
+      // From another process, it came in the call's Parcel for the window manager alone, which has
+      // its copy of it: without this, the layer would wait for a garbage collection.
+      if (surfaceControl != null && !(window instanceof IWindow.Stub)) surfaceControl.release();
       // Input (J8): attributes, visibility and frame of the window for the dispatcher.
       InputWindows.update(window, attrs, viewVisibility, outRelayoutResult != null ? rec.frame : null);
       return 0;
@@ -298,7 +301,7 @@ public final class WindowService extends IWindowManager.Stub {
       SurfaceControl.Transaction t = new SurfaceControl.Transaction();
       if (client != null && client.isValid()
           && (clientSurface == null || !clientSurface.isSameSurface(client))) {
-        if (clientSurface != null) clientSurface.release();
+        removeClientSurface(t);
         clientSurface = new SurfaceControl(client, "setClientSurface");
         t.reparent(clientSurface, surface);
       }
@@ -315,6 +318,8 @@ public final class WindowService extends IWindowManager.Stub {
       if (visible) {
         t.show(surface);
       } else {
+        // tryStartExitingAnimation without an animation: WindowState.destroySurface.
+        removeClientSurface(t);
         t.hide(surface);
       }
       if (visible && (attrs.flags & FLAG_DIM_BEHIND) != 0) {
@@ -333,14 +338,22 @@ public final class WindowService extends IWindowManager.Stub {
       t.apply();
     }
 
+    /** WindowStateAnimator.removeClientSurfaceWithSync: out of the tree, for its owner alone to keep. */
+    private void removeClientSurface(SurfaceControl.Transaction t) {
+      if (clientSurface == null) return;
+      t.reparent(clientSurface, null);
+      clientSurface.release();
+      clientSurface = null;
+    }
+
     /** removeImmediately: the window's layer leaves the tree, and the layers under it. */
     void removeSurfaces() {
       SurfaceControl.Transaction t = new SurfaceControl.Transaction();
+      removeClientSurface(t);
       if (dimSurface != null) t.remove(dimSurface);
       t.remove(surface);
       t.apply();
-      if (clientSurface != null) clientSurface.release();
-      dimSurface = clientSurface = null;
+      dimSurface = null;
     }
 
     @Override

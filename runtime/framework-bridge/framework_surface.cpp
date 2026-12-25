@@ -21,12 +21,14 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common/clock.h"
 #include "common/log.h"
 #include "framework-bridge/handles.h"
 #include "framework-bridge/input_dispatcher.h"
+#include "framework-bridge/shared_frames.h"
 #include "framework-bridge/skia_bridge.h"
 #include "include/core/SkRegion.h"
 #include "include/core/SkBitmap.h"
@@ -49,8 +51,15 @@ using rt::NativeArgs;
 using rt::Runtime;
 using S = rt::ApiStatus;
 
+void layer_released_here(int32_t id);
+
 // What SurfaceFlinger knows of a layer. Copies of a SurfaceControl share it.
 struct Layer {
+  Layer() = default;
+  Layer(const Layer&) = delete;
+  Layer& operator=(const Layer&) = delete;
+  ~Layer() { layer_released_here(id); }
+
   std::mutex lock;
   int32_t id = 0;  // the layer id, also its handle (the binder token SurfaceFlinger gives)
   std::string name;
@@ -73,6 +82,10 @@ struct Layer {
   // The other properties a transaction set, as the raw values of their
   // setter (by native name), for the compositor of J7-J8.
   std::map<std::string, std::vector<uint32_t>> properties;
+  // In the process that composes: how many SurfaceControls each process has of it (0: this one),
+  // and since when nobody has any.
+  std::map<uint32_t, int> holders;
+  int64_t unheld_since = 0;
 };
 
 // android.view.DisplayEventReceiver: the vsync of the display (60 Hz, the
@@ -151,9 +164,18 @@ struct BufferQueue {
   int32_t width = 0, height = 0, format = 0;
   int64_t frame_number = 0;          // of the last frame posted (acquired at once)
   std::shared_ptr<PixelBuffer> pixels = std::make_shared<PixelBuffer>();  // width x height
+  // In the first process, for a child's window: where its images are, and the one shown.
+  std::unique_ptr<SharedFrameReader> remote;
+  const uint32_t* remote_pixels = nullptr;
   bool has_frame = false;            // a frame of the current size was posted
   std::vector<LayerOp> next_frame_ops;  // mergeWithNextTransaction
   Callbacks next_frame_callbacks;
+
+  // The image shown (with the lock held), null without one of the whole size.
+  const uint32_t* image() const {
+    if (remote_pixels) return remote_pixels;
+    return pixels && pixels->data.size() >= size_t(width) * size_t(height) ? pixels->data.data() : nullptr;
+  }
 };
 
 // A Surface (ANativeWindow) of a buffer queue. Locking gives another
@@ -366,6 +388,8 @@ bool in_child() { return !libcore_config().binder_pipe.empty(); }
 // The first id of a child's layers: its own range, below 2^31.
 int32_t child_layer_base(uint32_t pid) { return int32_t(((pid % 32000) + 1) << 16); }
 
+void look_for_released_layers();
+
 std::shared_ptr<Layer> layer_by_id(int32_t id) {
   std::lock_guard<std::mutex> guard(layer_ids_lock);
   auto it = layer_ids().find(id);
@@ -387,6 +411,7 @@ void apply_op(const LayerOp& op) {
     l->relative_to = op_int(op, 0), l->z = op_int(op, 1);
   } else if (op.name == "nativeReparent") {
     l->parent = op_int(op, 0), l->offscreen = l->parent == 0;
+    if (!in_child() && l->offscreen && l->holders.empty()) look_for_released_layers();
   } else if (op.name == "nativeSetFlags") {
     int32_t flags = op_int(op, 0), mask = op_int(op, 1);
     l->state_flags = (l->state_flags & ~mask) | (flags & mask);
@@ -404,7 +429,9 @@ void apply_ops(const std::vector<LayerOp>& ops) {
 }
 
 // The messages a child sends (first byte: kind).
-enum SurfaceMessage : uint8_t { kLayerCreated = 1, kLayerOps = 2, kLayerFrame = 3 };
+// kLayerHeld: it has a SurfaceControl of a layer it did not create; kLayerReleased: it has none left
+// of a layer, its own or that one.
+enum SurfaceMessage : uint8_t { kLayerCreated = 1, kLayerOps = 2, kLayerFrame = 3, kLayerHeld = 4, kLayerReleased = 5 };
 
 void put_u32(std::string& out, uint32_t v) { out.append(reinterpret_cast<const char*>(&v), 4); }
 void put_str(std::string& out, const std::string& v) {
@@ -457,72 +484,189 @@ void send_ops(const std::vector<LayerOp>& ops) {
   surface_send_to_parent(m);
 }
 
-// A child's frames: two named mappings per layer, written in turn (a frame stays readable while
-// the next one is drawn), kept open for the first process to map.
-struct FrameMappings {
-  HANDLE handles[2] = {nullptr, nullptr};
-  size_t size = 0;
-  int next = 0;
-};
-std::mutex frame_mappings_lock;
-std::map<int32_t, FrameMappings>& frame_mappings() {
-  static auto* m = new std::map<int32_t, FrameMappings>;  // never destroyed
+// A child's frames, by layer id (shared_frames.h): in a mapping kept until the size changes or the
+// layer goes, under a new name each time.
+std::mutex frame_writers_lock;
+std::map<int32_t, std::shared_ptr<SharedFrameWriter>>& frame_writers() {
+  static auto* m = new std::map<int32_t, std::shared_ptr<SharedFrameWriter>>;  // never destroyed
   return *m;
-}
-
-std::string frame_mapping_name(uint32_t pid, int32_t layer, int slot) {
-  return "Local\\anyandroid-surface-" + std::to_string(pid) + "-" + std::to_string(layer) + "-" + std::to_string(slot);
 }
 
 void send_frame(BufferQueue& q) {
   std::lock_guard<std::mutex> guard(q.lock);
-  if (!q.layer || q.width <= 0 || q.height <= 0 || !q.pixels) return;
-  size_t bytes = size_t(q.width) * size_t(q.height) * 4;
-  if (q.pixels->data.size() * 4 < bytes) return;
-  int32_t id = q.layer->id;
-  std::string name;
+  if (!q.layer || q.width <= 0 || q.height <= 0) return;
+  const uint32_t* image = q.image();
+  if (!image) return;
+  const size_t pixels = size_t(q.width) * size_t(q.height);
+  const int32_t id = q.layer->id;
+  std::shared_ptr<SharedFrameWriter> writer;
   {
-    std::lock_guard<std::mutex> mguard(frame_mappings_lock);
-    FrameMappings& fm = frame_mappings()[id];
-    if (fm.size != bytes) {
-      for (HANDLE& h : fm.handles) {
-        if (h) CloseHandle(h);
-        h = nullptr;
-      }
-      fm.size = bytes;
+    std::lock_guard<std::mutex> wguard(frame_writers_lock);
+    auto& slot = frame_writers()[id];
+    if (!slot || slot->pixels() != pixels) {
+      static uint32_t serial = 0;
+      slot = SharedFrameWriter::create("Local\\anyandroid-surface-" + std::to_string(GetCurrentProcessId()) + "-" +
+                                           std::to_string(id) + "-" + std::to_string(++serial),
+                                       pixels);
     }
-    int slot = fm.next;
-    fm.next = 1 - fm.next;
-    name = frame_mapping_name(GetCurrentProcessId(), id, slot);
-    if (!fm.handles[slot]) {
-      std::wstring wide(name.begin(), name.end());
-      fm.handles[slot] = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, DWORD(uint64_t(bytes) >> 32),
-                                            DWORD(bytes), wide.c_str());
-      if (!fm.handles[slot]) return;
-    }
-    void* view = MapViewOfFile(fm.handles[slot], FILE_MAP_WRITE, 0, 0, bytes);
-    if (!view) return;
-    std::memcpy(view, q.pixels->data.data(), bytes);
-    UnmapViewOfFile(view);
+    writer = slot;
   }
+  if (!writer || !writer->write(image, uint32_t(q.width), uint32_t(q.height), uint32_t(q.format))) return;
   std::string m(1, char(kLayerFrame));
   put_u32(m, uint32_t(id));
-  put_u32(m, uint32_t(q.width));
-  put_u32(m, uint32_t(q.height));
-  put_u32(m, uint32_t(q.format));
-  put_str(m, name);
+  put_u32(m, uint32_t(pixels));
+  put_str(m, writer->name());
   surface_send_to_parent(m);
 }
 
-// In the first process: the layers and buffer queues of the children, by layer id.
+// In the first process: the buffer queues of the children's windows, by layer id.
 std::mutex remote_lock;
-std::map<int32_t, std::shared_ptr<Layer>>& remote_layers() {
-  static auto* m = new std::map<int32_t, std::shared_ptr<Layer>>;  // never destroyed
-  return *m;
-}
 std::map<int32_t, std::shared_ptr<BufferQueue>>& remote_queues() {
   static auto* m = new std::map<int32_t, std::shared_ptr<BufferQueue>>;  // never destroyed
   return *m;
+}
+
+// --- How long a layer lives ---------------------------------------------------------------------
+//
+// The process that composes keeps the layers of all processes, as SurfaceFlinger does: one leaves
+// when no SurfaceControl is left of it and it has no parent (RequestedLayerState::canBeDestroyed),
+// and those under it that nobody holds go with it (LayerLifecycleManager::onHandlesDestroyed). A
+// SurfaceControl in a Parcel or a Transaction, which a Binder reference keeps on Android, is only an
+// id here: a layer nobody holds is kept a moment, for the one about to read or apply it.
+std::map<int32_t, std::shared_ptr<Layer>>& layer_tree() {  // with layer_ids_lock
+  static auto* m = new std::map<int32_t, std::shared_ptr<Layer>>;  // never destroyed
+  return *m;
+}
+std::atomic<int64_t> unheld_layer_nanos{2000000000};
+
+void drop_released_layers();
+void present_display();
+
+// One look at the layers nobody holds, once the time to keep them has passed.
+void look_for_released_layers() {
+  static std::atomic<bool> set{false};
+  static PTP_TIMER timer = CreateThreadpoolTimer(
+      [](PTP_CALLBACK_INSTANCE, void*, PTP_TIMER) {
+        set = false;
+        drop_released_layers();
+      },
+      nullptr, nullptr);
+  if (!timer || set.exchange(true)) return;
+  const int64_t ticks = -(unheld_layer_nanos / 100 + 10000);  // relative, a millisecond past it
+  FILETIME due{DWORD(uint64_t(ticks)), DWORD(uint64_t(ticks) >> 32)};
+  SetThreadpoolTimer(timer, &due, 0, 0);
+}
+
+void hold_layer(Layer& l, uint32_t pid) {
+  std::lock_guard<std::mutex> guard(l.lock);
+  ++l.holders[pid];
+}
+void release_layer(Layer& l, uint32_t pid) {
+  {
+    std::lock_guard<std::mutex> guard(l.lock);
+    auto one = l.holders.find(pid);
+    if (one == l.holders.end()) return;
+    if (--one->second <= 0) l.holders.erase(one);
+    if (!l.holders.empty()) return;
+    l.unheld_since = clock::monotonic_nanos();
+  }
+  look_for_released_layers();
+}
+
+// A new layer, known by its id; in the tree where the display is composed.
+void add_layer(const std::shared_ptr<Layer>& l) {
+  std::shared_ptr<Layer> old;  // destroyed without the lock
+  std::lock_guard<std::mutex> guard(layer_ids_lock);
+  layer_ids()[l->id] = l;
+  if (!in_child()) old = std::exchange(layer_tree()[l->id], l);
+}
+
+// What a SurfaceControl of this process has of a layer: where the display is composed, the last
+// copy counts as one release.
+std::shared_ptr<Layer> held_here(std::shared_ptr<Layer> l) {
+  if (in_child()) return l;
+  hold_layer(*l, 0);
+  Layer* raw = l.get();
+  return {raw, [l = std::move(l)](Layer*) { release_layer(*l, 0); }};
+}
+
+// Takes layers out of the tree, with their windows' images.
+void drop_layers(const std::vector<std::shared_ptr<Layer>>& gone) {
+  for (const auto& l : gone) {
+    std::shared_ptr<BufferQueue> q;
+    {
+      std::lock_guard<std::mutex> guard(remote_lock);
+      if (auto it = remote_queues().find(l->id); it != remote_queues().end()) {
+        q = std::move(it->second);
+        remote_queues().erase(it);
+      }
+    }
+    if (!q) continue;
+    // Someone may be composing it, and what was last presented still names it.
+    std::unique_ptr<SharedFrameReader> images;
+    std::lock_guard<std::mutex> guard(q->lock);
+    q->layer = nullptr;
+    q->has_frame = false;
+    q->remote_pixels = nullptr;
+    images = std::move(q->remote);
+  }
+}
+
+void drop_released_layers() {
+  std::vector<std::shared_ptr<Layer>> gone;
+  bool later = false;
+  size_t left = 0;
+  {
+    const int64_t since = clock::monotonic_nanos() - unheld_layer_nanos;
+    std::lock_guard<std::mutex> guard(layer_ids_lock);
+    for (size_t before = size_t(-1); before != gone.size();) {  // until no more parent goes
+      before = gone.size();
+      for (auto it = layer_tree().begin(); it != layer_tree().end();) {
+        bool goes = false;
+        {
+          Layer& l = *it->second;
+          std::lock_guard<std::mutex> lguard(l.lock);
+          if (l.holders.empty() && (l.parent == 0 || !layer_tree().count(l.parent))) {
+            goes = l.unheld_since <= since;
+            later |= !goes;
+          }
+        }
+        if (!goes) {
+          ++it;
+          continue;
+        }
+        layer_ids().erase(it->first);
+        gone.push_back(std::move(it->second));
+        it = layer_tree().erase(it);
+      }
+    }
+    left = layer_tree().size();
+  }
+  if (later) look_for_released_layers();
+  if (gone.empty()) return;
+  drop_layers(gone);
+  if (log::enabled(log::Level::Debug)) {
+    std::string d = std::to_string(gone.size()) + " couche(s) libérée(s), " + std::to_string(left) + " dans l'arbre :";
+    for (const auto& l : gone) d += " [" + l->name + "]";
+    log::debug("compositeur", d);
+  }
+  present_display();
+}
+
+// In a child: its last SurfaceControl of a layer is gone.
+void layer_released_here(int32_t id) {
+  if (id == 0 || !in_child()) return;
+  std::shared_ptr<SharedFrameWriter> writer;
+  {
+    std::lock_guard<std::mutex> guard(frame_writers_lock);
+    if (auto it = frame_writers().find(id); it != frame_writers().end()) {
+      writer = std::move(it->second);
+      frame_writers().erase(it);
+    }
+  }
+  std::string m(1, char(kLayerReleased));
+  put_u32(m, uint32_t(id));
+  surface_send_to_parent(m);
 }
 
 // PixelFormat values whose buffers are opaque (OPAQUE, RGBX_8888, RGB_888,
@@ -548,7 +692,8 @@ std::shared_ptr<std::function<void(const PostedFrame&)>> frame_listener() {
 }
 
 static std::mutex active_buffer_queues_lock;
-static std::vector<std::weak_ptr<BufferQueue>> active_buffer_queues;
+static std::vector<std::weak_ptr<BufferQueue>>& active_buffer_queues =
+    *new std::vector<std::weak_ptr<BufferQueue>>;  // never destroyed
 
 // --- Composition (SurfaceFlinger) ---------------------------------------------
 //
@@ -707,8 +852,9 @@ std::vector<DrawItem> layers_to_draw() {
 // What was last presented: a display that does not change is not presented
 // again.
 std::mutex presented_lock;
-std::vector<DrawItem> presented_items;
+std::vector<DrawItem>& presented_items = *new std::vector<DrawItem>;  // never destroyed
 int64_t presented_frames = 0;
+std::mutex presenting;  // one presentation at a time
 
 // Composes the layer tree into a frame for the host's listener when what
 // shows changed: a buffer posted on a layer in the tree, or a transaction.
@@ -717,7 +863,7 @@ void present_display() {
   if (!listener) return;
   // One presentation at a time, from the snapshot of the layers to the listener: two threads
   // composing at once would hand over their frames in either order, an older one last.
-  static std::mutex presenting;
+  static auto& composed = *new PixelBufferPool;  // never destroyed
   std::lock_guard<std::mutex> one_at_a_time(presenting);
   std::vector<DrawItem> items = layers_to_draw();
   PostedFrame frame;
@@ -744,20 +890,22 @@ void present_display() {
       items[0].transparent.empty()) {
     auto& q = items[0].queue;
     std::lock_guard<std::mutex> guard(q->lock);
-    if (q->width == display_w && q->height == display_h) {
+    if (q->width == display_w && q->height == display_h && q->image()) {
       frame.opaque = opaque_format(q->format);
-      frame.pixels = std::make_shared<const std::vector<uint32_t>>(q->pixels->data);
+      std::shared_ptr<PixelBuffer> copy = composed.take(size_t(display_w) * size_t(display_h));
+      std::memcpy(copy->data.data(), q->image(), copy->data.size() * 4);
+      frame.pixels = {copy, &copy->data};
       frame.layer_id = items[0].id;
       frame.layer_name = items[0].name;
       (*listener)(frame);
       return;
     }
   }
-  std::vector<uint32_t> pixels(size_t(display_w) * size_t(display_h), 0);
+  std::shared_ptr<PixelBuffer> pixels = composed.take(size_t(display_w) * size_t(display_h));
   SkBitmap bitmap;
   bitmap.installPixels(SkImageInfo::Make(display_w, display_h, kN32_SkColorType, kPremul_SkAlphaType,
                                          SkColorSpace::MakeSRGB()),
-                       pixels.data(), size_t(display_w) * 4);
+                       pixels->data.data(), size_t(display_w) * 4);
   SkCanvas canvas(bitmap);
   canvas.clear(SK_ColorBLACK);
   for (const auto& item : items) {
@@ -770,10 +918,11 @@ void present_display() {
     }
     std::lock_guard<std::mutex> guard(item.queue->lock);
     const BufferQueue& q = *item.queue;
-    if (!q.pixels || q.pixels->data.size() < size_t(q.width) * size_t(q.height)) continue;
+    const uint32_t* image_pixels = q.image();
+    if (!image_pixels) continue;
     SkAlphaType at = opaque_format(q.format) ? kOpaque_SkAlphaType : kPremul_SkAlphaType;
     SkPixmap pixmap(SkImageInfo::Make(q.width, q.height, kN32_SkColorType, at, SkColorSpace::MakeSRGB()),
-                    q.pixels->data.data(), size_t(q.width) * 4);
+                    image_pixels, size_t(q.width) * 4);
     // Drawn at once on this raster canvas, while the queue is locked. The layer's transparent
     // region hint (a SurfaceView's hole in its window) is left out, as SurfaceFlinger leaves it.
     if (sk_sp<SkImage> image = SkImages::RasterFromPixmap(pixmap, nullptr, nullptr)) {
@@ -788,7 +937,7 @@ void present_display() {
     }
   }
   frame.opaque = true;
-  frame.pixels = std::make_shared<const std::vector<uint32_t>>(std::move(pixels));
+  frame.pixels = {pixels, &pixels->data};
   frame.layer_name = "composited";
   (*listener)(frame);
 }
@@ -1010,6 +1159,20 @@ void register_buffer_queue(rt::NativeRegistry& r) {
 
 }  // namespace
 
+std::shared_ptr<PixelBuffer> PixelBufferPool::take(size_t pixels) {
+  constexpr size_t kKept = 4;  // one drawn into, one shown, one or two still with a slower reader
+  std::erase_if(buffers_, [&](const auto& b) { return b->data.size() != pixels; });
+  for (const auto& b : buffers_) {
+    if (b.use_count() != 1) continue;
+    std::atomic_thread_fence(std::memory_order_acquire);  // after what its last holder did
+    return b;
+  }
+  auto b = std::make_shared<PixelBuffer>();
+  b->data.resize(pixels);
+  if (buffers_.size() < kKept) buffers_.push_back(b);
+  return b;
+}
+
 bool native_surface_size(int64_t handle, int32_t& width, int32_t& height) {
   auto s = surfaces().get(handle);
   if (!s || !s->queue) return false;
@@ -1102,12 +1265,8 @@ void handle_surface_message(uint32_t from, const std::string& m) {
       l->hidden = (l->state_flags & 0x01) != 0;
       l->offscreen = l->parent == 0 && (l->create_flags & kNotAddToRoot) != 0;
       l->effect = (l->create_flags & kFxMask) == kFxEffect;
-      {
-        std::lock_guard<std::mutex> guard(layer_ids_lock);
-        layer_ids()[l->id] = l;
-      }
-      std::lock_guard<std::mutex> guard(remote_lock);
-      remote_layers()[l->id] = std::move(l);
+      hold_layer(*l, from);
+      add_layer(l);
       return;
     }
     case kLayerOps: {
@@ -1118,27 +1277,14 @@ void handle_surface_message(uint32_t from, const std::string& m) {
       return;
     }
     case kLayerFrame: {
-      uint32_t id, w, h, format;
+      uint32_t id, pixels;
       std::string name;
-      if (!get_u32(m, at, id) || !get_u32(m, at, w) || !get_u32(m, at, h) || !get_u32(m, at, format) ||
-          !get_str(m, at, name) || w == 0 || h == 0 || w > 16384 || h > 16384) {
+      if (!get_u32(m, at, id) || !get_u32(m, at, pixels) || !get_str(m, at, name) || pixels == 0 ||
+          pixels > 16384u * 16384u) {
         return;
       }
       auto l = layer_by_id(int32_t(id));
       if (!l) return;
-      size_t bytes = size_t(w) * size_t(h) * 4;
-      std::wstring wide(name.begin(), name.end());
-      HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, wide.c_str());
-      if (!mapping) return;
-      void* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, bytes);
-      auto pixels = std::make_shared<PixelBuffer>();
-      if (view) {
-        pixels->data.resize(size_t(w) * size_t(h));
-        std::memcpy(pixels->data.data(), view, bytes);
-        UnmapViewOfFile(view);
-      }
-      CloseHandle(mapping);
-      if (!view) return;
       std::shared_ptr<BufferQueue> q;
       {
         std::lock_guard<std::mutex> guard(remote_lock);
@@ -1146,41 +1292,72 @@ void handle_surface_message(uint32_t from, const std::string& m) {
         if (!slot) {
           slot = std::make_shared<BufferQueue>();
           slot->name = l->name;
+          slot->layer = l;
           std::lock_guard<std::mutex> aguard(active_buffer_queues_lock);
           active_buffer_queues.push_back(slot);
         }
         q = slot;
       }
       {
+        // Composed where the child wrote it: the image stays ours until the next one is read, with
+        // this lock held.
         std::lock_guard<std::mutex> guard(q->lock);
-        q->layer = l;
-        q->width = int32_t(w), q->height = int32_t(h), q->format = int32_t(format);
-        q->pixels = std::move(pixels);
+        std::unique_ptr<SharedFrameReader> opened;
+        if (!q->remote || q->remote->name() != name) {
+          opened = SharedFrameReader::open(name, pixels);
+          if (!opened) return;  // of a size the child has already left
+        }
+        SharedFrameReader::Image image;
+        if (!(opened ? opened : q->remote)->read(image)) return;
+        q->remote_pixels = image.pixels;
+        if (opened) q->remote = std::move(opened);
+        q->width = int32_t(image.width), q->height = int32_t(image.height), q->format = int32_t(image.format);
         q->has_frame = true;
         q->frame_number++;
       }
       present_display();
       return;
     }
+    case kLayerHeld:
+    case kLayerReleased: {
+      uint32_t id;
+      if (!get_u32(m, at, id)) return;
+      auto l = layer_by_id(int32_t(id));
+      if (!l) return;
+      if (uint8_t(m[0]) == kLayerHeld) hold_layer(*l, from);
+      else release_layer(*l, from);
+      return;
+    }
     default:
-      (void)from;
       return;
   }
 }
 
 // A child's link ended: its layers leave the tree, as SurfaceFlinger drops a dead client's.
 void forget_child_layers(uint32_t pid) {
-  int32_t base = child_layer_base(pid);
+  const int32_t base = child_layer_base(pid);
+  std::vector<std::shared_ptr<Layer>> gone, others;
   {
-    std::lock_guard<std::mutex> guard(remote_lock);
-    for (auto it = remote_layers().begin(); it != remote_layers().end();) {
-      if ((it->first & ~0xFFFF) == base) it = remote_layers().erase(it);
-      else ++it;
+    std::lock_guard<std::mutex> guard(layer_ids_lock);
+    for (auto it = layer_tree().begin(); it != layer_tree().end();) {
+      if ((it->first & ~0xFFFF) != base) {
+        others.push_back((it++)->second);
+        continue;
+      }
+      layer_ids().erase(it->first);
+      gone.push_back(std::move(it->second));
+      it = layer_tree().erase(it);
     }
-    for (auto it = remote_queues().begin(); it != remote_queues().end();) {
-      if ((it->first & ~0xFFFF) == base) it = remote_queues().erase(it);
-      else ++it;
+  }
+  drop_layers(gone);
+  for (const auto& l : others) {
+    {
+      std::lock_guard<std::mutex> guard(l->lock);
+      auto one = l->holders.find(pid);
+      if (one == l->holders.end()) continue;
+      one->second = 1;  // all of them
     }
+    release_layer(*l, pid);
   }
   present_display();
 }
@@ -1194,6 +1371,7 @@ uint64_t input_channel_connection(Runtime& rt, Handle input_channel) {
 }
 
 void set_frame_listener(std::function<void(const PostedFrame&)> listener) {
+  std::lock_guard<std::mutex> one_at_a_time(presenting);  // the former one is not called any more
   std::lock_guard<std::mutex> guard(frame_listener_lock);
   frame_listener_slot() =
       listener ? std::make_shared<std::function<void(const PostedFrame&)>>(std::move(listener)) : nullptr;
@@ -1201,6 +1379,7 @@ void set_frame_listener(std::function<void(const PostedFrame&)> listener) {
 
 void surface_message(uint32_t from, const std::string& payload) { handle_surface_message(from, payload); }
 void surface_child_died(uint32_t pid) { forget_child_layers(pid); }
+void keep_unheld_layers_for(int64_t nanos) { unheld_layer_nanos = nanos; }
 
 void register_framework_surface(rt::NativeRegistry& r) {
   const char* der = "Landroid/view/DisplayEventReceiver;";
@@ -1401,10 +1580,7 @@ void register_framework_surface(rt::NativeRegistry& r) {
            l->hidden = (l->state_flags & 0x01) != 0;
            l->offscreen = l->parent == 0 && (l->create_flags & kNotAddToRoot) != 0;
            l->effect = (l->create_flags & kFxMask) == kFxEffect;
-           {
-             std::lock_guard<std::mutex> guard(layer_ids_lock);
-             layer_ids()[l->id] = l;
-           }
+           add_layer(l);
            if (in_child()) {  // the compositor's tree gets it too
              std::string m(1, char(kLayerCreated));
              put_u32(m, uint32_t(l->id));
@@ -1416,7 +1592,7 @@ void register_framework_surface(rt::NativeRegistry& r) {
              put_str(m, l->name);
              surface_send_to_parent(m);
            }
-           return rt::ret_long(layers().add(std::move(l)));
+           return rt::ret_long(layers().add(held_here(std::move(l))));
          }, S::kPartial, "couche de l'arbre composé en logiciel, sans métadonnées");
   // SurfaceControl and Transaction in a Parcel (ADR-012 M2a): a layer as its id (and name), a
   // transaction as its changes; its listeners stay with the process that added them.
@@ -1441,10 +1617,14 @@ void register_framework_surface(rt::NativeRegistry& r) {
       l = std::make_shared<Layer>();
       l->id = id;
       l->name = name;
-      std::lock_guard<std::mutex> guard(layer_ids_lock);
-      layer_ids()[id] = l;
+      add_layer(l);
+      if (in_child()) {  // another process's: kept while this one has it
+        std::string m(1, char(kLayerHeld));
+        put_u32(m, uint32_t(id));
+        surface_send_to_parent(m);
+      }
     }
-    return rt::ret_long(layers().add(std::move(l)));
+    return rt::ret_long(layers().add(held_here(std::move(l))));
   });
   r.bind(sc, "nativeWriteTransactionToParcel", "(JLandroid/os/Parcel;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto t = transaction(rt, a.i64(0));

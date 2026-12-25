@@ -108,6 +108,11 @@
     dans un `Parcel` (identifiant, opérations) ; à la mort d'un enfant ses couches quittent
     l'arbre ; un `InputChannel` reçu d'un autre processus est valide mais muet jusqu'à M2b.
     Preuve : e2e `process-bind`, fenêtre verte du service `:remote` sondée au pixel.*
+    *Depuis le 25 décembre : trois images par mapping, échangées par une opération atomique (aucune lue
+    pendant qu'elle est écrite), et composées sur place ; une trame n'annonce une image que si la précédente
+    a été prise. Un processus annonce aussi qu'il tient une couche d'un autre (`kLayerHeld`) et qu'il n'a plus
+    rien d'une couche (`kLayerReleased`) : elle part comme dans SurfaceFlinger, quand personne ne la tient et
+    qu'elle n'a pas de parent. Preuve : e2e `process-nav-layers`.*
   - **M2b, entrées** : `InputChannel` entre processus (paire de sockets, comme sur Android).
     Preuve : un toucher sur cette fenêtre reçu par l'enfant.
     *Fait le 22 décembre, sans socket : le répartiteur reste dans le premier processus. Un

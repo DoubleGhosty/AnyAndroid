@@ -283,7 +283,7 @@ test automatique.
 | `libmediandk` | `AMediaFormat`, `AMediaExtractor`, `AMediaCodec` (synchrone et par rappels) pour les `.so` x86_64 et arm64 | e2e `process-native-media`, `-arm64` ; tests `mediandk_*` |
 | OpenGL ES (ADR-014) | EGL10, EGL14, GLES 2.0 et 3.0, `GLUtils`, `SurfaceView` ; `libEGL`, `libGLESv2`, `ANativeWindow` natifs | e2e `process-gl-triangle`, `-texture`, `-egl14`, `-native`, `-native-arm64` |
 | `NativeActivity` | application sans code Java : fenêtre, `AInputQueue`, `ALooper_pollOnce`, `AAssetManager`, `AConfiguration`, état gardé à la rotation | e2e `process-native-activity`, `-arm64` |
-| Affichage | activité visible sous une activité translucide, région transparente, images dans l'ordre | e2e `process-permission-dialog`, `process-gl-*` |
+| Affichage | activité visible sous une activité translucide, région transparente, images dans l'ordre, couches et images d'une fenêtre fermée rendues | e2e `process-permission-dialog`, `process-gl-*`, `process-nav-layers` |
 | Windows | fenêtre, souris, clavier, presse-papiers, notifications affichées | e2e `process-input`, `process-clipboard`, `process-deskclock-windows-notification` |
 
 ### 8.2 État exact des tests
@@ -508,7 +508,7 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    (téléchargement à demander au propriétaire). D'ici là, ce que les vraies bibliothèques de GmsCore, du
    Play Store et de microG demandent encore se réduit à `libdataloader.so` (une bibliothèque du Play
    Store) ; `anyandroid native load <apk>` donne la liste complète pour une autre application.
-4. ~~Gallery2 en e2e~~ : fait le 25 décembre. Reste de **GL4** : la relecture asynchrone des images.
+4. ~~**GL4** : Gallery2 en e2e, relecture asynchrone des images~~ : faits le 25 décembre.
 5. **`SurfaceTexture`**, sortie vidéo de `MediaCodec` et d'`AMediaCodec` sur une `Surface`.
 6. **G4** : signaux de l'invité ARM64, `libandroid` complète, versions de symboles ELF, état AF_UNIX entre
    processus.
