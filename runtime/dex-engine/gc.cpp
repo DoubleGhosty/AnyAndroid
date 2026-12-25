@@ -13,6 +13,7 @@
 // NativePeer::trace). Objects never move, so conservative roots are safe:
 // they can only retain garbage, never free a live object.
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 
@@ -38,12 +39,9 @@ void Runtime::collect_garbage() {
     }
   };
 
-  // Object pointers found on native stacks are mapped back to their slot.
-  std::unordered_map<const Object*, uint32_t> by_pointer;
-  by_pointer.reserve(live_objects_);
-  for (uint32_t i = 1; i < slots_.size(); ++i) {
-    if (slots_[i].obj) by_pointer.emplace(slots_[i].obj.get(), i);
-  }
+  // The words of the native stacks that may be Object pointers. The objects are looked up among
+  // them afterwards (mark_pointed_to), and not they among the objects: they are far fewer.
+  std::vector<uintptr_t> words;
   auto scan_range = [&](const char* lo, const char* hi) {
     if (!lo || !hi || hi <= lo) return;
     const char* p = reinterpret_cast<const char*>((reinterpret_cast<uintptr_t>(lo) + 3) & ~uintptr_t(3));
@@ -52,13 +50,9 @@ void Runtime::collect_garbage() {
       std::memcpy(&v, p, 4);
       mark(v);
       if ((reinterpret_cast<uintptr_t>(p) & 7) == 0 && p + 8 <= hi) {
-        const Object* ptr;
-        std::memcpy(&ptr, p, 8);
-        auto it = by_pointer.find(ptr);
-        if (it != by_pointer.end() && !marks[it->second]) {
-          marks[it->second] = 1;
-          work.push_back(it->second);
-        }
+        uintptr_t word;
+        std::memcpy(&word, p, 8);
+        if (word > 0xFFFF && word % alignof(Object) == 0) words.push_back(word);
       }
     }
   };
@@ -104,6 +98,26 @@ void Runtime::collect_garbage() {
       scan_range(t->parked_sp, t->stack_high);
     }
   }
+
+  auto mark_pointed_to = [&] {
+    std::sort(words.begin(), words.end());
+    words.erase(std::unique(words.begin(), words.end()), words.end());
+    if (words.empty()) return;
+    // One bit per hash of a word: nearly every object is ruled out without a search.
+    constexpr size_t kBits = size_t(1) << 18;
+    std::vector<uint64_t> maybe(kBits / 64, 0);
+    auto bit = [](uintptr_t w) { return size_t((uint64_t(w) >> 3) * 0x9E3779B97F4A7C15ull >> 46); };
+    for (uintptr_t w : words) maybe[bit(w) / 64] |= uint64_t(1) << (bit(w) % 64);
+    for (uint32_t i = 1; i < slots_.size(); ++i) {
+      const uintptr_t at = reinterpret_cast<uintptr_t>(slots_[i].obj.get());
+      if (at == 0 || marks[i] || !(maybe[bit(at) / 64] >> (bit(at) % 64) & 1)) continue;
+      if (std::binary_search(words.begin(), words.end(), at)) {
+        marks[i] = 1;
+        work.push_back(i);
+      }
+    }
+  };
+  mark_pointed_to();
 
   // --- Mark ------------------------------------------------------------------------
   std::vector<Handle> traced;

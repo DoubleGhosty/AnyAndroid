@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <csetjmp>
 #include <cstdint>
@@ -460,6 +461,13 @@ struct RuntimeOptions {
   // Collection is triggered when the live heap doubles, but never below these.
   size_t gc_min_objects = 200'000;
   size_t gc_min_bytes = 32u << 20;
+  // While a process starts, the first collection waits for more than that (Heap::PostForkChildAction,
+  // android-17.0.0_r1: the heap may grow to its limit for 2 s, then to a quarter of it, 64 MB on
+  // most devices, for 8 more, "to avoid GC during app launch"). One bound here, about that quarter
+  // in objects: ours take more memory than ART's. 0 ms: as at any other time.
+  uint32_t gc_startup_ms = 0;
+  size_t gc_startup_objects = 1'000'000;
+  size_t gc_startup_bytes = 64u << 20;
   bool verbose_gc = false;
   // ADR-006: when set, each call from the framework into an object of the
   // host DEX (a local system service) is written here, one line per call
@@ -846,6 +854,7 @@ class Runtime {
   void note_native_call(Method& m);
   void trace_service_call(VmThread* t, Method* m, Handle self, bool implemented);
   Handle store(std::unique_ptr<Object> obj, size_t bytes);
+  void heap_limit_reached();
 
   uint64_t execute(Method* method, const uint32_t* args, uint32_t nargs);
   uint64_t invoke_jni(Method* method, const uint32_t* args, uint32_t nargs);
@@ -882,6 +891,7 @@ class Runtime {
   size_t heap_bytes_ = 0;
   size_t gc_object_threshold_ = 0;
   size_t gc_byte_threshold_ = 0;
+  const std::chrono::steady_clock::time_point created_ = std::chrono::steady_clock::now();
   std::atomic<bool> gc_requested_{false};
   bool in_gc_ = false;
   GcStats gc_stats_;

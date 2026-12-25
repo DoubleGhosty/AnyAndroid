@@ -874,6 +874,7 @@ int cmd_exec(const Args& a) {
   rt::RuntimeOptions ro;
   ro.trace = a.has("--trace");
   ro.profile = a.has("--profile");
+  ro.gc_startup_ms = 10'000;
   if (a.has("--trace-services")) ro.service_trace = stdout;
   rt::Runtime runtime(ro);
   for (const auto& d : boot.dex) runtime.add_boot_dex(d.get());

@@ -486,6 +486,48 @@ TEST(gc_reclaims_garbage_under_object_limit) {
   CHECK_EQ(int32_t(vm.call("check", "()I")), 1234);  // statics survive
 }
 
+// No collection while a process starts, up to a bound (Heap::PostForkChildAction); then as usual.
+TEST(gc_waits_while_the_process_starts) {
+  rt::RuntimeOptions opts;
+  opts.gc_min_objects = 2000;
+  opts.gc_startup_ms = 600'000;
+  opts.gc_startup_objects = 100'000;
+  ThreadVm vm(opts);
+  vm.call("keep", "()V");
+  vm.call("churn", "(I)I", {20'000});
+  CHECK_EQ(vm.rt->gc_stats().collections, uint64_t(0));
+  CHECK(vm.rt->object_count() > 20'000);
+  vm.call("churn", "(I)I", {200'000});
+  CHECK(vm.rt->gc_stats().collections > 0);
+  CHECK(vm.rt->object_count() < 100'000);
+  const uint64_t before = vm.rt->gc_stats().collections;
+  vm.call("churn", "(I)I", {20'000});  // the bound was for the first collection only
+  CHECK(vm.rt->gc_stats().collections > before);
+  CHECK_EQ(int32_t(vm.call("check", "()I")), 1234);
+
+  opts.gc_startup_ms = 1;
+  ThreadVm late(opts);
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  late.call("churn", "(I)I", {20'000});
+  CHECK(late.rt->gc_stats().collections > 0);
+}
+
+// An object known only by a C++ pointer of a native method's stack stays (conservative roots).
+TEST(gc_keeps_what_the_stack_points_to) {
+  ThreadVm vm;
+  rt::Object* volatile held = nullptr;
+  uint32_t hidden = 0;
+  {
+    rt::Handle h = vm.rt->new_array("[I", 4);
+    held = vm.rt->object(h);
+    hidden = ~h;
+  }
+  scrub_stack();
+  vm.rt->collect_garbage();
+  CHECK(vm.rt->is_valid_handle(~hidden));
+  CHECK(vm.rt->object(~hidden) == held);
+}
+
 TEST(gc_weak_references) {
   ThreadVm vm;
   vm.call("makeWeak", "(Z)V", {0});

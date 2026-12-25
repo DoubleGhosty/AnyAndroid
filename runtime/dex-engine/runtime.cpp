@@ -1070,6 +1070,18 @@ void Runtime::invalid_handle(Handle h) {
   throw_new("Ljava/lang/VerifyError;", "référence invalide ou périmée " + hex(h));
 }
 
+void Runtime::heap_limit_reached() {
+  if (options_.gc_startup_ms != 0 && gc_stats_.collections == 0 && live_objects_ < options_.gc_startup_objects &&
+      heap_bytes_ < options_.gc_startup_bytes &&
+      std::chrono::steady_clock::now() - created_ < std::chrono::milliseconds(options_.gc_startup_ms)) {
+    // Still starting: asked again a little further on.
+    gc_object_threshold_ = live_objects_ + options_.gc_min_objects / 10;
+    gc_byte_threshold_ = heap_bytes_ + options_.gc_min_bytes / 10;
+    return;
+  }
+  gc_requested_ = true;
+}
+
 Handle Runtime::store(std::unique_ptr<Object> obj, size_t bytes) {
   if (live_objects_ >= options_.max_objects && !in_gc_ && running_) {
     collect_garbage();  // last resort before OutOfMemoryError
@@ -1094,7 +1106,7 @@ Handle Runtime::store(std::unique_ptr<Object> obj, size_t bytes) {
   ++live_objects_;
   heap_bytes_ += bytes;
   gc_stats_.bytes_allocated += bytes;
-  if (live_objects_ >= gc_object_threshold_ || heap_bytes_ >= gc_byte_threshold_) gc_requested_ = true;
+  if (live_objects_ >= gc_object_threshold_ || heap_bytes_ >= gc_byte_threshold_) heap_limit_reached();
   return (uint32_t(slots_[idx].gen) << 24) | idx;
 }
 
