@@ -1,5 +1,9 @@
 #include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -7,6 +11,8 @@
 #include "common/bytes.h"
 #include "common/hash.h"
 #include "common/json.h"
+#include "common/mapped_file.h"
+#include "common/parallel.h"
 #include "common/text.h"
 #include "test.h"
 
@@ -250,4 +256,50 @@ TEST(clock_parse_utc_and_wall_clock) {
   int64_t now = aa::clock::unix_millis();
   CHECK(now >= 1772620200000 && now < 1772620200000 + 1000);
   aa::clock::set_wall_clock(before);  // back to about the host's time
+}
+
+TEST(parallel_for_calls_each_index_once) {
+  for (size_t count : {size_t(0), size_t(1), size_t(7), size_t(1000)}) {
+    for (size_t threads : {size_t(1), size_t(8)}) {
+      std::vector<std::atomic<int>> calls(count);
+      parallel_for(count, threads, [&](size_t i) { ++calls[i]; });
+      CHECK(std::all_of(calls.begin(), calls.end(), [](const auto& c) { return c == 1; }));
+    }
+  }
+  // Whatever the order they come in, the error told is the first index's, and the others are done.
+  std::atomic<int> done{0};
+  for (int round = 0; round < 20; ++round) {
+    std::string error;
+    try {
+      parallel_for(50, 8, [&](size_t i) {
+        ++done;
+        if (i == 13 || i == 14 || i == 49) throw std::runtime_error(std::to_string(i));
+      });
+    } catch (const std::runtime_error& e) {
+      error = e.what();
+    }
+    CHECK_EQ(error, std::string("13"));
+  }
+  CHECK_EQ(done.load(), 20 * 50);
+}
+
+TEST(mapped_file_shows_the_file) {
+  const auto dir = std::filesystem::temp_directory_path();
+  const auto path = dir / "aa-projeté-é.bin", empty = dir / "aa-projeté-vide.bin";
+  std::string content;
+  for (int i = 0; i < 30000; ++i) content += std::to_string(i);
+  std::ofstream(path, std::ios::binary) << content;
+  std::ofstream(empty, std::ios::binary).flush();
+  {
+    auto file = MappedFile::open(path, 1 << 20);
+    CHECK(std::equal(file->bytes().begin(), file->bytes().end(), as_bytes(content).begin(), as_bytes(content).end()));
+    auto again = MappedFile::open(path, content.size());  // shared; exactly the limit
+    CHECK_EQ(again->bytes().size(), content.size());
+    CHECK_THROWS(MappedFile::open(path, content.size() - 1), std::runtime_error);
+    CHECK(MappedFile::open(empty, 10)->bytes().empty());
+    CHECK_THROWS(MappedFile::open(dir / "aa-absent.bin", 10), std::runtime_error);
+  }
+  std::filesystem::remove(path);
+  std::filesystem::remove(empty);
+  CHECK(!std::filesystem::exists(path));  // nothing holds it any more
 }

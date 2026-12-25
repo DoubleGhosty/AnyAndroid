@@ -18,11 +18,14 @@
 #include "common/bytes.h"
 #include "common/file_io.h"
 #include "common/hash.h"
+#include "dex-engine/dex_file.h"
+#include "dex_writer.h"
 #include "image/aosp.h"
 #include "image/apex_cache.h"
 #include "image/filesystem.h"
 #include "image/lz4.h"
 #include "image/source.h"
+#include "smali.h"
 #include "test.h"
 #include "vfs/inotify.h"
 #include "vfs/vfs.h"
@@ -1423,6 +1426,63 @@ TEST(boot_classpath_extraction_refuses_path_traversal) {
   CHECK_THROWS(extract_boot_classpath(sys, out), FormatError);
   CHECK(!std::filesystem::exists(out.parent_path() / "evil.jar"));
   std::filesystem::remove_all(out);
+}
+
+// The boot class path is loaded on several threads: same DEX files, in the order of the list and of
+// each archive, whether stored (used where they are) or compressed; the first error is told.
+TEST(boot_classpath_is_loaded_in_order) {
+  auto dex = [](const std::string& name) {
+    return tool::write_dex({tool::assemble_smali(".class public L" + name + ";\n.super Ljava/lang/Object;\n", "t.smali")});
+  };
+  auto dir = temp_path("bcp-charge");
+  std::filesystem::remove_all(dir);
+  std::string list, expected;
+  for (int j = 0; j < 20; ++j) {
+    const std::string n = std::to_string(j);
+    if (j == 7) {  // a bare DEX file
+      write_file(dir / (n + ".jar"), dex("J7"));
+      expected += "LJ7; ";
+    } else {
+      tool::ZipWriter w;
+      w.add("META-INF/x", bytes("x"), false);
+      for (int d = 1; d <= j % 4; ++d) {
+        const std::string cls = "J" + n + "D" + std::to_string(d);
+        w.add(d == 1 ? "classes.dex" : "classes" + std::to_string(d) + ".dex", dex(cls), d % 2 == 0);
+        expected += "L" + cls + "; ";
+      }
+      write_file(dir / (n + ".jar"), w.finish());
+    }
+    list += "jar\t/system/framework/" + n + ".jar\t" + n + ".jar\n";
+  }
+  write_file(dir / "bootclasspath.txt", bytes(list));
+  auto classes = [](const LoadedBootClassPath& boot) {
+    std::string r;
+    for (const auto& d : boot.dex) {
+      for (uint32_t i = 0; i < d->num_class_defs(); ++i) r += d->type_descriptor(d->class_def(i).class_idx) + " ";
+    }
+    return r;
+  };
+  for (int round = 0; round < 5; ++round) {
+    LoadedBootClassPath boot = load_boot_classpath(path_utf8(dir));
+    CHECK_EQ(classes(boot), expected);
+    CHECK_EQ(boot.device_paths.size(), size_t(20));
+    CHECK_EQ(boot.device_paths[13], std::string("/system/framework/13.jar"));
+    CHECK_EQ(boot.warnings.size(), size_t(5));  // 0, 4, 8, 12, 16: no DEX file
+    CHECK_EQ(boot.warnings[1], std::string("aucun code DEX dans /system/framework/4.jar"));
+  }
+  for (int j : {18, 11}) {
+    tool::ZipWriter w;
+    w.add("classes.dex", bytes("dex\n041 rien"), false);
+    write_file(dir / (std::to_string(j) + ".jar"), w.finish());
+  }
+  std::string error;
+  try {
+    load_boot_classpath(path_utf8(dir));
+  } catch (const FormatError& e) {
+    error = e.what();
+  }
+  CHECK(error.starts_with("/system/framework/11.jar!classes.dex : "));
+  std::filesystem::remove_all(dir);  // nothing holds the archives any more
 }
 
 // --- Virtual file system (ADR-005) ------------------------------------------------------------------

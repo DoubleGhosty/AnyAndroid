@@ -9,6 +9,8 @@
 #include "common/file_io.h"
 #include "common/hash.h"
 #include "common/log.h"
+#include "common/mapped_file.h"
+#include "common/parallel.h"
 #include "common/text.h"
 #include "image/apex_cache.h"
 
@@ -19,6 +21,7 @@ namespace {
 constexpr uint64_t kMaxApexSize = 1ull << 30;
 constexpr uint64_t kMaxExtractedFile = 1ull << 30;
 constexpr uint64_t kMaxExtractionTotal = 6ull << 30;
+constexpr size_t kLoadThreads = 8;  // the boot class path's; more gain nothing, framework.jar's DEX files being the longest
 
 // Minimal protocol buffer wire-format reader (bounds-checked).
 class PbReader {
@@ -493,31 +496,66 @@ LoadedBootClassPath load_boot_classpath(const std::string& spec, bool libcore_on
       jars.push_back({"/system/framework/" + path_utf8(p.filename()), p});
     }
   }
-  LoadedBootClassPath out;
+  // Each archive is mapped, not read: a DEX file is used where it is (stored uncompressed, as Android
+  // needs it too), in pages that every process shares. Then each DEX file is checked and indexed
+  // apart, on several threads: some 150 MB and 57 files for Android 17.
+  struct Part {
+    size_t jar;
+    const apk::ZipEntry* entry;  // null: the jar is itself a DEX file
+    std::string location;
+    std::vector<std::unique_ptr<dex::DexFile>> dex;
+  };
+  struct OpenJar {
+    std::shared_ptr<const MappedFile> file;
+    std::unique_ptr<apk::ZipArchive> zip;
+    std::vector<Part> parts;
+  };
   apk::ZipLimits limits;
   limits.max_archive_size = kMaxExtractedFile;
-  for (const auto& jar : jars) {
-    out.device_paths.push_back(jar.device_path);
-    auto bytes = read_file(jar.file, kMaxExtractedFile);
+  std::vector<OpenJar> opened(jars.size());
+  parallel_for(jars.size(), kLoadThreads, [&](size_t j) {
+    const BootJar& jar = jars[j];
+    OpenJar& o = opened[j];
+    o.file = MappedFile::open(jar.file, kMaxExtractedFile);
+    const std::span<const uint8_t> bytes = o.file->bytes();
     if (bytes.size() >= 4 && std::memcmp(bytes.data(), "dex\n", 4) == 0) {
-      for (auto& d : dex::DexFile::open_all(std::move(bytes), path_utf8(jar.file))) out.dex.push_back(std::move(d));
-      continue;
+      o.parts.push_back({j, nullptr, path_utf8(jar.file), {}});
+      return;
     }
-    auto zip = apk::ZipArchive::open(std::move(bytes), limits);
-    size_t found = 0;
+    o.zip = apk::ZipArchive::open(o.file, bytes, limits);
     for (int i = 1; i < 100; ++i) {
-      std::string name = i == 1 ? "classes.dex" : "classes" + std::to_string(i) + ".dex";
-      if (!zip->find(name)) break;
-      try {
-        for (auto& d : dex::DexFile::open_all(zip->read(name), jar.device_path + "!" + name)) {
-          out.dex.push_back(std::move(d));
-        }
-        ++found;
-      } catch (const FormatError& e) {
-        throw_format(jar.device_path + "!" + name + " : " + e.what());
-      }
+      const std::string name = i == 1 ? "classes.dex" : "classes" + std::to_string(i) + ".dex";
+      const apk::ZipEntry* e = o.zip->find(name);
+      if (!e) break;
+      o.parts.push_back({j, e, jar.device_path + "!" + name, {}});
     }
-    if (!found) out.warnings.push_back("aucun code DEX dans " + jar.device_path);
+  });
+  std::vector<Part*> parts;
+  for (OpenJar& o : opened) {
+    for (Part& p : o.parts) parts.push_back(&p);
+  }
+  parallel_for(parts.size(), kLoadThreads, [&](size_t i) {
+    Part& p = *parts[i];
+    const OpenJar& o = opened[p.jar];
+    if (!p.entry) {
+      p.dex = dex::DexFile::open_all(o.file, o.file->bytes(), p.location);
+      return;
+    }
+    try {
+      const std::span<const uint8_t> in_place = o.zip->stored(*p.entry);
+      p.dex = in_place.data() ? dex::DexFile::open_all(o.file, in_place, p.location)
+                              : dex::DexFile::open_all(o.zip->read(*p.entry), p.location);
+    } catch (const FormatError& e) {
+      throw_format(p.location + " : " + e.what());
+    }
+  });
+  LoadedBootClassPath out;
+  for (size_t j = 0; j < jars.size(); ++j) {
+    out.device_paths.push_back(jars[j].device_path);
+    if (opened[j].parts.empty()) out.warnings.push_back("aucun code DEX dans " + jars[j].device_path);
+    for (Part& p : opened[j].parts) {
+      for (auto& d : p.dex) out.dex.push_back(std::move(d));
+    }
   }
   return out;
 }

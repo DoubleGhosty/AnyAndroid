@@ -813,14 +813,17 @@ int cmd_exec(const Args& a) {
     // ADR-012: an APK of the system image (a system application's process, started by the first
     // process), "image:<device path>", read from --system-image.
     std::vector<uint8_t> bytes = read_app_file(a, file);
-    if (a.has("--bootclasspath")) app_bytes = std::make_shared<const std::vector<uint8_t>>(bytes);
-    if (bytes.size() >= 4 && bytes[0] == 'd' && bytes[1] == 'e' && bytes[2] == 'x' && bytes[3] == '\n') {
-      for (auto& d : dex::DexFile::open_all(std::move(bytes), file)) {
+    const bool dex_file = bytes.size() >= 4 && bytes[0] == 'd' && bytes[1] == 'e' && bytes[2] == 'x' && bytes[3] == '\n';
+    app_bytes = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+    if (dex_file) {
+      for (auto& d : dex::DexFile::open_all(app_bytes, *app_bytes, file)) {
         owned.push_back(std::move(d));
         dex_files.push_back(owned.back().get());
       }
     } else {
-      apk = apk::load_apk_bytes(std::move(bytes), path_from_utf8(file));
+      apk::LoadOptions options;
+      options.inspect = false;
+      apk = apk::load_apk_bytes(app_bytes, *app_bytes, path_from_utf8(file), options);
       for (const auto& p : apk->dex) {
         if (p.file) dex_files.push_back(p.file.get());
         else err(p.entry + " ignoré : " + p.error);

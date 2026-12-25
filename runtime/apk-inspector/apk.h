@@ -58,6 +58,9 @@ struct LoadedApk {
 struct LoadOptions {
   ZipLimits zip;
   uint64_t max_file_size = 1ull << 30;
+  // The file's SHA-256 and what each native library asks for (sha256, NativeLib::elf): what the
+  // inspector shows. Running an application needs neither, and both read all of it.
+  bool inspect = true;
 };
 
 // Throws std::runtime_error / FormatError when the file is not a readable
@@ -66,6 +69,9 @@ struct LoadOptions {
 std::unique_ptr<LoadedApk> load_apk(const std::filesystem::path& path, const LoadOptions& options = {});
 std::unique_ptr<LoadedApk> load_apk_bytes(std::vector<uint8_t> data, const std::filesystem::path& display_path,
                                           const LoadOptions& options = {});
+// The same over bytes that `owner` keeps alive.
+std::unique_ptr<LoadedApk> load_apk_bytes(std::shared_ptr<const void> owner, std::span<const uint8_t> data,
+                                          const std::filesystem::path& display_path, const LoadOptions& options = {});
 
 // Loads a single APK, or every APK of an app bundle archive (.apks, .xapk,
 // unencrypted .apkm: a ZIP whose entries are base.apk + split_*.apk). Split

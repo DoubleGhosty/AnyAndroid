@@ -187,6 +187,32 @@ TEST(zip_read_in_place) {
   CHECK(refused >= small.size());  // every cut one at least
 }
 
+// An entry stored without compression is used where it is (the DEX files of the boot class path),
+// with the same checks as when it is read.
+TEST(zip_stored_entries_in_place) {
+  tool::ZipWriter w;
+  w.add("stored.bin", bytes(dynamic_plaintext()), false);
+  w.add("packed.bin", bytes(dynamic_plaintext()), true);
+  w.add("empty.bin", {}, false);
+  tool::ZipWriter::Options bad;
+  bad.compress = false;
+  bad.corrupt_crc = true;
+  w.add("bad.bin", bytes("donnees"), bad);
+  auto data = std::make_shared<const std::vector<uint8_t>>(w.finish());
+  std::weak_ptr<const std::vector<uint8_t>> alive = data;
+  const std::span<const uint8_t> all(*data);
+  auto zip = apk::ZipArchive::open(std::move(data), all);
+  auto stored = zip->stored(*zip->find("stored.bin"));
+  CHECK(std::vector<uint8_t>(stored.begin(), stored.end()) == bytes(dynamic_plaintext()));
+  CHECK(stored.data() >= all.data() && stored.data() + stored.size() <= all.data() + all.size());  // no copy
+  CHECK(zip->stored(*zip->find("packed.bin")).data() == nullptr);
+  CHECK(zip->stored(*zip->find("empty.bin")).empty());
+  CHECK_THROWS(zip->stored(*zip->find("bad.bin")), FormatError);
+  CHECK(!alive.expired());
+  zip.reset();
+  CHECK(alive.expired());
+}
+
 TEST(zip_rejects_malformed) {
   CHECK_THROWS(apk::ZipArchive::open(bytes("pas une archive du tout, vraiment pas")), FormatError);
   {

@@ -127,13 +127,18 @@ std::unique_ptr<DexFile> DexFile::open(std::vector<uint8_t> data, std::string lo
 
 std::vector<std::unique_ptr<DexFile>> DexFile::open_all(std::vector<uint8_t> data, std::string location) {
   auto storage = std::make_shared<const std::vector<uint8_t>>(std::move(data));
-  std::span<const uint8_t> bytes(*storage);
+  const std::span<const uint8_t> bytes(*storage);
+  return open_all(std::move(storage), bytes, std::move(location));
+}
+
+std::vector<std::unique_ptr<DexFile>> DexFile::open_all(std::shared_ptr<const void> owner, std::span<const uint8_t> bytes,
+                                                        std::string location) {
   std::vector<std::unique_ptr<DexFile>> out;
   uint64_t base = 0;
   do {
     if (out.size() >= 256) throw_format("conteneur DEX : trop de sections");
     std::unique_ptr<DexFile> dex(new DexFile());
-    dex->storage_ = storage;
+    dex->storage_ = owner;
     dex->data_ = bytes;
     dex->base_ = uint32_t(base);
     dex->location_ = out.empty() ? location : location + "#" + std::to_string(out.size());

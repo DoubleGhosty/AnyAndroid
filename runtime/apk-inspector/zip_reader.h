@@ -41,6 +41,9 @@ struct ZipEntry {
 class ZipArchive {
  public:
   static std::unique_ptr<ZipArchive> open(std::vector<uint8_t> data, const ZipLimits& limits = {});
+  // The same over bytes that `owner` keeps alive (a MappedFile).
+  static std::unique_ptr<ZipArchive> open(std::shared_ptr<const void> owner, std::span<const uint8_t> data,
+                                          const ZipLimits& limits = {});
   // An archive of `size` bytes left where it is (an APEX of a system image): only the headers and
   // the entries asked for are read. `read_at` fills the span with the bytes at an offset inside
   // the archive, or throws.
@@ -51,6 +54,10 @@ class ZipArchive {
   const ZipEntry* find(std::string_view name) const;
   std::vector<uint8_t> read(const ZipEntry& entry) const;
   std::vector<uint8_t> read(std::string_view name) const;
+  // The bytes of an entry stored without compression, where they are in the archive, its CRC
+  // checked; an empty span with no data when the entry has to be read (compressed, or an archive
+  // read in place). They live as long as the archive, or as the `owner` it was opened with.
+  std::span<const uint8_t> stored(const ZipEntry& entry) const;
   const std::vector<std::string>& warnings() const { return warnings_; }
   // The archive's bytes; empty for an archive read in place.
   std::span<const uint8_t> raw() const { return data_; }
@@ -62,7 +69,8 @@ class ZipArchive {
   // The bytes [offset, offset + length): a view of data_, or read into `scratch`.
   std::span<const uint8_t> bytes_at(uint64_t offset, uint64_t length, std::vector<uint8_t>& scratch) const;
 
-  std::vector<uint8_t> data_;
+  std::shared_ptr<const void> owner_;  // keeps data_ alive
+  std::span<const uint8_t> data_;
   ReadAt read_at_;  // set: the archive is read in place, data_ is empty
   uint64_t size_ = 0;
   ZipLimits limits_;

@@ -202,6 +202,9 @@ class DexFile {
   // container (as written by recent d8 for the platform jars). Sections share
   // the buffer and, when they do on disk, the string table.
   static std::vector<std::unique_ptr<DexFile>> open_all(std::vector<uint8_t> data, std::string location);
+  // The same over bytes that `owner` keeps alive (a file mapped in memory).
+  static std::vector<std::unique_ptr<DexFile>> open_all(std::shared_ptr<const void> owner, std::span<const uint8_t> data,
+                                                        std::string location);
 
   const std::string& location() const { return location_; }
   const Header& header() const { return header_; }
@@ -264,7 +267,7 @@ class DexFile {
   // section of the same container, reused when the tables coincide.
   void parse(const DexFile* shared);
 
-  std::shared_ptr<const std::vector<uint8_t>> storage_;
+  std::shared_ptr<const void> storage_;  // keeps data_ alive
   std::span<const uint8_t> data_;
   uint32_t base_ = 0;    // offset of this DEX (container section) in data_
   uint64_t limit_ = 0;   // end of the addressable data (file or container size)

@@ -9,10 +9,15 @@
 #include "common/bytes.h"
 #include "common/file_io.h"
 #include "common/hash.h"
+#include "common/parallel.h"
 #include "common/text.h"
 #include "dex-engine/opcodes.h"
 
 namespace aa::apk {
+
+namespace {
+constexpr size_t kDexThreads = 8;
+}
 
 std::unique_ptr<LoadedApk> load_apk(const std::filesystem::path& path, const LoadOptions& options) {
   return load_apk_bytes(read_file(path, options.max_file_size), path, options);
@@ -20,11 +25,18 @@ std::unique_ptr<LoadedApk> load_apk(const std::filesystem::path& path, const Loa
 
 std::unique_ptr<LoadedApk> load_apk_bytes(std::vector<uint8_t> data, const std::filesystem::path& display_path,
                                           const LoadOptions& options) {
+  auto owner = std::make_shared<const std::vector<uint8_t>>(std::move(data));
+  const std::span<const uint8_t> bytes(*owner);
+  return load_apk_bytes(std::move(owner), bytes, display_path, options);
+}
+
+std::unique_ptr<LoadedApk> load_apk_bytes(std::shared_ptr<const void> owner, std::span<const uint8_t> data,
+                                          const std::filesystem::path& display_path, const LoadOptions& options) {
   auto apk = std::make_unique<LoadedApk>();
   apk->path = display_path;
   apk->file_size = data.size();
-  apk->sha256 = hash::to_hex(hash::sha256(data));
-  apk->zip = ZipArchive::open(std::move(data), options.zip);
+  if (options.inspect) apk->sha256 = hash::to_hex(hash::sha256(data));
+  apk->zip = ZipArchive::open(owner, data, options.zip);
   const ZipArchive& zip = *apk->zip;
   apk->warnings = zip.warnings();
 
@@ -41,26 +53,39 @@ std::unique_ptr<LoadedApk> load_apk_bytes(std::vector<uint8_t> data, const std::
     apk->manifest_error = "AndroidManifest.xml absent";
   }
 
+  std::vector<const ZipEntry*> dex_entries;
   for (int i = 1;; ++i) {
-    std::string name = i == 1 ? "classes.dex" : "classes" + std::to_string(i) + ".dex";
-    const ZipEntry* e = zip.find(name);
+    const ZipEntry* e = zip.find(i == 1 ? "classes.dex" : "classes" + std::to_string(i) + ".dex");
     if (!e) break;
+    dex_entries.push_back(e);
+  }
+  // Each DEX file is read, checked and indexed apart; one that is stored is used where it is.
+  std::vector<std::vector<DexPart>> dex_parts(dex_entries.size());
+  parallel_for(dex_entries.size(), kDexThreads, [&](size_t i) {
+    const ZipEntry& e = *dex_entries[i];
     try {
+      const std::span<const uint8_t> in_place = zip.stored(e);
+      auto files = in_place.data() ? dex::DexFile::open_all(owner, in_place, e.name)
+                                   : dex::DexFile::open_all(zip.read(e), e.name);
       // A DEX 041 container yields one part per section ("classes.dex#1"...).
-      for (auto& file : dex::DexFile::open_all(zip.read(*e), name)) {
+      for (auto& file : files) {
         DexPart part;
         part.entry = file->location();
         part.size = file->header().file_size;
         part.file = std::move(file);
-        apk->dex.push_back(std::move(part));
+        dex_parts[i].push_back(std::move(part));
       }
     } catch (const FormatError& err) {
       DexPart part;
-      part.entry = name;
-      part.size = e->uncompressed_size;
+      part.entry = e.name;
+      part.size = e.uncompressed_size;
       part.error = err.what();
-      apk->dex.push_back(std::move(part));
+      dex_parts[i].clear();
+      dex_parts[i].push_back(std::move(part));
     }
+  });
+  for (auto& found : dex_parts) {
+    for (DexPart& part : found) apk->dex.push_back(std::move(part));
   }
 
   for (const ZipEntry& e : zip.entries()) {
@@ -72,10 +97,12 @@ std::unique_ptr<LoadedApk> load_apk_bytes(std::vector<uint8_t> data, const std::
       lib.path = n;
       lib.abi = parts.size() >= 3 ? parts[1] : "?";
       lib.size = e.uncompressed_size;
-      try {
-        lib.elf = inspect_elf(zip.read(e));
-      } catch (const FormatError& err) {
-        lib.elf.error = err.what();
+      if (options.inspect) {
+        try {
+          lib.elf = inspect_elf(zip.read(e));
+        } catch (const FormatError& err) {
+          lib.elf.error = err.what();
+        }
       }
       lib.abi_matches = lib.elf.valid && lib.elf.machine == abi_machine(lib.abi);
       apk->abis.insert(lib.abi);

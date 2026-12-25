@@ -34,9 +34,17 @@ bool is_unsafe_entry_name(std::string_view name) {
 }
 
 std::unique_ptr<ZipArchive> ZipArchive::open(std::vector<uint8_t> data, const ZipLimits& limits) {
+  auto owner = std::make_shared<const std::vector<uint8_t>>(std::move(data));
+  const std::span<const uint8_t> bytes(*owner);
+  return open(std::move(owner), bytes, limits);
+}
+
+std::unique_ptr<ZipArchive> ZipArchive::open(std::shared_ptr<const void> owner, std::span<const uint8_t> data,
+                                             const ZipLimits& limits) {
   if (data.size() > limits.max_archive_size) throw_format("archive trop volumineuse");
   std::unique_ptr<ZipArchive> zip(new ZipArchive());
-  zip->data_ = std::move(data);
+  zip->owner_ = std::move(owner);
+  zip->data_ = data;
   zip->size_ = zip->data_.size();
   zip->limits_ = limits;
   zip->parse();
@@ -55,7 +63,7 @@ std::unique_ptr<ZipArchive> ZipArchive::open(uint64_t size, ReadAt read_at, cons
 
 std::span<const uint8_t> ZipArchive::bytes_at(uint64_t offset, uint64_t length, std::vector<uint8_t>& scratch) const {
   if (offset > size_ || length > size_ - offset) throw_format("lecture hors de l'archive ZIP");
-  if (!read_at_) return std::span<const uint8_t>(data_).subspan(size_t(offset), size_t(length));
+  if (!read_at_) return data_.subspan(size_t(offset), size_t(length));
   scratch.resize(size_t(length));
   if (length != 0) read_at_(offset, scratch);
   return scratch;
@@ -180,6 +188,14 @@ std::vector<uint8_t> ZipArchive::read(std::string_view name) const {
   const ZipEntry* e = find(name);
   if (!e) throw_format("entrée absente : " + text::printable(name));
   return read(*e);
+}
+
+std::span<const uint8_t> ZipArchive::stored(const ZipEntry& e) const {
+  if (read_at_ || e.method != 0 || e.compressed_size != e.uncompressed_size) return {};
+  std::vector<uint8_t> unused;
+  const std::span<const uint8_t> raw = bytes_at(e.data_offset, e.compressed_size, unused);
+  if (hash::crc32(raw) != e.crc32) throw_format("CRC invalide : " + text::printable(e.name));
+  return raw;
 }
 
 std::vector<uint8_t> ZipArchive::read(const ZipEntry& e) const {

@@ -5,6 +5,7 @@ add_library(aa_common STATIC
   hash.cpp
   json.cpp
   log.cpp
+  mapped_file.cpp
   text.cpp
   unicode.cpp)
 target_include_directories(aa_common PUBLIC ${AA_RUNTIME_DIR})
