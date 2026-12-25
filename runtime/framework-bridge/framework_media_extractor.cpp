@@ -156,8 +156,8 @@ bool try_attach(Entry& e, std::shared_ptr<media::ByteSource> source) {
     log_line("E/NuMediaExtractor: initMediaExtractor: failed to create MediaExtractor (" + why + ")\n");
     return false;
   }
-  e.name = container.format.find("mime") && container.format.find("mime")->text == "audio/aac-adts" ? "AACExtractor"
-                                                                                                      : "MPEG4Extractor";
+  const media::FormatValue* mime = container.format.find("mime");
+  e.name = !mime || mime->text == "audio/mpeg" ? "MP3Extractor" : mime->text == "audio/aac-adts" ? "AACExtractor" : "MPEG4Extractor";
   e.extractor = std::make_unique<media::Extractor>(std::move(source), std::move(container));
   return true;
 }
@@ -301,7 +301,7 @@ void register_framework_media_extractor(rt::NativeRegistry& r) {
     }
     attach(rt, *e, std::move(source));
     return 0;
-  }, rt::ApiStatus::kPartial, "MP4 et ADTS ; pas de source http");
+  }, rt::ApiStatus::kPartial, "MP4, ADTS et MP3 ; pas de source http");
   r.bind(me, "setDataSource", "(Ljava/io/FileDescriptor;JJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto e = entry_of(rt, a.h(0));
     if (a.h(1) == kNull) illegal_argument(rt);
@@ -318,7 +318,7 @@ void register_framework_media_extractor(rt::NativeRegistry& r) {
     }
     attach(rt, *e, std::move(source));
     return 0;
-  }, rt::ApiStatus::kPartial, "MP4 et ADTS");
+  }, rt::ApiStatus::kPartial, "MP4, ADTS et MP3");
   // JMediaDataSource: the application's MediaDataSource, read through getSize and readAt.
   r.bind(me, "setDataSource", "(Landroid/media/MediaDataSource;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto e = entry_of(rt, a.h(0));
@@ -372,7 +372,8 @@ void register_framework_media_extractor(rt::NativeRegistry& r) {
   });
   r.bind(me, "getFileFormatNative", "()Ljava/util/Map;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto e = entry_of(rt, a.h(0));
-    if (!e->extractor) illegal_argument(rt);
+    // An extractor that failed after it was chosen has no type (MP3): -EINVAL.
+    if (!e->extractor || !e->extractor->container().format.find("mime")) illegal_argument(rt);
     return rt::ret_obj(format_map(rt, e->extractor->container().format));
   });
   r.bind(me, "selectTrack", "(I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {

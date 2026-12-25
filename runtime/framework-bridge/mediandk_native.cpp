@@ -298,6 +298,8 @@ MediaFormat* output_format(const media::OutputFormat& o) {
     f->set("sample-rate", o.sample_rate);
     f->set("channel-count", o.channels);
     f->set("pcm-encoding", int32_t(2));  // 16-bit
+    if (o.encoder_delay) f->set("encoder-delay", *o.encoder_delay);
+    if (o.encoder_padding) f->set("encoder-padding", *o.encoder_padding);
   } else {
     f->set("width", o.width);
     f->set("height", o.height);
@@ -490,6 +492,8 @@ int32_t AA_SYSV codec_configure(Codec* c, const MediaFormat* format, void* windo
   config.sample_rate = format->int32("sample-rate");
   config.channels = format->int32("channel-count");
   config.adts = format->int32("is-adts") != 0;
+  if (const int32_t* delay = format->get<int32_t>("encoder-delay")) config.encoder_delay = *delay;
+  if (const int32_t* padding = format->get<int32_t>("encoder-padding")) config.encoder_padding = *padding;
   config.width = format->int32("width");
   config.height = format->int32("height");
   config.color_format = format->int32("color-format");

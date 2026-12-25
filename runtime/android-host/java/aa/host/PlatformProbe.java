@@ -595,12 +595,12 @@ public final class PlatformProbe {
   static String mediaCodec() throws Exception {
     String create;
     try {
-      Object codec = stat("android.media.MediaCodec", "createDecoderByType", STRING, "audio/mpeg");
+      Object codec = stat("android.media.MediaCodec", "createDecoderByType", STRING, "audio/3gpp");
       create = "créé " + codec;
     } catch (java.lang.reflect.InvocationTargetException e) {
       create = e.getCause().getClass().getName();
     }
-    return "décodeur audio/mpeg : " + create;
+    return "décodeur audio/3gpp : " + create;
   }
 
   // --- ActivityManager.getAppTasks -------------------------------------------------------------

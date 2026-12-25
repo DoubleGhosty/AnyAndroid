@@ -24,6 +24,7 @@ add_executable(aa_unit_tests
   unit/test_gl.cpp
   unit/test_shared_frames.cpp
   unit/test_media_extractor.cpp
+  unit/test_media_mp3.cpp
   unit/test_mediandk.cpp
   unit/test_elf.cpp
   unit/test_elf_tls.cpp
@@ -461,7 +462,7 @@ if(AA_LIBCORE_DIR)
       # sync adapters and settings, the content cache, StatsManager, SubscriptionManager,
       # OverlayManager (the image's overlays, disabled), StorageManager, SensorManager (none),
       # DrmManagerClient (no engine), Debug.getMemInfo, ContentResolver.getType, FileObserver,
-      # the Binder identity, SQLite's LOCALIZED and PHONEBOOK collations, MediaCodec (no MP3 codec)
+      # the Binder identity, SQLite's LOCALIZED and PHONEBOOK collations, MediaCodec (no AMR codec)
       # and ActivityManager.getAppTasks, whose task ends the process.
       aa_e2e(host-platform CODE 0 GOLDEN host-platform.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
@@ -593,6 +594,18 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${media_push} ${S}/hello-dex.apk aa.host.MediaExtractorProbe decode)
       set_tests_properties(e2e-host-media-extractor-decode PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # MP3 (Mp3Probe): MediaExtractor on a constant bit rate, a Xing table and an ID3v2 tag with
+      # LAME's Info frame (formats, samples, seekTo in its three modes), bytes that are no MP3, then
+      # MediaCodec's c2.android.mp3.decoder: 22050 samples of the 440 Hz sine, encoder delay and
+      # padding taken off (24192 without LAME's tag). The numbers are those of
+      # tests/unit/test_media_mp3.cpp. Media Foundation is not involved: never skipped.
+      set(mp3_push)
+      foreach(f sine440-cbr48 sine440-vbr-xing sine440-info-id3)
+        list(APPEND mp3_push --push ${E}/data/media/${f}.mp3=/data/local/tmp/${f}.mp3)
+      endforeach()
+      aa_e2e(host-media-mp3 CODE 0 GOLDEN host-media-mp3.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${mp3_push} ${S}/hello-dex.apk aa.host.Mp3Probe)
       # MediaPlayer on AAC files (an M4A, an ADTS stream, an MP4 whose pictures have no surface and
       # last longer than its sound), from platform-demo in the foreground (MediaExtractorProbe.run):
       # prepared through the extractor and MediaCodec's AAC decoder, their duration, played to the end. Skipped without Media

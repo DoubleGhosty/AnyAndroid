@@ -1,7 +1,7 @@
 #pragma once
 // The containers behind android.media.MediaExtractor (framework_media_extractor.cpp) and the AAC
-// files of MediaPlayer: what libstagefright's MPEG4Extractor (MP4, M4A, 3GP, MOV) and
-// AACExtractor (ADTS) give NuMediaExtractor at android-17.0.0_r1, and NuMediaExtractor's choice
+// files of MediaPlayer: what libstagefright's MPEG4Extractor (MP4, M4A, 3GP, MOV), AACExtractor
+// (ADTS) and MP3Extractor give NuMediaExtractor at android-17.0.0_r1, and NuMediaExtractor's choice
 // of the next sample among the selected tracks.
 //
 // - MP4: the moov's tracks (tkhd, edts/elst, mdhd, stsd, stts, ctts, stsc, stsz/stz2, stco/co64,
@@ -14,6 +14,7 @@
 //   length-prefixed NAL unit after 00 00 00 01), the others as stored; sync flags from stss.
 //   Seeking follows SampleTable::findSampleAtTime and findSyncSampleNear.
 // - ADTS: the frames without their header, 1024 samples each, as AACExtractor reads them.
+// - MP3: see media_mp3.h.
 //
 // Not done: fragmented MP4 (moof, sidx), encrypted tracks (encv, enca, CENC), Vorbis in MP4,
 // the program_config_element of an AudioSpecificConfig without channel configuration, timed
@@ -21,7 +22,7 @@
 // application/octet-stream, samples as stored, where MPEG4Extractor also knows mp4v, s263, samr,
 // sawb, Opus, fLaC, av01, vp09...), the colr box's color keys, HEVC's HDR
 // keys and its range extensions profiles, iTunes metadata (udta/meta), and the other
-// extractors (MP3, Ogg, WAV, FLAC, Matroska, MPEG-2 TS).
+// extractors (Ogg, WAV, FLAC, Matroska, MPEG-2 TS).
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -85,11 +86,21 @@ struct Sample {
   bool sync = true;
 };
 
+class Mp3Stream;  // media_mp3.h
+
+// Where the reading of an MP3 track stands (MP3Source).
+struct Mp3Cursor {
+  int64_t position = 0;  // in the source
+  int64_t time_us = 0;   // of the frame there
+  int64_t basis_us = 0;  // the time of the last seek, and the samples read since
+  int64_t samples = 0;
+};
+
 struct Track {
   std::string mime;
   Format format;                 // getTrackFormat
   bool format_valid = true;      // false: convertMetaDataToMessage fails (getTrackFormat throws)
-  std::vector<Sample> samples;   // in decoding order
+  std::vector<Sample> samples;   // in decoding order; none for MP3, read as it goes
   uint32_t nal_length_size = 0;  // H.264, HEVC: length-prefixed NAL units to convert; 0: as stored
   // Seeking. MP4: the samples by composition time (SampleTable's mSampleTimeEntries), in the
   // media timescale, and the sync samples (none: every sample is one); the elst's shifts.
@@ -107,14 +118,15 @@ struct Track {
   uint64_t elst_shift_start_ticks = 0;
   uint64_t elst_initial_empty_edit_ticks = 0;  // in the media timescale
   bool audio = false;
+  std::shared_ptr<const Mp3Stream> mp3;  // MP3: finds the samples
 };
 
 struct Container {
-  Format format;  // getFileFormat: its mime (video/mp4, audio/mp4, audio/aac-adts)
+  Format format;  // getFileFormat: its mime (video/mp4, audio/mp4, audio/aac-adts, audio/mpeg)
   std::vector<Track> tracks;
 };
 
-// Parses an MP4 or ADTS source. False with the reason (French) when no extractor takes it or
+// Parses an MP4, ADTS or MP3 source. False with the reason (French) when no extractor takes it or
 // it is broken (MediaExtractorFactory finds none: "Failed to instantiate extractor.").
 bool open_container(ByteSource& source, Container& out, std::string* error);
 
@@ -153,9 +165,12 @@ class Extractor {
     size_t position = 0;   // next sample to read, in decoding order
     bool has_head = false;
     size_t head = 0;
+    Mp3Cursor cursor;      // MP3: instead of the position and the head
+    Sample frame;
     Status final = Status::kOk;
   };
   void fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode);
+  const Sample& head(const Selected& s) const;
   // fetchAllTrackSamples: the index in selected_ of the next sample, or -1 with *status.
   int64_t fetch_all(bool seek, int64_t time_us, SeekMode mode, Status* status);
 

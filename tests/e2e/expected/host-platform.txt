@@ -31,6 +31,6 @@ type d'un contenu : autorité absente null sans attendre, réglage « vnd.androi
 FileObserver : [création note.txt, écriture note.txt, suppression note.txt]
 identité Binder : appelant 10000, après effacement 10000, jetons identiques true, jeton de l'uid 10000, rétabli 10000
 collations SQLite : été = ete 1, Abc = abc 1, b < C 1, é = e (PHONEBOOK) 1, été = ete (binaire) 0, b < C (binaire) 0
-MediaCodec : décodeur audio/mpeg : java.lang.IllegalArgumentException
+MediaCodec : décodeur audio/3gpp : java.lang.IllegalArgumentException
 tâches de l'application : tâches 1, base .MainActivity, activités 1, au premier plan, exclue des récentes, puis terminée
 boucle principale quittée

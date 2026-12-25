@@ -1,8 +1,9 @@
 // libmediandk for native code (framework-bridge/mediandk_native.cpp), called as a library calls it:
 // by the names platform_symbol gives, System V. AMediaFormat's typed values and its text, the keys,
 // AMediaExtractor on a descriptor's range, a path and an AMediaDataSource, AMediaCodec with its
-// synchronous calls and with its callbacks (skipped where Media Foundation is missing). The media
-// are those of tests/unit/test_media_extractor.cpp, with the values known there.
+// synchronous calls and with its callbacks (skipped where Media Foundation is missing, but for MP3).
+// The media are those of tests/unit/test_media_extractor.cpp and test_media_mp3.cpp, with the values
+// known there.
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -68,7 +69,7 @@ bool skip_without(const char* mime) {
   return true;
 }
 
-// A process of the shims whose /data holds clip.mp4, and décalé.bin: the clip after 1000 bytes and
+// A process of the shims whose /data holds clip.mp4, tone.mp3, and décalé.bin: the clip after 1000 bytes and
 // before 77 others, as in an APK.
 struct Fixture {
   std::filesystem::path dir;
@@ -81,6 +82,8 @@ struct Fixture {
     dir = std::filesystem::temp_directory_path() / ("aa-mediandk-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(dir);
     std::ofstream(dir / "clip.mp4", std::ios::binary).write(reinterpret_cast<const char*>(clip.data()), std::streamsize(clip.size()));
+    const std::vector<uint8_t> tone = read_file("sine440-info-id3.mp3");
+    std::ofstream(dir / "tone.mp3", std::ios::binary).write(reinterpret_cast<const char*>(tone.data()), std::streamsize(tone.size()));
     std::ofstream range(dir / "range.bin", std::ios::binary);
     range << std::string(1000, 'a');
     range.write(reinterpret_cast<const char*>(clip.data()), std::streamsize(clip.size()));
@@ -121,8 +124,8 @@ void delete_format(void* format) { NDK(int32_t, "AMediaFormat_delete", void*)(fo
 struct Clip {
   void* extractor = NDK(void*, "AMediaExtractor_new")();
   void* format = nullptr;
-  explicit Clip(size_t track) {
-    CHECK_EQ(NDK(int32_t, "AMediaExtractor_setDataSource", void*, const char*)(extractor, "/data/clip.mp4"), 0);
+  explicit Clip(size_t track, const char* path = "/data/clip.mp4") {
+    CHECK_EQ(NDK(int32_t, "AMediaExtractor_setDataSource", void*, const char*)(extractor, path), 0);
     CHECK_EQ(NDK(int32_t, "AMediaExtractor_selectTrack", void*, size_t)(extractor, track), 0);
     format = NDK(void*, "AMediaExtractor_getTrackFormat", void*, size_t)(extractor, track);
   }
@@ -558,6 +561,41 @@ TEST(mediandk_codec_asynchronous) {
     CHECK_EQ(stop(codec), 0);
   }
   CHECK_EQ(NDK(int32_t, "AMediaCodec_delete", void*)(codec), 0);
+}
+
+// An MP3 file, extracted and decoded: LAME's delays reach the codec with the track's format, and come
+// back in its output format; half a second of stereo sound is left.
+TEST(mediandk_mp3) {
+  Fixture fx;
+  Clip clip(0, "/data/tone.mp3");
+  CHECK_EQ(text_of(clip.format), std::string("mime: string(audio/mpeg), track-id: int32(1), durationUs: int64(548571), bitrate: int32(64000), "
+                                             "channel-count: int32(2), sample-rate: int32(44100), encoder-delay: int32(576), encoder-padding: int32(1566)}"));
+  auto rewind = NDK(int32_t, "AMediaExtractor_seekTo", void*, int64_t, int32_t);
+  CHECK_EQ(rewind(clip.extractor, 100000, 0), 0);
+  CHECK_EQ(NDK(int64_t, "AMediaExtractor_getSampleTime", void*)(clip.extractor), int64_t(100000));
+  CHECK_EQ(NDK(int64_t, "AMediaExtractor_getSampleSize", void*)(clip.extractor), int64_t(209));
+  CHECK_EQ(rewind(clip.extractor, 0, 0), 0);
+
+  Heard heard;
+  heard.clip = &clip;
+  void* codec = NDK(void*, "AMediaCodec_createCodecByName", const char*)("OMX.google.mp3.decoder");
+  CHECK(codec != nullptr);
+  CHECK_EQ(NDK(int32_t, "AMediaCodec_setAsyncNotifyCallback", void*, Callbacks, void*)(codec, {&on_input, &on_output, &on_format, &on_error}, &heard), 0);
+  CHECK_EQ(NDK(int32_t, "AMediaCodec_configure", void*, void*, void*, void*, uint32_t)(codec, clip.format, nullptr, nullptr, 0), 0);
+  CHECK_EQ(NDK(int32_t, "AMediaCodec_start", void*)(codec), 0);
+  CHECK(heard.wait_end());
+  void* f = NDK(void*, "AMediaCodec_getOutputFormat", void*)(codec);
+  int32_t delay = 0, padding = 0;
+  auto get = NDK(bool, "AMediaFormat_getInt32", void*, const char*, int32_t*);
+  CHECK(get(f, "encoder-delay", &delay));
+  CHECK(get(f, "encoder-padding", &padding));
+  CHECK_EQ(delay, 576);
+  CHECK_EQ(padding, 1566);
+  delete_format(f);
+  CHECK_EQ(NDK(int32_t, "AMediaCodec_delete", void*)(codec), 0);
+  CHECK_EQ(heard.errors, 0);
+  CHECK_EQ(heard.formats, 1);
+  CHECK_EQ(heard.samples, size_t(2 * 22050));
 }
 
 // What MediaCodec.cpp allows in each state, and once a buffer failed to decode: a raw AAC frame whose

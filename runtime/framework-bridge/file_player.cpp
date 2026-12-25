@@ -285,8 +285,10 @@ struct FilePlayer::State {
         media::DecodedBuffer b = std::move(sound.out.front());
         sound.out.pop_front();
         if (b.format_change) pcm_format = b.format;
-        else if (b.eos) sound.over = true;
-        else if (!b.data.empty()) take_sound(std::move(b));
+        else {
+          if (b.eos) sound.over = true;
+          if (!b.data.empty()) take_sound(std::move(b));  // MP3: the end carries sound too
+        }
         worked = true;
       } else if (sound.fed) {
         break;

@@ -19,7 +19,7 @@ void register_framework_media_player(rt::NativeRegistry& r);
 // MediaCodec and MediaCodecList on the decoders of media_codec_mf.h (framework_media_codec.cpp).
 void register_framework_media_codec(rt::NativeRegistry& r);
 
-// MediaExtractor on the MP4 and ADTS extractors of media_extractor.h (framework_media_extractor.cpp).
+// MediaExtractor on the MP4, ADTS and MP3 extractors of media_extractor.h (framework_media_extractor.cpp).
 void register_framework_media_extractor(rt::NativeRegistry& r);
 
 // AudioTrack on the output of audio_flinger.h (framework_audio_track.cpp).

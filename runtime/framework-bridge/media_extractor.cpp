@@ -1,5 +1,5 @@
-// MPEG4Extractor, AACExtractor and NuMediaExtractor (media_extractor.h), after their sources at
-// android-17.0.0_r1: media/module/extractors/mp4/MPEG4Extractor.cpp and SampleTable.cpp,
+// MPEG4Extractor, AACExtractor and NuMediaExtractor (media_extractor.h; MP3Extractor:
+// media_mp3_extractor.cpp), after their sources at android-17.0.0_r1: media/module/extractors/mp4/MPEG4Extractor.cpp and SampleTable.cpp,
 // media/module/extractors/aac/AACExtractor.cpp, media/libstagefright/NuMediaExtractor.cpp, and
 // the track formats as convertMetaDataToMessage (media/libstagefright/Utils.cpp) builds them
 // from the metadata convertMessageToMetaData makes of the extractor's AMediaFormat.
@@ -14,6 +14,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "framework-bridge/media_mp3.h"
 
 namespace aa::bridge::media {
 
@@ -1080,8 +1082,7 @@ bool open_container(ByteSource& source, Container& out, std::string* error) {
   if (source.read_at(pos, std::span<uint8_t>(sync, 2)) == 2 && sync[0] == 0xff && (sync[1] & 0xf6) == 0xf0) {
     return open_adts(source, pos, out, error);
   }
-  *error = "conteneur non pris en charge (MP4 et ADTS seulement)";
-  return false;
+  return open_mp3(source, out, error);
 }
 
 bool read_sample(ByteSource& source, const Track& track, const Sample& sample, std::vector<uint8_t>& out) {
@@ -1214,6 +1215,7 @@ bool Extractor::select_track(size_t index) {
   }
   Selected s;
   s.track = index;
+  if (const auto& mp3 = container_.tracks[index].mp3) s.cursor = mp3->start();
   selected_.push_back(s);
   return true;
 }
@@ -1232,6 +1234,13 @@ bool Extractor::unselect_track(size_t index) {
 // fetchTrackSamples, with MPEG4Source::read's and AACSource::read's seeking.
 void Extractor::fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode) {
   const Track& t = container_.tracks[s.track];
+  if (t.mp3) {
+    if (!seek && (s.final != Status::kOk || s.has_head)) return;
+    const Mp3Stream::Status status = t.mp3->read(*source_, s.cursor, seek ? time_us : -1, s.frame);
+    s.has_head = status == Mp3Stream::Status::kOk;
+    s.final = s.has_head ? Status::kOk : status == Mp3Stream::Status::kError ? Status::kError : Status::kEndOfStream;
+    return;
+  }
   if (seek) {
     s.final = Status::kOk;
     s.has_head = false;
@@ -1282,6 +1291,11 @@ void Extractor::fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode) {
   }
 }
 
+const Sample& Extractor::head(const Selected& s) const {
+  const Track& t = container_.tracks[s.track];
+  return t.mp3 ? s.frame : t.samples[s.head];
+}
+
 int64_t Extractor::fetch_all(bool seek, int64_t time_us, SeekMode mode, Status* status) {
   int64_t min = -1;
   *status = Status::kEndOfStream;
@@ -1296,10 +1310,7 @@ int64_t Extractor::fetch_all(bool seek, int64_t time_us, SeekMode mode, Status* 
     if (min < 0) {
       min = int64_t(i);
     } else {
-      const Selected& m = selected_[size_t(min)];
-      if (container_.tracks[s.track].samples[s.head].time_us < container_.tracks[m.track].samples[m.head].time_us) {
-        min = int64_t(i);
-      }
+      if (head(s).time_us < head(selected_[size_t(min)]).time_us) min = int64_t(i);
     }
   }
   if (min >= 0) *status = Status::kOk;
@@ -1318,7 +1329,7 @@ Extractor::Status Extractor::current(size_t* track, const Sample** sample) {
   if (i < 0) return status;
   const Selected& s = selected_[size_t(i)];
   if (track) *track = s.track;
-  if (sample) *sample = &container_.tracks[s.track].samples[s.head];
+  if (sample) *sample = &head(s);
   return Status::kOk;
 }
 

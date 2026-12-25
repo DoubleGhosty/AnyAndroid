@@ -1,7 +1,6 @@
 package aa.host;
 
 import android.media.MediaCodec;
-import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.media.MediaDataSource;
 import android.media.MediaExtractor;
@@ -18,7 +17,7 @@ import java.util.zip.CRC32;
 
 /**
  * Self-test of MediaExtractor (e2e host-media-extractor and host-media-extractor-decode): the
- * real MediaExtractor and MediaFormat of Android 17 over the bridge's MP4 and ADTS extractors, on
+ * real MediaExtractor and MediaFormat of Android 17 over the bridge's MP4 and ADTS extractors (MP3: Mp3Probe), on
  * the files of tests/e2e/data/media in /data/local/tmp (the MP4 pushed there, the others written
  * from the bytes this probe and MediaCodecProbe hold; see
  * tests/unit/test_media_extractor.cpp): testsrc2-sine440.mp4 (H.264 80x60, five pictures, and AAC
@@ -426,9 +425,8 @@ public final class MediaExtractorProbe {
   }
 
   static void decode() throws Exception {
-    MediaCodecInfo[] infos = new MediaCodecList(ALL_CODECS).getCodecInfos();
-    if (infos.length == 0) {
-      System.out.println("[SKIP] aucun codec : Media Foundation absente ou sans décodeur AAC ni H.264");
+    if (!MediaCodecProbe.aacAndAvc(new MediaCodecList(ALL_CODECS))) {
+      System.out.println("[SKIP] Media Foundation absente ou sans décodeur AAC ou H.264");
       return;
     }
     MediaCodecProbe.check("MP4 piste 0 → MediaCodec", () -> decodeTrack(MP4, 0));
@@ -444,8 +442,8 @@ public final class MediaExtractorProbe {
    */
   public static Object run(Object application) throws Exception {
     writeSamples();
-    if (new MediaCodecList(ALL_CODECS).getCodecInfos().length == 0) {
-      System.out.println("[SKIP] aucun codec : Media Foundation absente ou sans décodeur AAC");
+    if (!MediaCodecProbe.aacAndAvc(new MediaCodecList(ALL_CODECS))) {
+      System.out.println("[SKIP] Media Foundation absente ou sans décodeur AAC ou H.264");
       return null;
     }
     for (String path : new String[] {M4A, ADTS, MP4}) {

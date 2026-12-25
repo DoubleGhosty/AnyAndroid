@@ -1,8 +1,9 @@
 #pragma once
 // The decoders behind android.media.MediaCodec (framework_media_codec.cpp): the software codecs of
-// AOSP's codec list (media_codecs_google_c2_audio.xml and _video.xml), c2.android.aac.decoder
-// and c2.android.avc.decoder, here run on the decoders Windows ships with Media Foundation
-// (synchronous MFTs found by MFTEnumEx: the Microsoft AAC and H.264 decoders).
+// AOSP's codec list (media_codecs_google_c2_audio.xml and _video.xml). c2.android.aac.decoder
+// and c2.android.avc.decoder run here on the decoders Windows ships with Media Foundation
+// (synchronous MFTs found by MFTEnumEx: the Microsoft AAC and H.264 decoders);
+// c2.android.mp3.decoder is AOSP's own (media_mp3.h), there on any Windows.
 //
 // - AAC (audio/mp4a-latm): raw access units after the AudioSpecificConfig (csd-0, or a buffer
 //   flagged BUFFER_FLAG_CODEC_CONFIG), or ADTS frames with "is-adts" = 1, as C2SoftAacDec takes
@@ -13,12 +14,13 @@
 //   the format asks for COLOR_FormatYUV420SemiPlanar.
 //
 // Media Foundation is loaded at run time (mfplat.dll): on a Windows without it (Windows Server
-// without its Media Foundation feature, N editions without the Media Feature Pack) no codec is
-// offered, as on a device without codecs, and decoder_available says why (AA_NO_MEDIA_FOUNDATION=1
+// without its Media Foundation feature, N editions without the Media Feature Pack) neither is
+// offered, as on a device without those codecs, and decoder_available says why (AA_NO_MEDIA_FOUNDATION=1
 // in the environment does the same on any Windows).
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -50,6 +52,8 @@ struct CodecConfig {
   int32_t sample_rate = 0;  // audio
   int32_t channels = 0;
   bool adts = false;          // "is-adts"
+  std::optional<int32_t> encoder_delay;  // "encoder-delay", "encoder-padding": MP3 only (AAC: not done)
+  std::optional<int32_t> encoder_padding;
   int32_t width = 0;          // video
   int32_t height = 0;
   int32_t color_format = 0;   // 0: not asked
@@ -62,6 +66,8 @@ struct OutputFormat {
   bool audio = true;
   int32_t sample_rate = 0;
   int32_t channels = 0;
+  std::optional<int32_t> encoder_delay;  // MP3: the configuration's, which CCodec reports
+  std::optional<int32_t> encoder_padding;
   int32_t width = 0;
   int32_t height = 0;
   int32_t stride = 0;
@@ -78,7 +84,7 @@ struct OutputFormat {
 };
 
 // One result of the decoder, in output order: a format change, a decoded buffer, or the end of
-// the stream (an empty buffer flagged BUFFER_FLAG_END_OF_STREAM).
+// the stream (a buffer flagged BUFFER_FLAG_END_OF_STREAM: empty, or MP3's last sound).
 struct DecodedBuffer {
   bool format_change = false;
   OutputFormat format;

@@ -18,7 +18,7 @@ import java.util.zip.CRC32;
 /**
  * Self-test of MediaCodec decoding (e2e host-media-codec): the real MediaCodec, MediaCodecList and
  * MediaCodecInfo of Android 17 over the bridge's codecs (Media Foundation's AAC and H.264
- * decoders), fed as an application fed by MediaExtractor would feed them. The samples are the
+ * decoders; the MP3 one is Mp3Probe's), fed as an application fed by MediaExtractor would feed them. The samples are the
  * bytes of tests/e2e/data/media (made by FFmpeg, see tests/unit/test_media_codec.cpp): an ADTS
  * stream (AAC LC, mono, 44.1 kHz, a 440 Hz tone, ten frames) and an Annex B H.264 stream (80x60,
  * five pictures, one access unit delimiter each). Without Media Foundation, says so on one line
@@ -354,16 +354,22 @@ public final class MediaCodecProbe {
     return out;
   }
 
+  /** Whether both Media Foundation decoders are there (MP3's always is). */
+  static boolean aacAndAvc(MediaCodecList list) {
+    return list.findDecoderForFormat(MediaFormat.createAudioFormat("audio/mp4a-latm", 44100, 1)) != null
+        && list.findDecoderForFormat(MediaFormat.createVideoFormat("video/avc", 80, 60)) != null;
+  }
+
   public static void main(String[] args) throws Exception {
     // An application's main thread has its looper (ActivityThread.main): MediaCodec's
     // constructor takes it for its EventHandler.
     Looper.prepareMainLooper();
     MediaCodecList list = new MediaCodecList(ALL_CODECS);
     MediaCodecInfo[] infos = list.getCodecInfos();
-    if (infos.length == 0) {
+    if (!aacAndAvc(list)) {
       // A Windows without Media Foundation (Windows Server without its feature, N editions):
-      // a device without codecs. The e2e test is skipped (SKIP_REGULAR_EXPRESSION).
-      System.out.println("[SKIP] aucun codec : Media Foundation absente ou sans décodeur AAC ni H.264");
+      // a device without these codecs. The e2e test is skipped (SKIP_REGULAR_EXPRESSION).
+      System.out.println("[SKIP] Media Foundation absente ou sans décodeur AAC ou H.264");
       return;
     }
     check("liste des codecs", () -> {
@@ -398,7 +404,15 @@ public final class MediaCodecProbe {
       codec.release();
       return s;
     });
-    check("createDecoderByType(audio/mpeg)", () -> MediaCodec.createDecoderByType("audio/mpeg"));
+    check("createDecoderByType(audio/mpeg)", () -> {
+      MediaCodec codec = MediaCodec.createDecoderByType("audio/mpeg");
+      try {
+        return codec.getName();
+      } finally {
+        codec.release();
+      }
+    });
+    check("createDecoderByType(audio/3gpp)", () -> MediaCodec.createDecoderByType("audio/3gpp"));
     check("dequeueInputBuffer avant start", () -> {
       MediaCodec codec = MediaCodec.createDecoderByType("audio/mp4a-latm");
       try {
