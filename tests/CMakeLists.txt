@@ -528,6 +528,23 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.SurfaceTextureProbe)
       set_tests_properties(e2e-process-surface-texture PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # The framework's VideoView (VideoViewProbe) plays an MP4 with sound to its end, at the video's
+      # shape in the view; its last picture (white, blue / green, red) stays. Skipped without Media
+      # Foundation, as the next one.
+      set(video_push --push ${E}/data/media/quadrants-sine440.mp4=/data/local/tmp/quadrants-sine440.mp4)
+      aa_e2e(process-video-view CODE 0
+        MATCH "VideoView : 96x64, 2000 ms ; lue en 2 s environ, position à la fin finale"
+        FRAME 1080x1920 "10,157,#FFFFFF" "1069,157,#0100FF" "10,856,#00FF01" "1069,856,#FF0000" "540,880,#EDEDF6"
+        ARGS exec --input "after-frames 1\nsleep 9000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+             --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX} ${video_push}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.VideoViewProbe)
+      set_tests_properties(e2e-process-video-view PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # MediaPlayer on a SurfaceTexture that the probe reads (MediaPlayerProbe): size, tracks, the ways to
+      # seek, pause, the end, looping, no surface, stop and prepare, reset. Skipped without an OpenGL driver.
+      aa_e2e(process-media-player-video CODE 0 GOLDEN process-media-player-video.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX} ${video_push}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.MediaPlayerProbe)
+      set_tests_properties(e2e-process-media-player-video PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # MediaCodec on a SurfaceView (VideoProbe): setOutputSurface from a placeholder, pictures
       # released with their time, onFrameRendered; the clip (red, green / blue, white) turned 90
       # degrees clockwise by KEY_ROTATION and stretched over the view. Skipped without Media Foundation.
@@ -576,11 +593,11 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${media_push} ${S}/hello-dex.apk aa.host.MediaExtractorProbe decode)
       set_tests_properties(e2e-host-media-extractor-decode PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
-      # MediaPlayer on AAC files (an M4A, an ADTS stream, the MP4's audio track), from
-      # platform-demo in the foreground (MediaExtractorProbe.run): prepared through the extractor
-      # and MediaCodec's AAC decoder, their duration, played to the end. Skipped without Media
+      # MediaPlayer on AAC files (an M4A, an ADTS stream, an MP4 whose pictures have no surface and
+      # last longer than its sound), from platform-demo in the foreground (MediaExtractorProbe.run):
+      # prepared through the extractor and MediaCodec's AAC decoder, their duration, played to the end. Skipped without Media
       # Foundation.
-      aa_e2e(process-media-player-aac CODE 0 MATCH "MediaPlayer sine440-mono-44k.m4a : durée 232 ms, en lecture après start true, lue jusqu'au bout true\nMediaPlayer sine440-mono-44k.aac : durée 232 ms, en lecture après start true, lue jusqu'au bout true\nMediaPlayer testsrc2-sine440.mp4 : durée 232 ms, en lecture après start true, lue jusqu'au bout true"
+      aa_e2e(process-media-player-aac CODE 0 MATCH "MediaPlayer sine440-mono-44k.m4a : durée 232 ms, en lecture après start true, lue jusqu'au bout true\nMediaPlayer sine440-mono-44k.aac : durée 232 ms, en lecture après start true, lue jusqu'au bout true\nMediaPlayer testsrc2-sine440.mp4 : durée 500 ms, en lecture après start true, lue jusqu'au bout true"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${media_push} ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
              --probe aa.host.MediaExtractorProbe)

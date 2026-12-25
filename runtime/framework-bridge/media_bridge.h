@@ -1,10 +1,19 @@
 #pragma once
-// android.media natives (framework_media_player.cpp).
+// android.media natives.
+#include <cstdint>
+#include <memory>
+
 #include "dex-engine/native_registry.h"
+#include "framework-bridge/media_extractor.h"
 
 namespace aa::bridge {
 
-// MediaPlayer with its player in this process (framework_media_player.cpp): WAV, Ogg Vorbis, MP3, AAC.
+// The bytes of a descriptor of the device's file system from `offset`, at most `length`; it is closed
+// with the source, which can be read from any thread. VfsError when it is not a file.
+std::shared_ptr<media::ByteSource> file_source(int32_t own_fd, int64_t offset, int64_t length);
+
+// MediaPlayer with its player in this process (framework_media_player.cpp): WAV, Ogg Vorbis, MP3, AAC,
+// and MP4 with its pictures.
 void register_framework_media_player(rt::NativeRegistry& r);
 
 // MediaCodec and MediaCodecList on the decoders of media_codec_mf.h (framework_media_codec.cpp).

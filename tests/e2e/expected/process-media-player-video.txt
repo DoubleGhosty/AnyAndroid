@@ -1,0 +1,27 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+processus attaché : com.android.providers.media.module (un autre processus Windows : true)
+application : com.android.providers.media.MediaApplication
+préparé : 96x64, 2000 ms, pistes 1 und, 2 und, vidéo 0, son 1, sous-titres -1
+aller à, sans avoir démarré :
+  1700 ms, image clé d'avant : image de 1000 ms, position 1700 puis 1700, en lecture false
+  1700 ms, au plus près : image de 1500 ms, position 1700 puis 1700, en lecture false
+  300 ms, image clé la plus proche : image de 0 ms, position 300 puis 300, en lecture false
+  300 ms, image clé d'après : image de 1000 ms, position 300 puis 300, en lecture false
+  700 ms, au plus près : image de 500 ms, position 700 puis 700, en lecture false
+événements : taille 96x64 taille 96x64
+pause : après entre 350 et 900 ms de lecture depuis 700, position entre 1090 et 1250, image de 1000 ms, immobile true, en lecture false
+fin : position entre 1900 et 2000, image de 1500 ms, en lecture false, événements info 3
+rejoué depuis entre 0 et 200 en entre 1800 et 2800 ms
+en boucle : revenu au début true, image attendue, en lecture true, onCompletion 0
+aller à en lecture : 200 ms, position entre 200 et 700, en lecture true
+sans surface : lu jusqu'au bout ; arrêté puis préparé : position 0, image de 0 ms
+remis à zéro : 0x0, en lecture false
+libéré : java.lang.IllegalStateException, événements taille 96x64
+boucle principale quittée

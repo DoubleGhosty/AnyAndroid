@@ -78,6 +78,8 @@ class FileSource : public media::ByteSource {
   uint64_t offset_, length_;
 };
 
+}  // namespace
+
 // FileSource's constructor: the offset and length clamped to the file.
 std::shared_ptr<media::ByteSource> file_source(int32_t own_fd, int64_t offset, int64_t length) {
   uint64_t size = libcore_vfs().fstat(own_fd).size;
@@ -90,6 +92,8 @@ std::shared_ptr<media::ByteSource> file_source(int32_t own_fd, int64_t offset, i
   if (n > size - at) n = size - at;
   return std::make_shared<FileSource>(own_fd, at, n);
 }
+
+namespace {
 
 struct Entry {
   std::unique_ptr<media::Extractor> extractor;  // null before setDataSource (mImpl)
