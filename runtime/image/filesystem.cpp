@@ -11,6 +11,7 @@ std::unique_ptr<FileSystem> open_erofs(std::shared_ptr<const Source> src);
 namespace {
 constexpr uint64_t kSuperOffset = 1024;
 constexpr int kMaxSymlinkDepth = 40;
+constexpr size_t kMaxRemembered = 1u << 18;  // inodes, and directory entries; a system image has some 5,000 files
 }  // namespace
 
 std::string detect_filesystem(const Source& src) {
@@ -32,6 +33,36 @@ std::shared_ptr<const Source> FileSystem::open_inode(uint64_t inode, uint64_t ma
   return std::make_shared<MemorySource>(read_inode(inode, max_size));
 }
 
+Stat FileSystem::known_stat(uint64_t inode) const {
+  {
+    std::lock_guard<std::mutex> guard(lock_);
+    if (auto it = stats_.find(inode); it != stats_.end()) return it->second;
+  }
+  const Stat st = stat_inode(inode);
+  std::lock_guard<std::mutex> guard(lock_);
+  if (stats_.size() >= kMaxRemembered) stats_.clear();
+  stats_.emplace(inode, st);
+  return st;
+}
+
+std::shared_ptr<const Directory> FileSystem::directory(uint64_t inode) const {
+  {
+    std::lock_guard<std::mutex> guard(lock_);
+    if (auto it = directories_.find(inode); it != directories_.end()) return it->second;
+  }
+  auto dir = std::make_shared<Directory>();
+  dir->entries = read_dir(inode);
+  dir->by_name.reserve(dir->entries.size());
+  for (size_t i = 0; i < dir->entries.size(); ++i) dir->by_name.emplace(dir->entries[i].name, i);
+  std::lock_guard<std::mutex> guard(lock_);
+  if (remembered_entries_ + dir->entries.size() >= kMaxRemembered) {
+    directories_.clear();
+    remembered_entries_ = 0;
+  }
+  if (directories_.emplace(inode, dir).second) remembered_entries_ += dir->entries.size() + 1;
+  return dir;
+}
+
 std::optional<uint64_t> FileSystem::resolve(std::string_view path, bool follow_last, int depth) const {
   if (depth > kMaxSymlinkDepth) throw_format("trop de liens symboliques imbriqués : " + text::printable(path));
   std::vector<uint64_t> stack{root()};
@@ -43,20 +74,14 @@ std::optional<uint64_t> FileSystem::resolve(std::string_view path, bool follow_l
       if (stack.size() > 1) stack.pop_back();
       continue;
     }
-    Stat dir = stat_inode(stack.back());
-    if (dir.type != FileType::kDirectory) return std::nullopt;
-    std::optional<DirEntry> found;
-    for (auto& e : read_dir(stack.back())) {
-      if (e.name == part) {
-        found = std::move(e);
-        break;
-      }
-    }
-    if (!found) return std::nullopt;
+    if (known_stat(stack.back()).type != FileType::kDirectory) return std::nullopt;
+    const std::shared_ptr<const Directory> dir = directory(stack.back());
+    const auto found = dir->by_name.find(part);
+    if (found == dir->by_name.end()) return std::nullopt;
+    const uint64_t child = dir->entries[found->second].inode;
     bool last = i + 1 == parts.size();
-    Stat st = stat_inode(found->inode);
-    if (st.type == FileType::kSymlink && (!last || follow_last)) {
-      std::string target = read_link(found->inode);
+    if (known_stat(child).type == FileType::kSymlink && (!last || follow_last)) {
+      std::string target = read_link(child);
       if (target.empty() || target[0] != '/') {
         // Relative target: resolve it from the directory holding the link.
         std::string walked;
@@ -69,7 +94,7 @@ std::optional<uint64_t> FileSystem::resolve(std::string_view path, bool follow_l
       for (size_t k = i + 1; k < parts.size(); ++k) rest += "/" + parts[k];
       return resolve(target + rest, follow_last, depth + 1);
     }
-    stack.push_back(found->inode);
+    stack.push_back(child);
   }
   return stack.back();
 }
@@ -77,14 +102,14 @@ std::optional<uint64_t> FileSystem::resolve(std::string_view path, bool follow_l
 std::optional<Stat> FileSystem::stat(std::string_view path, bool follow_last) const {
   auto ino = resolve(path, follow_last, 0);
   if (!ino) return std::nullopt;
-  return stat_inode(*ino);
+  return known_stat(*ino);
 }
 
 std::vector<DirEntry> FileSystem::list(std::string_view path) const {
   auto st = stat(path);
   if (!st) throw_format("chemin introuvable dans l'image : " + text::printable(path));
   if (st->type != FileType::kDirectory) throw_format("ce n'est pas un répertoire : " + text::printable(path));
-  return read_dir(st->inode);
+  return directory(st->inode)->entries;
 }
 
 std::vector<uint8_t> FileSystem::read_file(std::string_view path, uint64_t max_size) const {
@@ -95,8 +120,16 @@ std::vector<uint8_t> FileSystem::read_file(std::string_view path, uint64_t max_s
 }
 
 std::string FileSystem::read_link(uint64_t inode) const {
+  {
+    std::lock_guard<std::mutex> guard(lock_);
+    if (auto it = links_.find(inode); it != links_.end()) return it->second;
+  }
   auto data = read_inode(inode, 4096);
-  return std::string(data.begin(), data.end());
+  std::string target(data.begin(), data.end());
+  std::lock_guard<std::mutex> guard(lock_);
+  if (links_.size() >= kMaxRemembered / 16) links_.clear();
+  links_.emplace(inode, target);
+  return target;
 }
 
 }  // namespace aa::image

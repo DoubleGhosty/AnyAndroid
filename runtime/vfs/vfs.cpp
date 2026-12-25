@@ -46,6 +46,29 @@ std::vector<std::string> components(std::string_view path) {
 
 // --- Image mount ---------------------------------------------------------------
 
+// A file of an image too large to be worth reading whole when it is opened: read on demand.
+class ImageSourceFile final : public OpenFile {
+ public:
+  ImageSourceFile(std::shared_ptr<const image::Source> data, VStat st) : data_(std::move(data)), st_(st) {}
+  VStat stat() override { return st_; }
+  size_t read(uint64_t offset, std::span<uint8_t> out) override {
+    if (offset >= data_->size()) return 0;
+    const size_t n = size_t(std::min<uint64_t>(out.size(), data_->size() - offset));
+    try {
+      data_->read(offset, out.first(n));
+    } catch (const std::exception& e) {
+      throw VfsError{kEIO, e.what()};
+    }
+    return n;
+  }
+  size_t write(uint64_t, std::span<const uint8_t>) override { throw VfsError{kEBADF, "write"}; }
+  void truncate(uint64_t) override { throw VfsError{kEROFS, "truncate"}; }
+
+ private:
+  std::shared_ptr<const image::Source> data_;
+  VStat st_;
+};
+
 class ImageFile final : public OpenFile {
  public:
   ImageFile(std::shared_ptr<const std::vector<uint8_t>> data, VStat st) : data_(std::move(data)), st_(st) {}
@@ -112,7 +135,7 @@ class ImageMount final : public Mount {
     if (st->type != NodeType::kDirectory) throw VfsError{kENOTDIR, rel};
     std::vector<std::string> out;
     try {
-      for (const auto& e : fs_->read_dir(st->ino)) out.push_back(e.name);
+      for (const auto& e : fs_->directory(st->ino)->entries) out.push_back(e.name);
     } catch (const FormatError& e) {
       throw VfsError{kEIO, e.what()};
     }
@@ -130,10 +153,20 @@ class ImageMount final : public Mount {
       return std::make_unique<ImageFile>(std::make_shared<const std::vector<uint8_t>>(), *st);
     }
     if ((flags & kO_DIRECTORY)) throw VfsError{kENOTDIR, rel};
+    if (st->type == NodeType::kFile && st->size > kWholeFile && fs_->opens_in_place()) {
+      try {
+        return std::make_unique<ImageSourceFile>(fs_->open_inode(st->ino, 1ull << 30), *st);
+      } catch (const FormatError& e) {
+        throw VfsError{kEIO, e.what()};
+      }
+    }
     return std::make_unique<ImageFile>(content(*st), *st);
   }
 
  private:
+  // Files up to this size are read at once when opened, and kept.
+  static constexpr uint64_t kWholeFile = 256u << 10;
+
   std::string path(const std::string& rel) const {
     if (root_ == "/") return rel;
     return rel == "/" ? root_ : root_ + rel;

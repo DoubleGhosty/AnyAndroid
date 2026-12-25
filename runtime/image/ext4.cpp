@@ -146,6 +146,8 @@ class Ext4 final : public FileSystem {
     return read_data(in, max_size);
   }
 
+  bool opens_in_place() const override { return true; }
+
   std::shared_ptr<const Source> open_inode(uint64_t ino, uint64_t max_size) const override {
     Inode in = load(ino);
     if (type_of_mode(in.mode) != FileType::kRegular) {

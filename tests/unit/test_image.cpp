@@ -1846,6 +1846,97 @@ TEST(vfs_serves_the_system_image_and_apex_modules) {
   std::filesystem::remove_all(root);
 }
 
+namespace {
+
+// What is read from the disk under an image.
+struct CountingSource final : Source {
+  explicit CountingSource(std::shared_ptr<const Source> of) : base(std::move(of)) {}
+  uint64_t size() const override { return base->size(); }
+  using Source::read;
+  void read(uint64_t offset, std::span<uint8_t> out) const override {
+    ++reads;
+    bytes += out.size();
+    base->read(offset, out);
+  }
+  std::shared_ptr<const Source> base;
+  mutable uint64_t reads = 0, bytes = 0;
+};
+
+}  // namespace
+
+// An image never changes: a path walked again costs no read (a start of DeskClock looks up
+// thousands of them, each from the root for each of its components).
+TEST(image_paths_are_read_once) {
+  Ext4Builder ext(1024);
+  uint32_t sys = ext.mkdir(ext.root(), "system");
+  uint32_t fonts = ext.mkdir(sys, "fonts");
+  ext.file(fonts, "Roboto.ttf", bytes("police"));
+  ext.symlink(ext.root(), "fonts", "/system/fonts");
+  ErofsBuilder ero;
+  uint64_t esys = ero.mkdir(ero.root(), "system");
+  uint64_t efonts = ero.mkdir(esys, "fonts");
+  ero.file(efonts, "Roboto.ttf", bytes("police"));
+  for (const Bytes& image : {ext.finish(), ero.finish()}) {
+    auto src = std::make_shared<CountingSource>(mem(image));
+    auto fs = open_filesystem(src);
+    auto first = fs->stat("/system/fonts/Roboto.ttf");
+    CHECK(first && first->size == 6);
+    CHECK(!fs->stat("/system/fonts/absent.ttf"));
+    const uint64_t before = src->reads;
+    CHECK(before > 0);
+    for (int i = 0; i < 3; ++i) {
+      auto again = fs->stat("/system/fonts/Roboto.ttf");
+      CHECK(again && again->inode == first->inode && again->size == 6 && again->type == FileType::kRegular);
+      CHECK(!fs->stat("/system/fonts/absent.ttf"));
+      CHECK_EQ(names_of(fs->list("/system/fonts")), std::string("Roboto.ttf"));
+    }
+    CHECK_EQ(src->reads, before);
+    if (fs->kind() == "ext4") {
+      CHECK(fs->stat("/fonts/Roboto.ttf"));
+      const uint64_t linked = src->reads;
+      CHECK(fs->stat("/fonts/Roboto.ttf"));
+      CHECK_EQ(src->reads, linked);
+    }
+  }
+}
+
+// Opening a large file of an image reads its map, not its content (PackageManagerService's scan
+// reads the manifest of each of the image's APKs); a small one is read at once.
+TEST(vfs_opens_large_image_files_on_demand) {
+  Ext4Builder img(1024);
+  uint32_t sys = img.mkdir(img.root(), "system");
+  Bytes big = random_bytes((300u << 10) + 77, 9);
+  img.file(sys, "build.prop", bytes("ro.build.version.sdk=37\n"));
+  img.file(sys, "gros.apk", big);
+  img.file(sys, "petit.xml", bytes("<a/>"));
+  auto src = std::make_shared<CountingSource>(mem(img.finish()));
+  auto root = fresh_dir("vfs-on-demand");
+  vfs::LayoutOptions lo;
+  lo.system = std::make_shared<SystemImage>(open_filesystem(src));
+  lo.data_root = root;
+  auto v = vfs::make_android_vfs(lo);
+  const uint64_t before = src->bytes;
+  int32_t fd = v->open("/system/gros.apk", vfs::kO_RDONLY, 0);
+  CHECK(src->bytes - before < 32u << 10);
+  CHECK_EQ(v->fstat(fd).size, uint64_t(big.size()));
+  Bytes piece(5000);
+  for (size_t off = 0; off < big.size(); off += 61'111) {  // the last one is cut at the end of the file
+    const size_t n = std::min(piece.size(), big.size() - off);
+    CHECK_EQ(v->pread(fd, piece, off), n);
+    CHECK(std::equal(piece.begin(), piece.begin() + std::ptrdiff_t(n), big.begin() + std::ptrdiff_t(off)));
+  }
+  CHECK_EQ(v->pread(fd, piece, big.size()), size_t(0));
+  CHECK_EQ(v->pread(fd, piece, big.size() + 10), size_t(0));
+  CHECK_EQ(vfs_errno([&] { v->ftruncate(fd, 0); }), vfs::kEINVAL);  // read-only descriptor
+  v->close(fd);
+  CHECK(v->read_file("/system/gros.apk") == big);
+  CHECK_EQ(str(v->read_file("/system/petit.xml")), std::string("<a/>"));
+  const uint64_t small = src->reads;
+  CHECK_EQ(str(v->read_file("/system/petit.xml")), std::string("<a/>"));
+  CHECK_EQ(src->reads, small);
+  std::filesystem::remove_all(root);
+}
+
 // /sdcard is the device's: every process sees the same files there, but the directories of the
 // other applications (Android/data, Android/obb), which only the system's processes see.
 TEST(vfs_shared_storage) {
