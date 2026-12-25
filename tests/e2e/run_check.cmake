@@ -1,7 +1,8 @@
 # Runs one command and checks its exit code and standard output.
 #
 #   cmake -DCMD=<exe|arg|arg...> -DEXPECT_CODE=<n>
-#         [-DGOLDEN=<fichier>] [-DMATCH=<regex>] [-DERROR_MATCH=<regex>] [-DACTUAL=<fichier>]
+#         [-DGOLDEN=<fichier> [-DUNORDERED=<regex>]] [-DMATCH=<regex>] [-DERROR_MATCH=<regex>]
+#         [-DACTUAL=<fichier>]
 #         [-DFRESH_DIR=<dossier> [-DKEEP_DATA=1]] [-DFRAME=<fichier.png> -DFRAME_SIZE=<l>x<h>
 #         [-DFRAME_PROBES=<x>,<y>,#RRGGBB|... -DPROBE_CLI=<exe|arg...>]]
 #         -P run_check.cmake
@@ -12,7 +13,8 @@
 # (the --frame-out of the command) must be a PNG of FRAME_SIZE afterwards,
 # whose pixels have the colours of FRAME_PROBES (read by `image probe`).
 # ERROR_MATCH is looked for in the standard error, where the application's
-# log (logcat format) goes.
+# log (logcat format) goes. The lines of GOLDEN that UNORDERED finds must be in the output, in
+# their order, but anywhere among the others: those of another process, whose moment is its own.
 
 string(REPLACE "|" ";" command "${CMD}")
 # Programs on AOSP's real libcore (FRESH_DIR set) load the framework from the
@@ -54,7 +56,18 @@ endif()
 if(DEFINED GOLDEN)
   file(READ "${GOLDEN}" expected)
   string(REPLACE "\r\n" "\n" expected "${expected}")
-  if(NOT "${out}" STREQUAL "${expected}")
+  set(actual "${out}")
+  if(DEFINED UNORDERED)
+    set(line "[^\n]*${UNORDERED}[^\n]*\n")
+    string(REGEX MATCHALL "${line}" elsewhere "${expected}")
+    string(REGEX MATCHALL "${line}" found "${actual}")
+    if("${elsewhere}" STREQUAL "" OR NOT "${found}" STREQUAL "${elsewhere}")
+      message(FATAL_ERROR "lignes « ${UNORDERED} » différentes de ${GOLDEN}\n--- attendues ---\n${elsewhere}\n--- obtenue ---\n${out}\n--- stderr ---\n${err}")
+    endif()
+    string(REGEX REPLACE "${line}" "" expected "${expected}")
+    string(REGEX REPLACE "${line}" "" actual "${actual}")
+  endif()
+  if(NOT "${actual}" STREQUAL "${expected}")
     message(FATAL_ERROR "sortie différente de ${GOLDEN}\n--- obtenue ---\n${out}\n--- stderr ---\n${err}")
   endif()
 endif()

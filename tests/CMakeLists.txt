@@ -57,7 +57,7 @@ set(E ${CMAKE_CURRENT_SOURCE_DIR}/e2e)
 # Cross builds run the CLI through their emulator (for example Wine).
 set(CLI ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:anyandroid>)
 
-# aa_e2e(<nom> CODE <n> [GOLDEN <fichier>] [MATCH <regex>]
+# aa_e2e(<nom> CODE <n> [GOLDEN <fichier> [UNORDERED <regex>]] [MATCH <regex>]
 #        [FRAME <largeur>x<hauteur> [<x>,<y>,#RRGGBB...]] ARGS <arguments...>)
 # The `exec --bootclasspath` tests get their own data directory (--data-dir:
 # /data and /sdcard of the emulated process), emptied before each run, so that
@@ -70,7 +70,7 @@ set(CLI ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:anyandroid>)
 function(aa_e2e name)
   # DATA_OF <test>: runs on the data directory that test left (kept, not emptied): a second run
   # of the device after a restart. That test must be its fixture (FIXTURES_SETUP, _REQUIRED).
-  cmake_parse_arguments(T "OWN_APEX_CACHE" "CODE;GOLDEN;MATCH;ERROR_MATCH;DATA_OF" "FRAME;ARGS" ${ARGN})
+  cmake_parse_arguments(T "OWN_APEX_CACHE" "CODE;GOLDEN;UNORDERED;MATCH;ERROR_MATCH;DATA_OF" "FRAME;ARGS" ${ARGN})
   set(args ${T_ARGS})
   set(defs "")
   list(GET args 0 command)
@@ -104,6 +104,9 @@ function(aa_e2e name)
   list(APPEND defs -DCMD=${cmd} -DEXPECT_CODE=${T_CODE} -DACTUAL=${CMAKE_CURRENT_BINARY_DIR}/e2e-${name}.txt)
   if(T_GOLDEN)
     list(APPEND defs -DGOLDEN=${E}/expected/${T_GOLDEN})
+  endif()
+  if(T_UNORDERED)
+    list(APPEND defs "-DUNORDERED=${T_UNORDERED}")
   endif()
   if(T_MATCH)
     list(APPEND defs "-DMATCH=${T_MATCH}")
@@ -986,10 +989,11 @@ quit"
       # the image's packages is built then (about 3 s, the APEX modules being read whole), hence
       # the wait.
       # Its ringtone comes from MediaProvider, in its own process (ADR-012 M1 bis), as on a phone,
-      # where it is already up: the wait covers its start (its runtime, then its database).
+      # where it is already up: the wait covers its start (its runtime, then its database). What
+      # it prints comes when it is ready, before or after the end of a 250 ms sound.
       # Audio summary (--audio-summary) of the first process: the application's main process stays
       # there (--app-in-system-server, ADR-012 M2e), its sound with it.
-      aa_e2e(process-sound CODE 0 GOLDEN process-sound.txt
+      aa_e2e(process-sound CODE 0 GOLDEN process-sound.txt UNORDERED "com[.]android[.]providers[.]media"
         ARGS exec --app-in-system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --audio-summary --input "after-frames 1
 sleep 40000
