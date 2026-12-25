@@ -114,6 +114,8 @@ void usage() {
       "        le premier processus n'est que system_server, le processus principal de l'application\n"
       "        est un autre, relancé s'il meurt (ADR-012 M2e) ; --app-in-system-server : le processus\n"
       "        principal de l'application est aussi system_server (comportement d'avant) ;\n"
+      "        le processus de l'application est préparé pendant que system_server démarre, comme par le\n"
+      "        zygote d'Android ; --no-prepared : démarré seulement quand il est demandé ;\n"
       "      --data-dir <dossier> : bac à sable des zones inscriptibles (/data, /sdcard) ;\n"
       "      --apex-cache <dossier|none> : modules APEX décompressés gardés d'un lancement à l'autre\n"
       "        (défaut : %LOCALAPPDATA%\\AnyAndroid\\apex ; none : décompressés à chaque lancement) ;\n"
@@ -784,8 +786,115 @@ std::string collect_native_libs(const apk::LoadedApk& apk,
   return "x86_64";
 }
 
+// The application an `exec` process runs: its APK, or a DEX file alone.
+struct ExecApp {
+  std::string package = "exec";
+  std::unique_ptr<apk::LoadedApk> apk;
+  std::vector<std::unique_ptr<dex::DexFile>> owned;
+  std::vector<const dex::DexFile*> dex_files;
+  // In libcore mode the file is also served as /data/app/<package>/base.apk,
+  // the class path of the system class loader (ADR-006 J2).
+  std::shared_ptr<const std::vector<uint8_t>> bytes;
+  std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> native_libs;  // lib/<native_abi_dir>
+  std::string native_abi_dir = "x86_64";
+};
+
+// Reads it, with the uid and the permissions its process gets. `uid`: the one the first process's
+// PackageManagerService gave its package (ADR-012), or -1. False once the reason has been told.
+bool load_exec_app(const Args& a, const std::string& file, int32_t uid, ExecApp& app) {
+  try {
+    // ADR-012: an APK of the system image (a system application's process, started by the first
+    // process), "image:<device path>", read from --system-image.
+    std::vector<uint8_t> bytes = read_app_file(a, file);
+    const bool dex_file = bytes.size() >= 4 && bytes[0] == 'd' && bytes[1] == 'e' && bytes[2] == 'x' && bytes[3] == '\n';
+    app.bytes = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+    if (dex_file) {
+      for (auto& d : dex::DexFile::open_all(app.bytes, *app.bytes, file)) {
+        app.owned.push_back(std::move(d));
+        app.dex_files.push_back(app.owned.back().get());
+      }
+    } else {
+      apk::LoadOptions options;
+      options.inspect = false;
+      app.apk = apk::load_apk_bytes(app.bytes, *app.bytes, path_from_utf8(file), options);
+      for (const auto& p : app.apk->dex) {
+        if (p.file) app.dex_files.push_back(p.file.get());
+        else err(p.entry + " ignoré : " + p.error);
+      }
+      if (app.apk->manifest) {
+        app.package = app.apk->manifest->package;
+        const auto& perms = app.apk->manifest->permissions;
+        bridge::libcore_config().internet =
+            std::find(perms.begin(), perms.end(), "android.permission.INTERNET") != perms.end();
+        if (uid < 0) uid = bridge::shared_user_uid(app.apk->manifest->shared_user_id);
+        if (uid >= 0) bridge::libcore_config().uid = uid, vfs::owner_uid() = uint32_t(uid);
+      }
+      app.native_abi_dir = collect_native_libs(*app.apk, app.native_libs);
+      if (!app.apk->native_libs.empty() && app.native_libs.empty()) {
+        log::warn("compat", "bibliothèques natives présentes, aucune pour x86_64 : elles ne seront pas chargées");
+      }
+    }
+  } catch (const std::exception& e) {
+    err("fichier illisible : " + std::string(e.what()));
+    return false;
+  }
+  // android:hasCode="false": an application of the platform's classes and of its own native code.
+  const bool codeless = app.apk && app.apk->manifest && app.apk->dex.empty() && a.has("--bootclasspath");
+  if (app.dex_files.empty() && !codeless) {
+    err("aucun code DEX exécutable");
+    return false;
+  }
+  return true;
+}
+
+// The host directory of the device's writable areas (/data, /sdcard).
+fs::path data_root(const Args& a) {
+  if (a.has("--data-dir")) return path_from_utf8(a.get("--data-dir"));
+  fs::path bcp_dir = path_from_utf8(a.get("--bootclasspath"));
+  if (fs::is_directory(bcp_dir)) return fs::absolute(bcp_dir).parent_path() / "appdata";
+  return fs::temp_directory_path() / "AnyAndroid" / "appdata";
+}
+
+// AnyAndroid's host code: --host-dex, or the file beside the executable; empty when there is none.
+fs::path host_dex_file(const Args& a) {
+  fs::path path = a.has("--host-dex") ? path_from_utf8(a.get("--host-dex")) : default_host_dex();
+  return !path.empty() && fs::exists(path) ? fs::absolute(path) : fs::path();
+}
+
+// How this process starts the others (ADR-011): the same executable and start-up, the same sandbox
+// (/data is shared by the processes of a phone), the same APK.
+void set_child_command(const Args& a, const std::string& file) {
+  auto& cfg = bridge::libcore_config();
+  wchar_t exe[MAX_PATH * 4];
+  DWORD n = GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe)));
+  if (n > 0 && n < std::size(exe)) cfg.child_executable.assign(exe, n);
+  cfg.child_options = {"--bootclasspath", path_utf8(fs::absolute(path_from_utf8(a.get("--bootclasspath")))), "--data-dir",
+                       path_utf8(fs::absolute(data_root(a)))};
+  auto option = [&](const char* name, const std::string& value) {
+    cfg.child_options.push_back(name);
+    cfg.child_options.push_back(value);
+  };
+  if (a.has("--system-image")) {
+    option("--system-image", path_utf8(fs::absolute(path_from_utf8(a.get("--system-image")))));
+    const fs::path cache = apex_cache_root(a);
+    option("--apex-cache", cache.empty() ? "none" : path_utf8(cache));
+  }
+  if (fs::path host_dex = host_dex_file(a); !host_dex.empty()) option("--host-dex", path_utf8(host_dex));
+  if (a.has("--log-level")) option("--log-level", a.get("--log-level"));
+  // --wall-clock: the children share the first process's clock (the application's main
+  // process is one of them with a system_server of its own, ADR-012 M2e).
+  if (aa::clock::wall_clock_offset() != 0) {
+    option("--wall-clock-offset", std::to_string(aa::clock::wall_clock_offset()));
+  }
+  // Prepared: none yet, its identity brings it.
+  cfg.child_apk = file.empty() || text::starts_with(file, "image:") ? file : path_utf8(fs::absolute(path_from_utf8(file)));
+}
+
 int cmd_exec(const Args& a) {
-  if (a.positional.size() < 2) {
+  // A process prepared before anyone knows what it will be (bridge::prepare_process): the
+  // application comes later, on the pipe.
+  const bool prepared = a.has("--prepared") && a.has("--binder-pipe") && a.has("--bootclasspath");
+  if (a.positional.size() < (prepared ? 1u : 2u)) {
     usage();
     return kUsage;
   }
@@ -798,65 +907,32 @@ int cmd_exec(const Args& a) {
       return kUsage;
     }
   }
-  const std::string& file = a.positional[0];
-  std::string cls = a.positional[1];
-  std::unique_ptr<apk::LoadedApk> apk;
-  std::vector<std::unique_ptr<dex::DexFile>> owned;
-  std::vector<const dex::DexFile*> dex_files;
-  std::string package = "exec";
-  // In libcore mode the file is also served as /data/app/<package>/base.apk,
-  // the class path of the system class loader (ADR-006 J2).
-  std::shared_ptr<const std::vector<uint8_t>> app_bytes;
-  std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> native_libs;  // lib/<native_abi_dir>
-  std::string native_abi_dir = "x86_64";
-  try {
-    // ADR-012: an APK of the system image (a system application's process, started by the first
-    // process), "image:<device path>", read from --system-image.
-    std::vector<uint8_t> bytes = read_app_file(a, file);
-    const bool dex_file = bytes.size() >= 4 && bytes[0] == 'd' && bytes[1] == 'e' && bytes[2] == 'x' && bytes[3] == '\n';
-    app_bytes = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
-    if (dex_file) {
-      for (auto& d : dex::DexFile::open_all(app_bytes, *app_bytes, file)) {
-        owned.push_back(std::move(d));
-        dex_files.push_back(owned.back().get());
-      }
-    } else {
-      apk::LoadOptions options;
-      options.inspect = false;
-      apk = apk::load_apk_bytes(app_bytes, *app_bytes, path_from_utf8(file), options);
-      for (const auto& p : apk->dex) {
-        if (p.file) dex_files.push_back(p.file.get());
-        else err(p.entry + " ignoré : " + p.error);
-      }
-      if (apk->manifest) {
-        package = apk->manifest->package;
-        const auto& perms = apk->manifest->permissions;
-        bridge::libcore_config().internet =
-            std::find(perms.begin(), perms.end(), "android.permission.INTERNET") != perms.end();
-        int32_t shared = bridge::shared_user_uid(apk->manifest->shared_user_id);
-        if (shared >= 0) bridge::libcore_config().uid = shared, vfs::owner_uid() = uint32_t(shared);
-        // A process of another package, started by the first process (ADR-012): the uid its
-        // PackageManagerService gave that package.
-        if (a.has("--uid")) {
-          int32_t uid = std::stoi(a.get("--uid"));
-          bridge::libcore_config().uid = uid;
-          vfs::owner_uid() = uint32_t(uid);
-        }
-      }
-      native_abi_dir = collect_native_libs(*apk, native_libs);
-      if (!apk->native_libs.empty() && native_libs.empty()) {
-        log::warn("compat", "bibliothèques natives présentes, aucune pour x86_64 : elles ne seront pas chargées");
-      }
+  const std::string file = prepared ? std::string() : a.positional[0];
+  const std::string cls = a.positional[prepared ? 0 : 1];
+  if (a.has("--wall-clock")) {
+    int64_t at = 0;
+    if (!aa::clock::parse_utc(a.get("--wall-clock").c_str(), at)) {
+      err("--wall-clock : instant UTC attendu (AAAA-MM-JJTHH:MM:SSZ) : " + a.get("--wall-clock"));
+      return 2;
     }
-  } catch (const std::exception& e) {
-    err("fichier illisible : " + std::string(e.what()));
-    return kUsage;
+    aa::clock::set_wall_clock(at);
   }
-  // android:hasCode="false": an application of the platform's classes and of its own native code.
-  const bool codeless = apk && apk->manifest && apk->dex.empty() && a.has("--bootclasspath");
-  if (dex_files.empty() && !codeless) {
-    err("aucun code DEX exécutable");
-    return kUsage;
+  // A child process (ADR-011): its parent's wall clock, as an offset from the host's.
+  if (a.has("--wall-clock-offset")) aa::clock::set_wall_clock_offset(std::stoll(a.get("--wall-clock-offset")));
+  ExecApp app;
+  if (!prepared && !load_exec_app(a, file, a.has("--uid") ? std::stoi(a.get("--uid")) : -1, app)) return kUsage;
+  if (a.has("--bootclasspath")) {
+    try {
+      set_child_command(a, file);
+    } catch (const std::exception& e) {
+      err("commande des processus de l'application : " + std::string(e.what()));
+      return kUsage;
+    }
+    // The application's main process, which this one, system_server, will ask for in a moment.
+    if (cls == "aa.host.ProcessLauncher" && !a.has("--binder-pipe") && !a.has("--single-process") &&
+        !a.has("--app-in-system-server") && !a.has("--no-prepared") && !host_dex_file(a).empty()) {
+      bridge::prepare_process();
+    }
   }
   // Libcore mode (G2): AOSP's boot class path replaces the bridge's java.*.
   image::LoadedBootClassPath boot;
@@ -880,11 +956,9 @@ int cmd_exec(const Args& a) {
   for (const auto& d : boot.dex) runtime.add_boot_dex(d.get());
   // AnyAndroid's host code (system services, ADR-006), after the boot class path.
   std::unique_ptr<dex::DexFile> host_dex;
-  fs::path host_dex_path;
   if (!boot.dex.empty()) {
-    fs::path host_path = a.has("--host-dex") ? path_from_utf8(a.get("--host-dex")) : default_host_dex();
-    if (!host_path.empty() && fs::exists(host_path)) {
-      host_dex_path = fs::absolute(host_path);
+    fs::path host_path = host_dex_file(a);
+    if (!host_path.empty()) {
       try {
         host_dex = dex::DexFile::open(read_file(host_path, 64u << 20), path_utf8(host_path));
       } catch (const std::exception& e) {
@@ -901,14 +975,14 @@ int cmd_exec(const Args& a) {
     err("--host-dex demande --bootclasspath (le code d'hôte s'appuie sur le vrai framework)");
     return kUsage;
   }
-  for (const auto* d : dex_files) runtime.add_dex(d);
-  lifecycle::ConsoleHost host(package);
+  for (const auto* d : app.dex_files) runtime.add_dex(d);
+  lifecycle::ConsoleHost host(app.package);
   bridge::install(runtime.registry(), host);
   // The device's screen: the frames the framework posts, as PNG files and/or
   // in a window (J8). Closing the window ends the process, as Android kills it.
   std::shared_ptr<backend::FrameWindow> screen;
   if (a.has("--window")) {
-    std::u16string title = text::utf8_to_utf16(a.has("--title") ? a.get("--title") : "AnyAndroid — " + package);
+    std::u16string title = text::utf8_to_utf16(a.has("--title") ? a.get("--title") : "AnyAndroid — " + app.package);
     screen = std::make_shared<backend::FrameWindow>(title, kDisplayWidth, kDisplayHeight);
     if (!screen->ok()) {
       err("fenêtre impossible à créer (pas de bureau ?)");
@@ -949,16 +1023,6 @@ int cmd_exec(const Args& a) {
       frames->posted.notify_all();
     });
   }
-  if (a.has("--wall-clock")) {
-    int64_t at = 0;
-    if (!aa::clock::parse_utc(a.get("--wall-clock").c_str(), at)) {
-      err("--wall-clock : instant UTC attendu (AAAA-MM-JJTHH:MM:SSZ) : " + a.get("--wall-clock"));
-      return 2;
-    }
-    aa::clock::set_wall_clock(at);
-  }
-  // A child process (ADR-011): its parent's wall clock, as an offset from the host's.
-  if (a.has("--wall-clock-offset")) aa::clock::set_wall_clock_offset(std::stoll(a.get("--wall-clock-offset")));
   // Sound: the host's default device, or with --audio-summary none and a summary at the end.
   bridge::audio::configure_output({a.has("--audio-summary")});
   if (a.has("--trace-input")) {
@@ -968,18 +1032,28 @@ int cmd_exec(const Args& a) {
     });
   }
   if (input_steps) start_input_script(std::move(*input_steps), frames);
+  vfs::LayoutOptions lo;
+  auto application_layout = [&] {
+    lo.package = app.package;
+    lo.app_files["base.apk"] = app.bytes;
+    lo.native_libs = app.native_libs;
+    lo.native_abi_dir = app.native_abi_dir;
+    // Who sees every application's own directory of the shared storage: the first process when
+    // it is system_server only, and the providers of that storage.
+    static const std::set<std::string> kStorageProviders = {
+        "com.android.providers.media.module", "com.google.android.providers.media.module", "com.android.externalstorage"};
+    lo.all_app_storage = kStorageProviders.count(app.package) > 0 ||
+                         (cls == "aa.host.ProcessLauncher" && !a.has("--binder-pipe") && !a.has("--single-process") &&
+                          !a.has("--app-in-system-server"));
+  };
   if (!boot.dex.empty()) {
     std::string bcp;
     for (const auto& p : boot.device_paths) bcp += (bcp.empty() ? "" : ":") + p;
     bridge::libcore_config().boot_class_path = bcp;
-    bridge::libcore_config().class_path = "/data/app/" + package + "/base.apk";
+    // Prepared: as zygote, whose system class loader has no application (PathClassLoader of ".").
+    bridge::libcore_config().class_path = prepared ? "." : "/data/app/" + app.package + "/base.apk";
     // File system of the process (ADR-005).
     try {
-      vfs::LayoutOptions lo;
-      lo.package = package;
-      lo.app_files["base.apk"] = app_bytes;
-      lo.native_libs = native_libs;
-      lo.native_abi_dir = native_abi_dir;
       fs::path bcp_dir = path_from_utf8(a.get("--bootclasspath"));
       if (a.has("--system-image")) {
         image::OpenedImage img = image::open_image(path_from_utf8(a.get("--system-image")));
@@ -988,22 +1062,15 @@ int cmd_exec(const Args& a) {
       } else if (fs::is_directory(bcp_dir)) {
         lo.base_dir = bcp_dir;  // the extracted boot class path, read-only
       }
-      if (a.has("--data-dir")) {
-        lo.data_root = path_from_utf8(a.get("--data-dir"));
-      } else if (fs::is_directory(bcp_dir)) {
-        lo.data_root = fs::absolute(bcp_dir).parent_path() / "appdata";
+      lo.data_root = data_root(a);
+      auto& v = bridge::libcore_config().vfs;
+      if (prepared) {
+        v = vfs::make_device_vfs(lo);
       } else {
-        lo.data_root = fs::temp_directory_path() / "AnyAndroid" / "appdata";
+        application_layout();
+        v = vfs::make_android_vfs(lo);
+        log::info("vfs", "données de l'application : " + path_utf8(lo.data_root));
       }
-      // Who sees every application's own directory of the shared storage: the first process when
-      // it is system_server only, and the providers of that storage.
-      static const std::set<std::string> kStorageProviders = {
-          "com.android.providers.media.module", "com.google.android.providers.media.module", "com.android.externalstorage"};
-      lo.all_app_storage = kStorageProviders.count(package) > 0 ||
-                           (cls == "aa.host.ProcessLauncher" && !a.has("--binder-pipe") && !a.has("--single-process") &&
-                            !a.has("--app-in-system-server"));
-      bridge::libcore_config().vfs = vfs::make_android_vfs(lo);
-      log::info("vfs", "données de l'application : " + path_utf8(lo.data_root));
       // --push <host file>=<device path>: a file put on the device before the start, as
       // `adb push` (a document for the application to open, in /sdcard).
       for (const std::string& spec : a.pushes) {
@@ -1014,45 +1081,15 @@ int cmd_exec(const Args& a) {
         }
         std::vector<uint8_t> bytes = read_file(path_from_utf8(spec.substr(0, eq)), 512u << 20);
         std::string device = spec.substr(eq + 1);
-        auto& v = *bridge::libcore_config().vfs;
         for (size_t slash = device.find('/', 1); slash != std::string::npos; slash = device.find('/', slash + 1)) {
           try {
-            v.mkdir(device.substr(0, slash), 0771);
+            v->mkdir(device.substr(0, slash), 0771);
           } catch (const vfs::VfsError&) {  // already there, or a mount point
           }
         }
-        v.write_file(device, bytes);
+        v->write_file(device, bytes);
       }
-      // The other processes of the application (ADR-011): the same executable and start-up, the
-      // same sandbox (/data is shared by the processes of a phone), the same APK.
       auto& cfg = bridge::libcore_config();
-      wchar_t exe[MAX_PATH * 4];
-      DWORD n = GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe)));
-      if (n > 0 && n < std::size(exe)) cfg.child_executable.assign(exe, n);
-      cfg.child_options = {"--bootclasspath", path_utf8(fs::absolute(bcp_dir)), "--data-dir",
-                           path_utf8(fs::absolute(lo.data_root))};
-      if (a.has("--system-image")) {
-        cfg.child_options.push_back("--system-image");
-        cfg.child_options.push_back(path_utf8(fs::absolute(path_from_utf8(a.get("--system-image")))));
-        const fs::path cache = apex_cache_root(a);
-        cfg.child_options.push_back("--apex-cache");
-        cfg.child_options.push_back(cache.empty() ? "none" : path_utf8(cache));
-      }
-      if (!host_dex_path.empty()) {
-        cfg.child_options.push_back("--host-dex");
-        cfg.child_options.push_back(path_utf8(host_dex_path));
-      }
-      if (a.has("--log-level")) {
-        cfg.child_options.push_back("--log-level");
-        cfg.child_options.push_back(a.get("--log-level"));
-      }
-      // --wall-clock: the children share the first process's clock (the application's main
-      // process is one of them with a system_server of its own, ADR-012 M2e).
-      if (aa::clock::wall_clock_offset() != 0) {
-        cfg.child_options.push_back("--wall-clock-offset");
-        cfg.child_options.push_back(std::to_string(aa::clock::wall_clock_offset()));
-      }
-      cfg.child_apk = text::starts_with(file, "image:") ? file : path_utf8(fs::absolute(path_from_utf8(file)));
       cfg.process_name = a.get("--process");
       // ADR-011: one Windows process per android:process unless --single-process (--processes,
       // the option before it became the default, is still accepted).
@@ -1105,9 +1142,24 @@ int cmd_exec(const Args& a) {
     bool framework = std::find(boot.device_paths.begin(), boot.device_paths.end(),
                                "/system/framework/framework.jar") != boot.device_paths.end();
     // A child process (ADR-011) uses the system services of its parent, the first process.
-    if (host_dex && framework && !a.has("--process") && runtime.lookup_class("Laa/host/SystemServer;")) {
+    if (host_dex && framework && !prepared && !a.has("--process") && runtime.lookup_class("Laa/host/SystemServer;")) {
       rt::Handle apk_path = runtime.new_string_utf8(bridge::libcore_config().class_path);
       runtime.call_static("Laa/host/SystemServer;", "start", "(Ljava/lang/String;)V", {apk_path});
+    }
+    if (prepared) {
+      // As Zygote.usapMain: ready, then told who it is, then specialized.
+      runtime.call_static("Laa/host/ChildProcess;", "prepareAhead", "()V");
+      log::debug("process", "processus préparé");
+      bridge::ProcessIdentity identity;
+      if (!bridge::await_identity(runtime, identity)) end_process(0);  // the first process has ended
+      if (!load_exec_app(a, identity.apk, identity.uid, app)) end_process(kUsage);
+      for (const auto* d : app.dex_files) runtime.add_dex(d);
+      host.set_package_name(app.package);
+      application_layout();
+      vfs::mount_application(*bridge::libcore_config().vfs, lo);
+      log::info("vfs", "données de l'application : " + path_utf8(lo.data_root));
+      bridge::libcore_config().process_name = identity.name;
+      bridge::libcore_config().child_apk = identity.apk;
     }
     rt::Class* c = runtime.find_class(desc);
     runtime.ensure_initialized(c);
@@ -1116,7 +1168,7 @@ int cmd_exec(const Args& a) {
       err("pas de méthode public static void main(String[]) dans " + c->java_name());
       return kUsage;
     }
-    std::vector<std::string> args(a.positional.begin() + 2, a.positional.end());
+    std::vector<std::string> args(a.positional.begin() + (prepared ? 1 : 2), a.positional.end());
     rt::Handle arr = runtime.new_array("[Ljava/lang/String;", int32_t(args.size()));
     for (size_t i = 0; i < args.size(); ++i) {
       rt::Handle s = runtime.new_string_utf8(args[i]);

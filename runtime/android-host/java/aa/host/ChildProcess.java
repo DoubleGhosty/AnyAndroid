@@ -8,7 +8,43 @@ package aa.host;
  * (system_server) dies.
  */
 public final class ChildProcess {
+  private static boolean prepared;
+
   private ChildProcess() {}
+
+  /**
+   * exec --prepared: what every application process does first, whoever it becomes, done before it
+   * is asked for (called by cmd_exec, which then waits for the process's identity). As zygote's
+   * ZygoteInit.preload and Zygote.usapMain: nothing here may depend on the package or its uid.
+   */
+  static void prepareAhead() {
+    prepare();
+    preloadWhileUnidentified();
+  }
+
+  private static void prepare() {
+    // Every process gets the AndroidKeyStore providers (the first one installs them in SystemServer,
+    // after keystore2).
+    Reflect.callStatic(Reflect.type("android.security.keystore2.AndroidKeyStoreProvider"), "install");
+    ProcessLauncher.preload();
+    prepared = true;
+  }
+
+  /**
+   * Zygote's preloading that only saves time later, a step at a time until the identity is there:
+   * by then the application is waiting. Android's list of preloaded classes is not read: with no
+   * image to share, loading its 18 000 classes would cost far more than the wait.
+   */
+  private static void preloadWhileUnidentified() {
+    // Typeface's initialisation reads /system/etc/fonts.xml, with ICU4J's locale data.
+    if (!nativeIdentified()) Reflect.type("android.graphics.Typeface");
+    // ZygoteInit.preload, warmUpJcaProviders.
+    if (!nativeIdentified()) Reflect.callStatic(Reflect.type("android.content.res.Resources"), "preloadResources");
+    for (java.security.Provider provider : java.security.Security.getProviders()) {
+      if (nativeIdentified()) return;
+      Reflect.call(provider, "warmUpServiceProvision");
+    }
+  }
 
   public static void main(String[] args) throws Exception {
     ProcessLauncher.dumpStacksLater();
@@ -21,10 +57,8 @@ public final class ChildProcess {
     }
     // An application process: ActivityThread.main attaches to the parent's ActivityManager,
     // which binds it with its process name and sends it its components. It ends when killed.
-    // ZygoteInit.warmUpJcaProviders: every process gets the AndroidKeyStore providers (the first
-    // one installs them in SystemServer, after keystore2).
-    Reflect.callStatic(Reflect.type("android.security.keystore2.AndroidKeyStoreProvider"), "install");
-    ProcessLauncher.prelude();
+    if (!prepared) prepare();
+    ProcessLauncher.identified();
     android.os.Looper.setObserver(new LifecycleHook());
     android.app.ActivityThread.main(new String[0]);
   }
@@ -64,6 +98,9 @@ public final class ChildProcess {
   }
 
   private static native void nativeLink();
+
+  /** In a process prepared in advance: whether system_server has already told who it becomes. */
+  private static native boolean nativeIdentified();
 
   private static native void nativeAwaitExit();
 }

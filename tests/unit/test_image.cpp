@@ -1542,6 +1542,30 @@ TEST(vfs_normalizes_paths_and_encodes_host_names) {
   }
 }
 
+TEST(vfs_mounts_the_application_later) {
+  // A process prepared before it knows its application: the device first, its data once it does.
+  auto root = fresh_dir("vfs-prepared");
+  vfs::LayoutOptions lo;
+  lo.data_root = root;
+  auto v = vfs::make_device_vfs(lo);
+  CHECK(v->stat("/dev/null").type == vfs::NodeType::kCharDevice);
+  // Only the read-only root there.
+  CHECK_EQ(vfs_errno([&] { v->write_file("/data/local/tmp/a.txt", bytes("x")); }), vfs::kEROFS);
+  CHECK_EQ(vfs_errno([&] { v->write_file("/sdcard/a.txt", bytes("x")); }), vfs::kEROFS);
+  CHECK(!std::filesystem::exists(root) || std::filesystem::is_empty(root));
+
+  lo.package = "com.example.app";
+  vfs::mount_application(*v, lo);
+  v->write_file("/data/data/com.example.app/prefs.xml", bytes("<map/>"));
+  v->write_file("/sdcard/note.txt", bytes("partagé"));
+  // As a process that knew it from the start.
+  auto whole = vfs::make_android_vfs(lo);
+  CHECK_EQ(str(whole->read_file("/data/user/0/com.example.app/prefs.xml")), std::string("<map/>"));
+  CHECK_EQ(str(whole->read_file("/sdcard/note.txt")), std::string("partagé"));
+  CHECK(v->list("/data") == whole->list("/data"));
+  CHECK(v->list("/") == whole->list("/"));
+}
+
 TEST(vfs_sandboxed_data_areas) {
   auto root = fresh_dir("vfs-data");
   vfs::LayoutOptions lo;

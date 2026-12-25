@@ -100,6 +100,7 @@ class AppHost final : public bridge::Host, public ui::EventSink {
 class ConsoleHost final : public bridge::Host {
  public:
   explicit ConsoleHost(std::string package) : package_(std::move(package)) {}
+  void set_package_name(std::string package) { package_ = std::move(package); }
   ui::Backend* ui() override { return nullptr; }
   const std::string& package_name() const override { return package_; }
   void start_activity(rt::Handle, rt::Handle) override;

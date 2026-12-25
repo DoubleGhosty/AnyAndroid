@@ -1873,6 +1873,12 @@ void Vfs::write_file(std::string_view path, std::span<const uint8_t> data) {
 // --- Standard Android layout ---------------------------------------------------------------------
 
 std::shared_ptr<Vfs> make_android_vfs(const LayoutOptions& o) {
+  auto vfs = make_device_vfs(o);
+  mount_application(*vfs, o);
+  return vfs;
+}
+
+void mount_application(Vfs& vfs, const LayoutOptions& o) {
   // The package name comes from the application's manifest and becomes a path
   // component of the mounts below: only Java package names are accepted.
   bool valid = !o.package.empty() && o.package.size() <= kMaxName;
@@ -1889,6 +1895,51 @@ std::shared_ptr<Vfs> make_android_vfs(const LayoutOptions& o) {
     }
   }
   if (!valid || segment_start) throw std::invalid_argument("nom de paquet invalide : " + o.package.substr(0, 64));
+  std::filesystem::path app = o.data_root / encode_host_name(o.package);
+  // /data/app: the applications installed at run time (PackageInstallerService), shared by every
+  // process of the device; the launched application's own files are a mount of their own below.
+  {
+    std::error_code ec;
+    std::filesystem::create_directories(o.data_root / "app", ec);
+  }
+  vfs.mount("/data/app", host_mount(o.data_root / "app", false));
+  if (!o.app_files.empty()) vfs.mount("/data/app/" + o.package, memory_mount(o.app_files));
+  if (!o.native_libs.empty()) vfs.mount("/data/app/" + o.package + "/lib/" + o.native_abi_dir, memory_mount(o.native_libs));
+  vfs.mount("/data/data/" + o.package, host_mount(app / "data", false));
+  vfs.mount("/data/user/0/" + o.package, host_mount(app / "data", false));
+  vfs.mount("/data/user_de/0/" + o.package, host_mount(app / "data_de", false));
+  vfs.packages_root_ = app / "packages";
+  vfs.mount("/data/local/tmp", host_mount(app / "tmp", false));
+  // State of the local system services (settings), per application like the rest.
+  vfs.mount("/data/system", host_mount(app / "system", false));
+  // system_server's per-user state, device- and credential-encrypted (accounts_de.db and
+  // accounts_ce.db of AccountManagerService, the ringtone caches of SettingsProvider).
+  vfs.mount("/data/system_de", host_mount(app / "system_de", false));
+  vfs.mount("/data/system_ce", host_mount(app / "system_ce", false));
+  // vold's per-user directories of the system's modules (/data/misc_de/0, /data/misc_ce/0):
+  // GmsCore keeps its checkin backup in /data/misc_ce/0/checkin.
+  vfs.mount("/data/misc_de", host_mount(app / "misc_de", false));
+  // /data/misc: the system's own state (keystore2's keys, /data/misc/keystore).
+  vfs.mount("/data/misc", host_mount(app / "misc", false));
+  vfs.mount("/data/misc_ce", host_mount(app / "misc_ce", false));
+  // The shared storage: one for the device, whose applications share their photos and documents.
+  // Also under the names the media provider uses: the file system below FUSE (/data/media), and
+  // the FUSE one (/mnt/user/0, FileUtils.toFuseFile).
+  const std::filesystem::path shared = o.data_root / "sdcard";
+  {
+    std::error_code ec;
+    std::filesystem::create_directories(shared, ec);
+    // One folder per package, before: what an application had there is moved.
+    if (std::filesystem::is_directory(app / "sdcard", ec)) merge_host_directory(app / "sdcard", shared);
+  }
+  std::optional<AppStoragePolicy> policy;
+  if (!o.all_app_storage) policy.emplace(o.package);
+  for (const char* name : {"/storage/emulated/0", "/sdcard", "/data/media/0", "/mnt/user/0/emulated/0"}) {
+    vfs.mount(name, std::make_unique<HostMount>(shared, false, policy));
+  }
+}
+
+std::shared_ptr<Vfs> make_device_vfs(const LayoutOptions& o) {
   auto vfs = std::make_shared<Vfs>();
   if (o.system) {
     std::shared_ptr<image::FileSystem> fs(o.system, const_cast<image::FileSystem*>(&o.system->fs()));
@@ -1922,48 +1973,6 @@ std::shared_ptr<Vfs> make_android_vfs(const LayoutOptions& o) {
     vfs->mount("/", host_mount(o.base_dir, true));
   } else {
     vfs->mount("/", host_mount(o.data_root / "root", true));
-  }
-  std::filesystem::path app = o.data_root / encode_host_name(o.package);
-  // /data/app: the applications installed at run time (PackageInstallerService), shared by every
-  // process of the device; the launched application's own files are a mount of their own below.
-  {
-    std::error_code ec;
-    std::filesystem::create_directories(o.data_root / "app", ec);
-  }
-  vfs->mount("/data/app", host_mount(o.data_root / "app", false));
-  if (!o.app_files.empty()) vfs->mount("/data/app/" + o.package, memory_mount(o.app_files));
-  if (!o.native_libs.empty()) vfs->mount("/data/app/" + o.package + "/lib/" + o.native_abi_dir, memory_mount(o.native_libs));
-  vfs->mount("/data/data/" + o.package, host_mount(app / "data", false));
-  vfs->mount("/data/user/0/" + o.package, host_mount(app / "data", false));
-  vfs->mount("/data/user_de/0/" + o.package, host_mount(app / "data_de", false));
-  vfs->packages_root_ = app / "packages";
-  vfs->mount("/data/local/tmp", host_mount(app / "tmp", false));
-  // State of the local system services (settings), per application like the rest.
-  vfs->mount("/data/system", host_mount(app / "system", false));
-  // system_server's per-user state, device- and credential-encrypted (accounts_de.db and
-  // accounts_ce.db of AccountManagerService, the ringtone caches of SettingsProvider).
-  vfs->mount("/data/system_de", host_mount(app / "system_de", false));
-  vfs->mount("/data/system_ce", host_mount(app / "system_ce", false));
-  // vold's per-user directories of the system's modules (/data/misc_de/0, /data/misc_ce/0):
-  // GmsCore keeps its checkin backup in /data/misc_ce/0/checkin.
-  vfs->mount("/data/misc_de", host_mount(app / "misc_de", false));
-  // /data/misc: the system's own state (keystore2's keys, /data/misc/keystore).
-  vfs->mount("/data/misc", host_mount(app / "misc", false));
-  vfs->mount("/data/misc_ce", host_mount(app / "misc_ce", false));
-  // The shared storage: one for the device, whose applications share their photos and documents.
-  // Also under the names the media provider uses: the file system below FUSE (/data/media), and
-  // the FUSE one (/mnt/user/0, FileUtils.toFuseFile).
-  const std::filesystem::path shared = o.data_root / "sdcard";
-  {
-    std::error_code ec;
-    std::filesystem::create_directories(shared, ec);
-    // One folder per package, before: what an application had there is moved.
-    if (std::filesystem::is_directory(app / "sdcard", ec)) merge_host_directory(app / "sdcard", shared);
-  }
-  std::optional<AppStoragePolicy> policy;
-  if (!o.all_app_storage) policy.emplace(o.package);
-  for (const char* name : {"/storage/emulated/0", "/sdcard", "/data/media/0", "/mnt/user/0/emulated/0"}) {
-    vfs->mount(name, std::make_unique<HostMount>(shared, false, policy));
   }
   vfs->mount("/dev", dev_mount());
   return vfs;

@@ -138,6 +138,19 @@ struct LibcoreConfig {
   // application's main process one of the others (started, and restarted, as they are).
   bool system_server = false;
 };
+// A process prepared in advance (ADR-011), as Android's "unspecialized application process"
+// (Zygote.usapMain): it has its boot class path, its libcore and what every application uses
+// (ZygoteInit.preload), and waits to be told who it is.
+// In the first process: starts one, in the background; the first application process asked for
+// takes it. libcore_config().child_executable and child_options must be set.
+void prepare_process();
+struct ProcessIdentity {
+  std::string name;   // android:process
+  std::string apk;    // as `exec` takes it
+  int32_t uid = -1;   // -1: the one its manifest gives
+};
+// In that process: waits for its identity; false when the first process ended without giving one.
+bool await_identity(rt::Runtime& rt, ProcessIdentity& identity);
 // The uid of one of the system's shared users (Process.*_UID), -1 for any other name.
 int32_t shared_user_uid(const std::string& shared_user_id);
 LibcoreConfig& libcore_config();

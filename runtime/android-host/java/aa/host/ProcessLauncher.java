@@ -209,6 +209,12 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
 
   /** What every process of an application does before ActivityThread.main (also a child, ADR-011). */
   static void prelude() {
+    preload();
+    identified();
+  }
+
+  /** The part of it that does not depend on the application (ChildProcess.prepare). */
+  static void preload() {
     // Software drawing (ADR-006 §3): ViewRootImpl draws through drawSoftware, without HWUI.
     Reflect.setStatic(Reflect.type("android.view.ThreadedRenderer"), "sRendererEnabled", false);
     // What zygote preloads for every process (ZygoteInit.preloadCompatConfig): the compat rules
@@ -216,6 +222,10 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     // application's target SDK. Without them, every change reads as enabled, those gated on a
     // newer target SDK too: ENFORCE_EDGE_TO_EDGE then drew the content under the action bar.
     Reflect.callStatic(Reflect.type("com.android.internal.compat.CompatibilityRules"), "loadSystemRules");
+  }
+
+  /** The part that needs the process's uid. */
+  static void identified() {
     // The application's WebView over WebView2, when it is there (ADR-010).
     aa.host.webkit.WebViewHost.install();
   }

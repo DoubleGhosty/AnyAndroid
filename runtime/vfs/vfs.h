@@ -291,7 +291,7 @@ class Vfs {
   // Mounts are added while the process runs (mount_package_data): lookups share, mount excludes.
   mutable std::shared_mutex mounts_lock_;
   std::filesystem::path packages_root_;  // host directory of other packages' data (make_android_vfs)
-  friend std::shared_ptr<Vfs> make_android_vfs(const struct LayoutOptions& options);
+  friend void mount_application(Vfs& vfs, const struct LayoutOptions& options);
   std::map<int32_t, std::shared_ptr<Fd>> fds_;
   std::vector<std::weak_ptr<InotifyFile>> inotify_;
   uint32_t next_cookie_ = 0;
@@ -320,5 +320,10 @@ struct LayoutOptions {
   std::string native_abi_dir = "x86_64";
 };
 std::shared_ptr<Vfs> make_android_vfs(const LayoutOptions& options);
+// The same in two steps, for a process that learns later which application it is (exec
+// --prepared): what every process sees (/, /apex, /dev, the aconfig storage), then /data and the
+// shared storage as options.package sees them.
+std::shared_ptr<Vfs> make_device_vfs(const LayoutOptions& options);
+void mount_application(Vfs& vfs, const LayoutOptions& options);
 
 }  // namespace aa::vfs

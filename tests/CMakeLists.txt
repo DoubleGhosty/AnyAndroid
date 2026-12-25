@@ -629,6 +629,24 @@ if(AA_LIBCORE_DIR)
               "300,300,#D6D7D7" "495,332,#30323A" "540,1000,#EDEDF6"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --until-resumed)
+      # The application's process, prepared while system_server starts, then told who it is (as
+      # Zygote's usapMain); with --no-prepared it is started once it is asked for: the same thing
+      # seen either way.
+      foreach(aa_run "" -off)
+        if(aa_run STREQUAL "")
+          set(aa_prepared_args --log-level debug)
+          set(aa_prepared_match ERROR_MATCH "processus préparé\n.*processus com\\.anyandroid\\.samples\\.basic démarré")
+        else()
+          set(aa_prepared_args --no-prepared)
+          set(aa_prepared_match "")
+        endif()
+        aa_e2e(process-prepared${aa_run} CODE 0 GOLDEN process-launch.txt ${aa_prepared_match}
+          FRAME 1080x1920 "540,28,#1A1B20" "48,75,#E1E1E2" "6,184,#787A84" "1000,185,#EDEDF6" "135,244,#787A84"
+                "300,300,#D6D7D7" "495,332,#30323A" "540,1000,#EDEDF6"
+          ARGS exec ${aa_prepared_args} --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE}
+               --host-dex ${AA_HOST_DEX}
+               ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --until-resumed)
+      endforeach()
       # The APEX modules decompressed by a first run (--apex-cache, here empty before it) serve
       # the second: the same frame both times, ART's module inflated then read back.
       foreach(aa_run cold warm)

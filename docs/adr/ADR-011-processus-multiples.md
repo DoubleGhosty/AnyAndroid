@@ -87,14 +87,34 @@
   *Fait le 19 décembre : e2e `process-playstore-sign-in` (quatre processus, écran « Google Play
   — Sign in » sondé au pixel). Son usage demande GmsCore lancé à côté du Play Store : hors de
   cet ADR, qui ne traite que les processus d'une même application.*
-- Ensuite : activités dans un autre processus (fenêtres de l'enfant), `system_server` séparé,
-  démarrage plus rapide des enfants (le coût mesuré d'un démarrage du framework, ≈ quelques
-  secondes, est payé par processus : pas de zygote, Windows n'a pas de `fork`).
+- **P6** : le processus principal préparé d'avance (25 décembre 2026). Windows n'a pas de `fork`, donc
+  pas de zygote ; mais Android sait aussi préparer un processus avant de savoir qui il sera (USAP,
+  `Zygote.usapMain`). Dès que l'APK est lu, le premier processus lance `exec --prepared` pendant que
+  `system_server` démarre. Ce processus :
+  - monte le système de fichiers de l'appareil (`vfs::make_device_vfs`), démarre la libcore et le
+    framework, installe les fournisseurs AndroidKeyStore, puis fait un par un les préchargements de
+    `ZygoteInit.preload` (`Typeface`, `Resources.preloadResources`, fournisseurs JCA) tant qu'on ne lui a
+    pas dit qui il est (`ChildProcess.nativeIdentified`) : ensuite, l'application attend ;
+  - reçoit son identité sur le canal (trame `kIdentity` : nom, APK, uid), charge l'APK, monte ses données
+    (`vfs::mount_application`), puis continue comme tout enfant.
+
+  Rien de ce qui précède l'identité ne dépend du paquet ni de l'uid. Le chargeur de classes système a « . »
+  pour chemin, comme sous zygote. La liste `/system/etc/preloaded-classes` (18 652 lignes) n'est pas
+  suivie : sans image à partager, charger ces classes coûterait plus que l'attente. Un seul processus est
+  préparé, pour le premier demandé (le principal, à priorité normale) ; les suivants démarrent comme avant,
+  à priorité réduite. Si le processus préparé meurt ou ne répond pas, un autre est démarré, avec un
+  avertissement au journal. `--no-prepared` rend le comportement précédent.
+  *Preuve : e2e `process-prepared` et `process-prepared-off` (mêmes sorties et mêmes pixels), unitaire
+  `vfs_mounts_the_application_later` ; repli vérifié à la main en tuant le processus préparé, à sa création
+  puis pendant sa préparation. DeskClock jusqu'à sa première image : 2 203 à 2 453 ms sans, 1 817 à 1 929 ms
+  avec (cinq paires alternées).*
+- Ensuite : préparer aussi les processus suivants (un processus inoccupé garde sa mémoire).
 
 ## Conséquences
 
 - Fidèle à Android : statiques, `Application` et plantages par processus.
-- Coût : chaque processus démarre son runtime et le framework (temps et mémoire) ; un appel
+- Coût : chaque processus démarre son runtime et le framework (temps et mémoire ; le principal le fait
+  pendant que `system_server` démarre, P6) ; un appel
   entre processus coûte une copie et un aller-retour sur le canal.
 - `ProcessBinder` et les fils `<paquet>:main` disparaissent pour les composants de
   l'application quand P3 est fait ; ils restent pour les paquets système hébergés jusqu'à ce

@@ -26,9 +26,11 @@
 #include <cstring>
 #include <deque>
 #include <exception>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -49,7 +51,7 @@ using rt::kNull;
 using rt::NativeArgs;
 using rt::Runtime;
 
-enum FrameType : uint8_t { kHello = 1, kExit = 4, kTransaction = 5, kReply = 6, kSurface = 7, kInput = 8 };
+enum FrameType : uint8_t { kHello = 1, kIdentity = 2, kExit = 4, kTransaction = 5, kReply = 6, kSurface = 7, kInput = 8 };
 enum Status : int32_t { kOk = 0, kUnknownTransaction = 1, kDeadObject = 2, kFailed = 3 };
 constexpr uint32_t kFlagOneway = 1;                    // IBinder.FLAG_ONEWAY
 constexpr uint32_t kPingTransaction = 0x5f504e47;      // '_PNG'
@@ -239,6 +241,7 @@ struct State {
   std::condition_variable cv;
   std::map<DWORD, std::shared_ptr<Link>> links;  // by the pid at their other end
   DWORD parent = 0;                              // in a child: the parent's pid
+  HANDLE parent_pipe = INVALID_HANDLE_VALUE;     // in a prepared process: already open (await_identity)
   std::atomic<uint64_t> next_txn{1};
   std::map<uint64_t, Waiter*> pending;
   std::map<uint32_t, std::vector<Waiter*>> waiting;  // by thread id, innermost last
@@ -834,6 +837,119 @@ std::wstring quote(const std::wstring& arg) {
   return out + L"\"";
 }
 
+// A process just created, and the pipe it will connect to.
+struct Started {
+  HANDLE pipe = INVALID_HANDLE_VALUE;
+  HANDLE process = nullptr;
+  DWORD pid = 0;
+};
+
+void discard(const Started& s) {
+  TerminateProcess(s.process, 1);
+  CloseHandle(s.process);
+  CloseHandle(s.pipe);
+}
+
+// Starts `executable` exec `options` --binder-pipe <a new pipe> `rest`, at `priority` (a Windows
+// priority class).
+std::optional<Started> create_process(const std::wstring& executable, const std::vector<std::string>& options,
+                                      const std::wstring& rest, DWORD priority, std::string& error) {
+  static std::atomic<uint32_t> counter{0};
+  std::wstring wpipe = text::to_wide("\\\\.\\pipe\\anyandroid-" + std::to_string(self_pid()) + "-" + std::to_string(++counter));
+  Started s;
+  s.pipe = CreateNamedPipeW(wpipe.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 1 << 16,
+                            1 << 16, 0, nullptr);
+  if (s.pipe == INVALID_HANDLE_VALUE) {
+    error = "CreateNamedPipe : erreur " + std::to_string(GetLastError());
+    return std::nullopt;
+  }
+  std::wstring cmd = quote(executable) + L" exec";
+  for (const auto& o : options) cmd += L" " + quote(text::to_wide(o));
+  cmd += L" --binder-pipe " + quote(wpipe) + L" " + rest;
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  std::vector<wchar_t> line(cmd.begin(), cmd.end());
+  line.push_back(0);
+  if (!CreateProcessW(executable.c_str(), line.data(), nullptr, nullptr, FALSE, priority, nullptr, nullptr, &si, &pi)) {
+    error = "CreateProcess : erreur " + std::to_string(GetLastError());
+    CloseHandle(s.pipe);
+    return std::nullopt;
+  }
+  CloseHandle(pi.hThread);
+  s.process = pi.hProcess;
+  s.pid = pi.dwProcessId;
+  return s;
+}
+
+// Waits for the process to connect, which it does once its runtime is up; it may die first.
+bool await_connection(const Started& s) {
+  OVERLAPPED ov{};
+  ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  bool connected = ConnectNamedPipe(s.pipe, &ov) != 0 || GetLastError() == ERROR_PIPE_CONNECTED;
+  if (!connected && GetLastError() == ERROR_IO_PENDING) {
+    HANDLE waits[2] = {ov.hEvent, s.process};
+    DWORD w = WaitForMultipleObjects(2, waits, FALSE, 300000);
+    DWORD ignored = 0;
+    connected = w == WAIT_OBJECT_0 && GetOverlappedResult(s.pipe, &ov, &ignored, FALSE);
+    if (!connected) {
+      CancelIo(s.pipe);
+      GetOverlappedResult(s.pipe, &ov, &ignored, TRUE);  // `ov` is the system's until then
+    }
+  }
+  CloseHandle(ov.hEvent);
+  return connected;
+}
+
+std::shared_ptr<Link> await_hello(const Started& s, const std::string& name) {
+  uint8_t type = 0;
+  std::string hello;
+  if (!read_frame(s.pipe, type, hello) || type != kHello) return nullptr;
+  auto l = std::make_shared<Link>();
+  l->name = name;
+  l->peer = s.pid;
+  l->pipe = s.pipe;
+  l->process = s.process;
+  log::info("process", "processus " + name + " démarré (pid " + std::to_string(l->peer) + ") : " + hello);
+  return l;
+}
+
+// The process started by prepare_process, until one application process takes it.
+struct Prepared {
+  std::mutex lock;
+  std::future<std::optional<Started>> process;
+};
+Prepared& prepared() {
+  static auto* p = new Prepared;  // never destroyed: a future waits for its thread
+  return *p;
+}
+
+// The process prepared in advance becomes `name`; null if there is none left, or if it failed.
+std::shared_ptr<Link> specialize_prepared(const std::string& name, const std::string& apk, int32_t uid) {
+  std::future<std::optional<Started>> process;
+  {
+    std::lock_guard<std::mutex> guard(prepared().lock);
+    if (!prepared().process.valid()) return nullptr;
+    process = std::move(prepared().process);
+  }
+  std::optional<Started> s = process.get();
+  if (!s) return nullptr;
+  std::string identity = name;
+  identity += '\0';
+  identity += apk;
+  identity += '\0';
+  identity += std::to_string(uid);
+  if (await_connection(*s) && write_frame(s->pipe, kIdentity, identity)) {
+    if (std::shared_ptr<Link> l = await_hello(*s, name)) return l;
+  }
+  DWORD code = 0;
+  GetExitCodeProcess(s->process, &code);
+  log::warn("process", "le processus préparé n'est pas devenu " + name + " (code " + std::to_string(code) + ") : un autre est démarré");
+  discard(*s);
+  return nullptr;
+}
+
 // `apk` and `uid`: another package's process (ADR-012), its APK ("image:<device path>" for a
 // system application) and uid; empty and -1: a process of the application itself.
 std::shared_ptr<Link> start_child(const std::string& name, const std::string& entry, const std::string& apk, int32_t uid,
@@ -843,71 +959,71 @@ std::shared_ptr<Link> start_child(const std::string& name, const std::string& en
     error = "ce processus ne sait pas en démarrer d'autres (pas de commande d'enfant)";
     return nullptr;
   }
-  static std::atomic<uint32_t> counter{0};
-  std::wstring wpipe = text::to_wide("\\\\.\\pipe\\anyandroid-" + std::to_string(self_pid()) + "-" + std::to_string(++counter));
-  HANDLE pipe = CreateNamedPipeW(wpipe.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
-                                 1 << 16, 1 << 16, 0, nullptr);
-  if (pipe == INVALID_HANDLE_VALUE) {
-    error = "CreateNamedPipe : erreur " + std::to_string(GetLastError());
-    return nullptr;
+  const std::string& file = apk.empty() ? cfg.child_apk : apk;
+  if (entry.empty()) {
+    if (std::shared_ptr<Link> l = specialize_prepared(name, file, uid)) return l;
   }
-  std::wstring cmd = quote(cfg.child_executable) + L" exec";
-  for (const auto& o : cfg.child_options) cmd += L" " + quote(text::to_wide(o));
-  cmd += L" --process " + quote(text::to_wide(name)) + L" --binder-pipe " + quote(wpipe);
-  if (uid >= 0) cmd += L" --uid " + std::to_wstring(uid);
-  cmd += L" " + quote(text::to_wide(apk.empty() ? cfg.child_apk : apk)) + L" aa.host.ChildProcess";
-  if (!entry.empty()) cmd += L" " + quote(text::to_wide(entry));
-  STARTUPINFOW si{};
-  si.cb = sizeof(si);
-  PROCESS_INFORMATION pi{};
-  std::vector<wchar_t> line(cmd.begin(), cmd.end());
-  line.push_back(0);
-  // A child hosts services, providers and receivers, never the activity on screen (ADR-011): as
-  // ActivityManager puts such a process in the background scheduling group (OomAdjuster:
-  // PROCESS_STATE_SERVICE, SCHED_GROUP_BACKGROUND, a smaller CPU share), it runs below the first
-  // process's priority. Without it, GmsCore's three children booting their runtimes at once
-  // slowed the first process past Cronet's 4 s QUIC handshake timeout.
-  if (!CreateProcessW(cfg.child_executable.c_str(), line.data(), nullptr, nullptr, FALSE, BELOW_NORMAL_PRIORITY_CLASS,
-                      nullptr, nullptr, &si, &pi)) {
-    error = "CreateProcess : erreur " + std::to_string(GetLastError());
-    CloseHandle(pipe);
-    return nullptr;
-  }
-  CloseHandle(pi.hThread);
-  // The child connects once its runtime is up; it may die first.
-  OVERLAPPED ov{};
-  ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  bool connected = ConnectNamedPipe(pipe, &ov) != 0 || GetLastError() == ERROR_PIPE_CONNECTED;
-  if (!connected && GetLastError() == ERROR_IO_PENDING) {
-    HANDLE waits[2] = {ov.hEvent, pi.hProcess};
-    DWORD w = WaitForMultipleObjects(2, waits, FALSE, 300000);
-    DWORD ignored = 0;
-    connected = w == WAIT_OBJECT_0 && GetOverlappedResult(pipe, &ov, &ignored, FALSE);
-    if (!connected) CancelIo(pipe);
-  }
-  CloseHandle(ov.hEvent);
-  uint8_t type = 0;
-  std::string hello;
-  if (!connected || !read_frame(pipe, type, hello) || type != kHello) {
+  std::wstring rest = L"--process " + quote(text::to_wide(name));
+  if (uid >= 0) rest += L" --uid " + std::to_wstring(uid);
+  rest += L" " + quote(text::to_wide(file)) + L" aa.host.ChildProcess";
+  if (!entry.empty()) rest += L" " + quote(text::to_wide(entry));
+  // Most often it hosts services, providers and receivers: as ActivityManager puts such a process
+  // in the background scheduling group (OomAdjuster: PROCESS_STATE_SERVICE,
+  // SCHED_GROUP_BACKGROUND, a smaller CPU share), it runs below system_server's priority and that
+  // of the application's main process (prepare_process). Without it, GmsCore's three children
+  // booting their runtimes at once slowed the first process past Cronet's 4 s QUIC handshake timeout.
+  std::optional<Started> s = create_process(cfg.child_executable, cfg.child_options, rest, BELOW_NORMAL_PRIORITY_CLASS, error);
+  if (!s) return nullptr;
+  std::shared_ptr<Link> l = await_connection(*s) ? await_hello(*s, name) : nullptr;
+  if (!l) {
     DWORD code = 0;
-    GetExitCodeProcess(pi.hProcess, &code);
+    GetExitCodeProcess(s->process, &code);
     error = "le processus " + name + " ne s'est pas relié (code " + std::to_string(code) + ")";
-    TerminateProcess(pi.hProcess, 1);
-    CloseHandle(pi.hProcess);
-    CloseHandle(pipe);
-    return nullptr;
+    discard(*s);
   }
-  auto l = std::make_shared<Link>();
-  l->name = name;
-  l->peer = pi.dwProcessId;
-  l->pipe = pipe;
-  l->process = pi.hProcess;
-  log::info("process", "processus " + name + " démarré (pid " + std::to_string(l->peer) + ") : " + hello);
   return l;
 }
 
+// The pipe to the parent, opened by await_identity or now.
+HANDLE open_parent_pipe() {
+  HANDLE& pipe = state().parent_pipe;
+  if (pipe == INVALID_HANDLE_VALUE) {
+    pipe = CreateFileW(text::to_wide(libcore_config().binder_pipe).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                       OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+  }
+  return pipe;
+}
+
 }  // namespace
+
+void prepare_process() {
+  const LibcoreConfig& cfg = libcore_config();
+  std::lock_guard<std::mutex> guard(prepared().lock);
+  prepared().process = std::async(std::launch::async, [exe = cfg.child_executable, options = cfg.child_options] {
+    std::string error;
+    // The first process asked for is the application's main one, whose activity is on screen
+    // (SCHED_GROUP_TOP_APP).
+    auto s = create_process(exe, options, L"--prepared aa.host.ChildProcess", NORMAL_PRIORITY_CLASS, error);
+    if (!s) log::warn("process", "pas de processus préparé : " + error);
+    return s;
+  });
+}
+
+bool await_identity(Runtime& rt, ProcessIdentity& identity) {
+  std::string payload;
+  bool told = false;
+  rt.run_blocking([&] {
+    uint8_t type = 0;
+    HANDLE pipe = open_parent_pipe();
+    told = pipe != INVALID_HANDLE_VALUE && read_frame(pipe, type, payload) && type == kIdentity;
+  });
+  size_t first = payload.find('\0'), last = payload.rfind('\0');
+  if (!told || first == std::string::npos || first == last) return false;
+  identity.name = payload.substr(0, first);
+  identity.apk = payload.substr(first + 1, last - first - 1);
+  identity.uid = std::stoi(payload.substr(last + 1));
+  return true;
+}
 
 int32_t remote_calling_uid() { return t_remote_uid; }
 int32_t remote_calling_pid() { return t_remote_pid; }
@@ -980,14 +1096,19 @@ void register_process_natives(rt::NativeRegistry& r) {
 
   // The child's side: link to the parent, then wait until told to end (or the parent dies).
   const char* child = "Laa/host/ChildProcess;";
+  // Whether the parent has sent something (the identity, before nativeLink), or is gone.
+  r.bind(child, "nativeIdentified", "()Z", [](Runtime&, NativeArgs&) -> uint64_t {
+    DWORD available = 0;
+    HANDLE pipe = open_parent_pipe();
+    return pipe == INVALID_HANDLE_VALUE || !PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr) || available > 0;
+  });
   r.bind(child, "nativeLink", "()V", [](Runtime& rt, NativeArgs&) -> uint64_t {
     const LibcoreConfig& cfg = libcore_config();
     if (cfg.binder_pipe.empty()) rt.throw_new("Ljava/lang/IllegalStateException;", "pas de canal vers le processus parent");
     std::shared_ptr<Link> l;
     DWORD error = 0;
     rt.run_blocking([&] {
-      HANDLE pipe = CreateFileW(text::to_wide(cfg.binder_pipe).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                                OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+      HANDLE pipe = open_parent_pipe();
       ULONG parent = 0;
       if (pipe == INVALID_HANDLE_VALUE || !GetNamedPipeServerProcessId(pipe, &parent)) {
         error = GetLastError();
