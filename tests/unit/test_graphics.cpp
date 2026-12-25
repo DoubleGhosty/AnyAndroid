@@ -2142,10 +2142,10 @@ TEST(surface_compositor_walks_the_layer_tree) {
   int64_t c_native = int64_t(call(rt, "Landroid/graphics/Canvas;", "nInitRaster", "(J)J", Args().j(0)));
   set_field_i64(rt, cv_obj, "mNativeCanvasWrapper", c_native);
   // A buffer queue on the layer, one frame of one color posted.
-  auto post_color = [&](int64_t layer, int32_t w, int32_t h, uint32_t argb) {
+  auto post_color = [&](int64_t layer, int32_t w, int32_t h, uint32_t argb, int32_t format = 1) {
     int64_t q = int64_t(call(rt, bbq, "nativeCreate", "(Ljava/lang/String;Z)J",
                              Args().h(rt.new_string_utf8("bq")).z(false)));
-    call(rt, bbq, "nativeUpdate", "(JJJJI)V", Args().j(q).j(layer).j(w).j(h).i(1));
+    call(rt, bbq, "nativeUpdate", "(JJJJI)V", Args().j(q).j(layer).j(w).j(h).i(format));
     rt::Handle surface = rt::Handle(call(rt, bbq, "nativeGetSurface", "(JZ)Landroid/view/Surface;",
                                          Args().j(q).z(false)));
     int64_t s_ptr = get_field_i64(rt, surface, "mNativeObject");
@@ -2220,7 +2220,57 @@ TEST(surface_compositor_walks_the_layer_tree) {
   CHECK_EQ(last_frame.layer_name, std::string("base"));
   CHECK_EQ(blue(pixel(50, 50)), 255u);
 
+  // Matrices multiply down the tree (RequestedLayerState, LayerSnapshotBuilder): the container's
+  // scales its client's position and buffer, as SurfaceView stretches one of a fixed size.
+  auto is_red = [&](int x, int y) { return red(pixel(x, y)) == 255u && blue(pixel(x, y)) == 0u; };
+  auto is_blue = [&](int x, int y) { return blue(pixel(x, y)) == 255u && red(pixel(x, y)) == 0u; };
+  auto covers = [&](int left, int top, int right, int bottom) {  // red up to there, blue around
+    const int x = (left + right) / 2, y = (top + bottom) / 2;
+    return is_red(left + 2, top + 2) && is_red(right - 3, bottom - 3) && is_blue(left - 3, y) && is_blue(right + 2, y) &&
+           is_blue(x, top - 3) && is_blue(x, bottom + 2);
+  };
+  auto set_matrix = [&](int64_t t, int64_t layer, float dsdx, float dtdx, float dtdy, float dsdy) {
+    call(rt, sc, "nativeSetMatrix", "(JJFFFF)V", Args().j(t).j(layer).f(dsdx).f(dtdx).f(dtdy).f(dsdy));
+  };
+  apply([&](int64_t t) {
+    call(rt, sc, "nativeSetFlags", "(JJII)V", Args().j(t).j(window).i(0).i(1));
+    call(rt, sc, "nativeSetPosition", "(JJFF)V", Args().j(t).j(client).f(10.0f).f(20.0f));
+    set_matrix(t, window, 1.5f, 0, 0, 0.5f);
+  });
+  CHECK(covers(115, 110, 715, 260));
+  // A quarter turn clockwise about the container's position.
+  apply([&](int64_t t) {
+    call(rt, sc, "nativeSetPosition", "(JJFF)V", Args().j(t).j(window).f(500.0f).f(100.0f));
+    set_matrix(t, window, 0, 1, -1, 0);
+  });
+  CHECK(covers(180, 110, 480, 510));
+  // setScale takes the matrix's place; the client has its own as well.
+  apply([&](int64_t t) {
+    call(rt, sc, "nativeSetScale", "(JJFF)V", Args().j(t).j(window).f(0.5f).f(2.0f));
+    set_matrix(t, client, 2, 0, 0, 0.5f);
+  });
+  CHECK(covers(505, 140, 905, 440));
+  // The same for an opaque buffer, which has a way of its own; and one past the display's edges.
+  apply([&](int64_t t) { call(rt, sc, "nativeReparent", "(JJJ)V", Args().j(t).j(client).j(0)); });
+  int64_t video = create("video", 0, 0, kNotAddToRoot);
+  int64_t bq3 = post_color(video, 96, 64, 0xFFFF0000, 4 /* RGB_565 */);
+  apply([&](int64_t t) {
+    call(rt, sc, "nativeReparent", "(JJJ)V", Args().j(t).j(video).j(window));
+    call(rt, sc, "nativeSetPosition", "(JJFF)V", Args().j(t).j(window).f(20.0f).f(100.0f));
+    set_matrix(t, window, 11.0f / 3, 0, 0, 5.5f);
+  });
+  CHECK(covers(20, 100, 372, 452));
+  apply([&](int64_t t) {
+    call(rt, sc, "nativeSetPosition", "(JJFF)V", Args().j(t).j(window).f(-100.0f).f(1800.0f));
+    set_matrix(t, window, 5, 0, 0, 5);
+  });
+  CHECK(is_red(0, 1919) && is_red(377, 1803) && is_blue(383, 1900) && is_blue(100, 1797));
+  // Nothing is left of a layer of no size.
+  apply([&](int64_t t) { set_matrix(t, window, 0, 0, 0, 0); });
+  CHECK(is_blue(0, 1919) && is_blue(377, 1803));
+
   bridge::set_frame_listener(nullptr);
+  call(rt, bbq, "nativeDestroy", "(J)V", Args().j(bq3));
   call(rt, bbq, "nativeDestroy", "(J)V", Args().j(bq1));
   call(rt, bbq, "nativeDestroy", "(J)V", Args().j(bq2));
 }

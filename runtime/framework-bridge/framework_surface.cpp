@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <cstdio>
 #include <deque>
@@ -30,12 +31,14 @@
 #include "framework-bridge/input_dispatcher.h"
 #include "framework-bridge/shared_frames.h"
 #include "framework-bridge/skia_bridge.h"
+#include "framework-bridge/video_output.h"
 #include "include/core/SkRegion.h"
 #include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkImage.h"
+#include "include/core/SkMatrix.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkPixmap.h"
 #include "include/core/SkRect.h"
@@ -53,6 +56,18 @@ using S = rt::ApiStatus;
 
 void layer_released_here(int32_t id);
 
+// ui::Transform: where a point of a layer is in its parent, or on the display.
+struct Placement {
+  float dsdx = 1, dtdy = 0, dtdx = 0, dsdy = 1, x = 0, y = 0;
+  bool operator==(const Placement&) const = default;
+  bool moves_only() const { return dsdx == 1 && dtdy == 0 && dtdx == 0 && dsdy == 1; }
+  Placement operator*(const Placement& child) const {
+    return {dsdx * child.dsdx + dtdy * child.dtdx, dsdx * child.dtdy + dtdy * child.dsdy,
+            dtdx * child.dsdx + dsdy * child.dtdx, dtdx * child.dtdy + dsdy * child.dsdy,
+            dsdx * child.x + dtdy * child.y + x,   dtdx * child.x + dsdy * child.y + y};
+  }
+};
+
 // What SurfaceFlinger knows of a layer. Copies of a SurfaceControl share it.
 struct Layer {
   Layer() = default;
@@ -69,7 +84,8 @@ struct Layer {
   int32_t parent = 0;           // id of the parent layer, 0 for none
   int32_t relative_to = 0;      // id of the layer z is relative to, 0 for none
   int32_t z = 0;
-  float x = 0, y = 0, alpha = 1;
+  Placement placement;  // setPosition, setMatrix, setScale
+  float alpha = 1;
   bool hidden = false;
   // Out of the tree: created with NOT_ADD_TO_ROOT and no parent, or
   // reparented to null (Transaction.remove). Neither it nor its children show.
@@ -415,7 +431,13 @@ void apply_op(const LayerOp& op) {
   if (!l) return;  // released meanwhile
   std::lock_guard<std::mutex> guard(l->lock);
   if (op.name == "nativeSetPosition") {
-    l->x = op_float(op, 0), l->y = op_float(op, 1);
+    l->placement.x = op_float(op, 0), l->placement.y = op_float(op, 1);
+  } else if (op.name == "nativeSetMatrix") {
+    l->placement.dsdx = op_float(op, 0), l->placement.dtdx = op_float(op, 1);
+    l->placement.dtdy = op_float(op, 2), l->placement.dsdy = op_float(op, 3);
+  } else if (op.name == "nativeSetScale") {
+    l->placement.dsdx = op_float(op, 0), l->placement.dsdy = op_float(op, 1);
+    l->placement.dtdx = l->placement.dtdy = 0;
   } else if (op.name == "nativeSetAlpha") {
     l->alpha = op_float(op, 0);
   } else if (op.name == "nativeSetLayer") {
@@ -712,12 +734,13 @@ static std::vector<std::weak_ptr<BufferQueue>>& active_buffer_queues =
 //
 // The layer tree as SurfaceFlinger builds it (LayerHierarchy,
 // LayerSnapshotBuilder): a layer shows when its chain of parents reaches a
-// root that is in the tree, none of them hidden; its position and alpha add
-// up and multiply down that chain. Siblings are drawn by z, then id; a child
-// of negative z below its parent; a layer with a relative z among the
-// children of its relative parent. A buffer layer is drawn at its position,
-// an effect layer with a color fills the display (no crop). Not done:
-// crops, matrices, corner radii, shadows, blur.
+// root that is in the tree, none of them hidden; its transform (position and
+// matrix) and alpha multiply down that chain. Siblings are drawn by z, then id;
+// a child of negative z below its parent; a layer with a relative z among the
+// children of its relative parent. A buffer layer is drawn through its
+// transform, filtered when that scales it (a SurfaceView with a fixed size), an
+// effect layer with a color fills the display (no crop). Not done: crops, corner
+// radii, shadows, blur.
 
 // One thing to draw: a buffer (queue) or a color.
 struct DrawItem {
@@ -726,13 +749,14 @@ struct DrawItem {
   std::shared_ptr<BufferQueue> queue;  // null for a color layer
   int64_t frame_number = 0;
   int32_t width = 0, height = 0;  // of the buffer
-  float x = 0, y = 0, alpha = 1;
+  Placement placement;
+  float alpha = 1;
   float color[3] = {0, 0, 0};
   // setTransparentRegionHint: left, top, right, bottom of each rectangle, in the layer's space.
   std::vector<uint32_t> transparent;
   bool operator==(const DrawItem& o) const {
     return id == o.id && queue == o.queue && frame_number == o.frame_number && width == o.width &&
-           height == o.height && x == o.x && y == o.y && alpha == o.alpha && color[0] == o.color[0] &&
+           height == o.height && placement == o.placement && alpha == o.alpha && color[0] == o.color[0] &&
            color[1] == o.color[1] && color[2] == o.color[2] && transparent == o.transparent;
   }
 };
@@ -740,7 +764,8 @@ struct DrawItem {
 std::vector<DrawItem> layers_to_draw() {
   struct Node {
     int32_t id = 0, parent = 0, relative_to = 0, z = 0;
-    float x = 0, y = 0, alpha = 1;
+    Placement placement;
+    float alpha = 1;
     bool hidden = false, offscreen = false, effect = false, has_color = false;
     float color[3] = {0, 0, 0};
     std::string name;
@@ -767,7 +792,7 @@ std::vector<DrawItem> layers_to_draw() {
       std::lock_guard<std::mutex> guard(l->lock);
       Node& n = nodes[l->id];
       n.id = l->id, n.parent = l->parent, n.relative_to = l->relative_to, n.z = l->z;
-      n.x = l->x, n.y = l->y, n.alpha = l->alpha;
+      n.placement = l->placement, n.alpha = l->alpha;
       n.hidden = l->hidden, n.offscreen = l->offscreen, n.effect = l->effect, n.has_color = l->has_color;
       std::copy(l->color, l->color + 3, n.color);
       n.name = l->name;
@@ -792,10 +817,11 @@ std::vector<DrawItem> layers_to_draw() {
     }
   }
 
-  // Through the parents: in the tree, visible, position and alpha.
+  // Through the parents: in the tree, visible, transform and alpha.
   struct Resolved {
     bool on_screen = false, visible = false;
-    float x = 0, y = 0, alpha = 1;
+    Placement placement;
+    float alpha = 1;
   };
   std::map<int32_t, Resolved> resolved;
   std::function<const Resolved&(int32_t, int)> resolve = [&](int32_t id, int depth) -> const Resolved& {
@@ -806,12 +832,12 @@ std::vector<DrawItem> layers_to_draw() {
     if (n.parent == 0) {
       r.on_screen = !n.offscreen;
       r.visible = r.on_screen && !n.hidden;
-      r.x = n.x, r.y = n.y, r.alpha = n.alpha;
+      r.placement = n.placement, r.alpha = n.alpha;
     } else if (nodes.count(n.parent) && depth < 64) {  // a parent gone takes its children off screen
       const Resolved& p = resolve(n.parent, depth + 1);
       r.on_screen = p.on_screen;
       r.visible = p.visible && !n.hidden;
-      r.x = p.x + n.x, r.y = p.y + n.y, r.alpha = p.alpha * n.alpha;
+      r.placement = p.placement * n.placement, r.alpha = p.alpha * n.alpha;
     }
     return resolved[id] = r;
   };
@@ -847,7 +873,7 @@ std::vector<DrawItem> layers_to_draw() {
       item.queue = n.queue;
       item.frame_number = n.frame_number;
       item.width = n.width, item.height = n.height;
-      item.x = r.x, item.y = r.y, item.alpha = std::min(r.alpha, 1.0f);
+      item.placement = r.placement, item.alpha = std::min(r.alpha, 1.0f);
       std::copy(n.color, n.color + 3, item.color);
       item.transparent = n.transparent;
       items.push_back(std::move(item));
@@ -860,6 +886,24 @@ std::vector<DrawItem> layers_to_draw() {
     for (int32_t id : roots->second) visit(id);
   }
   return items;
+}
+
+SkMatrix matrix_of(const Placement& p) { return SkMatrix::MakeAll(p.dsdx, p.dtdy, p.x, p.dtdx, p.dsdy, p.y, 0, 0, 1); }
+
+// The rectangle a buffer is stretched over, when that is one of whole pixels no larger than twice the
+// display; nothing for one that is only moved, turned, mirrored or set between pixels.
+std::optional<SkIRect> stretched_to(const Placement& p, int32_t width, int32_t height) {
+  if (p.moves_only() || p.dtdx != 0 || p.dtdy != 0 || p.dsdx <= 0 || p.dsdy <= 0) return std::nullopt;
+  const float edges[] = {p.x, p.y, p.x + p.dsdx * float(width), p.y + p.dsdy * float(height)};
+  int32_t whole[4];
+  for (int i = 0; i < 4; ++i) {
+    if (!(std::fabs(edges[i]) < 32768)) return std::nullopt;
+    whole[i] = int32_t(std::lround(edges[i]));
+    if (std::fabs(edges[i] - float(whole[i])) > 0.02f) return std::nullopt;
+  }
+  const SkIRect to = SkIRect::MakeLTRB(whole[0], whole[1], whole[2], whole[3]);
+  if (to.isEmpty() || to.width() > 2 * display_width() || to.height() > 2 * display_height()) return std::nullopt;
+  return to;
 }
 
 // What was last presented: a display that does not change is not presented
@@ -889,8 +933,10 @@ void present_display() {
   if (log::enabled(log::Level::Debug)) {
     std::string d = "image " + std::to_string(frame.frame_number) + " :";
     for (const auto& item : items) {
-      d += " [" + item.name + " " + std::to_string(int(item.x)) + "," + std::to_string(int(item.y)) + " " +
+      const Placement& at = item.placement;
+      d += " [" + item.name + " " + std::to_string(int(at.x)) + "," + std::to_string(int(at.y)) + " " +
            (item.queue ? std::to_string(item.width) + "x" + std::to_string(item.height) : std::string("couleur")) +
+           (at.moves_only() ? "" : " échelle " + std::to_string(at.dsdx) + "x" + std::to_string(at.dsdy)) +
            " alpha " + std::to_string(item.alpha) + "]";
     }
     log::debug("compositeur", d);
@@ -899,7 +945,7 @@ void present_display() {
   frame.width = display_w;
   frame.height = display_h;
   // A single buffer that covers the display is presented as it is.
-  if (items.size() == 1 && items[0].queue && items[0].x == 0 && items[0].y == 0 && items[0].alpha >= 1 &&
+  if (items.size() == 1 && items[0].queue && items[0].placement == Placement{} && items[0].alpha >= 1 &&
       items[0].transparent.empty()) {
     auto& q = items[0].queue;
     std::lock_guard<std::mutex> guard(q->lock);
@@ -933,19 +979,35 @@ void present_display() {
     const BufferQueue& q = *item.queue;
     const uint32_t* image_pixels = q.image();
     if (!image_pixels) continue;
-    SkAlphaType at = opaque_format(q.format) ? kOpaque_SkAlphaType : kPremul_SkAlphaType;
-    SkPixmap pixmap(SkImageInfo::Make(q.width, q.height, kN32_SkColorType, at, SkColorSpace::MakeSRGB()),
-                    image_pixels, size_t(q.width) * 4);
+    const bool opaque = opaque_format(q.format);
+    int32_t width = q.width, height = q.height;
+    Placement at = item.placement;
+    std::shared_ptr<PixelBuffer> wide;  // until it is drawn
+    // An opaque buffer stretched over whole pixels, as each picture of a video or of a game that draws
+    // at its own size: Skia's raster scaler takes tens of milliseconds for a full display.
+    if (const auto to = stretched_to(at, width, height); to && opaque && item.alpha >= 1) {
+      static auto& stretched = *new PixelBufferPool;  // never destroyed; with `presenting`
+      wide = stretched.take(size_t(to->width()) * size_t(to->height()));
+      fit_picture(image_pixels, width, height, 0, false, wide->data.data(), to->width(), to->height());
+      image_pixels = wide->data.data();
+      width = to->width(), height = to->height();
+      at = Placement{1, 0, 0, 1, float(to->left()), float(to->top())};
+    }
+    SkPixmap pixmap(SkImageInfo::Make(width, height, kN32_SkColorType, opaque ? kOpaque_SkAlphaType : kPremul_SkAlphaType,
+                                      SkColorSpace::MakeSRGB()),
+                    image_pixels, size_t(width) * 4);
     // Drawn at once on this raster canvas, while the queue is locked. The layer's transparent
     // region hint (a SurfaceView's hole in its window) is left out, as SurfaceFlinger leaves it.
     if (sk_sp<SkImage> image = SkImages::RasterFromPixmap(pixmap, nullptr, nullptr)) {
       canvas.save();
+      canvas.concat(matrix_of(item.placement));
       for (size_t i = 0; i + 3 < item.transparent.size(); i += 4) {
         SkRect hole = SkRect::MakeLTRB(float(int32_t(item.transparent[i])), float(int32_t(item.transparent[i + 1])),
                                        float(int32_t(item.transparent[i + 2])), float(int32_t(item.transparent[i + 3])));
-        canvas.clipRect(hole.makeOffset(item.x, item.y), SkClipOp::kDifference);
+        canvas.clipRect(hole, SkClipOp::kDifference);
       }
-      canvas.drawImage(image, item.x, item.y, SkSamplingOptions(), &paint);
+      canvas.setMatrix(matrix_of(at));
+      canvas.drawImage(image, 0, 0, SkSamplingOptions(at.moves_only() ? SkFilterMode::kNearest : SkFilterMode::kLinear), &paint);
       canvas.restore();
     }
   }
@@ -1191,7 +1253,7 @@ void register_buffer_queue(rt::NativeRegistry& r) {
     present_display();
     run_callbacks(rt, callbacks);
     return 0;
-  }, S::kPartial, "composition logicielle de l'arbre des couches : ni découpe, ni matrice, ni flou");
+  }, S::kPartial, "composition logicielle de l'arbre des couches : ni découpe, ni flou");
 }
 
 }  // namespace
