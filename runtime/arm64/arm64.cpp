@@ -4,6 +4,7 @@
 #include "elf/elf_loader.h"
 #include "elf/elf_tls.h"
 #include "arm64/guest_abi.h"
+#include "bionic/bionic.h"
 
 #include <windows.h>
 
@@ -50,7 +51,8 @@ constexpr size_t kStackSize = 8u << 20;  // 8 MiB, a thread's default
 // its possible stack arguments.
 constexpr size_t kStackTopRoom = 256;
 // Stack words passed to a host function beyond X6 and X7 (its arguments past the eighth integer
-// one); the signature of an import is not known, a callee reads only what it takes.
+// one); the signature of an import is not known, a callee reads only what it takes. The printf and
+// scanf families, which may take any number, go through their va_list functions (kVariadic).
 constexpr size_t kExtraStackWords = 8;
 
 // --- Imports --------------------------------------------------------------------------------------
@@ -63,17 +65,19 @@ enum class VaKind : uint8_t { kNone, kPrintf, kWidePrintf, kScanf, kJni };
 // indirect_result: the function returns a structure in memory (guest_indirect_result), at the
 // address AAPCS64 passes in X8 and System V as a hidden first argument.
 // by_value: an argument that is a structure on the stack for System V (guest_by_value).
+// variadic: the guest calls the "..." function, `host` is the one that takes a va_list instead.
 struct Import {
   uintptr_t host = 0;
   VaKind va = VaKind::kNone;
   uint8_t format_arg = 0, va_arg = 0;
+  bool variadic = false;
   bool indirect_result = false;
   ByValue by_value;
   std::string name;
 };
 
 // Host functions reached through pointers (not imports by name) that take a va_list: the JNI
-// functions Call*MethodV and NewObjectV.
+// functions Call*MethodV and NewObjectV, and their variadic forms Call*Method and NewObject.
 struct VaFunctions {
   std::mutex lock;
   std::unordered_map<uintptr_t, Import> by_address;
@@ -109,6 +113,26 @@ constexpr VaFunction kVaFunctions[] = {
     {"vfscanf", VaKind::kScanf, 1, 2},           {"vscanf", VaKind::kScanf, 0, 1},
     {"gzvprintf", VaKind::kPrintf, 1, 2},
 };
+// The variadic functions and those that take a va_list in their place: the arguments past the
+// registers are found by the format, whatever their number, and in System V's order (which differs
+// once doubles are on the stack before the seventh integer; a long double is always there).
+constexpr std::pair<std::string_view, std::string_view> kVariadic[] = {
+    {"printf", "vprintf"},
+    {"fprintf", "vfprintf"},
+    {"sprintf", "vsprintf"},
+    {"snprintf", "vsnprintf"},
+    {"asprintf", "vasprintf"},
+    {"dprintf", "vdprintf"},
+    {"__snprintf_chk", "__vsnprintf_chk"},
+    {"__sprintf_chk", "__vsprintf_chk"},
+    {"__android_log_print", "__android_log_vprint"},
+    {"syslog", "vsyslog"},
+    {"swprintf", "vswprintf"},
+    {"sscanf", "vsscanf"},
+    {"fscanf", "vfscanf"},
+    {"scanf", "vscanf"},
+    {"gzprintf", "gzvprintf"},
+};
 
 struct Imports {
   std::mutex lock;
@@ -135,16 +159,24 @@ bool host_code(uintptr_t address) {
 uintptr_t import_symbol(uintptr_t host, std::string_view name) {
   if (uintptr_t stand_in = guest_override(name)) host = stand_in;
   if (!host || !host_code(host)) return host;
+  std::string_view va_name = name;
+  uintptr_t called = host;
+  for (const auto& [variadic, va] : kVariadic) {
+    // Only the shims' own functions, not one of the same name in a library of the application.
+    if (name != variadic || reinterpret_cast<uintptr_t>(bionic::lookup(name)) != host) continue;
+    if (const auto fn = reinterpret_cast<uintptr_t>(bionic::lookup(va))) called = fn, va_name = va;
+  }
   Imports& im = imports();
   std::lock_guard<std::mutex> guard(im.lock);
   if (auto it = im.trampolines.find(host); it != im.trampolines.end()) return it->second;
   Import entry;
-  entry.host = host;
+  entry.host = called;
+  entry.variadic = called != host;
   entry.name = std::string(name);
   entry.indirect_result = guest_indirect_result(name);
   entry.by_value = guest_by_value(name);
   for (const VaFunction& f : kVaFunctions) {
-    if (f.name == name) {
+    if (f.name == va_name) {
       entry.va = f.kind;
       entry.format_arg = f.format_arg;
       entry.va_arg = f.va_arg;
@@ -194,6 +226,7 @@ struct SysvVaList {
 class VaConverter {
  public:
   explicit VaConverter(uint64_t list) { std::memcpy(&a_, reinterpret_cast<const void*>(uintptr_t(list)), sizeof a_); }
+  explicit VaConverter(const A64VaList& list) : a_(list) {}
 
   // The next argument, read where AAPCS64 put it, appended to the System V slots.
   void integer() { slots_.push_back(read_integer()); }
@@ -917,7 +950,13 @@ void Translator::call_host(const Import& im) {
   std::optional<VaConverter> va;
   if (im.va != VaKind::kNone) {
     // Both indexes are below 6 for every function of kVaFunctions: registers.
-    va.emplace(x[im.va_arg]);
+    if (im.variadic) {
+      // va_start in the function called: the registers its named arguments leave, then the stack.
+      va.emplace(A64VaList{jit_->GetSP(), reinterpret_cast<uintptr_t>(x + 8), reinterpret_cast<uintptr_t>(c.xmm + 8),
+                           (int32_t(im.va_arg) - 8) * 8, -8 * 16});
+    } else {
+      va.emplace(x[im.va_arg]);
+    }
     if (im.va == VaKind::kPrintf) va->printf_format(reinterpret_cast<const char*>(uintptr_t(x[im.format_arg])));
     if (im.va == VaKind::kWidePrintf) va->printf_format(reinterpret_cast<const char32_t*>(uintptr_t(x[im.format_arg])));
     if (const void* format = va->format()) c.gpr[im.format_arg] = reinterpret_cast<uintptr_t>(format);
@@ -1031,7 +1070,7 @@ double call_double(uintptr_t fn, std::span<const uint64_t> args) {
 
 uint64_t thread_pointer() { return thread().tpidr_el0(); }
 
-void register_jni_va_function(uintptr_t fn, uint8_t method_arg, uint8_t va_arg) {
+void register_jni_va_function(uintptr_t fn, uintptr_t variadic, uint8_t method_arg, uint8_t va_arg) {
   VaFunctions& v = va_functions();
   std::lock_guard<std::mutex> guard(v.lock);
   Import im;
@@ -1040,6 +1079,8 @@ void register_jni_va_function(uintptr_t fn, uint8_t method_arg, uint8_t va_arg) 
   im.format_arg = method_arg;
   im.va_arg = va_arg;
   v.by_address[fn] = im;
+  im.variadic = true;
+  v.by_address[variadic] = im;
 }
 
 void set_jni_signature(const char* (*signature)(uint64_t method)) {

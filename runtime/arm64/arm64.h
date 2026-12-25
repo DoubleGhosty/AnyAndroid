@@ -44,7 +44,10 @@ uint64_t thread_pointer();
 // A host function, reached by AArch64 code through a pointer (a JNIEnv slot), whose argument
 // `va_arg` is a va_list of JNI arguments: those of the method its argument `method_arg` (a
 // jmethodID) names. The AAPCS64 va_list is rebuilt as a System V one from the method's signature.
-void register_jni_va_function(uintptr_t fn, uint8_t method_arg, uint8_t va_arg);
+// `variadic`: the function that takes the same arguments as "...", from `va_arg` on (CallIntMethod
+// for CallIntMethodV); AArch64 code calling it reaches `fn`, its arguments found the same way,
+// whatever their number.
+void register_jni_va_function(uintptr_t fn, uintptr_t variadic, uint8_t method_arg, uint8_t va_arg);
 // The JNI signature ("(IJ)V") of a jmethodID, for register_jni_va_function.
 void set_jni_signature(const char* (*signature)(uint64_t method));
 

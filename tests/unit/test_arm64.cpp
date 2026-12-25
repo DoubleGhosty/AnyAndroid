@@ -101,6 +101,26 @@ double AA_SYSV host_mix(long long a, double b, long long c, double d, long long 
          9 * double(i) + 10 * j;
 }
 
+// JNI's CallLongMethodV and CallLongMethod: the arguments of a method with the signature kMethod,
+// each times its place.
+constexpr char kMethod[] = "(JJJJJJJJJJJJDDDDDDDDDJ)J";
+int64_t AA_SYSV call_long_method_v(int64_t env, int64_t object, const char* method, __builtin_sysv_va_list ap) {
+  double sum = double(env) + double(object);
+  int place = 0;
+  for (const char* s = method + 1; *s != ')'; ++s) {
+    ++place;
+    sum += place * (*s == 'D' ? __builtin_va_arg(ap, double) : double(__builtin_va_arg(ap, int64_t)));
+  }
+  return int64_t(sum * 2);
+}
+int64_t AA_SYSV call_long_method(int64_t env, int64_t object, const char* method, ...) {
+  __builtin_sysv_va_list ap;
+  __builtin_sysv_va_start(ap, method);
+  int64_t r = call_long_method_v(env, object, method, ap);
+  __builtin_sysv_va_end(ap);
+  return r;
+}
+
 }  // namespace
 
 TEST(arm64_calls_the_host) {
@@ -123,6 +143,18 @@ TEST(arm64_calls_the_host) {
   };
   // A variadic import with thirteen arguments (three on the guest's stack, two doubles).
   CHECK_EQ(text("direct"), std::string("42|abc|3.14|-7|z|ff|2.5|1|2|3"));
+  // Any number of them, the ninth double and the integers past X7 mixed on the stack.
+  CHECK_EQ(text("direct_long"), std::string("0.5 1.5 2.5 3.5 4.5 5.5 6.5 7.5 8.5|1 2 3 4 5 6 7 8 9 10 11|12.25"));
+  CHECK_EQ(text("direct_positional"), std::string("seven 7 seven"));
+  // The same through a pointer, as C code calls JNI: placed by the method's signature.
+  arm64::set_jni_signature([](uint64_t method) { return reinterpret_cast<const char*>(uintptr_t(method)); });
+  arm64::register_jni_va_function(reinterpret_cast<uintptr_t>(&call_long_method_v),
+                                  reinterpret_cast<uintptr_t>(&call_long_method), 2, 3);
+  CHECK_EQ(int64_t(call(*lib, "call_method", {reinterpret_cast<uintptr_t>(&call_long_method), reinterpret_cast<uintptr_t>(kMethod)})),
+           call_long_method(10, 20, kMethod, int64_t(1), int64_t(2), int64_t(3), int64_t(4), int64_t(5), int64_t(6), int64_t(7),
+                            int64_t(8), int64_t(9), int64_t(10), int64_t(11), int64_t(12), 0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5,
+                            8.5, int64_t(13)));
+  arm64::set_jni_signature(nullptr);
   // An AAPCS64 va_list passed on to vsnprintf.
   CHECK_EQ(text("through_va_list"), std::string("v=   12 0.125 -9000000000 0.001 7 1 2 3 4"));
 

@@ -28,6 +28,22 @@ int direct(char* out, size_t n) {
   return snprintf(out, n, "%d|%s|%.2f|%ld|%c|%x|%.1f|%d|%d|%d", 42, "abc", 3.14159, -7L, 'z', 255, 2.5, 1, 2, 3);
 }
 
+// Twenty-four arguments, eight of them on the stack (ten words): the ninth double before the integers
+// past X7, then a long double (binary128, 16 aligned bytes).
+int direct_long(char* out, size_t n) {
+  return snprintf(out, n, "%g %g %g %g %g %g %g %g %g|%d %d %d %d %d %d %d %d %d %d %d|%Lg", 0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5,
+                  8.5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12.25L);
+}
+// Positions, in a call without a va_list.
+int direct_positional(char* out, size_t n) { return snprintf(out, n, "%2$s %1$d %2$s", 7, "seven"); }
+
+// A JNI function as C code calls it, (*env)->CallLongMethod(env, object, method, ...): twenty-two
+// arguments of the method, nine of them doubles.
+long call_method(long (*call)(void* env, void* object, void* method, ...), void* method) {
+  return call((void*)10, (void*)20, method, 1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L, 11L, 12L, 0.5, 1.5, 2.5, 3.5, 4.5, 5.5,
+              6.5, 7.5, 8.5, 13L);
+}
+
 // Through a va_list: integers past the registers, doubles, a width from `*`.
 int through_va_list(char* out, size_t n) {
   return formatted(out, n, "%s=%*d %.3f %lld %g %u %d %d %d %d", "v", 5, 12, 0.125, -9000000000LL, 1e-3, 7u, 1, 2, 3, 4);
