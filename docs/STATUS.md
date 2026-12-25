@@ -1,7 +1,7 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 25 décembre 2026.* `main` compte 165 suites (`ctest`, configuration complète) et 271
-tests unitaires, **toutes vertes en un seul passage** (1416 s, aucune sautée). Ce qui marche, ce
+*Mis à jour le 25 décembre 2026.* `main` compte 166 suites (`ctest`, configuration complète) et 275
+tests unitaires, **toutes vertes en un seul passage** (1474 s, aucune sautée). Ce qui marche, ce
 qui n'est pas testé et les défauts connus : [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
@@ -627,7 +627,8 @@ Preuves : e2e `process-nav-layers` (deux couches dans l'arbre après trois aller
 `shared_frames_*` (4 000 images écrites sans attendre : aucune déchirée, la dernière toujours lue). Mesures
 faites sur `aa.host.GlProbe`, une scène presque vide : une image toutes les 16,7 à 17,5 ms. L'écart à 60 images
 par seconde vient du ramasse-miettes, qui arrête cette application 42 ms toutes les 1,8 s. **Aucun vrai jeu n'a
-été mesuré.**
+été mesuré.** Un point non expliqué : `process-gmscore-add-account-single-process` a échoué une fois pendant ces
+passages, puis réussi quatre fois seule et dans la campagne complète (réseau et attentes fixes ; cause inconnue).
 
 **Stockage partagé, MediaStore et Gallery2** (25 décembre). Gallery2 de l'image montre deux photos
 posées dans `/sdcard/DCIM/Camera` : couverture de l'album, grille, photo en plein écran à sa pleine
