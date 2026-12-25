@@ -300,13 +300,17 @@ class Vfs {
 // Standard layout of an Android process: base layer (system image or a
 // read-only host directory such as an extracted boot class path), APEX
 // modules, /data/app/<package>, /data/data/<package>, /data/user/0/<package>, /data/local/tmp,
-// /sdcard and /dev, the writable areas living under `data_root`.
+// /sdcard and /dev, the writable areas living under `data_root`: one device, whose /data/app and
+// /sdcard every process shares.
 struct LayoutOptions {
   std::shared_ptr<image::SystemImage> system;  // optional
   std::shared_ptr<const image::ApexCache> apex_cache;  // optional: decompressed APEX modules kept between runs
   std::filesystem::path base_dir;              // used when no system image
   std::filesystem::path data_root;             // host directory for writable areas
   std::string package = "exec";
+  // Sees every application's directory under /sdcard/Android/data and /sdcard/Android/obb
+  // (system_server, the media and external storage providers); any other process, its own only.
+  bool all_app_storage = false;
   // Files of /data/app/<package> (base.apk), served read-only from memory.
   std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> app_files;
   // The application's native libraries (libfoo.so -> bytes), served read-only from memory at

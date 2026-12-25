@@ -1846,6 +1846,60 @@ TEST(vfs_serves_the_system_image_and_apex_modules) {
   std::filesystem::remove_all(root);
 }
 
+// /sdcard is the device's: every process sees the same files there, but the directories of the
+// other applications (Android/data, Android/obb), which only the system's processes see.
+TEST(vfs_shared_storage) {
+  auto root = fresh_dir("vfs-shared");
+  // A folder of before, one per package: moved into the device's.
+  auto old = root / "com.example.une" / "sdcard";
+  std::filesystem::create_directories(old / "Download");
+  aa::write_file(old / "Download" / "ancien.txt", bytes("ancien"));
+  auto process = [&](const char* package, bool all) {
+    vfs::LayoutOptions lo;
+    lo.data_root = root;
+    lo.package = package;
+    lo.all_app_storage = all;
+    return vfs::make_android_vfs(lo);
+  };
+  auto one = process("com.example.une", false), two = process("com.example.deux", false), system = process("android.sys", true);
+  CHECK_EQ(str(two->read_file("/sdcard/Download/ancien.txt")), std::string("ancien"));
+  CHECK(!std::filesystem::exists(old));
+  one->mkdir("/sdcard/DCIM", 0771);
+  one->write_file("/sdcard/DCIM/photo.jpg", bytes("photo"));
+  for (const char* p : {"/storage/emulated/0", "/data/media/0", "/mnt/user/0/emulated/0"}) {
+    CHECK_EQ(str(two->read_file(std::string(p) + "/DCIM/photo.jpg")), std::string("photo"));
+  }
+  const std::string data = "/sdcard/Android/data/", obb = "/sdcard/Android/obb/";
+  for (const char* d : {"/sdcard/Android", "/sdcard/Android/data", "/sdcard/Android/obb", "/sdcard/Android/data/com.example.une",
+                        "/sdcard/Android/obb/com.example.une"}) {
+    one->mkdir(d, 0771);
+  }
+  one->write_file(data + "com.example.une/prive.txt", bytes("a moi"));
+  one->write_file(obb + "com.example.une/main.obb", bytes("obb"));
+  CHECK_EQ(str(one->read_file(data + "COM.example.une/prive.txt")), std::string("a moi"));  // no case, as NTFS
+  // The other application: nothing there, under any spelling of the path.
+  CHECK(two->list("/sdcard/Android/data").empty());
+  CHECK(two->list("/sdcard/ANDROID/Obb").empty());
+  for (const std::string& p : {data + "com.example.une/prive.txt", std::string("/sdcard/android/DATA/com.example.une/prive.txt"),
+                               std::string("/sdcard/Android/data/COMEXA~1.UNE/prive.txt"),
+                               std::string("/data/media/0/Android/data/com.example.une/prive.txt"), obb + "com.example.une/main.obb"}) {
+    CHECK_EQ(vfs_errno([&] { two->read_file(p); }), vfs::kENOENT);
+    CHECK_EQ(vfs_errno([&] { two->write_file(p, bytes("x")); }), vfs::kENOENT);
+    CHECK_EQ(vfs_errno([&] { two->unlink(p); }), vfs::kENOENT);
+  }
+  CHECK_EQ(vfs_errno([&] { two->mkdir(data + "com.example.trois", 0771); }), vfs::kENOENT);
+  CHECK_EQ(vfs_errno([&] { two->rename(data + "com.example.une", "/sdcard/pris"); }), vfs::kENOENT);
+  CHECK_EQ(vfs_errno([&] { two->rename("/sdcard/DCIM/photo.jpg", data + "com.example.une/photo.jpg"); }), vfs::kENOENT);
+  // Nor by renaming what holds it.
+  CHECK_EQ(vfs_errno([&] { two->rename("/sdcard/Android", "/sdcard/pris"); }), vfs::kEACCES);
+  CHECK_EQ(vfs_errno([&] { two->rename("/sdcard/android/Data", "/sdcard/pris"); }), vfs::kEACCES);
+  two->mkdir(data + "com.example.deux", 0771);
+  CHECK_EQ(two->list("/sdcard/Android/data").size(), size_t(1));
+  CHECK_EQ(system->list("/sdcard/Android/data").size(), size_t(2));
+  CHECK_EQ(str(system->read_file(data + "com.example.une/prive.txt")), std::string("a moi"));
+  std::filesystem::remove_all(root);
+}
+
 // inotify over the Vfs (vfs/inotify.h): struct inotify_event bytes, the
 // events Linux sends for each change and their order.
 TEST(vfs_inotify_events) {

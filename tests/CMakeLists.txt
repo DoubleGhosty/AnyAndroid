@@ -524,7 +524,7 @@ if(AA_LIBCORE_DIR)
       # stream, seekTo in its three modes, a path, a descriptor (closed after setDataSource, and
       # with an offset), a MediaDataSource (closed at release), a heap buffer with an offset, and
       # the JNI's exceptions.
-      # (The CLI takes one --push: the probe writes the M4A, ADTS and H.264 files from its bytes.)
+      # (The probe writes the M4A, ADTS and H.264 files from its bytes.)
       set(media_push --push ${E}/data/media/testsrc2-sine440.mp4=/data/local/tmp/testsrc2-sine440.mp4)
       aa_e2e(host-media-extractor CODE 0 GOLDEN host-media-extractor.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

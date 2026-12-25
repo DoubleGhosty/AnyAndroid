@@ -132,7 +132,7 @@ void usage() {
       "      --host-notifications : montre les notifications Android dans celles de Windows\n"
       "        (toujours avec --window).\n"
       "      --push <fichier>=<chemin> : copie un fichier de l'hôte sur l'appareil avant le démarrage\n"
-      "        (comme adb push ; par exemple un document dans /sdcard).\n"
+      "        (comme adb push ; par exemple un document dans /sdcard) ; répétable.\n"
       "      --audio-summary : aucun son vers la sortie de l'hôte ; à la fin, une ligne par piste\n"
       "        audio (trames lues et rendues, crête, somme de contrôle).\n"
       "      --wall-clock AAAA-MM-JJTHH:MM:SSZ : l'horloge murale part de cet instant (UTC) puis\n"
@@ -175,6 +175,7 @@ struct Args {
   std::vector<std::string> positional;
   std::map<std::string, std::string> options;  // "--x" -> value ("" for flags)
   bool has(const std::string& k) const { return options.count(k) > 0; }
+  std::vector<std::string> pushes;             // every --push of exec, in order
   std::string get(const std::string& k, const std::string& def = {}) const {
     auto it = options.find(k);
     return it == options.end() ? def : it->second;
@@ -208,6 +209,7 @@ bool parse_args(const std::vector<std::string>& argv, Args& a) {
       if (with_value.count(s) && i + 1 < argv.size()) {
         a.options[s] = argv[++i];
       } else {
+        if (s == "--push") a.pushes.push_back(argv[i]);
         a.options[s] = "";
       }
     } else {
@@ -989,11 +991,17 @@ int cmd_exec(const Args& a) {
         lo.data_root = fs::temp_directory_path() / "AnyAndroid" / "appdata";
       }
       bridge::libcore_config().vfs = vfs::make_android_vfs(lo);
+      // Who sees every application's own directory of the shared storage: the first process when
+      // it is system_server only, and the providers of that storage.
+      static const std::set<std::string> kStorageProviders = {
+          "com.android.providers.media.module", "com.google.android.providers.media.module", "com.android.externalstorage"};
+      lo.all_app_storage = kStorageProviders.count(package) > 0 ||
+                           (cls == "aa.host.ProcessLauncher" && !a.has("--binder-pipe") && !a.has("--single-process") &&
+                            !a.has("--app-in-system-server"));
       log::info("vfs", "données de l'application : " + path_utf8(lo.data_root));
       // --push <host file>=<device path>: a file put on the device before the start, as
       // `adb push` (a document for the application to open, in /sdcard).
-      if (a.has("--push")) {
-        std::string spec = a.get("--push");
+      for (const std::string& spec : a.pushes) {
         size_t eq = spec.rfind('=');
         if (eq == std::string::npos || eq == 0 || eq + 1 >= spec.size()) {
           err("--push : <fichier de l'hôte>=<chemin de l'appareil> attendu");

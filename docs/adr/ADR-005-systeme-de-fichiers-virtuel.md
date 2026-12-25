@@ -19,7 +19,7 @@ l'hôte. Elle est assemblée de montages, choisis par préfixe le plus long :
 | `/data/user_de/0/<paquet>` | `<données>/<paquet>/data_de` | lecture/écriture |
 | `/data/local/tmp` | `<données>/<paquet>/tmp` | lecture/écriture |
 | `/data/system` | `<données>/<paquet>/system` (état des services système locaux : réglages) | lecture/écriture |
-| `/sdcard`, `/storage/emulated/0` | `<données>/<paquet>/sdcard` | lecture/écriture |
+| `/sdcard`, `/storage/emulated/0` | `<données>/sdcard`, commun à tout l'appareil (voir plus bas) | lecture/écriture |
 | `/dev` | `null`, `zero`, `random`, `urandom` (générateur cryptographique du système) | émulé |
 
 `<données>` est donné par `--data-dir`, sinon le dossier `appdata` voisin de la libcore extraite
@@ -39,6 +39,18 @@ dérivé de l'image, commun à tous les appareils lancés avec elle.
   entier ou rien. Tout échec (disque plein, dossier interdit) laisse le module en mémoire, comme avant.
 - Place : 431 Mo pour les 28 modules que DeskClock ouvre dans l'image GSI. Une image inutilisée depuis
   30 jours quitte le cache quand une nouvelle y entre.
+
+**Stockage partagé** (25 décembre 2026). `/sdcard` était un dossier par application ; une photo prise par
+l'une n'existait pas pour les autres, et MediaStore n'avait rien à analyser. C'est maintenant un dossier
+par appareil, comme `/data/media/0` :
+
+- une application ne voit pas `Android/data/<autre paquet>` ni `Android/obb/<autre paquet>` : ces noms
+  n'existent pas pour elle (`AppStoragePolicy`), comme derrière le FUSE d'Android. Les paquets de média et de
+  stockage externe voient tout ;
+- le contenu de l'ancien `<données>/<paquet>/sdcard` est versé dans le dossier commun au premier lancement ;
+  un fichier déjà présent n'est jamais remplacé ;
+- le reste du stockage cloisonné n'est pas appliqué : une application peut lire par son chemin le fichier d'une
+  autre, là où MediaProvider refuserait sans permission.
 
 Règles :
 

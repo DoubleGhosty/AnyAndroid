@@ -663,9 +663,41 @@ std::optional<HostNode> host_node(const std::filesystem::path& p) {
 #endif
 }
 
+// The applications' own directories of the shared storage, as `package` sees them: it finds its
+// own under /Android/data and /Android/obb and no other (MediaProvider's FUSE file system answers
+// ENOENT there, isUidAllowedAccessToDataOrObbPathForFuse). Names compare without case, as the
+// host's file system does.
+class AppStoragePolicy {
+ public:
+  explicit AppStoragePolicy(std::string package) : package_(lower(package)) {}
+  bool hidden(const std::string& rel) const {
+    auto c = components(rel);
+    return c.size() >= 3 && holds_apps(c) && lower(c[2]) != package_;
+  }
+  // The directories that hold those of the applications: renamed, they would show them.
+  bool pinned(const std::string& rel) const {
+    auto c = components(rel);
+    return (c.size() == 1 && lower(c[0]) == "android") || (c.size() == 2 && holds_apps(c));
+  }
+
+ private:
+  static std::string lower(std::string s) {
+    for (char& c : s) {
+      if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    }
+    return s;
+  }
+  static bool holds_apps(const std::vector<std::string>& c) {
+    std::string second = lower(c[1]);
+    return lower(c[0]) == "android" && (second == "data" || second == "obb");
+  }
+  std::string package_;
+};
+
 class HostMount final : public Mount {
  public:
-  HostMount(std::filesystem::path dir, bool read_only) : root_(std::move(dir)), read_only_(read_only) {
+  HostMount(std::filesystem::path dir, bool read_only, std::optional<AppStoragePolicy> policy = std::nullopt)
+      : root_(std::move(dir)), read_only_(read_only), policy_(std::move(policy)) {
     std::error_code ec;
     if (!read_only_) std::filesystem::create_directories(root_, ec);
   }
@@ -688,6 +720,7 @@ class HostMount final : public Mount {
   }
 
   std::optional<VStat> lstat(const std::string& rel) override {
+    if (policy_ && policy_->hidden(rel)) return std::nullopt;
     std::filesystem::path p = host(rel);
     std::error_code ec;
     auto st = std::filesystem::symlink_status(p, ec);
@@ -745,7 +778,9 @@ class HostMount final : public Mount {
     for (const auto& e : std::filesystem::directory_iterator(host(rel), ec)) {
       std::string name = path_utf8(e.path().filename());
       if (name.starts_with("%%")) continue;  // the hidden directory of unlinked open files
-      out.push_back(decode_host_name(name));
+      name = decode_host_name(name);
+      if (policy_ && policy_->hidden(rel + "/" + name)) continue;
+      out.push_back(std::move(name));
     }
     return out;
   }
@@ -811,6 +846,7 @@ class HostMount final : public Mount {
     check_parent(to);
     if (from == to) return;
     if (from == "/" || to == "/") throw VfsError{kEBUSY, from};  // the area itself
+    if (policy_ && policy_->pinned(from)) throw VfsError{kEACCES, from};
     if (to.starts_with(from + "/")) throw VfsError{kEINVAL, to};  // into itself
     bool dir = src->type == NodeType::kDirectory;
     std::error_code ec;
@@ -977,6 +1013,7 @@ class HostMount final : public Mount {
     throw VfsError{kEOPNOTSUPP, rel};
   }
   std::filesystem::path host(const std::string& rel) const {
+    if (policy_ && policy_->hidden(rel)) throw VfsError{kENOENT, rel};
     std::filesystem::path p = root_;
     for (const auto& c : components(rel)) {
       if (c == "." || c == "..") throw VfsError{kEINVAL, rel};  // normalised paths only
@@ -994,7 +1031,27 @@ class HostMount final : public Mount {
   }
   std::filesystem::path root_;
   bool read_only_;
+  std::optional<AppStoragePolicy> policy_;
 };
+
+// Moves what `from` holds into `to`, directory by directory; what `to` already has stays where it is.
+void merge_host_directory(const std::filesystem::path& from, const std::filesystem::path& to) {
+  std::error_code ec;
+  std::vector<std::filesystem::path> entries;
+  for (const auto& e : std::filesystem::directory_iterator(from, ec)) entries.push_back(e.path());
+  for (const auto& e : entries) {
+    if (path_utf8(e.filename()).starts_with("%%")) continue;  // unlinked files still open
+    std::filesystem::path dest = to / e.filename();
+    if (!std::filesystem::exists(std::filesystem::symlink_status(dest, ec))) {
+      std::filesystem::rename(e, dest, ec);
+    } else if (std::filesystem::is_directory(std::filesystem::symlink_status(e, ec)) && !(host_attributes(e) & kAttrReparse) &&
+               std::filesystem::is_directory(std::filesystem::symlink_status(dest, ec)) &&
+               !(host_attributes(dest) & kAttrReparse)) {
+      merge_host_directory(e, dest);
+    }
+  }
+  std::filesystem::remove(from, ec);  // only when nothing is left in it
+}
 
 // --- /dev -------------------------------------------------------------------------------
 
@@ -1860,8 +1917,21 @@ std::shared_ptr<Vfs> make_android_vfs(const LayoutOptions& o) {
   // /data/misc: the system's own state (keystore2's keys, /data/misc/keystore).
   vfs->mount("/data/misc", host_mount(app / "misc", false));
   vfs->mount("/data/misc_ce", host_mount(app / "misc_ce", false));
-  vfs->mount("/storage/emulated/0", host_mount(app / "sdcard", false));
-  vfs->mount("/sdcard", host_mount(app / "sdcard", false));
+  // The shared storage: one for the device, whose applications share their photos and documents.
+  // Also under the names the media provider uses: the file system below FUSE (/data/media), and
+  // the FUSE one (/mnt/user/0, FileUtils.toFuseFile).
+  const std::filesystem::path shared = o.data_root / "sdcard";
+  {
+    std::error_code ec;
+    std::filesystem::create_directories(shared, ec);
+    // One folder per package, before: what an application had there is moved.
+    if (std::filesystem::is_directory(app / "sdcard", ec)) merge_host_directory(app / "sdcard", shared);
+  }
+  std::optional<AppStoragePolicy> policy;
+  if (!o.all_app_storage) policy.emplace(o.package);
+  for (const char* name : {"/storage/emulated/0", "/sdcard", "/data/media/0", "/mnt/user/0/emulated/0"}) {
+    vfs->mount(name, std::make_unique<HostMount>(shared, false, policy));
+  }
   vfs->mount("/dev", dev_mount());
   return vfs;
 }
