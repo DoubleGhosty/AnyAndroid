@@ -766,8 +766,14 @@ class Runtime {
   void shutdown_threads();
   // Called by the interpreter: GC, GIL hand-off and shutdown checks.
   void safepoint();
-  // Uncaught exception in a started thread: Thread handlers, then this hook.
+  // What ART does with the exception that ends a thread (Thread::HandleUncaughtExceptions):
+  // libcore's Thread.dispatchUncaughtException, which calls the pre-handler, then the thread's
+  // handler, its group's or the default one. Without libcore, the core's handlers, then the hook
+  // below. False when nothing took the exception (the main thread, without libcore).
+  bool dispatch_uncaught_exception(VmThread* t, Handle exception);
   std::function<void(VmThread*, Handle)> on_uncaught_exception;
+  // A handler of an uncaught exception is running: if the process ends now, that is why.
+  bool died_of_exception() const { return died_of_exception_; }
   // System.exit() called from a started thread.
   std::function<void(int)> on_exit_request;
 
@@ -919,6 +925,7 @@ class Runtime {
   uint32_t next_thread_id_ = 1;
   std::atomic<bool> shutting_down_{false};
   uint64_t instance_id_ = 0;
+  std::atomic<bool> died_of_exception_{false};
   // Native-side state owned by the runtime (JNI environments, JavaVM).
   std::vector<std::shared_ptr<void>> native_state_;
   void* java_vm_ = nullptr;

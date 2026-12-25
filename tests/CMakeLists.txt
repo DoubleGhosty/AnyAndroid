@@ -467,6 +467,30 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-platform CODE 0 GOLDEN host-platform.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.PlatformProbe)
+      # An exception nothing catches (CrashProbe): Thread.dispatchUncaughtException, RuntimeInit's
+      # handlers and IActivityManager.handleApplicationCrash. The process ends, its activity leaves
+      # the history, and the run ends with it, as an error of the application (1).
+      aa_e2e(process-crash CODE 1 GOLDEN process-crash.txt
+        ERROR_MATCH "E/AndroidRuntime: FATAL EXCEPTION: fil-fautif\nProcess: com.anyandroid.samples.platform, PID: [0-9]+\njava.lang.IllegalStateException: essai de plantage\n"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.CrashProbe)
+      aa_e2e(process-crash-single-process CODE 1 GOLDEN process-crash-single-process.txt
+        ARGS exec --single-process --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.CrashProbe)
+      # ... on the main thread, as a second screen comes to the foreground: that screen and the
+      # first one, not stopped yet, leave the history (finishTopCrashedActivities).
+      aa_e2e(process-crash-on-resume CODE 1 GOLDEN process-crash-on-resume.txt
+        ERROR_MATCH "Force finishing activity com.anyandroid.samples.nav/.DetailActivity[^\n]*\n[^\n]*Force finishing activity com.anyandroid.samples.nav/.MainActivity"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 1500\ntap 540 261\nsettle 9000\nquit"
+             ${S}/two-screens.apk aa.host.ProcessLauncher com.anyandroid.samples.nav --probe aa.host.CrashProbe$OnResume)
+      # ... a moment later, the first screen stopped: it comes back alone, in a new process.
+      aa_e2e(process-crash-second-screen CODE 0 GOLDEN process-crash-second-screen.txt
+        ERROR_MATCH "Force finishing activity com.anyandroid.samples.nav/.DetailActivity"
+        FRAME 1080x1920 "540,28,#1A1B20" "245,77,#E1E1E2" "27,177,#EDEDF6" "670,261,#30323A" "540,1000,#EDEDF6"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 1500\ntap 540 261\nsettle 4000\nquit"
+             ${S}/two-screens.apk aa.host.ProcessLauncher com.anyandroid.samples.nav --probe aa.host.CrashProbe)
       # MediaCodec decoding (MediaCodecProbe): the real MediaCodec, MediaCodecList and
       # MediaCodecInfo of Android 17 over the bridge's decoders on Media Foundation, fed an AAC LC
       # tone and five H.264 pictures (the bytes of tests/e2e/data/media, held by the probe; see

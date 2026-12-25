@@ -1123,6 +1123,9 @@ int cmd_exec(const Args& a) {
   // module update while holding its module loader's write lock; a process that went on blocked
   // every service it was asked to create).
   runtime.on_exit_request = [&](int c) {
+    // An application that dies of an exception (RuntimeInit's handler kills the process) is an
+    // error of the application, whatever the signal.
+    if (runtime.died_of_exception()) c = kAppError;
     exit_code = c;
     // Who ended it, as the kernel's log of a killed process would tell: the thread and its frames.
     if (rt::VmThread* t = runtime.current_thread()) {
@@ -1137,10 +1140,14 @@ int cmd_exec(const Args& a) {
   };
   try {
     bridge::start_libcore(runtime);  // no-op without a boot class path
-    // AnyAndroid's local system services (ADR-006), for the application at
-    // the class path; they need the framework (not with --libcore-only).
     bool framework = std::find(boot.device_paths.begin(), boot.device_paths.end(),
                                "/system/framework/framework.jar") != boot.device_paths.end();
+    // What app_process does before any main (RuntimeInit.main, and zygoteInit in an application):
+    // the time zone from the properties, http.agent, java.util.logging to the log, the handler of
+    // uncaught exceptions, the tags of sockets.
+    if (framework) runtime.call_static("Lcom/android/internal/os/RuntimeInit;", "commonInit", "()V");
+    // AnyAndroid's local system services (ADR-006), for the application at
+    // the class path; they need the framework (not with --libcore-only).
     // A child process (ADR-011) uses the system services of its parent, the first process.
     if (host_dex && framework && !prepared && !a.has("--process") && runtime.lookup_class("Laa/host/SystemServer;")) {
       rt::Handle apk_path = runtime.new_string_utf8(bridge::libcore_config().class_path);
@@ -1180,10 +1187,14 @@ int cmd_exec(const Args& a) {
     // Like the JVM, wait for the non-daemon threads before exiting.
     runtime.wait_for_non_daemon_threads();
   } catch (const rt::JavaThrow& t) {
-    std::string d = runtime.describe_throwable(t.exception);
-    std::fwrite("Exception in thread \"main\" ", 1, 27, stderr);
-    std::fwrite(d.data(), 1, d.size(), stderr);
     code = kAppError;
+    try {
+      runtime.dispatch_uncaught_exception(runtime.current_thread(), t.exception);
+    } catch (const rt::ExitRequest&) {
+      // The handler ends the process, which is what comes next.
+    } catch (const rt::JavaThrow& in_handler) {
+      err("exception dans le gestionnaire d'exceptions : " + runtime.describe_throwable(in_handler.exception));
+    }
   } catch (const rt::ExitRequest& e) {
     code = e.code;
   }

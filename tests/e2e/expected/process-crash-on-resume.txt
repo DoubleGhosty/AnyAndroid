@@ -1,0 +1,16 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.nav (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+plantage : attendu à l'arrivée de l'écran suivant
+cycle : MainActivity.onPause
+cycle : DetailActivity.onCreate
+cycle : DetailActivity.onStart
+cycle : DetailActivity.onResume
+plantage : com.anyandroid.samples.nav : java.lang.IllegalStateException : essai de plantage dans DetailActivity
+pile d'activités vide
+boucle principale quittée

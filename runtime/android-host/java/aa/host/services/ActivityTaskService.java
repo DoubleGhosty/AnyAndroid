@@ -867,6 +867,42 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     }
   }
 
+  /** The last activity of the history went with a crash of its process: the application's error. */
+  public static volatile boolean emptiedByCrash;
+
+  private static boolean ranIn(ActivityRecord r, String key) {
+    return r.thread != null && r.thread != sApplicationThread
+        && key.equals(ProcessList.key(r.info.processName, r.info.applicationInfo.uid));
+  }
+
+  /**
+   * RootWindowContainer.finishTopCrashedActivities, then Task.finishTopCrashedActivityLocked: the
+   * activity in front, if it is of the process `key` that is crashing, and the one below it if it
+   * is not stopped yet, as it would only start the first one again. They leave the history once
+   * paused or, as the process ends, with it (processDied).
+   */
+  static void finishTopCrashedActivities(String key) {
+    ActivityTaskService service = sInstance;
+    if (service == null) return;
+    synchronized (service) {
+      java.util.List<ActivityRecord> crashed = new java.util.ArrayList<>();
+      for (ActivityRecord r : service.stack) {
+        if (r.finishing) continue;
+        if (crashed.isEmpty() ? !ranIn(r, key) : r.state == STATE_INITIALIZING || r.state >= STATE_STOPPED) break;
+        crashed.add(r);
+        if (crashed.size() == 2) break;
+      }
+      if (crashed.isEmpty()) return;
+      if (crashed.size() == service.stack.size()) emptiedByCrash = true;
+      for (ActivityRecord r : crashed) {
+        System.err.println("W/ActivityTaskManager:   Force finishing activity "
+            + new ComponentName(r.info.packageName, r.info.name).flattenToShortString());
+      }
+      // From below, so that finishing the first does not resume the second.
+      for (int i = crashed.size() - 1; i >= 0; i--) service.doFinishActivity(crashed.get(i).token, 0, null);
+    }
+  }
+
   /** appDiedLocked for activities: those of the dead process leave the history. */
   static void processDied(String key) {
     ActivityTaskService service = sInstance;
@@ -875,10 +911,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     synchronized (service) {
       java.util.List<ActivityRecord> dead = new java.util.ArrayList<>();
       for (ActivityRecord r : service.stack) {
-        if (r.thread != null && r.thread != sApplicationThread
-            && key.equals(ProcessList.key(r.info.processName, r.info.applicationInfo.uid))) {
-          dead.add(r);
-        }
+        if (ranIn(r, key)) dead.add(r);
       }
       // appDiedLocked / handleAppDied: the activities stay in the history without a process
       // (ActivityRecord.app null) and the top one is started again in a new one. An application
@@ -886,6 +919,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       // the activity came back count, and one whose process dies so three times in a row is
       // removed, as a crash loop is ended.
       ActivityRecord top = service.stack.peek();
+      java.util.List<ActivityRecord> removed = new java.util.ArrayList<>();
       for (ActivityRecord r : dead) {
         boolean cameBack = r.reportedResumed;
         r.reportedResumed = false;
@@ -893,7 +927,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
         if (r.processDeaths > 3 || r.finishing) {
           System.err.println("I/ActivityTaskManager: [AnyAndroid] " + r.info.name + " : processus " + process
               + " mort, activité retirée");
-          service.removeDead(r);
+          removed.add(r);
           continue;
         }
         System.err.println("I/ActivityTaskManager: [AnyAndroid] " + r.info.name + " : processus " + process
@@ -903,6 +937,8 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
         r.pausing = false;
         r.lastConfig = null;
       }
+      // Once none of the others counts on the dead process: a removal resumes the one below.
+      for (ActivityRecord r : removed) service.removeDead(r);
       ActivityRecord now = service.stack.peek();
       if (now != null && now.state == STATE_INITIALIZING && (now == top || dead.contains(now))) {
         service.launchAndResume(now);

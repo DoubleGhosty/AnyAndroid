@@ -301,6 +301,31 @@ VmThread* Runtime::start_thread(Handle peer, const std::string& name, bool daemo
   return t;
 }
 
+bool Runtime::dispatch_uncaught_exception(VmThread* t, Handle exception) {
+  Class* thread_class = find_class("Ljava/lang/Thread;");
+  if (t->peer && thread_class->declared_method("dispatchUncaughtException", "(Ljava/lang/Throwable;)V")) {
+    died_of_exception_ = true;
+    call_virtual(t->peer, "dispatchUncaughtException", "(Ljava/lang/Throwable;)V", {exception});
+    died_of_exception_ = false;  // its handler did not end the process
+    return true;
+  }
+  constexpr std::string_view kHandler = "Ljava/lang/Thread$UncaughtExceptionHandler;";
+  Handle handler = kNull;
+  if (Field* f = thread_class->declared_field("uncaughtExceptionHandler", kHandler); f && t->peer) {
+    handler = nonnull(t->peer, "Thread").fields.at(f->slot);
+  }
+  if (!handler) {
+    if (auto it = object_cache_.find("thread:default_handler"); it != object_cache_.end()) handler = it->second;
+  }
+  if (handler) {
+    call_virtual(handler, "uncaughtException", "(Ljava/lang/Thread;Ljava/lang/Throwable;)V", {t->peer, exception});
+    return true;
+  }
+  if (!on_uncaught_exception) return false;
+  on_uncaught_exception(t, exception);
+  return true;
+}
+
 void Runtime::thread_main(VmThread* t) {
   if (instance_id_ == 0) instance_id_ = g_next_instance++;
   remember_attached(instance_id_, t);
@@ -312,27 +337,7 @@ void Runtime::thread_main(VmThread* t) {
     try {
       call_virtual(t->peer, "run", "()V");
     } catch (const JavaThrow& e) {
-      // The thread's handler, else the default one: libcore's static field
-      // (Thread.setDefaultUncaughtExceptionHandler), the core's without libcore.
-      Class* thread_class = find_class("Ljava/lang/Thread;");
-      constexpr std::string_view kHandler = "Ljava/lang/Thread$UncaughtExceptionHandler;";
-      Handle handler = kNull;
-      if (Field* f = thread_class->declared_field("uncaughtExceptionHandler", kHandler)) {
-        handler = nonnull(t->peer, "Thread").fields.at(f->slot);
-      }
-      if (!handler) {
-        Field* d = thread_class->declared_field("defaultUncaughtExceptionHandler", kHandler);
-        if (d && d->is_static()) {
-          handler = thread_class->statics.at(d->slot);
-        } else if (auto it = object_cache_.find("thread:default_handler"); it != object_cache_.end()) {
-          handler = it->second;
-        }
-      }
-      if (handler) {
-        call_virtual(handler, "uncaughtException", "(Ljava/lang/Thread;Ljava/lang/Throwable;)V", {t->peer, e.exception});
-      } else if (on_uncaught_exception) {
-        on_uncaught_exception(t, e.exception);
-      } else {
+      if (!dispatch_uncaught_exception(t, e.exception)) {
         log::error("threads", "Exception in thread \"" + t->name + "\" " + describe_throwable(e.exception));
       }
     }

@@ -1,0 +1,9 @@
+démarrage : ActivityThread.main
+processus attaché : com.anyandroid.samples.platform
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+plantage : exception dans un fil d'exécution
+plantage : premier processus : java.lang.IllegalStateException : essai de plantage

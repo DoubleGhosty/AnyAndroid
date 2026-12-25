@@ -19,6 +19,8 @@ public interface IActivityManager {
       android.os.IBinder app, String tag, boolean system, ApplicationErrorReport.ParcelableCrashInfo crashInfo,
       int immediateCallerPid);
 
+  void handleApplicationCrash(android.os.IBinder app, ApplicationErrorReport.ParcelableCrashInfo crashInfo);
+
   int checkPermissionForDevice(String permission, int pid, int uid, int deviceId);
 
   ContentProviderHolder getContentProvider(

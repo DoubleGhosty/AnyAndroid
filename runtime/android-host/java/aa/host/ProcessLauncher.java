@@ -174,7 +174,7 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     }
     // An Android process ends when it is killed, not when main returns: the
     // framework's HandlerThreads are not daemons.
-    System.exit(0);
+    System.exit(ActivityTaskService.emptiedByCrash ? 1 : 0);
   }
 
   /** On the main Looper once an activity is in the foreground: --until-resumed, then --probe. */

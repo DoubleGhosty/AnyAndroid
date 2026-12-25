@@ -56,6 +56,23 @@ public final class ActivityService extends IActivityManager.Stub {
     return false;
   }
 
+  /**
+   * AppErrors.crashApplication, told by RuntimeInit's KillApplicationHandler before it kills the
+   * process: the activity in front goes if it is of that process (handleAppCrashLSPB,
+   * finishTopCrashedActivities), so that it is not started again to crash again. A first crash
+   * shows no dialog (Settings.Global.SHOW_FIRST_CRASH_DIALOG is 0). Not here: the dialog of an
+   * application that keeps crashing, and "bad" processes, which broadcasts no longer start.
+   */
+  @Override
+  public void handleApplicationCrash(android.os.IBinder app, ApplicationErrorReport.ParcelableCrashInfo crashInfo) {
+    int pid = Binder.getCallingPid();
+    String name = pid != android.os.Process.myPid() ? aa.host.Processes.nameOf(pid) : null;
+    aa.host.Launcher.log("plantage : " + (name == null ? "premier processus" : name)
+        + (crashInfo == null ? "" : " : " + crashInfo.exceptionClassName
+            + (crashInfo.exceptionMessage == null ? "" : " : " + crashInfo.exceptionMessage)));
+    if (name != null) ActivityTaskService.finishTopCrashedActivities(ProcessList.key(name, Binder.getCallingUid()));
+  }
+
   /** The compiler filter of the application's code, kept by the system for dumps: nothing to keep. */
   @Override
   public void reportOptimizationInfo(android.os.IBinder app, String compilerFilter, String compilationReason) {}
