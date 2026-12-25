@@ -12,8 +12,8 @@
 // period of the buffer is free, and tells the marker, the position updates and the underruns. No lock of
 // the mixer's or of this class is held while it calls: the application may call anything from there.
 #include <atomic>
-#include <chrono>
 #include <condition_variable>
+#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -24,6 +24,8 @@
 
 namespace aa::bridge::audio {
 
+// A line of the log of a native library, `priority` being ANDROID_LOG_*.
+void log_native(int priority, const char* tag, const char* format, va_list args);
 // Runs `body` on a detached thread made by the shims' pthread_create; false when there is none.
 bool run_native_thread(const char* name, std::function<void()> body);
 
@@ -51,8 +53,8 @@ class ClientTrack : public std::enable_shared_from_this<ClientTrack> {
   State state() const;
   // Frames played since the last start from STOPPED or FLUSHED; 0 in these two states.
   uint32_t position() const;
-  // The position and when it was reached; false when stopped, or before the first frame.
-  bool timestamp(uint32_t& position, std::chrono::steady_clock::time_point& when) const;
+  // The position and when it was reached (CLOCK_MONOTONIC, nanoseconds); false when stopped, or before the first frame.
+  bool timestamp(uint32_t& position, int64_t& when) const;
   // Frames taken. Blocking: until all are, or the track is no longer active.
   size_t write(const uint8_t* data, size_t frames, bool blocking);
 

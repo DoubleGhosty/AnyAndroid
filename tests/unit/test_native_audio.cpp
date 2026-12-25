@@ -1,5 +1,5 @@
-// The sound of native libraries (framework-bridge/opensles_*.cpp), played by code compiled for Android:
-// ndk_opensles.c, for x86_64 and, through the translator, for arm64. The device is the summary one of
+// The sound of native libraries (framework-bridge/opensles_*.cpp, aaudio_*.cpp), played by code compiled for Android:
+// ndk_opensles.c and ndk_aaudio.c, for x86_64 and, through the translator, for arm64. The device is the summary one of
 // audio_flinger.h with its samples kept: the checks are on what the mixer rendered (how many frames, how
 // loud, of what frequency), beyond the results the library's own functions check.
 #include <windows.h>
@@ -190,6 +190,71 @@ TEST(opensles_calls_from_callbacks) {
 
 TEST(opensles_open_and_close) {
   on_each("ndk_opensles", [](Native& n) {
+    const int before = audio::track_count();
+    CHECK_EQ(n.run("open_and_close", {200}), std::string("0"));
+    CHECK_EQ(audio::track_count(), before + 201);
+    CHECK(heard(before + 1).frames > 4800);
+  });
+}
+
+TEST(aaudio_tone_by_write) {
+  on_each("ndk_aaudio", [](Native& n) {
+    struct Case {
+      int rate, channels, format;
+    };
+    // PCM_I16 1, PCM_FLOAT 2, PCM_I24_PACKED 3, PCM_I32 4.
+    for (const Case& c : {Case{48000, 1, 1}, Case{48000, 2, 2}, Case{48000, 2, 3}, Case{48000, 1, 4}, Case{44100, 2, 1}, Case{8000, 1, 2},
+                          Case{96000, 2, 1}}) {
+      const int frames = c.rate / 5 + 7;
+      CHECK_EQ(n.run("tone_by_write", {uint64_t(c.rate), uint64_t(c.channels), uint64_t(c.format), uint64_t(frames)}), std::string("0"));
+      check_tone(audio::track_count(), c.rate, frames, c.rate == 48000 ? 0 : 8);
+    }
+  });
+}
+
+TEST(aaudio_tone_by_callback) {
+  on_each("ndk_aaudio", [](Native& n) {
+    struct Case {
+      int channels, format, performance, per_callback, partial;
+    };
+    for (const Case& c : {Case{2, 2, 12, 0, 0}, Case{1, 1, 12, 0, 0}, Case{2, 1, 10, 0, 0}, Case{2, 2, 12, 192, 0}, Case{1, 2, 10, 960, 0},
+                          Case{2, 1, 10, 0, 1}}) {
+      CHECK_EQ(n.run("tone_by_callback", {uint64_t(c.channels), uint64_t(c.format), uint64_t(c.performance), uint64_t(c.per_callback),
+                                          uint64_t(c.partial), 9600}),
+               std::string("0"));
+      // The callback that stops the stream gives nothing: 9600 frames exactly.
+      check_tone(audio::track_count(), 48000, 9600, 0);
+    }
+  });
+}
+
+TEST(aaudio_states) {
+  on_each("ndk_aaudio", [](Native& n) { CHECK_EQ(n.run("states"), std::string("0")); });
+}
+
+TEST(aaudio_values) {
+  on_each("ndk_aaudio", [](Native& n) { CHECK_EQ(n.run("values"), std::string("0")); });
+}
+
+TEST(aaudio_refused_parameters) {
+  on_each("ndk_aaudio", [](Native& n) {
+    CHECK_EQ(n.run("refused_parameters"), std::string("0"));
+    bool told = false;
+    for (const std::string& line : n.logs) told = told || line.find("RECORD_AUDIO") != std::string::npos;
+    CHECK(told);
+  });
+}
+
+TEST(aaudio_calls_from_callbacks) {
+  on_each("ndk_aaudio", [](Native& n) { CHECK_EQ(n.run("calls_from_callbacks"), std::string("0")); });
+}
+
+TEST(aaudio_stop_during_write) {
+  on_each("ndk_aaudio", [](Native& n) { CHECK_EQ(n.run("stop_during_write"), std::string("0")); });
+}
+
+TEST(aaudio_open_and_close) {
+  on_each("ndk_aaudio", [](Native& n) {
     const int before = audio::track_count();
     CHECK_EQ(n.run("open_and_close", {200}), std::string("0"));
     CHECK_EQ(audio::track_count(), before + 201);

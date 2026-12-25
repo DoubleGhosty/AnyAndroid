@@ -14,6 +14,8 @@
 #include <windows.h>
 #include <mmsystem.h>
 
+#include "common/clock.h"
+
 namespace aa::bridge::audio {
 
 size_t bytes_per_sample(Format f) {
@@ -133,7 +135,7 @@ struct Track::Impl {
   size_t notify_free = 0;
   bool mixed_down = false;  // `gains` apply: more than two channels, or channels without a place
   Gains gains;
-  std::chrono::steady_clock::time_point moved{};  // when the head last moved
+  int64_t moved = 0;  // when the head last moved
   std::vector<TrackEvent> events;
   std::function<void()> listener;
   // The e2e summary of what this track rendered.
@@ -380,7 +382,7 @@ void mixer_loop() {
         std::fill(part.begin(), part.end(), 0.0f);
         const uint32_t head = t->position;
         uint32_t n = t->render(part.data(), kPeriodFrames);
-        if (t->position != head) t->moved = std::chrono::steady_clock::now();
+        if (t->position != head) t->moved = clock::monotonic_nanos();
         if (n > 0) audible = true;
         for (size_t s = 0; s < size_t(n) * kOutputChannels; s++) mix[s] += part[s];
         if (n < kPeriodFrames) {
@@ -620,11 +622,11 @@ void Track::set_notify_free(size_t frames) {
   impl_->notify_free = frames;
 }
 
-bool Track::timestamp(uint32_t& position, std::chrono::steady_clock::time_point& when) const {
+bool Track::timestamp(uint32_t& position, int64_t& when) const {
   std::lock_guard<std::mutex> guard(impl_->lock);
   position = impl_->position;
   when = impl_->moved;
-  return impl_->moved != std::chrono::steady_clock::time_point{};
+  return impl_->moved != 0;
 }
 
 std::vector<TrackEvent> Track::take_events() {

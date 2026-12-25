@@ -57,26 +57,16 @@ const InterfaceSlot* find_slot(const Class& cls, int number, uint32_t* index) {
   return nullptr;
 }
 
-namespace {
-
-void log_line(int priority, const char* format, va_list args) {
-  char line[512];
-  std::vsnprintf(line, sizeof line, format, args);
-  reinterpret_cast<int(AA_SYSV*)(int, const char*, const char*)>(bionic::lookup("__android_log_write"))(priority, "libOpenSLES", line);
-}
-
-}  // namespace
-
 void log_error(const char* format, ...) {
   va_list args;
   va_start(args, format);
-  log_line(6, format, args);
+  audio::log_native(6, "libOpenSLES", format, args);
   va_end(args);
 }
 void log_info(const char* format, ...) {
   va_list args;
   va_start(args, format);
-  log_line(4, format, args);
+  audio::log_native(4, "libOpenSLES", format, args);
   va_end(args);
 }
 

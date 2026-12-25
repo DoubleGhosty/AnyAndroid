@@ -1,9 +1,10 @@
 // libnativesound.so: an activity without Java code (android.app.NativeActivity) whose thread plays 440 Hz
 // by OpenSL ES, as games did before AAudio and as Oboe still does on old phones: a player on the output
-// mix, fed by the callback of its buffer queue. Once
+// mix, fed by the callback of its buffer queue; then by AAudio, from a data callback at low latency and by
+// blocking writes. Once
 // everything was played the thread draws the window, white: the only picture of the application, which
 // whoever drives it waits for. The platform's functions are declared here
-// (SLES/OpenSLES.h, OpenSLES_Android.h), without the NDK's headers. Built by samples/CMakeLists.txt.
+// (SLES/OpenSLES.h, OpenSLES_Android.h, aaudio/AAudio.h), without the NDK's headers. Built by samples/CMakeLists.txt.
 #include <stddef.h>
 #include <stdint.h>
 
@@ -146,11 +147,96 @@ static void opensl(void) {
   LOG("OpenSL ES : joué, %d appels, autre fil %d", t.calls, t.other_thread);
 }
 
+// --- AAudio ---------------------------------------------------------------------------------------
+
+typedef struct AAudioStreamBuilder AAudioStreamBuilder;
+typedef struct AAudioStream AAudioStream;
+extern int32_t AAudio_createStreamBuilder(AAudioStreamBuilder**);
+extern const char* AAudio_convertResultToText(int32_t);
+extern const char* AAudio_convertStreamStateToText(int32_t);
+extern void AAudioStreamBuilder_setPerformanceMode(AAudioStreamBuilder*, int32_t);
+extern void AAudioStreamBuilder_setSharingMode(AAudioStreamBuilder*, int32_t);
+extern void AAudioStreamBuilder_setDirection(AAudioStreamBuilder*, int32_t);
+extern void AAudioStreamBuilder_setFormat(AAudioStreamBuilder*, int32_t);
+extern void AAudioStreamBuilder_setChannelCount(AAudioStreamBuilder*, int32_t);
+extern void AAudioStreamBuilder_setDataCallback(AAudioStreamBuilder*, int32_t (*)(AAudioStream*, void*, void*, int32_t), void*);
+extern int32_t AAudioStreamBuilder_openStream(AAudioStreamBuilder*, AAudioStream**);
+extern int32_t AAudioStreamBuilder_delete(AAudioStreamBuilder*);
+extern int32_t AAudioStream_requestStart(AAudioStream*);
+extern int32_t AAudioStream_requestStop(AAudioStream*);
+extern int32_t AAudioStream_close(AAudioStream*);
+extern int32_t AAudioStream_waitForStateChange(AAudioStream*, int32_t, int32_t*, int64_t);
+extern int32_t AAudioStream_write(AAudioStream*, const void*, int32_t, int64_t);
+extern int32_t AAudioStream_getSampleRate(AAudioStream*);
+extern int32_t AAudioStream_getChannelCount(AAudioStream*);
+extern int32_t AAudioStream_getFormat(AAudioStream*);
+extern int32_t AAudioStream_getSharingMode(AAudioStream*);
+extern int32_t AAudioStream_getPerformanceMode(AAudioStream*);
+extern int32_t AAudioStream_getFramesPerBurst(AAudioStream*);
+extern int32_t AAudioStream_getBufferCapacityInFrames(AAudioStream*);
+extern int64_t AAudioStream_getFramesWritten(AAudioStream*);
+extern int64_t AAudioStream_getFramesRead(AAudioStream*);
+
+static int32_t more_float(AAudioStream* stream, void* context, void* audio, int32_t frames) {
+  struct tone* t = context;
+  tone_called(t);
+  if (t->left <= 0) return 1;  // STOP: this buffer is dropped
+  for (int i = 0; i < frames; i++) ((float*)audio)[i * 2] = ((float*)audio)[i * 2 + 1] = (float)tone_next(t);
+  t->left -= frames;
+  return 0;
+}
+
+static int32_t until_stopped(AAudioStream* stream) {
+  int32_t state = 3 /* STARTING */;
+  while (state != 10 /* STOPPED */ && AAudioStream_waitForStateChange(stream, state, &state, 5000000000) == 0) {}
+  usleep(200000);  // what the track still holds
+  return state;
+}
+
+static void aaudio(void) {
+  struct tone t = {0};
+  AAudioStreamBuilder* builder;
+  AAudioStream* stream;
+  AAudio_createStreamBuilder(&builder);
+  AAudioStreamBuilder_setPerformanceMode(builder, 12 /* LOW_LATENCY */);
+  AAudioStreamBuilder_setSharingMode(builder, 0 /* EXCLUSIVE */);
+  AAudioStreamBuilder_setDataCallback(builder, more_float, &t);
+  int32_t result = AAudioStreamBuilder_openStream(builder, &stream);
+  LOG("AAudio : %s, %d Hz, %d canaux, format %d, partage %d, performance %d, rafale %d, capacité %d", AAudio_convertResultToText(result),
+      AAudioStream_getSampleRate(stream), AAudioStream_getChannelCount(stream), AAudioStream_getFormat(stream),
+      AAudioStream_getSharingMode(stream), AAudioStream_getPerformanceMode(stream), AAudioStream_getFramesPerBurst(stream),
+      AAudioStream_getBufferCapacityInFrames(stream));
+  tone_start(&t, 48000 / 4);
+  result = AAudioStream_requestStart(stream);
+  const char* state = AAudio_convertStreamStateToText(until_stopped(stream));
+  LOG("AAudio : rappel : départ %d, %s, %d appels, autre fil %d, trames %d/%d, fermeture %d", result, state, t.calls, t.other_thread,
+      (int)AAudioStream_getFramesRead(stream), (int)AAudioStream_getFramesWritten(stream), AAudioStream_close(stream));
+
+  AAudioStreamBuilder_setDataCallback(builder, NULL, NULL);
+  AAudioStreamBuilder_setFormat(builder, 1 /* PCM_I16 */);
+  AAudioStreamBuilder_setChannelCount(builder, 1);
+  AAudioStreamBuilder_openStream(builder, &stream);
+  AAudioStream_requestStart(stream);
+  tone_start(&t, 48000 / 4);
+  for (; t.left > 0; t.left -= 480) {
+    for (int i = 0; i < 480; i++) buffers[0][i] = (int16_t)(tone_next(&t) * 32767);
+    result = AAudioStream_write(stream, buffers[0], 480, 1000000000);
+  }
+  AAudioStream_requestStop(stream);
+  state = AAudio_convertStreamStateToText(until_stopped(stream));
+  LOG("AAudio : écriture : %d, %s, trames %d/%d, fermeture %d", result, state, (int)AAudioStream_getFramesRead(stream),
+      (int)AAudioStream_getFramesWritten(stream), AAudioStream_close(stream));
+  AAudioStreamBuilder_setDirection(builder, 1 /* INPUT */);
+  LOG("AAudio : enregistrement %s", AAudio_convertResultToText(AAudioStreamBuilder_openStream(builder, &stream)));
+  AAudioStreamBuilder_delete(builder);
+}
+
 static ANativeWindow* volatile shown;
 static void on_window(ANativeActivity* activity, ANativeWindow* window) { shown = window; }
 
 static void* run(void* unused) {
   opensl();
+  aaudio();
   while (!shown) usleep(5000);
   ANativeWindow_setBuffersGeometry(shown, 0, 0, 1 /* RGBA_8888 */);
   ANativeWindow_Buffer b;

@@ -280,6 +280,8 @@ void register_framework_native_activity(rt::NativeRegistry& r);
 void* media_symbol(std::string_view name);
 // The same for libOpenSLES (opensles_engine.cpp).
 void* opensles_symbol(std::string_view name);
+// The same for libaaudio (aaudio_native.cpp).
+void* aaudio_symbol(std::string_view name);
 // What AAssetManager and AConfiguration read of an AssetManager's native object
 // (framework_resources.cpp): an asset's bytes, where a file of assets/ lies in its APK, the names
 // of the files directly in a directory of assets/, the configuration in use.

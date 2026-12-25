@@ -20,7 +20,6 @@
 // The mix of more than two channels follows their places (channel_mask): the sides and the back at
 // -3 dB on their side, the centre at -3 dB on both, the low frequencies at -6 dB on both. These are the
 // usual coefficients; they were not compared with audio_utils' ChannelMix.
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -108,8 +107,9 @@ class Track {
   // The listener is also called after each period of a playing track that leaves at least `frames` free
   // (AudioTrack's notification period); 0: never.
   void set_notify_free(size_t frames);
-  // The head and when the mixer last moved it; false when it never did.
-  bool timestamp(uint32_t& position, std::chrono::steady_clock::time_point& when) const;
+  // The head and when the mixer last moved it (clock::monotonic_nanos, which is native code's
+  // CLOCK_MONOTONIC); false when it never did.
+  bool timestamp(uint32_t& position, int64_t& when) const;
 
   // Events since the last call (filled by the mixer).
   std::vector<TrackEvent> take_events();

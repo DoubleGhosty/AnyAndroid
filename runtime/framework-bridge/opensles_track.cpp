@@ -2,6 +2,7 @@
 #include "framework-bridge/opensles_track.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <utility>
 #include <vector>
 
@@ -37,6 +38,12 @@ bool create_thread(int64_t* thread, const char* name, std::function<void()> body
 }
 
 }  // namespace
+
+void log_native(int priority, const char* tag, const char* format, va_list args) {
+  char line[512];
+  std::vsnprintf(line, sizeof line, format, args);
+  shim<int AA_SYSV(int, const char*, const char*)>("__android_log_write")(priority, tag, line);
+}
 
 bool run_native_thread(const char* name, std::function<void()> body) {
   // It names itself: once started, it may end before this function goes on.
@@ -209,7 +216,7 @@ uint32_t ClientTrack::position() const {
   return track_->position() - base_;
 }
 
-bool ClientTrack::timestamp(uint32_t& position, std::chrono::steady_clock::time_point& when) const {
+bool ClientTrack::timestamp(uint32_t& position, int64_t& when) const {
   std::lock_guard<std::mutex> guard(lock_);
   if (state_ == State::kStopped || state_ == State::kFlushed || !track_->timestamp(position, when)) return false;
   position -= base_;

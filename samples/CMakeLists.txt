@@ -126,8 +126,8 @@ set(media_native SOURCE native-media/jni/nativemedia.c LIBS c log android median
 aa_native_library(libnativemedia OUT media_so ABI x86_64 ${media_native})
 aa_sample(native-media DEPENDS ${media_so} ${clip} EXTRA_ARGS
   --asset ${media_so}=lib/x86_64/libnativemedia.so --asset ${clip}=assets/clip.mp4)
-# native-sound: a tone by libOpenSLES from native code.
-set(sound_native SOURCE native-sound/jni/nativesound.c LIBS c log android OpenSLES)
+# native-sound: a tone by libOpenSLES and by libaaudio from native code.
+set(sound_native SOURCE native-sound/jni/nativesound.c LIBS c log android OpenSLES aaudio)
 aa_native_library(libnativesound OUT sound_so ABI x86_64 ${sound_native})
 aa_sample(native-sound DEPENDS ${sound_so} EXTRA_ARGS --asset ${sound_so}=lib/x86_64/libnativesound.so)
 # native-video: a video in the window of a NativeActivity, by AMediaCodec.

@@ -879,17 +879,19 @@ if(AA_LIBCORE_DIR)
                ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativemedia)
         set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       endforeach()
-      # libOpenSLES (samples/native-sound): an application without Java code plays 250 ms of 440 Hz from
-      # the callback of a buffer queue (25 buffers and the two calls that find nothing left); what the
-      # output mixed is summed up. It draws one picture when everything was played, hence the script.
+      # libOpenSLES and libaaudio (samples/native-sound): an application without Java code plays 250 ms of
+      # 440 Hz from the callback of an OpenSL ES buffer queue (25 buffers and the two calls that find nothing
+      # left), from an AAudio data callback (25 and the one that stops) and by blocking writes; what the
+      # output mixed is summed up: the same samples for the first and the last. It draws one picture when
+      # everything was played, hence the script.
       set(sound_abis native-sound)
       if(AA_ARM64)
         list(APPEND sound_abis native-sound-arm64)
       endif()
       foreach(apk ${sound_abis})
         aa_e2e(process-${apk} CODE 0
-          MATCH "activité au premier plan.*sortie audio : piste 1 : 48000 Hz mono, 12000 trames lues, 12000 trames rendues, crête 16383, somme 6c9f1685f71934ab"
-          ERROR_MATCH "I/native-sound: OpenSL ES : moteur 0 0 0, mixeur 0 0, lecteur 0 0 0.*I/native-sound: OpenSL ES : enregistrement 12.*I/native-sound: OpenSL ES : joué, 27 appels, autre fil 1.*I/native-sound: fin"
+          MATCH "activité au premier plan.*sortie audio : piste 1 : 48000 Hz mono, 12000 trames lues, 12000 trames rendues, crête 16383, somme 6c9f1685f71934ab.*sortie audio : piste 2 : 48000 Hz stéréo, 12000 trames lues, 12000 trames rendues, crête 16383, somme abafade727484333.*sortie audio : piste 3 : 48000 Hz mono, 12000 trames lues, 12000 trames rendues, crête 16383, somme 6c9f1685f71934ab"
+          ERROR_MATCH "I/native-sound: OpenSL ES : moteur 0 0 0, mixeur 0 0, lecteur 0 0 0.*I/native-sound: OpenSL ES : enregistrement 12.*I/native-sound: OpenSL ES : joué, 27 appels, autre fil 1.*I/native-sound: AAudio : AAUDIO_OK, 48000 Hz, 2 canaux, format 2, partage 1, performance 12, rafale 480, capacité 3840.*I/native-sound: AAudio : rappel : départ 0, AAUDIO_STREAM_STATE_STOPPED, 26 appels, autre fil 1, trames 12000/12000, fermeture 0.*I/native-sound: AAudio : écriture : 480, AAUDIO_STREAM_STATE_STOPPED, trames 12000/12000, fermeture 0.*I/native-sound: AAudio : enregistrement AAUDIO_ERROR_INTERNAL.*I/native-sound: fin"
           ARGS exec --app-in-system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                --audio-summary --input "after-frames 1\nquit"
                ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativesound)

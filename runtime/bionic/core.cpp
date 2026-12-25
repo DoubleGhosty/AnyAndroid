@@ -84,7 +84,7 @@ bool is_system_library(std::string_view name) {
   // libstdc++.so: bionic's minimal C++ runtime, which an NDK library may still name; what it
   // imports from it must be among the shims.
   for (const char* lib : {"libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "libstdc++.so", "libandroid.so", "libjnigraphics.so",
-                          "libEGL.so", "libGLESv1_CM.so", "libGLESv2.so", "libGLESv3.so", "libmediandk.so", "libOpenSLES.so",
+                          "libEGL.so", "libGLESv1_CM.so", "libGLESv2.so", "libGLESv3.so", "libmediandk.so", "libOpenSLES.so", "libaaudio.so",
                           "libstatssocket.so"}) {  // the statsd APEX's: events dropped (log.cpp)
     if (base == lib) return true;
   }
