@@ -295,6 +295,15 @@ uint32_t locale_list_id(std::string_view tags) {
   return id;
 }
 
+uint32_t LazyLocaleListId::get() const {
+  uint32_t id = id_.load();
+  if (id == kUnresolved) {
+    id = locale_list_id(tags_);
+    id_.store(id);
+  }
+  return id;
+}
+
 const LocaleList& locale_list(uint32_t id) {
   Cache& c = cache();
   std::lock_guard<std::mutex> guard(c.lock);

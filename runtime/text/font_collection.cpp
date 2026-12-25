@@ -41,15 +41,15 @@ bool VariationLess::operator()(const VariationSettings& a, const VariationSettin
 // --- Font ------------------------------------------------------------------
 
 Font::Font(std::shared_ptr<const FontSource> source, uint32_t index, std::vector<Variation> axes, FontStyle style,
-           uint32_t locale_list_id)
-    : source_(std::move(source)), index_(index), axes_(std::move(axes)), style_(style), locale_list_id_(locale_list_id) {}
+           LazyLocaleListId locales)
+    : source_(std::move(source)), index_(index), axes_(std::move(axes)), style_(style), locales_(std::move(locales)) {}
 
-Font::Font(std::shared_ptr<Face> face, FontStyle style, uint32_t locale_list_id)
+Font::Font(std::shared_ptr<Face> face, FontStyle style, LazyLocaleListId locales)
     : source_(memory_source(face->data())),
       index_(face->index()),
       axes_(face->variations()),
       style_(style),
-      locale_list_id_(locale_list_id),
+      locales_(std::move(locales)),
       opened_(true),
       face_(std::move(face)) {}
 
@@ -176,15 +176,23 @@ int match_score(FontStyle a, FontStyle b) {
 
 // --- FontFamily --------------------------------------------------------------
 
-FontFamily::FontFamily(uint32_t locale_list_id, FamilyVariant variant, std::vector<std::shared_ptr<const Font>> fonts,
+FontFamily::FontFamily(LazyLocaleListId locales, FamilyVariant variant, std::vector<std::shared_ptr<const Font>> fonts,
                        bool custom_fallback, bool default_fallback, VariationFamilyType variation_type)
     : fonts_(std::move(fonts)),
-      locale_list_id_(locale_list_id),
+      locales_(std::move(locales)),
       variant_(variant),
       custom_fallback_(custom_fallback),
       default_fallback_(default_fallback),
-      variation_type_(variation_type),
-      color_emoji_(locale_list(locale_list_id).emoji_style() == EmojiStyle::kEmoji) {}
+      variation_type_(variation_type) {}
+
+bool FontFamily::color_emoji() const {
+  ColorEmoji known = color_emoji_.load();
+  if (known == ColorEmoji::kUnknown) {
+    known = locale_list(locale_list_id()).emoji_style() == EmojiStyle::kEmoji ? ColorEmoji::kYes : ColorEmoji::kNo;
+    color_emoji_.store(known);
+  }
+  return known == ColorEmoji::kYes;
+}
 
 const Coverage& FontFamily::coverage() const {
   std::call_once(coverage_once_, [this] {

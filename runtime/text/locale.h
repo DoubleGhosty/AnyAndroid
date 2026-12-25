@@ -1,9 +1,11 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 struct hb_language_impl_t;
@@ -94,5 +96,23 @@ uint32_t locale_list_id(std::string_view tags);
 // The list of an id (the empty list for an unknown id).
 const LocaleList& locale_list(uint32_t id);
 bool locale_list_id_valid(uint32_t id);
+
+// The locales of a font or a family, resolved when first asked for. minikin resolves them when it
+// registers a font; here that asks ICU4J (interpreted), and a system font map names some 130
+// locales of which a process looks at a few: those of the families a character falls back to.
+class LazyLocaleListId {
+ public:
+  LazyLocaleListId() = default;
+  LazyLocaleListId(uint32_t id) : id_(id) {}  // already resolved
+  explicit LazyLocaleListId(std::string tags) : tags_(std::move(tags)), id_(tags_.empty() ? kEmptyLocaleListId : kUnresolved) {}
+  LazyLocaleListId(const LazyLocaleListId& o) : tags_(o.tags_), id_(o.id_.load()) {}
+  LazyLocaleListId& operator=(const LazyLocaleListId&) = delete;
+  uint32_t get() const;
+
+ private:
+  static constexpr uint32_t kUnresolved = 0xFFFFFFFE;
+  std::string tags_;
+  mutable std::atomic<uint32_t> id_{kEmptyLocaleListId};
+};
 
 }  // namespace aa::text

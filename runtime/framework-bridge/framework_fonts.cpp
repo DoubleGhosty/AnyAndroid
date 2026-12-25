@@ -225,14 +225,19 @@ void set_relative_style(Typeface& t, int32_t base_weight, int32_t style) {
   t.italic = (style & kItalic) != 0;
 }
 
+// The locales of a font or a family, resolved by the text engine when it first looks at them.
+text::LazyLocaleListId lazy_locales(Runtime& rt, const std::u16string& tags) {
+  ensure_text_services(rt);
+  return text::LazyLocaleListId(text::utf16_to_utf8(tags));
+}
+
 // Font_Builder_build: the minikin font of a bridge font.
 std::shared_ptr<const text::Font> engine_font(Runtime& rt, const Font& f) {
   std::vector<text::Variation> axes;
   for (const Axis& a : f.axes) axes.push_back({uint32_t(a.tag), a.value});
-  uint32_t locales = uint32_t(minikin_locale_list_id(rt, f.locales));
   text::FontStyle style{uint16_t(std::clamp(f.weight, 0, 1000)), f.italic};
   return std::make_shared<const text::Font>(std::make_shared<BufferSource>(rt, f.data), uint32_t(std::max(0, f.ttc_index)),
-                                            std::move(axes), style, locales);
+                                            std::move(axes), style, lazy_locales(rt, f.locales));
 }
 
 void register_fonts(rt::NativeRegistry& r) {
@@ -254,7 +259,6 @@ void register_fonts(rt::NativeRegistry& r) {
            auto f = std::make_shared<Font>();
            f->data = font_data(rt, a.h(2), a.h(3) == kNull ? std::string() : rt.string_utf8(a.h(3)));
            f->locales = optional_string(rt, a.h(4));
-           minikin_locale_list_id(rt, f->locales);
            f->weight = a.i32(5);
            f->italic = a.z(6);
            f->ttc_index = a.i32(7);
@@ -351,7 +355,6 @@ void register_families(rt::NativeRegistry& r) {
     auto b = take(rt, tables().family_builders, a.i64(0), "FontFamily.Builder");
     auto f = std::make_shared<Family>();
     f->lang_tags = optional_string(rt, a.h(2));
-    minikin_locale_list_id(rt, f->lang_tags);
     f->variant = a.i32(3);
     f->custom_fallback = a.z(4);
     f->default_fallback = a.z(5);
@@ -367,7 +370,7 @@ void register_families(rt::NativeRegistry& r) {
     std::vector<std::shared_ptr<const text::Font>> fonts;
     for (const auto& font : f->fonts) fonts.push_back(font->engine);
     f->engine = std::make_shared<const text::FontFamily>(
-        uint32_t(minikin_locale_list_id(rt, f->lang_tags)), text::FamilyVariant(std::clamp(f->variant, 0, 2)),
+        lazy_locales(rt, f->lang_tags), text::FamilyVariant(std::clamp(f->variant, 0, 2)),
         std::move(fonts), f->custom_fallback, f->default_fallback,
         text::VariationFamilyType(std::clamp(f->variation_family_type, 0, 3)));
     return uint64_t(tables().families.add(std::move(f)));
@@ -399,10 +402,9 @@ void register_typefaces(rt::NativeRegistry& r) {
   // HWUI maps the file into its font data cache ahead of use: an optimisation
   // with no observable effect, so nothing to do.
   r.bind(tf, "nativeWarmUpCache", "(Ljava/lang/String;)V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
-  r.bind(tf, "nativeRegisterLocaleList", "(Ljava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    minikin_locale_list_id(rt, optional_string(rt, a.h(0)));
-    return 0;
-  });
+  // Zygote resolves the locales of the system fonts once for all processes; here each process
+  // would do it for itself, so they wait until the text engine needs them (LazyLocaleListId).
+  r.bind(tf, "nativeRegisterLocaleList", "(Ljava/lang/String;)V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
 
   // Typeface::createFromFamilies: the families, then the fallback's.
   r.bind(tf, "nativeCreateFromArray", "([JJII)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -9,6 +10,7 @@
 
 #include "text/coverage.h"
 #include "text/font_face.h"
+#include "text/locale.h"
 
 // minikin's Font, FontFamily and FontCollection (frameworks/minikin, with
 // the typeface_redesign_readonly flag on, as in Android 17's image): which
@@ -46,16 +48,16 @@ class Font {
   // Font.Builder). The file is only read for its tables until the font is
   // drawn or measured, then opened by FreeType.
   Font(std::shared_ptr<const FontSource> source, uint32_t index, std::vector<Variation> axes, FontStyle style,
-       uint32_t locale_list_id);
+       LazyLocaleListId locales);
   // A font over a face already opened.
-  Font(std::shared_ptr<Face> face, FontStyle style, uint32_t locale_list_id);
+  Font(std::shared_ptr<Face> face, FontStyle style, LazyLocaleListId locales);
 
   // The face (opened on first use); nullptr when FreeType rejects the font.
   std::shared_ptr<Face> face() const;
   const std::vector<Variation>& variations() const { return axes_; }
   std::vector<uint8_t> table(uint32_t tag) const;
   FontStyle style() const { return style_; }
-  uint32_t locale_list_id() const { return locale_list_id_; }
+  uint32_t locale_list_id() const { return locales_.get(); }
   bool axis_supported(uint32_t tag) const { return fvar_axis(tag) != nullptr; }
   const Axis* fvar_axis(uint32_t tag) const;
   // getAdjustedTypeface: the face at `axes`, minus those at their default;
@@ -67,7 +69,7 @@ class Font {
   uint32_t index_ = 0;
   std::vector<Variation> axes_;
   FontStyle style_;
-  uint32_t locale_list_id_;
+  LazyLocaleListId locales_;
   mutable std::once_flag fvar_once_;
   mutable std::vector<Axis> fvar_;
   mutable std::mutex lock_;
@@ -85,16 +87,16 @@ struct FakedFont {
 
 class FontFamily {
  public:
-  FontFamily(uint32_t locale_list_id, FamilyVariant variant, std::vector<std::shared_ptr<const Font>> fonts,
+  FontFamily(LazyLocaleListId locales, FamilyVariant variant, std::vector<std::shared_ptr<const Font>> fonts,
              bool custom_fallback, bool default_fallback, VariationFamilyType variation_type);
   size_t font_count() const { return fonts_.size(); }
   const std::shared_ptr<const Font>& font(size_t i) const { return fonts_[i]; }
-  uint32_t locale_list_id() const { return locale_list_id_; }
+  uint32_t locale_list_id() const { return locales_.get(); }
   FamilyVariant variant() const { return variant_; }
   bool custom_fallback() const { return custom_fallback_; }
   bool default_fallback() const { return default_fallback_; }
   VariationFamilyType variation_type() const { return variation_type_; }
-  bool color_emoji() const { return color_emoji_; }
+  bool color_emoji() const;  // the emoji style of its locales
   // Read from the cmap of the font closest to the default style, on first use.
   const Coverage& coverage() const;
   bool has_vs_table() const;
@@ -103,11 +105,12 @@ class FontFamily {
 
  private:
   std::vector<std::shared_ptr<const Font>> fonts_;
-  uint32_t locale_list_id_;
+  LazyLocaleListId locales_;
   FamilyVariant variant_;
   bool custom_fallback_, default_fallback_;
   VariationFamilyType variation_type_;
-  bool color_emoji_;
+  enum class ColorEmoji : uint8_t { kUnknown, kNo, kYes };
+  mutable std::atomic<ColorEmoji> color_emoji_{ColorEmoji::kUnknown};
   mutable std::once_flag coverage_once_;
   mutable bool has_vs_table_ = false;
   mutable Coverage coverage_;

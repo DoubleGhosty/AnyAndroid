@@ -75,6 +75,11 @@ substitutions `GPOS`/`GSUB`, à l'échelle `taille × 256`.
   `Hyphenator.init()`, que le zygote appelle et que notre démarrage n'appelle pas encore ; seuls les
   traits d'union et les tirets conditionnels (U+00AD) coupent donc un mot. `TextView` n'active pas
   la césure par défaut depuis Android 13.
+- Locales des polices : minikin les résout en créant chaque police ; ici, c'est ICU4J interprété, et la
+  configuration du système en nomme 131, dont un processus ne regarde que celles des familles de
+  repli d'un caractère. Une police garde donc ses étiquettes et ne les résout qu'à la première demande
+  (`text::LazyLocaleListId`) ; les identifiants donnés à `Paint` sont résolus tout de suite, comme dans minikin,
+  car Java les compare.
 - Tests : un générateur de police TrueType minimale dans les tests unitaires vérifie métriques,
   avances, indication et mise en forme sans fichier extrait d'une image ; les mesures sur les
   polices de l'image se vérifient par les tests facultatifs sur image.

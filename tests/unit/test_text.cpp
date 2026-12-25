@@ -240,6 +240,20 @@ TEST(text_locale_parsing_follows_minikin) {
   CHECK_EQ(text::locale_list(a).size(), size_t(2));
   CHECK_EQ(text::locale_list_id(""), text::kEmptyLocaleListId);
   CHECK(text::locale_list(text::kEmptyLocaleListId).empty());
+
+  // Fonts name their locales; the list is the same one once it is asked for.
+  text::LazyLocaleListId lazy(std::string("en-US,fr"));
+  text::LazyLocaleListId copy(lazy);
+  CHECK_EQ(lazy.get(), a);
+  CHECK_EQ(copy.get(), a);
+  CHECK_EQ(text::LazyLocaleListId(std::string()).get(), text::kEmptyLocaleListId);
+  text::FontFamily emoji(text::LazyLocaleListId(std::string("und-Zsye")), text::FamilyVariant::kDefault, {}, false, false,
+                         text::VariationFamilyType::kNone);
+  CHECK(emoji.color_emoji());
+  CHECK(emoji.color_emoji());
+  text::FontFamily plain(text::LazyLocaleListId(std::string("und-Zsym")), text::FamilyVariant::kDefault, {}, false, false,
+                         text::VariationFamilyType::kNone);
+  CHECK(!plain.color_emoji());
 }
 
 TEST(text_cmap_coverage_reads_format4) {
