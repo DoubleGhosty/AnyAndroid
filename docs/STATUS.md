@@ -1,7 +1,7 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 25 décembre 2026.* `main` compte 171 suites (`ctest`, configuration complète) et 282
-tests unitaires, **toutes vertes en un seul passage** (1525 s, aucune sautée). Ce qui marche, ce
+*Mis à jour le 25 décembre 2026.* `main` compte 173 suites (`ctest`, configuration complète) et 282
+tests unitaires, **toutes vertes en un seul passage** (1457 s, aucune sautée). Ce qui marche, ce
 qui n'est pas testé et les défauts connus : [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
@@ -568,7 +568,7 @@ ou dès le refus d'un flux H.264 brut), tampon du tas,
 exceptions), `host-media-extractor-decode` (`MediaExtractor` → `MediaCodec` comme une
 application : première image CRC-32 26f85dc8, égal à `host-media-codec` ; AAC à 440 Hz) et
 `process-media-player-aac` (`MediaPlayer` dans le processus de platform-demo : M4A, ADTS et MP4
-préparés, 232 ms, lus jusqu'au bout). Avec `AA_NO_MEDIA_FOUNDATION=1`, les deux derniers sont
+préparés, lus jusqu'au bout ; 232 ms, et 500 pour le MP4, dont les images durent plus que le son). Avec `AA_NO_MEDIA_FOUNDATION=1`, les deux derniers sont
 sautés et `host-media-extractor` passe. Non faits : MP4 fragmenté (`moof`), pistes chiffrées
 (`getSampleCryptoInfo` : faux), sources http, `MediaCas`, Vorbis dans MP4, autres entrées
 d'échantillons (`mp4v`, `samr`, Opus, FLAC, AV1, VP9… rendues `application/octet-stream`), clés
@@ -616,7 +616,33 @@ H.264 de 1920x1080 de 4 s, étirée à une fenêtre de 1080x1920 : 120 images mo
 montrait 3 sur 120 : Skia mettait 42 à 52 ms à étirer une image, et une image prête était jetée dès que la suivante
 était due. L'étirement est maintenant écrit pour cela (`fit_picture`, test `video_output_scales_as_gl_linear`).
 Jamais essayé avec un vrai lecteur. Non faits :
-`TextureView` (décision, ADR-006), la vidéo de `MediaPlayer`, HDR, `ImageReader`.
+`TextureView` (décision, ADR-006), HDR, `ImageReader`.
+
+**Vidéo dans `MediaPlayer` et `VideoView`** (25 décembre). `MediaPlayer` ne lisait que le son d'un MP4. Un
+fichier qui a une piste vidéo est maintenant lu au fil de l'eau par `file_player.cpp`, d'après NuPlayer,
+`NuPlayerDriver`, `NuPlayerRenderer` et `GenericSource` d'`android-17.0.0_r1`.
+- **Lecture.** Le son mène l'horloge ; une image est remise à la `Surface` deux rafraîchissements d'avance, et sautée
+  au-delà de 40 ms de retard. La première image se voit même en pause. `seekTo` dans ses quatre modes, boucle, fin,
+  reprise après la fin, `stop` puis `prepare`, surface absente ou changée en cours de lecture, rotation du fichier.
+- **Autour.** `setVideoScalingMode`, `getVideoWidth`, `getVideoHeight`, `getTrackInfo`, `getSelectedTrack`,
+  `MEDIA_INFO_VIDEO_RENDERING_START`. La durée est celle de la piste la plus longue. Le fichier n'est plus chargé
+  entier en mémoire, et le décodage ne tient pas le verrou global.
+- **Compositeur : matrices des couches.** `setMatrix` et `setScale` étaient gardés sans effet : une `SurfaceView` de
+  taille fixe (`setFixedSize`, qu'emploient `VideoView` et les jeux qui dessinent sous la définition de l'écran)
+  s'affichait à la taille de son tampon, dans le coin de la vue. Position et matrice se multiplient maintenant le long
+  des parents, et un tampon agrandi est filtré.
+- **Sortie audio.** Le périphérique de Windows met un quart de seconde à s'ouvrir, et il s'ouvrait après la première
+  période mélangée : environ 170 ms du premier son de chaque processus étaient perdues. Il s'ouvre maintenant avant.
+
+Preuves, au moins trois passages chacune : e2e `process-video-view` (le vrai `android.widget.VideoView` lit un MP4 de
+2 s jusqu'au bout, à la forme de la vidéo ; sondes aux quatre coins de la vue), `process-media-player-video` (chaque
+façon de se déplacer reconnue à l'image montrée, pause, fin, boucle, sans surface, `reset`) et
+`process-media-player-aac` ; test unitaire `surface_compositor_walks_the_layer_tree` (échelle, quart de tour, parent et
+enfant, bord de l'écran). **Mesuré à la main** (hors dépôt), une mire de 1920x1080 de 4 s dans `VideoView`, trois passages
+chacun : 120 images composées sur 120 à 30 images par seconde, 240 sur 240 à 60 ; avant le correctif du son, 114 et
+227. Des copies du clip tournées de 90° et 270° ont aux quatre coins les couleurs que donne ffmpeg. Restent : la première
+image attend l'ouverture du son (250 ms environ, une fois par processus). Non faits : sous-titres, choix d'une autre
+piste, vitesse de lecture, flux réseau, DRM, autres formats que H.264 ; `MediaController` n'est pas essayé.
 
 **Le reste de la libc que ces bibliothèques demandaient** (24 décembre). Les flux de zlib
 (`deflate`, `inflate`, `deflateParams`, `inflateReset2`, dictionnaires) et ses fichiers (`gzopen` à
@@ -722,8 +748,8 @@ gain maps ignorées ; l'identifiant de quota par projet d'un fichier accepté sa
   fenêtre `FLAG_DIM_BEHIND`, comme `Dimmer` (sans fondu).
 - Le pont compose l'arbre des couches comme SurfaceFlinger (parents, positions, alpha, z relatif,
   couches hors de l'arbre, couches de couleur) et présente une image quand un tampon est posté ou
-  qu'une transaction change ce qui s'affiche. Non faits : découpes, matrices, coins arrondis,
-  ombres (le rendu est logiciel, comme un Android sans accélération), flou.
+  qu'une transaction change ce qui s'affiche ; matrices depuis le 25 décembre. Non faits : découpes, coins
+  arrondis, ombres (le rendu est logiciel, comme un Android sans accélération), flou.
 
 Preuves : `e2e-process-toast` (le troisième clic montre « Trois clics ! » centré à 48 dp du bas,
 au-dessus de l'activité, sondes sur le « T ») et `e2e-process-toast-end` (le toast disparaît après

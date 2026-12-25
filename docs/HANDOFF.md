@@ -165,7 +165,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j5                               # 171 suites, environ 25 min ; rien d'autre sur la machine
+ctest -j5                               # 173 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -281,19 +281,20 @@ test automatique.
 | Photos | `/sdcard` commun à l'appareil, analysé par MediaProvider dans MediaStore ; Gallery2 : album, grille, photo en plein écran, glissement, zoom | e2e `process-gallery-album`, `-photo` |
 | Média | `MediaCodec` AAC et H.264, `MediaExtractor` MP4/M4A/ADTS, `MediaPlayer` WAV, Ogg, MP3, AAC | e2e `host-media-*`, `process-media-player-aac` |
 | Vidéo sur une `Surface` | `MediaCodec` et `AMediaCodec` vers une fenêtre ou une `SurfaceTexture` : heure, rotation, couleurs, `onFrameRendered` | e2e `process-video`, `process-video-texture`, `process-native-video`, `-arm64` ; tests `video_output_*` |
+| Vidéo dans `MediaPlayer` | MP4 H.264 et AAC, `VideoView`, `seekTo`, boucle, rotation, pistes | e2e `process-video-view`, `process-media-player-video` |
 | `SurfaceTexture` | images d'un `Canvas`, d'EGL ou d'un codec en texture externe | e2e `process-surface-texture` |
 | `libmediandk` | `AMediaFormat`, `AMediaExtractor`, `AMediaCodec` (synchrone et par rappels) pour les `.so` x86_64 et arm64 | e2e `process-native-media`, `-arm64` ; tests `mediandk_*` |
 | OpenGL ES (ADR-014) | EGL10, EGL14, GLES 2.0 et 3.0, `GLUtils`, `SurfaceView` ; `libEGL`, `libGLESv2`, `ANativeWindow` natifs | e2e `process-gl-triangle`, `-texture`, `-egl14`, `-native`, `-native-arm64` |
 | `NativeActivity` | application sans code Java : fenêtre, `AInputQueue`, `ALooper_pollOnce`, `AAssetManager`, `AConfiguration`, état gardé à la rotation | e2e `process-native-activity`, `-arm64` |
-| Affichage | activité visible sous une activité translucide, région transparente, images dans l'ordre, couches et images d'une fenêtre fermée rendues | e2e `process-permission-dialog`, `process-gl-*`, `process-nav-layers` |
+| Affichage | matrices des couches (`SurfaceView.setFixedSize`), activité visible sous une activité translucide, région transparente, images dans l'ordre, couches et images d'une fenêtre fermée rendues | e2e `process-permission-dialog`, `process-gl-*`, `process-nav-layers` |
 | Windows | fenêtre, souris, clavier, presse-papiers, notifications affichées | e2e `process-input`, `process-clipboard`, `process-deskclock-windows-notification` |
 
 ### 8.2 État exact des tests
 
-- `main` compte **171 suites** en configuration complète (166 e2e) et **282 tests unitaires**. La CI
+- `main` compte **173 suites** en configuration complète (168 e2e) et **282 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **Les 171 suites sont vertes en un seul passage** avec EGL, GLES, `NativeActivity` et `libmediandk` natifs
-  (25 décembre, `ctest -j5`, 1525 s, aucune sautée).
+- **Les 173 suites sont vertes en un seul passage** avec EGL, GLES, `NativeActivity` et `libmediandk` natifs
+  (25 décembre, `ctest -j5`, 1457 s, aucune sautée).
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
 - Ne lance pas `ctest` sous `timeout` : à l'échéance, `timeout` tue les programmes en cours et `ctest` les
@@ -516,11 +517,11 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    Store) ; `anyandroid native load <apk>` donne la liste complète pour une autre application.
 4. ~~**GL4** : Gallery2 en e2e, relecture asynchrone des images~~ : faits le 25 décembre.
 5. ~~**`SurfaceTexture`**, sortie vidéo de `MediaCodec` et d'`AMediaCodec` sur une `Surface`~~ : faits le
-   25 décembre. Suite naturelle : la vidéo de `MediaPlayer` (`_setVideoSurface`) par le même chemin
-   (`video_output.h`).
+   25 décembre, puis la vidéo de `MediaPlayer` et de `VideoView` (`file_player.cpp`).
 6. **G4** : signaux de l'invité ARM64, `libandroid` complète, versions de symboles ELF, état AF_UNIX entre
    processus.
-7. **Média** : MP4 fragmenté, extracteurs MP3, Ogg, Matroska et TS, encodeurs.
+7. **Média** : MP4 fragmenté, extracteurs MP3, Ogg, Matroska et TS, encodeurs ; dans `MediaPlayer`, vitesse de
+   lecture, sous-titres et flux réseau.
 8. **Intégration** : saisie composée (TSF), actions et icônes des notifications, plusieurs fenêtres.
 9. **Permissions** : défaut 9 du §8.5, rôles et octrois par défaut des paquets de l'image, écran de
    réglage des permissions d'une application.

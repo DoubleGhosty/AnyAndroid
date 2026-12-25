@@ -182,8 +182,9 @@ Restent : un vrai jeu (critère de GL3), les images EGL, `TextureView` (décisio
 (`framework_media_codec.cpp`, `media_codec_mf.cpp`, e2e `host-media-codec`) ; `MediaPlayer` lit
 WAV, Ogg Vorbis, MP3 et AAC ; `MediaExtractor` lit MP4, M4A et ADTS (e2e `host-media-extractor*`,
 `process-media-player-aac`). La sortie vidéo sur une `Surface` est faite depuis le 25 décembre (e2e `process-video*`,
-`process-native-video*`). Restent : le MP4 fragmenté et les autres conteneurs, la vidéo dans
-`MediaPlayer`, les encodeurs, Opus, FLAC, VP8/VP9,
+`process-native-video*`), celle de `MediaPlayer` et de `VideoView` aussi (e2e `process-video-view`,
+`process-media-player-video`). Restent : le MP4 fragmenté et les autres conteneurs, la vitesse de lecture et les
+sous-titres de `MediaPlayer`, ses flux réseau, les encodeurs, Opus, FLAC, VP8/VP9,
 AV1, HEVC, `VolumeShaper`, les effets. *Comment* : Media Foundation de Windows, ou libopus, libvpx
 et dav1d. *Effort* : L à XL.
 
