@@ -8,6 +8,7 @@ add_library(aa_bionic STATIC
   error_text.cpp
   files.cpp
   format.cpp
+  iconv.cpp
   jnigraphics.cpp
   setjmp.S
   locale.cpp
@@ -27,10 +28,13 @@ add_library(aa_bionic STATIC
   scan.cpp
   sensor.cpp
   stdio.cpp
+  stdio_memory.cpp
+  stdio_print.cpp
   stdlib.cpp
   string.cpp
   threads.cpp
-  time.cpp)
+  time.cpp
+  wide.cpp)
 target_link_libraries(aa_bionic PUBLIC aa_elf aa_vfs aa_common)
 target_link_libraries(aa_bionic PRIVATE aa_miniz)
 if(WIN32)

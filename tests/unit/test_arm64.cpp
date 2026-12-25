@@ -409,6 +409,24 @@ TEST(arm64_whole_libm) {
   });
 }
 
+// The rest of libc and of stdio.h (ndk_libc.c, ndk_stdio.c): variadic calls with doubles and long
+// doubles past the registers, wide formats, functions of the library called back by its streams.
+TEST(arm64_whole_libc_and_stdio) {
+  with_library("libaa_arm64ndk_libc.so", "libc", [&](const elf::Library& lib) {
+    for (const char* name : {"wide_strings", "wide_classes", "conversions", "number_classes"}) {
+      CHECK_EQ(std::string(name) + " " + std::to_string(int32_t(call(lib, name))), std::string(name) + " 0");
+    }
+  });
+  const auto data = reinterpret_cast<uintptr_t>("/data");
+  with_library("libaa_arm64ndk_stdio.so", "stdio", [&](const elf::Library& lib) {
+    for (const char* name : {"print_numbers", "print_floats", "print_text", "print_wide", "stream_files",
+                             "stream_buffers", "stream_lines", "stream_functions", "stream_memory",
+                             "temporary_files", "stream_wide", "scan_text"}) {
+      CHECK_EQ(std::string(name) + " " + std::to_string(int32_t(call(lib, name, {data}))), std::string(name) + " 0");
+    }
+  });
+}
+
 // The checks of test_bionic.cpp on libz, scanf and regex.h (compress.c, regex.c), built for arm64:
 // their variadic calls (fscanf, gzprintf), structures and callbacks through the translator.
 TEST(arm64_zlib_scanf_and_regex) {

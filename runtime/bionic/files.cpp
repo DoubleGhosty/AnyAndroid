@@ -31,6 +31,8 @@ constexpr int kAtSymlinkNoFollow = 0x100;
 constexpr int kF_OK = 0, kW_OK = 2;
 constexpr int kO_TMPFILE = 020000000 | 0200000;
 
+int AA_SYSV bi_fcntl(int fd, int cmd, ...);
+
 // bionic's needs_mode (libc/bionic/open.cpp): O_CREAT, or O_TMPFILE, takes a mode argument.
 bool needs_mode(int flags) { return (flags & vfs::kO_CREAT) == vfs::kO_CREAT || (flags & kO_TMPFILE) == kO_TMPFILE; }
 
@@ -408,6 +410,40 @@ int64_t fd_seek(int fd, int64_t offset, int whence) {
   if (is_std(fd)) return fail(kESPIPE);
   return on_vfs<int64_t>(-1, [&](vfs::Vfs& v) { return v.lseek(fd, offset, whence); });
 }
+int fd_flags(int fd) { return bi_fcntl(fd, 3); }  // F_GETFL, F_SETFL
+int fd_set_flags(int fd, int flags) { return bi_fcntl(fd, 4, uint64_t(uint32_t(flags))); }
+int fd_duplicate(int fd, int to) { return bi_dup2(fd, to); }
+int fd_unlink(const char* path) { return bi_unlink(path); }
+
+int make_temporary(char* path, int suffix, Temporary kind, int flags) {
+  constexpr size_t kMinX = 6;
+  constexpr int kO_DSYNC = 010000, kO_SYNC = 04010000;
+  if (!path) return fail(kEFAULT);
+  const size_t length = std::strlen(path);
+  if (length < kMinX || suffix < 0 || size_t(suffix) > length - kMinX) return fail(kEINVAL);
+  const size_t end = length - size_t(suffix);
+  size_t start = end;
+  while (start && path[start - 1] == 'X') --start;
+  if (end - start < kMinX || (flags & ~(vfs::kO_APPEND | kO_CLOEXEC | kO_DSYNC | kO_SYNC))) return fail(kEINVAL);
+  for (int tries = 0; tries < 100000; ++tries) {
+    for (size_t i = start; i < end; ++i) {
+      static const char kChars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+      uint16_t random;
+      BCryptGenRandom(nullptr, reinterpret_cast<uint8_t*>(&random), sizeof random, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+      path[i] = kChars[random % 62];
+    }
+    int r = 0;
+    if (kind == Temporary::kName) {
+      LinuxStat st;
+      if (bi_lstat(path, &st)) return error_number() == kENOENT ? 0 : -1;
+      continue;
+    }
+    if (kind == Temporary::kFile) r = fd_open(path, flags | vfs::kO_CREAT | vfs::kO_EXCL | vfs::kO_RDWR, 0600);
+    else r = bi_mkdir(path, 0700);
+    if (r != -1 || error_number() != kEEXIST) return r;
+  }
+  return fail(kEEXIST);
+}
 
 namespace {
 
@@ -642,24 +678,10 @@ int AA_SYSV bi_fstatfs(int fd, LinuxStatfs* out) {
   });
 }
 
-// mkstemp/mkostemp: the template's last six characters ("XXXXXX", EINVAL otherwise) replaced by
-// letters and digits until O_CREAT | O_EXCL creates a new file (0600), as bionic's (OpenBSD's).
-int make_temp(char* tmpl, int flags) {
-  if (!tmpl) return fail(kEINVAL);
-  size_t len = std::strlen(tmpl);
-  if (len < 6 || std::strcmp(tmpl + len - 6, "XXXXXX") != 0) return fail(kEINVAL);
-  static const char kChars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  for (int attempt = 0; attempt < 1000; ++attempt) {
-    uint8_t random[6];
-    BCryptGenRandom(nullptr, random, sizeof random, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-    for (int i = 0; i < 6; ++i) tmpl[len - 6 + i] = kChars[random[i] % 62];
-    int fd = fd_open(tmpl, vfs::kO_RDWR | vfs::kO_CREAT | vfs::kO_EXCL | (flags & ~3), 0600);
-    if (fd >= 0 || error_number() != kEEXIST) return fd;
-  }
-  return fail(kEEXIST);
-}
-int AA_SYSV bi_mkstemp(char* tmpl) { return make_temp(tmpl, 0); }
-int AA_SYSV bi_mkostemp(char* tmpl, int flags) { return make_temp(tmpl, flags); }
+int AA_SYSV bi_mkstemp(char* path) { return make_temporary(path, 0, Temporary::kFile, 0); }
+int AA_SYSV bi_mkostemp(char* path, int flags) { return make_temporary(path, 0, Temporary::kFile, flags); }
+int AA_SYSV bi_mkstemps(char* path, int suffix) { return make_temporary(path, suffix, Temporary::kFile, 0); }
+int AA_SYSV bi_mkostemps(char* path, int suffix, int flags) { return make_temporary(path, suffix, Temporary::kFile, flags); }
 
 // sendfile: from a file descriptor to another, at *offset (unchanged descriptor offset) or at
 // the input's offset.
@@ -838,21 +860,7 @@ int AA_SYSV bi_futimes(int fd, const int64_t* times) {
   return bi_futimens(fd, times ? ns : nullptr);
 }
 
-// mkdtemp: like mkstemp, a new directory (0700).
-char* AA_SYSV bi_mkdtemp(char* tmpl) {
-  if (!tmpl) return set_errno(kEINVAL), nullptr;
-  size_t len = std::strlen(tmpl);
-  if (len < 6 || std::strcmp(tmpl + len - 6, "XXXXXX") != 0) return set_errno(kEINVAL), nullptr;
-  static const char kChars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  for (int attempt = 0; attempt < 1000; ++attempt) {
-    uint8_t random[6];
-    BCryptGenRandom(nullptr, random, sizeof random, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-    for (int i = 0; i < 6; ++i) tmpl[len - 6 + i] = kChars[random[i] % 62];
-    if (bi_mkdir(tmpl, 0700) == 0) return tmpl;
-    if (error_number() != kEEXIST) return nullptr;
-  }
-  return set_errno(kEEXIST), nullptr;
-}
+char* AA_SYSV bi_mkdtemp(char* path) { return make_temporary(path, 0, Temporary::kDirectory, 0) == -1 ? nullptr : path; }
 
 // mknod: a regular file or a FIFO (S_IFREG, S_IFIFO); devices need privileges (EPERM).
 int AA_SYSV bi_mknod(const char* path, uint32_t mode, uint64_t) {
@@ -1039,6 +1047,8 @@ void add_files(Table& t) {
   t["mkstemp64"] = addr(&bi_mkstemp);
   t["mkostemp"] = addr(&bi_mkostemp);
   t["mkostemp64"] = addr(&bi_mkostemp);
+  t["mkstemps"] = t["mkstemps64"] = addr(&bi_mkstemps);
+  t["mkostemps"] = t["mkostemps64"] = addr(&bi_mkostemps);
   t["statvfs64"] = addr(&bi_statvfs);
   t["fstatvfs"] = addr(&bi_fstatvfs);
   t["fstatvfs64"] = addr(&bi_fstatvfs);

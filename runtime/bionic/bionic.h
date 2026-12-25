@@ -154,6 +154,12 @@ void* lookup(std::string_view name);
 // liblog.so and libz.so, by DT_NEEDED name or path): the Linker satisfies such a dependency with the host.
 bool is_system_library(std::string_view name);
 
+// The arguments a printf format takes, by their type, in their order (that of their numbers with
+// "%1$d"): what a caller with another va_list must convert (arm64).
+enum class FormatArgument : uint8_t { kInteger, kDouble, kQuad };
+std::vector<FormatArgument> format_arguments(const char* format);
+std::vector<FormatArgument> format_arguments(const char32_t* format);
+
 // The calling thread's errno as the .so sees it (Linux values).
 int& error_number();
 

@@ -6,6 +6,7 @@
 #include <quadmath.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -336,9 +337,45 @@ int AA_SYSV bi_feenableexcept(int mask) { return set_traps(uint32_t(mask), true)
 int AA_SYSV bi_fedisableexcept(int mask) { return set_traps(uint32_t(mask), false); }
 int AA_SYSV bi_fegetexcept() { return int(~uint32_t(x87_control()) & kAllExceptions); }
 
+// --- fpclassify.cpp: the functions behind math.h's macros in old headers ------------------------------
+
+template <typename T>
+constexpr T least_normal() {
+  T v = 1;
+  for (int i = sizeof(T) == 4 ? 126 : sizeof(T) == 8 ? 1022 : 16382; i; --i) v /= 2;
+  return v;
+}
+template <typename T>
+int AA_SYSV bi_fpclassify(T v) {
+  constexpr T least = least_normal<T>();
+  if (v != v) return 2;       // FP_NAN
+  if (v - v != 0) return 1;   // FP_INFINITE
+  if (v == 0) return 16;      // FP_ZERO
+  return (v < 0 ? -v : v) < least ? 8 : 4;  // FP_SUBNORMAL, FP_NORMAL
+}
+template <typename T, int Class>
+int AA_SYSV bi_is_class(T v) {
+  return bi_fpclassify<T>(v) == Class;
+}
+template <typename T>
+int AA_SYSV bi_isfinite(T v) {
+  return v - v == 0;
+}
+template <typename T>
+void add_classification(Table& t, const char* const (&names)[8]) {
+  void* functions[] = {addr(&bi_isfinite<T>), addr(&bi_is_class<T, 1>), addr(&bi_is_class<T, 2>), addr(&bi_is_class<T, 4>)};
+  for (size_t i = 0; i < 8; ++i) t[names[i]] = functions[i / 2];
+}
+
 }  // namespace
 
 void add_math_long(Table& t) {
+  t["__fpclassify"] = t["__fpclassifyd"] = addr(&bi_fpclassify<double>);
+  t["__fpclassifyf"] = addr(&bi_fpclassify<float>);
+  t["__fpclassifyl"] = addr(&bi_fpclassify<quad>);
+  add_classification<double>(t, {"isfinite", "__isfinite", "isinf", "__isinf", "isnan", "__isnan", "isnormal", "__isnormal"});
+  add_classification<float>(t, {"isfinitef", "__isfinitef", "isinff", "__isinff", "isnanf", "__isnanf", "isnormalf", "__isnormalf"});
+  add_classification<quad>(t, {"isfinitel", "__isfinitel", "isinfl", "__isinfl", "isnanl", "__isnanl", "isnormall", "__isnormall"});
 #define Q1(name) t[#name "l"] = addr(&q1<&name##q>)
 #define Q2(name) t[#name "l"] = addr(&q2<&name##q>)
   Q1(sin), Q1(cos), Q1(tan), Q1(asin), Q1(acos), Q1(atan), Q1(sinh), Q1(cosh), Q1(tanh), Q1(asinh), Q1(acosh), Q1(atanh);

@@ -25,7 +25,7 @@ enum : int {
   kEPERM = 1, kENOENT = 2, kESRCH = 3, kEINTR = 4, kEIO = 5, kEBADF = 9, kEAGAIN = 11, kENOMEM = 12,
   kEACCES = 13, kEFAULT = 14, kEBUSY = 16, kEEXIST = 17, kENOTDIR = 20, kEISDIR = 21,
   kEINVAL = 22, kEMFILE = 24, kENOTTY = 25, kENOSPC = 28, kESPIPE = 29, kERANGE = 34, kEDEADLK = 35,
-  kENAMETOOLONG = 36, kENOSYS = 38, kELOOP = 40, kEOVERFLOW = 75,
+  kENAMETOOLONG = 36, kENOSYS = 38, kELOOP = 40, kEOVERFLOW = 75, kEILSEQ = 84,
 };
 
 Process& process();
@@ -59,6 +59,9 @@ void add_stdlib(Table& t);
 void add_math(Table& t);
 void add_math_long(Table& t);  // math.cpp's, after its own
 void add_stdio(Table& t);
+void add_print(Table& t);
+void add_memory_streams(Table& t);
+void flush_streams();  // stdio.cpp: fflush(NULL)
 void add_files(Table& t);
 void add_threads(Table& t);
 void add_time(Table& t);
@@ -90,12 +93,18 @@ void* looper_for_thread();
 bool run_on_looper(void* looper, int64_t due, std::function<void()> work);
 // __cxa_finalize(nullptr): every exit handler, before exit() ends the process (stdlib.cpp).
 void run_exit_handlers();
+// process.cpp: exit(), and getprogname().
+[[noreturn]] void exit_process(int status);
+const char* program_name();
 // An exit handler of the whole process (__cxa_atexit with no DSO), and environ as it is now.
 void add_exit_handler(void(AA_SYSV* fn)(void*), void* arg);
 char** current_environ();
 // environ and getenv from Process::environment (attach).
 void seed_environment();
+void add_wide(Table& t);
+void add_iconv(Table& t);
 void add_locale(Table& t);  // last: its *_l aliases name the other tables' functions
+bool wide_space(uint32_t c);  // wide.cpp: iswspace
 
 template <typename F>
 void* addr(F f) {
@@ -205,24 +214,6 @@ inline double va_next_double(SysvVaList* ap) {
   return v;
 }
 
-// The next long double: IEEE binary128 on Android x86_64 (SSE and SSEUP classes: one whole xmm
-// register, or 16 bytes aligned on 16 in memory), narrowed to double.
-double binary128_to_double(uint64_t lo, uint64_t hi);
-inline double va_next_long_double(SysvVaList* ap) {
-  uint64_t lo, hi;
-  if (ap->fp_offset <= 176 - 16) {
-    std::memcpy(&lo, ap->reg_save_area + ap->fp_offset, 8);
-    std::memcpy(&hi, ap->reg_save_area + ap->fp_offset + 8, 8);
-    ap->fp_offset += 16;
-  } else {
-    auto p = (reinterpret_cast<uintptr_t>(ap->overflow_arg_area) + 15) & ~uintptr_t(15);
-    std::memcpy(&lo, reinterpret_cast<void*>(p), 8);
-    std::memcpy(&hi, reinterpret_cast<void*>(p + 8), 8);
-    ap->overflow_arg_area = reinterpret_cast<uint8_t*>(p + 16);
-  }
-  return binary128_to_double(lo, hi);
-}
-
 // The va_list of a variadic shim (inside an AA_SYSV function only), as the .so's own va_list.
 // The va_list's address escapes (the empty asm): GCC's stdarg pass sees no va_arg, since the
 // shims read the structure themselves, and would otherwise save no argument register at all.
@@ -288,29 +279,38 @@ int64_t fd_read(int fd, void* buf, size_t n);
 int64_t fd_write(int fd, const void* buf, size_t n);
 int fd_close(int fd);
 int64_t fd_seek(int fd, int64_t offset, int whence);
+int fd_flags(int fd);  // F_GETFL, F_SETFL
+int fd_set_flags(int fd, int flags);
+int fd_duplicate(int fd, int to);  // dup2
+int fd_unlink(const char* path);
+constexpr int kO_CLOEXEC = 02000000;  // no exec here: accepted, without effect
 
-// printf formatting as bionic's vfprintf does it, arguments taken from a System V va_list
-// (format.cpp). A %n aborts ("FORTIFY: %n not allowed on Android"), %m is strerror(errno).
-std::string format(const char* fmt, SysvVaList* ap);
+// mktemp.c's templates: the X's (six at least) before the last `suffix` characters of `path` are
+// replaced by letters and digits until the name is free (kName), or the file (its descriptor, open
+// with `flags` too) or the directory is created. -1 with errno.
+enum class Temporary { kName, kFile, kDirectory };
+int make_temporary(char* path, int suffix, Temporary kind, int flags);
 
-// scan.cpp: scanf on what gives its characters one by one, the arguments from a System V va_list.
-class Source {
- public:
-  virtual int peek() = 0;         // the next character, -1 at the end
-  virtual void next() = 0;        // past it
-  virtual void back(char c) = 0;  // the last character read, given back (ungetc)
-  virtual void fail() {}          // an invalid multibyte sequence: a stream's error indicator
-
- protected:
-  ~Source() = default;
+// printf formatting as bionic's vfprintf and vfwprintf do it, arguments taken from a System V va_list
+// (format.cpp): the characters, the first `limit` of them appended to `text`, and how many there
+// are, or -1 with errno. A %n aborts ("FORTIFY: %n not allowed on Android").
+int format(std::string& text, const char* fmt, SysvVaList* ap, size_t limit = SIZE_MAX);
+int format(std::u32string& text, const char32_t* fmt, SysvVaList* ap, size_t limit = SIZE_MAX);
+std::string format(const char* fmt, SysvVaList* ap);  // what could be written
+// mbstate_t on LP64: four bytes of the sequence so far, four reserved.
+struct MbState {
+  uint8_t seq[4];
+  uint8_t reserved[4];
 };
-int scan(Source& source, const char* fmt, SysvVaList* ap);
-
 // locale.cpp: mbrtowc on a new state: the length read (0 for NUL), size_t(-1) when invalid with
 // EILSEQ, size_t(-2) when cut short.
 size_t decode_utf8(char32_t* c, const char* s, size_t n);
+size_t decode_utf8(char32_t* c, const char* s, size_t n, MbState* state);
+// wcrtomb on a new state: the bytes written (4 at most), size_t(-1) with EILSEQ.
+size_t encode_utf8(char* s, char32_t c);
 
 // strerror's text for a Linux errno, as bionic's (strerror.cpp).
 const char* error_text(int e);
+const char* errno_name(int e);  // strerrorname_np: "ENOENT"
 
 }  // namespace aa::bionic

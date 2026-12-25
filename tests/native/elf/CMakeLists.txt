@@ -62,6 +62,10 @@ aa_elf_test_lib(libaa_compresstest.so SOURCES compress.c DEPENDS ${system_libs}
 aa_elf_test_lib(libaa_regextest.so SOURCES regex.c DEPENDS ${system_libs}
   OPTIONS -fstack-protector-strong -Wl,--no-as-needed ${system_libs})
 # The rest of libm: long double, complex numbers, fenv.h.
+foreach(lib libc stdio)
+  aa_elf_test_lib(libaa_ndk_${lib}test.so SOURCES ndk_${lib}.c DEPENDS ${system_libs}
+    OPTIONS -fno-builtin -Wl,--no-as-needed ${system_libs})
+endforeach()
 aa_elf_test_lib(libaa_ndk_mathtest.so SOURCES ndk_math.c DEPENDS ${system_libs}
   OPTIONS -fno-builtin -Wl,--no-as-needed ${system_libs})
 # ELF TLS and bionic's %fs slots (test_elf_tls.cpp): with a stack protector in every function.
@@ -141,7 +145,7 @@ add_custom_command(OUTPUT ${arm_abi}
   VERBATIM)
 # The checks of libz, scanf, regex.h and libm again, called through the translator.
 set(arm_libc)
-foreach(lib compress regex ndk_math)
+foreach(lib compress regex ndk_math ndk_libc ndk_stdio)
   set(out ${CMAKE_CURRENT_BINARY_DIR}/libaa_arm64${lib}.so)
   add_custom_command(OUTPUT ${out}
     COMMAND ${AA_CLANG} --target=aarch64-linux-android29 -fPIC -O2 -nostdlib -shared -fuse-ld=lld

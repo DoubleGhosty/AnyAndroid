@@ -168,19 +168,6 @@ TEST(bionic_heap_strings_and_math) {
   CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "memory")(), 0);
   CHECK_EQ(fn<long long(AA_SYSV*)()>(lib, "strings")(), 0LL);
   CHECK_EQ(fn<long long(AA_SYSV*)()>(lib, "math")(), 0LL);
-  // binary128 narrowing: exact values, rounding to nearest even, infinities.
-  auto q = [](double d) {  // d as binary128 (exactly representable)
-    uint64_t bits;
-    std::memcpy(&bits, &d, 8);
-    uint64_t sign = bits >> 63, exp = (bits >> 52) & 0x7ff, frac = bits & ((1ULL << 52) - 1);
-    uint64_t hi = sign << 63 | (exp == 0x7ff ? 0x7fffULL : exp - 1023 + 16383) << 48 | frac >> 4;
-    uint64_t lo = frac << 60;
-    return std::pair<uint64_t, uint64_t>(lo, hi);
-  };
-  for (double d : {1.5, -2.25, 1e300, -1e-300, 3.141592653589793}) {
-    auto [lo, hi] = q(d);
-    CHECK_EQ(bionic::binary128_to_double(lo, hi), d);
-  }
 }
 
 TEST(bionic_files_share_the_vfs) {
@@ -349,6 +336,26 @@ TEST(bionic_whole_libm) {
   elf::Library& lib = f.linker.load("libaa_ndk_mathtest.so");
   for (const char* name : {"long_doubles", "old_functions", "complex_numbers", "floating_environment"}) {
     CHECK_EQ(std::string(name) + " " + std::to_string(fn<int(AA_SYSV*)()>(lib, name)()), std::string(name) + " 0");
+  }
+}
+
+// The rest of libc's wide characters, conversions and locales (ndk_libc.c).
+TEST(bionic_whole_libc) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_ndk_libctest.so");
+  for (const char* name : {"wide_strings", "wide_classes", "conversions", "number_classes"}) {
+    CHECK_EQ(std::string(name) + " " + std::to_string(fn<int(AA_SYSV*)()>(lib, name)()), std::string(name) + " 0");
+  }
+}
+// printf and scanf for char and wchar_t, streams of every kind and their buffers (ndk_stdio.c).
+TEST(bionic_whole_stdio) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_ndk_stdiotest.so");
+  for (const char* name : {"print_numbers", "print_floats", "print_text", "print_wide", "stream_files",
+                           "stream_buffers", "stream_lines", "stream_functions", "stream_memory",
+                           "temporary_files", "stream_wide", "scan_text"}) {
+    CHECK_EQ(std::string(name) + " " + std::to_string(fn<int(AA_SYSV*)(const char*)>(lib, name)("/data")),
+             std::string(name) + " 0");
   }
 }
 

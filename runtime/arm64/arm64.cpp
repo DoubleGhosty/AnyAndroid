@@ -61,7 +61,7 @@ constexpr size_t kExtraStackWords = 8;
 // format and of the va_list among its arguments.
 // kJni: a JNI function whose va_list holds the arguments of the method named by its jmethodID
 // argument (format_arg).
-enum class VaKind : uint8_t { kNone, kPrintf, kWidePrintf, kScanf, kJni };
+enum class VaKind : uint8_t { kNone, kPrintf, kWidePrintf, kScanf, kWideScanf, kJni };
 // indirect_result: the function returns a structure in memory (guest_indirect_result), at the
 // address AAPCS64 passes in X8 and System V as a hidden first argument.
 // by_value: an argument that is a structure on the stack for System V (guest_by_value).
@@ -111,7 +111,12 @@ constexpr VaFunction kVaFunctions[] = {
     {"__android_log_vprint", VaKind::kPrintf, 2, 3}, {"vsyslog", VaKind::kPrintf, 1, 2},
     {"vswprintf", VaKind::kWidePrintf, 2, 3},    {"vsscanf", VaKind::kScanf, 1, 2},
     {"vfscanf", VaKind::kScanf, 1, 2},           {"vscanf", VaKind::kScanf, 0, 1},
-    {"gzvprintf", VaKind::kPrintf, 1, 2},
+    {"gzvprintf", VaKind::kPrintf, 1, 2},        {"vfwprintf", VaKind::kWidePrintf, 1, 2},
+    {"vwprintf", VaKind::kWidePrintf, 0, 1},     {"vswscanf", VaKind::kWideScanf, 1, 2},
+    {"vfwscanf", VaKind::kWideScanf, 1, 2},      {"vwscanf", VaKind::kWideScanf, 0, 1},
+    {"vwarn", VaKind::kPrintf, 0, 1},            {"vwarnx", VaKind::kPrintf, 0, 1},
+    {"verr", VaKind::kPrintf, 1, 2},             {"verrx", VaKind::kPrintf, 1, 2},
+    {"error$va", VaKind::kPrintf, 2, 3},         {"error_at_line$va", VaKind::kPrintf, 4, 5},
 };
 // The variadic functions and those that take a va_list in their place: the arguments past the
 // registers are found by the format, whatever their number, and in System V's order (which differs
@@ -132,6 +137,17 @@ constexpr std::pair<std::string_view, std::string_view> kVariadic[] = {
     {"fscanf", "vfscanf"},
     {"scanf", "vscanf"},
     {"gzprintf", "gzvprintf"},
+    {"fwprintf", "vfwprintf"},
+    {"wprintf", "vwprintf"},
+    {"swscanf", "vswscanf"},
+    {"fwscanf", "vfwscanf"},
+    {"wscanf", "vwscanf"},
+    {"warn", "vwarn"},
+    {"warnx", "vwarnx"},
+    {"err", "verr"},
+    {"errx", "verrx"},
+    {"error", "error$va"},
+    {"error_at_line", "error_at_line$va"},
 };
 
 struct Imports {
@@ -232,106 +248,22 @@ class VaConverter {
   void integer() { slots_.push_back(read_integer()); }
   void floating() { slots_.push_back(read_floating()); }
 
-  // The arguments a printf format consumes (bionic's vfprintf: flags, `*` width and precision,
-  // length modifiers, conversions). With positions (`%n$`, `*n$`), as its __find_arguments: each
-  // conversion takes the next position, `%n$` setting it, `*n$` naming its own; the arguments are
-  // read in position order by their types (a position no conversion names as an int), then put
-  // back in the order of the conversions, for a format without positions (format()): the shims'
-  // printf reads its arguments in order.
-  template <typename Char>
-  void printf_format(const Char* f) {
-    enum class Kind : uint8_t { kInt, kDouble, kQuad };
-    constexpr size_t kMaxPosition = 256;
-    std::vector<Kind> kinds(1);   // by position, from 1
-    std::vector<size_t> uses;     // the positions, in the order the conversions consume them
-    std::basic_string<Char> plain;
-    bool positional = false;
-    size_t next = 1;
-    auto take = [&](size_t position, Kind kind) {
-      if (position >= kinds.size()) kinds.resize(position + 1, Kind::kInt);
-      kinds[position] = kind;
-      uses.push_back(position);
-    };
-    // Digits then `$` at p: the position (p after the `$`); 0 otherwise (p unchanged).
-    auto position = [&](const Char*& p) -> size_t {
-      const Char* q = p;
-      size_t n = 0;
-      while (*q >= '0' && *q <= '9' && n <= kMaxPosition) n = n * 10 + size_t(*q++ - '0');
-      if (q == p || *q != '$' || n == 0 || n > kMaxPosition) return 0;
-      p = q + 1;
-      positional = true;
-      return n;
-    };
-    while (*f) {
-      if (*f != '%') {
-        plain += *f++;
-        continue;
-      }
-      plain += *f++;
-      if (*f == '%') {
-        plain += *f++;
-        continue;
-      }
-      if (size_t n = position(f)) next = n;
-      bool quad_length = false;
-      for (;;) {
-        Char c = *f;
-        if (c == '*') {
-          ++f;
-          size_t n = position(f);
-          take(n ? n : next++, Kind::kInt);
-          plain += c;
-          continue;
-        }
-        if (c == 'L') {
-          quad_length = true;
-        } else if (!(c == '-' || c == '+' || c == ' ' || c == '#' || c == '0' || c == '\'' || c == '.' ||
-                     (c >= '1' && c <= '9') || c == 'h' || c == 'l' || c == 'j' || c == 'z' || c == 't' ||
-                     c == 'q')) {
+  // The arguments a printf format takes (the shims' own reading of it), in their order, that of
+  // their numbers with positions (%1$d): the order the shims read them in as well.
+  void printf_arguments(const std::vector<bionic::FormatArgument>& arguments) {
+    for (const bionic::FormatArgument argument : arguments) {
+      switch (argument) {
+        case bionic::FormatArgument::kInteger: integer(); break;
+        case bionic::FormatArgument::kDouble: floating(); break;
+        case bionic::FormatArgument::kQuad: {
+          if (slots_.size() % 2) slots_.push_back(0);  // the overflow area keeps it 16-byte aligned
+          const std::array<uint64_t, 2> v = read_quad();
+          slots_.insert(slots_.end(), v.begin(), v.end());
           break;
         }
-        plain += c;
-        ++f;
-      }
-      Char c = *f;
-      if (!c) break;
-      plain += c;
-      ++f;
-      if (c == 'f' || c == 'F' || c == 'e' || c == 'E' || c == 'g' || c == 'G' || c == 'a' || c == 'A') {
-        take(next++, quad_length ? Kind::kQuad : Kind::kDouble);
-      } else if (c != 'm') {
-        take(next++, Kind::kInt);
-      }
-    }
-    std::vector<std::array<uint64_t, 2>> values(kinds.size());
-    for (size_t i = 1; i < kinds.size(); ++i) {
-      if (kinds[i] == Kind::kQuad) {
-        values[i] = read_quad();
-      } else {
-        values[i][0] = kinds[i] == Kind::kDouble ? read_floating() : read_integer();
-      }
-    }
-    for (size_t at : uses) {
-      if (kinds[at] == Kind::kQuad) {
-        if (slots_.size() % 2) slots_.push_back(0);  // the overflow area keeps it 16-byte aligned
-        slots_.push_back(values[at][0]);
-        slots_.push_back(values[at][1]);
-      } else {
-        slots_.push_back(values[at][0]);
-      }
-    }
-    if (positional) {
-      if constexpr (std::is_same_v<Char, char>) {
-        narrow_ = std::move(plain);
-        format_ = narrow_.c_str();
-      } else {
-        wide_ = std::move(plain);
-        format_ = wide_.c_str();
       }
     }
   }
-  // The format to pass instead of the guest's (its positions taken out), or null.
-  const void* format() const { return format_; }
   // The parameters of a JNI method signature, "(...)R": doubles and floats (promoted to double, as
   // varargs) from the vector registers, everything else (int, long, references) 8-byte slots.
   void jni_signature(const char* s) {
@@ -349,7 +281,8 @@ class VaConverter {
     }
   }
   // scanf: one pointer per conversion not suppressed by `*`.
-  void scanf_format(const char* f) {
+  template <typename Char>
+  void scanf_format(const Char* f) {
     while (*f) {
       if (*f++ != '%') continue;
       if (*f == '%') {
@@ -358,7 +291,7 @@ class VaConverter {
       }
       bool suppressed = *f == '*';
       while (*f && !((*f >= 'a' && *f <= 'z' && *f != 'h' && *f != 'l' && *f != 'j' && *f != 'z' && *f != 't' &&
-                      *f != 'q' && *f != 'm') || (*f >= 'A' && *f <= 'Z' && *f != 'L') || *f == '[')) {
+                      *f != 'q' && *f != 'w' && !(*f == 'm' && sizeof(Char) == 1)) || (*f >= 'A' && *f <= 'Z' && *f != 'L') || *f == '[')) {
         ++f;
       }
       if (!*f) break;
@@ -418,9 +351,6 @@ class VaConverter {
   A64VaList a_;
   std::vector<uint64_t> slots_;
   SysvVaList sysv_{};
-  std::string narrow_;
-  std::u32string wide_;
-  const void* format_ = nullptr;
 };
 
 // See host_call.S.
@@ -957,10 +887,15 @@ void Translator::call_host(const Import& im) {
     } else {
       va.emplace(x[im.va_arg]);
     }
-    if (im.va == VaKind::kPrintf) va->printf_format(reinterpret_cast<const char*>(uintptr_t(x[im.format_arg])));
-    if (im.va == VaKind::kWidePrintf) va->printf_format(reinterpret_cast<const char32_t*>(uintptr_t(x[im.format_arg])));
-    if (const void* format = va->format()) c.gpr[im.format_arg] = reinterpret_cast<uintptr_t>(format);
-    if (im.va == VaKind::kScanf) va->scanf_format(reinterpret_cast<const char*>(uintptr_t(x[im.format_arg])));
+    const auto format = uintptr_t(x[im.format_arg]);
+    if (im.va == VaKind::kPrintf && format) {
+      va->printf_arguments(bionic::format_arguments(reinterpret_cast<const char*>(format)));
+    }
+    if (im.va == VaKind::kWidePrintf) {
+      va->printf_arguments(bionic::format_arguments(reinterpret_cast<const char32_t*>(format)));
+    }
+    if (im.va == VaKind::kScanf) va->scanf_format(reinterpret_cast<const char*>(format));
+    if (im.va == VaKind::kWideScanf) va->scanf_format(reinterpret_cast<const char32_t*>(format));
     if (im.va == VaKind::kJni) {
       const char* (*signature)(uint64_t) = va_functions().jni_signature;
       va->jni_signature(signature ? signature(x[im.format_arg]) : nullptr);

@@ -1,12 +1,9 @@
-// locale.h, wchar.h and wctype.h as bionic implements them (android-17.0.0_r1: libc/bionic
-// locale.cpp, wchar.cpp, mbrtoc32.cpp, c32rtomb.cpp). bionic knows two locales, "C" (POSIX) and
-// "C.UTF-8" (en_US.UTF-8); multibyte conversions are always UTF-8, and the *_l variants ignore
-// their locale (bionic aliases them). wchar_t is 32 bits on Android (char32_t here, never the
-// host's 16-bit wchar_t). Wide character classes beyond ASCII come from Windows' Unicode tables
-// (GetStringTypeW, LCMapStringEx) for the BMP where bionic asks ICU: the same classes for the
-// common cases, not necessarily for every code point.
-#include <windows.h>
-
+// locale.h, langinfo.h, uchar.h and wchar.h's conversions as bionic implements them
+// (android-17.0.0_r1: libc/bionic locale.cpp, langinfo.cpp, wchar.cpp, mbrtoc32.cpp, c32rtomb.cpp,
+// mbrtoc16.cpp, c16rtomb.cpp). bionic knows two locales, "C" (POSIX) and "C.UTF-8" (en_US.UTF-8);
+// multibyte conversions are always UTF-8, and the *_l variants ignore their locale (bionic aliases
+// them). wchar_t is 32 bits on Android (char32_t here, never the host's 16-bit wchar_t). Wide
+// strings and classes: wide.cpp.
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -23,7 +20,6 @@ namespace aa::bionic {
 
 namespace {
 
-constexpr int kEILSEQ = 84;
 constexpr size_t kIllegal = size_t(-1), kIncomplete = size_t(-2);
 constexpr uint32_t kWEOF = 0xffffffffu;
 constexpr int kLcCtype = 0, kLcIdentification = 12, kLcAllMask = 0x1fbf;  // all but LC_ALL's bit 6
@@ -102,11 +98,6 @@ Lconv* AA_SYSV bi_localeconv() {
 
 // --- Multibyte and wide characters (mbrtoc32.cpp, c32rtomb.cpp, wchar.cpp) ----------------------
 
-// mbstate_t on LP64: four bytes of the sequence so far, four reserved.
-struct MbState {
-  uint8_t seq[4];
-  uint8_t reserved[4];
-};
 bool initial(const MbState* s) { return !s->seq[0] && !s->seq[1] && !s->seq[2] && !s->seq[3]; }
 size_t so_far(const MbState* s) { return s->seq[2] ? 3 : s->seq[1] ? 2 : s->seq[0] ? 1 : 0; }
 void reset(MbState* s) { std::memset(s->seq, 0, 4); }
@@ -322,46 +313,83 @@ size_t AA_SYSV bi_wcsrtombs(char* dst, const char32_t** src, size_t len, MbState
   return bi_wcsnrtombs(dst, src, SIZE_MAX, len, ps);
 }
 
-// --- Wide strings ---------------------------------------------------------------------------------
+// --- mbstowcs, wcstombs, wctomb, mblen (OpenBSD's) ------------------------------------------------
 
-size_t AA_SYSV bi_wcslen(const char32_t* s) {
-  size_t n = 0;
-  while (s[n]) ++n;
-  return n;
+size_t AA_SYSV bi_mbstowcs(char32_t* dst, const char* src, size_t n) {
+  MbState state{};
+  return bi_mbsrtowcs(dst, &src, n, &state);
 }
-int AA_SYSV bi_wcscmp(const char32_t* a, const char32_t* b) {
-  for (; *a && *a == *b; ++a, ++b) {}
-  return int32_t(*a) < int32_t(*b) ? -1 : int32_t(*a) > int32_t(*b) ? 1 : 0;  // wchar_t is signed
+size_t AA_SYSV bi_wcstombs(char* dst, const char32_t* src, size_t n) {
+  MbState state{};
+  return bi_wcsrtombs(dst, &src, n, &state);
 }
-size_t AA_SYSV bi_wcsxfrm(char32_t* dst, const char32_t* src, size_t n) {  // wcslcpy
-  size_t len = bi_wcslen(src);
-  if (n) {
-    size_t c = std::min(len, n - 1);
-    std::memcpy(dst, src, c * 4);
-    dst[c] = 0;
+int AA_SYSV bi_wctomb(char* s, char32_t c) {
+  static MbState state;
+  if (!s) {
+    reset(&state);
+    return 0;
   }
-  return len;
+  const size_t r = bi_wcrtomb(s, c, &state);
+  return r == kIllegal ? -1 : int(r);
 }
-char32_t* AA_SYSV bi_wmemchr(const char32_t* s, char32_t c, size_t n) {
-  for (size_t i = 0; i < n; ++i) {
-    if (s[i] == c) return const_cast<char32_t*>(s + i);
+int AA_SYSV bi_mblen(const char* s, size_t n) {
+  MbState state{};
+  return int(bi_mbrlen(s, n, &state));  // -2 for an incomplete character, as bionic's
+}
+
+// --- UTF-16 (mbrtoc16.cpp, c16rtomb.cpp) ----------------------------------------------------------
+
+// A character beyond the BMP comes in two calls: its length with the high surrogate, then -3 with
+// the low one, kept in the state (byte 3 set).
+size_t AA_SYSV bi_mbrtoc16(char16_t* pc, const char* s, size_t n, MbState* ps) {
+  static MbState priv;
+  MbState* state = ps ? ps : &priv;
+  char16_t ignored;
+  if (!pc) pc = &ignored;
+  if (state->seq[3]) {
+    *pc = char16_t(state->seq[1] << 8 | state->seq[0]);
+    reset(state);
+    return size_t(-3);
   }
-  return nullptr;
-}
-int AA_SYSV bi_wmemcmp(const char32_t* a, const char32_t* b, size_t n) {
-  for (size_t i = 0; i < n; ++i) {
-    if (a[i] != b[i]) return int32_t(a[i]) < int32_t(b[i]) ? -1 : 1;
+  char32_t c = 0;
+  const size_t length = bi_mbrtowc(&c, s, n, state);
+  if (length == kIllegal || length == kIncomplete) return length;
+  reset(state);
+  if (length == 0) return 0;  // *pc untouched, as bionic
+  if (c < 0x10000) {
+    *pc = char16_t(c);
+    return length;
   }
-  return 0;
+  c -= 0x10000;
+  const auto low = char16_t(0xdc00 | (c & 0x3ff));
+  state->seq[0] = uint8_t(low);
+  state->seq[1] = uint8_t(low >> 8);
+  state->seq[3] = uint8_t(length);
+  *pc = char16_t(0xd800 | c >> 10);
+  return length;
 }
-char32_t* AA_SYSV bi_wmemmove(char32_t* d, const char32_t* s, size_t n) {
-  std::memmove(d, s, n * 4);
-  return d;
+size_t AA_SYSV bi_c16rtomb(char* s, char16_t c, MbState* ps) {
+  static MbState priv;
+  MbState* state = ps ? ps : &priv;
+  const bool low = c >= 0xdc00 && c < 0xe000;
+  if (initial(state)) {
+    if (low) return illegal(kEINVAL, state);
+    if (c < 0xd800 || c >= 0xe000) return bi_wcrtomb(s, c, state);
+    // As bionic: U+D800 leaves the state as it was, and its low surrogate is then refused.
+    const char32_t high = char32_t(c & ~0xd800) << 10;
+    state->seq[3] = uint8_t(high >> 16);
+    state->seq[2] = uint8_t(high >> 8);
+    return 0;
+  }
+  if (!low) return illegal(kEINVAL, state);
+  const char32_t whole = (char32_t(state->seq[3]) << 16 | char32_t(state->seq[2]) << 8 | char32_t(c & ~0xdc00)) + 0x10000;
+  MbState fresh{};
+  const size_t length = bi_wcrtomb(s, whole, &fresh);
+  reset(state);
+  return length;
 }
-char32_t* AA_SYSV bi_wmemset(char32_t* s, char32_t c, size_t n) {
-  for (size_t i = 0; i < n; ++i) s[i] = c;
-  return s;
-}
+
+// --- Numbers ----------------------------------------------------------------------------------------
 
 // wcsto*: the ASCII prefix converted as the narrow function does, the end mapped back (a
 // number is ASCII only).
@@ -376,12 +404,6 @@ T wide_number(const char32_t* s, char32_t** end, F convert) {
   else if (errno == EINVAL) set_errno(kEINVAL);
   if (end) *end = const_cast<char32_t*>(s) + (e - narrow.c_str());
   return v;
-}
-int64_t AA_SYSV bi_wcstol(const char32_t* s, char32_t** e, int base) {
-  return parse_integer<int64_t>(s, e, base);
-}
-uint64_t AA_SYSV bi_wcstoul(const char32_t* s, char32_t** e, int base) {
-  return parse_integer<uint64_t>(s, e, base);
 }
 double AA_SYSV bi_wcstod(const char32_t* s, char32_t** e) {
   return wide_number<double>(s, e, [](const char* n, char** x) { return std::strtod(n, x); });
@@ -398,58 +420,6 @@ __float128 AA_SYSV bi_strtold(const char* s, char** end) {
   __float128 v = strtoflt128(s, end);
   if (errno == ERANGE) set_errno(kERANGE);
   return v;
-}
-
-// --- Wide character classes (wctype.h) ------------------------------------------------------------
-
-WORD ctype1(uint32_t c) {
-  if (c > 0xffff) return 0;
-  wchar_t w = wchar_t(c);
-  WORD t = 0;
-  GetStringTypeW(CT_CTYPE1, &w, 1, &t);
-  return t;
-}
-int AA_SYSV bi_iswalpha(uint32_t c) {
-  if (c < 0x80) return (c | 32) - 'a' < 26;
-  return c > 0xffff ? 1 : (ctype1(c) & C1_ALPHA) != 0;
-}
-int AA_SYSV bi_iswdigit(uint32_t c) { return c - '0' < 10; }
-int AA_SYSV bi_iswxdigit(uint32_t c) { return c - '0' < 10 || (c | 32) - 'a' < 6; }
-int AA_SYSV bi_iswupper(uint32_t c) { return c < 0x80 ? c - 'A' < 26 : (ctype1(c) & C1_UPPER) != 0; }
-int AA_SYSV bi_iswlower(uint32_t c) { return c < 0x80 ? c - 'a' < 26 : (ctype1(c) & C1_LOWER) != 0; }
-int AA_SYSV bi_iswspace(uint32_t c) {
-  if (c < 0x80) return c == ' ' || (c >= '\t' && c <= '\r');
-  return c != 0xa0 && c != 0x2007 && c != 0x202f && (ctype1(c) & C1_SPACE) != 0;  // no-break spaces are not
-}
-int AA_SYSV bi_iswblank(uint32_t c) {
-  if (c < 0x80) return c == ' ' || c == '\t';
-  return (ctype1(c) & C1_BLANK) != 0;
-}
-int AA_SYSV bi_iswcntrl(uint32_t c) { return c < 0x20 || (c >= 0x7f && c < 0xa0) || c == 0x2028 || c == 0x2029; }
-int AA_SYSV bi_iswpunct(uint32_t c) {
-  if (c < 0x80) return c > 0x20 && c < 0x7f && !bi_iswalpha(c) && !bi_iswdigit(c);
-  return (ctype1(c) & C1_PUNCT) != 0;
-}
-int AA_SYSV bi_iswprint(uint32_t c) {
-  if (c < 0x80) return c >= 0x20 && c < 0x7f;
-  if (c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff)) return 0;
-  return !bi_iswcntrl(c) && (c > 0xffff || ctype1(c) != 0);
-}
-int AA_SYSV bi_iswalnum(uint32_t c) { return bi_iswalpha(c) || bi_iswdigit(c); }
-int AA_SYSV bi_iswgraph(uint32_t c) { return bi_iswprint(c) && !bi_iswspace(c); }
-uint32_t map_case(uint32_t c, DWORD flag) {
-  if (c > 0xffff || (c >= 0xd800 && c <= 0xdfff)) return c;
-  wchar_t in = wchar_t(c), out = 0;
-  if (LCMapStringEx(LOCALE_NAME_INVARIANT, flag, &in, 1, &out, 1, nullptr, nullptr, 0) != 1) return c;
-  return out;
-}
-uint32_t AA_SYSV bi_towlower(uint32_t c) {
-  if (c < 0x80) return c - 'A' < 26 ? c + 32 : c;
-  return map_case(c, LCMAP_LOWERCASE);
-}
-uint32_t AA_SYSV bi_towupper(uint32_t c) {
-  if (c < 0x80) return c - 'a' < 26 ? c - 32 : c;
-  return map_case(c, LCMAP_UPPERCASE);
 }
 
 // --- strxfrm, strftime ------------------------------------------------------------------------------
@@ -608,22 +578,34 @@ constexpr char kCtypeTable[1 + 256] = {
 };
 const char* g_ctype = kCtypeTable;
 
-// nl_langinfo (bionic's langinfo.cpp): CODESET (1) is "UTF-8" in bionic's C.UTF-8 locale; the
-// other items' texts (days, months, formats) are not kept here: "" (bionic gives the C ones).
-const char* AA_SYSV bi_nl_langinfo(int item) { return item == 1 ? "UTF-8" : ""; }
+// wcsftime (FreeBSD's): strftime on the format in UTF-8, the result back in wide characters.
+size_t AA_SYSV bi_wcsftime(char32_t* out, size_t max, const char32_t* format, const Tm* t) {
+  if (max >= SIZE_MAX / 4) return set_errno(kEINVAL), 0;
+  const size_t length = bi_wcstombs(nullptr, format, 0);
+  if (length == kIllegal) return 0;
+  std::string narrow(length + 1, '\0');
+  bi_wcstombs(narrow.data(), format, length + 1);
+  std::string text;
+  put_strftime(text, narrow.c_str(), t);
+  if (text.size() >= max) return set_errno(kERANGE), 0;
+  const size_t n = bi_mbstowcs(out, text.c_str(), max);
+  return n == kIllegal ? 0 : n;
+}
 
-// iconv (API 28): bionic converts between UTF-8, UTF-16 and UTF-32 variants, ASCII and
-// ISO-8859-1. Not here: iconv_open fails with EINVAL ("conversion not supported"), as for a pair
-// it does not know.
-void* AA_SYSV bi_iconv_open(const char*, const char*) {
-  set_errno(kEINVAL);
-  return reinterpret_cast<void*>(intptr_t(-1));
+// nl_langinfo (langinfo.cpp), by item (langinfo.h: CODESET is 1, CRNCYSTR 55).
+const char* AA_SYSV bi_nl_langinfo(int item) {
+  static const char* const kItems[] = {
+      nullptr, "UTF-8", "%F %T %z", "%F", "%T", "%I:%M:%S %p", "AM", "PM",
+      "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+      "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat",
+      "January", "February", "March", "April", "May", "June",
+      "July", "August", "September", "October", "November", "December",
+      "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+      "", "", "", "", "", ".", "", "^[yY]", "^[nN]", ""};
+  static_assert(std::size(kItems) == 56);
+  if (item == 1) return bi_ctype_get_mb_cur_max() == 1 ? "ASCII" : "UTF-8";
+  return item > 0 && item < int(std::size(kItems)) ? kItems[item] : "";
 }
-size_t AA_SYSV bi_iconv(void*, char**, size_t*, char**, size_t*) {
-  set_errno(kEBADF);
-  return size_t(-1);
-}
-int AA_SYSV bi_iconv_close(void*) { return fail(kEBADF); }
 
 }  // namespace
 
@@ -632,11 +614,15 @@ size_t decode_utf8(char32_t* c, const char* s, size_t n) {
   return bi_mbrtowc(c, s, n, &state);
 }
 
+size_t decode_utf8(char32_t* c, const char* s, size_t n, MbState* state) { return bi_mbrtowc(c, s, n, state); }
+
+size_t encode_utf8(char* s, char32_t c) {
+  MbState state{};
+  return bi_wcrtomb(s, c, &state);
+}
+
 void add_locale(Table& t) {
   t["nl_langinfo"] = addr(&bi_nl_langinfo);
-  t["iconv_open"] = addr(&bi_iconv_open);
-  t["iconv"] = addr(&bi_iconv);
-  t["iconv_close"] = addr(&bi_iconv_close);
   t["_ctype_"] = &g_ctype;
   t["setlocale"] = addr(&bi_setlocale);
   t["newlocale"] = addr(&bi_newlocale);
@@ -658,37 +644,17 @@ void add_locale(Table& t) {
   t["mbsrtowcs"] = addr(&bi_mbsrtowcs);
   t["wcsnrtombs"] = addr(&bi_wcsnrtombs);
   t["wcsrtombs"] = addr(&bi_wcsrtombs);
-  t["wcslen"] = addr(&bi_wcslen);
-  t["wcscmp"] = addr(&bi_wcscmp);
-  t["wcscoll"] = addr(&bi_wcscmp);
-  t["wcsxfrm"] = addr(&bi_wcsxfrm);
-  t["wmemchr"] = addr(&bi_wmemchr);
-  t["wmemcmp"] = addr(&bi_wmemcmp);
-  t["wmemcpy"] = addr(&bi_wmemmove);
-  t["wmemmove"] = addr(&bi_wmemmove);
-  t["wmemset"] = addr(&bi_wmemset);
-  t["wcstol"] = addr(&bi_wcstol);
-  t["wcstoll"] = addr(&bi_wcstol);
-  t["wcstoul"] = addr(&bi_wcstoul);
-  t["wcstoull"] = addr(&bi_wcstoul);
+  t["mbstowcs"] = addr(&bi_mbstowcs);
+  t["wcstombs"] = addr(&bi_wcstombs);
+  t["wctomb"] = addr(&bi_wctomb);
+  t["mblen"] = addr(&bi_mblen);
+  t["mbrtoc16"] = addr(&bi_mbrtoc16);
+  t["c16rtomb"] = addr(&bi_c16rtomb);
+  t["wcsftime"] = addr(&bi_wcsftime);
   t["wcstod"] = addr(&bi_wcstod);
   t["wcstof"] = addr(&bi_wcstof);
   t["wcstold"] = addr(&bi_wcstold);
   t["strtold"] = addr(&bi_strtold);
-  t["iswalpha"] = addr(&bi_iswalpha);
-  t["iswalnum"] = addr(&bi_iswalnum);
-  t["iswdigit"] = addr(&bi_iswdigit);
-  t["iswxdigit"] = addr(&bi_iswxdigit);
-  t["iswupper"] = addr(&bi_iswupper);
-  t["iswlower"] = addr(&bi_iswlower);
-  t["iswspace"] = addr(&bi_iswspace);
-  t["iswblank"] = addr(&bi_iswblank);
-  t["iswcntrl"] = addr(&bi_iswcntrl);
-  t["iswpunct"] = addr(&bi_iswpunct);
-  t["iswprint"] = addr(&bi_iswprint);
-  t["iswgraph"] = addr(&bi_iswgraph);
-  t["towlower"] = addr(&bi_towlower);
-  t["towupper"] = addr(&bi_towupper);
   t["strxfrm"] = addr(&bi_strxfrm);
   t["strftime"] = addr(&bi_strftime);
   // The *_l variants: bionic's __strong_alias of the function without locale (the extra
@@ -696,8 +662,9 @@ void add_locale(Table& t) {
   for (const char* name : {"isalnum", "isalpha", "isblank", "iscntrl", "isdigit", "isgraph", "islower", "isprint",
                            "ispunct", "isspace", "isupper", "isxdigit", "tolower", "toupper", "iswalnum", "iswalpha",
                            "iswblank", "iswcntrl", "iswdigit", "iswgraph", "iswlower", "iswprint", "iswpunct",
-                           "iswspace", "iswupper", "iswxdigit", "towlower", "towupper", "strcoll", "strxfrm",
-                           "wcscoll", "wcsxfrm", "strftime", "strtod", "strtof", "strtold", "strtol", "strtoll",
+                           "iswspace", "iswupper", "iswxdigit", "iswctype", "towlower", "towupper", "towctrans",
+                           "wctype", "wctrans", "strcoll", "strxfrm", "strcasecmp", "strncasecmp", "strerror",
+                           "wcscoll", "wcsxfrm", "wcscasecmp", "wcsncasecmp", "nl_langinfo", "strftime", "wcsftime", "strtod", "strtof", "strtold", "strtol", "strtoll",
                            "strtoul", "strtoull", "wcstod", "wcstof", "wcstold", "wcstol", "wcstoll", "wcstoul",
                            "wcstoull", "mbsrtowcs", "wcsrtombs"}) {
     auto it = t.find(name);

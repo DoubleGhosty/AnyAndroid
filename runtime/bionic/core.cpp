@@ -28,6 +28,8 @@ const Table& table() {
     add_stdlib(t);
     add_math(t);
     add_stdio(t);
+    add_print(t);
+    add_memory_streams(t);
     add_files(t);
     add_threads(t);
     add_time(t);
@@ -46,38 +48,9 @@ const Table& table() {
     add_looper(t);
     add_sensor(t);
     add_choreographer(t);
+    add_wide(t);
+    add_iconv(t);
     add_locale(t);
-    // The *_l functions of an explicit locale: bionic ignores the locale (its only one is
-    // "C.UTF-8", libc/bionic/locale.cpp) and calls the plain function. The locale is their last
-    // argument, which the plain function does not read (x86_64 SysV): the same address serves.
-    // (The table's keys are views: the names are literals.)
-    static const std::pair<const char*, const char*> kLocaleVariants[] = {
-        {"iswalpha_l", "iswalpha"},
-        {"iswblank_l", "iswblank"},
-        {"iswcntrl_l", "iswcntrl"},
-        {"iswdigit_l", "iswdigit"},
-        {"iswlower_l", "iswlower"},
-        {"iswprint_l", "iswprint"},
-        {"iswpunct_l", "iswpunct"},
-        {"iswspace_l", "iswspace"},
-        {"iswupper_l", "iswupper"},
-        {"iswxdigit_l", "iswxdigit"},
-        {"strcoll_l", "strcoll"},
-        {"strftime_l", "strftime"},
-        {"strtod_l", "strtod"},
-        {"strtof_l", "strtof"},
-        {"strtold_l", "strtold"},
-        {"strtoll_l", "strtoll"},
-        {"strtoull_l", "strtoull"},
-        {"strxfrm_l", "strxfrm"},
-        {"towlower_l", "towlower"},
-        {"towupper_l", "towupper"},
-        {"wcscoll_l", "wcscoll"},
-        {"wcsxfrm_l", "wcsxfrm"}};
-    for (const auto& [variant, plain] : kLocaleVariants) {
-      auto it = t.find(plain);
-      if (it != t.end() && !t.count(variant)) t[variant] = it->second;
-    }
     return t;
   }();
   return all;

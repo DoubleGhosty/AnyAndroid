@@ -1,7 +1,7 @@
-// The scanf family (stdio.h) as bionic's vfscanf.cpp and parsefloat.c (android-17.0.0_r1) read,
-// character by character, from a string (sscanf, vsscanf) or a stream (stdio.cpp), and swprintf on
-// the shims' printf. The conversions of C23 (%b, 0b under %i, %w8d) and POSIX's %ms with their
-// lengths; a long double (%Lf) is IEEE binary128, as on Android x86_64 (libquadmath parses it).
+// The scanf family (stdio.h, wchar.h) as bionic's vfscanf.cpp, vfwscanf.cpp and parsefloat.c
+// (android-17.0.0_r1) read, character by character, from a string or a stream. The conversions of
+// C23 (%b, 0b under %i, %w8d) and POSIX's %ms (of the char functions only) with their lengths; a
+// long double (%Lf) is IEEE binary128, as on Android x86_64 (libquadmath parses it).
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
@@ -10,12 +10,25 @@
 #include <vector>
 
 #include "bionic/internal.h"
+#include "bionic/stream.h"
 
 extern "C" __float128 strtoflt128(const char* s, char** end);  // libquadmath
 
 namespace aa::bionic {
 
 namespace {
+
+// What gives its characters one by one: bytes, or code points under a wchar_t format.
+class Source {
+ public:
+  virtual int peek() = 0;             // the next character, -1 at the end
+  virtual void next() = 0;            // past it
+  virtual void back(char32_t c) = 0;  // the last character read, given back (ungetc, ungetwc)
+  virtual void fail() {}              // an invalid multibyte sequence: a stream's error indicator
+
+ protected:
+  ~Source() = default;
+};
 
 bool space(int c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
 bool digit(int c) { return c >= '0' && c <= '9'; }
@@ -213,6 +226,32 @@ const char* scan_set(const char* f, bool (&set)[256]) {
   }
 }
 
+// The same for a wchar_t format, read at each character (bionic's in_ccl).
+bool in_wide_set(char32_t c, const char32_t* f) {
+  const bool member = *f != U'^';
+  if (!member) ++f;
+  if (*f == U'-' || *f == U']') {  // literal in the first place
+    if (*f == c) return member;
+    ++f;
+  }
+  while (*f && *f != U']') {
+    if (*f == U'-' && f[1] && f[1] != U']' && f[-1] <= f[1]) {
+      if (c >= f[-1] && c <= f[1]) return member;
+      f += 2;
+      continue;
+    }
+    if (*f == c) return member;
+    ++f;
+  }
+  return !member;
+}
+const char32_t* after_wide_set(const char32_t* f) {
+  if (*f == U'^') ++f;
+  if (*f == U']') ++f;
+  while (*f && *f != U']') ++f;
+  return *f ? f + 1 : f;
+}
+
 // What %c, %s and %[ write: the caller's array, or with 'm' one of malloc given at the end.
 class Text {
  public:
@@ -262,29 +301,32 @@ bool wide_character(Source& in, char32_t* c, std::string* bytes) {
   return false;
 }
 
-}  // namespace
-
-int scan(Source& source, const char* fmt, SysvVaList* ap) {
+template <typename Char>
+int scan(Source& source, const Char* fmt, SysvVaList* ap) {
+  constexpr bool kWide = sizeof(Char) == 4;
+  const auto blank = [](int c) { return kWide ? c >= 0 && wide_space(uint32_t(c)) : space(c); };
   // Counts what is read, for %n.
   struct Counted : Source {
     explicit Counted(Source& s) : source(s) {}
     int peek() override { return source.peek(); }
     void next() override { source.next(), ++count; }
-    void back(char c) override { source.back(c), --count; }
+    void back(char32_t c) override { source.back(c), --count; }
     void fail() override { source.fail(); }
     Source& source;
     uint64_t count = 0;
   } in(source);
   int assigned = 0;
   const auto input_failure = [&] { return assigned ? assigned : -1; };
-  for (const char* f = fmt;;) {
-    char c = *f++;
+  for (const Char* f = fmt;;) {
+    Char c = *f++;
     if (!c) return assigned;
-    if (space(c)) {
-      while (space(in.peek())) in.next();
+    if (blank(int(c))) {
+      const uint64_t before = in.count;
+      while (blank(in.peek())) in.next();
+      if (kWide) in.count = before;  // which %n does not count
       continue;
     }
-    bool suppress = false, allocated = false, literal = c != '%';
+    bool suppress = false, allocated = false, literal = c != Char('%');
     size_t width = 0;
     Len len = Len::kInt;
     if (!literal) {
@@ -296,27 +338,30 @@ int scan(Source& source, const char* fmt, SysvVaList* ap) {
           case 'L': len = Len::kLongDouble; break;
           case 'h': len = *f == 'h' ? (++f, Len::kChar) : Len::kShort; break;
           case 'l': len = *f == 'l' ? (++f, Len::kLong) : Len::kLong; break;
-          case 'm': allocated = true; break;
+          case 'm':
+            if (kWide) more = false;  // not known there: read as an unknown conversion
+            else allocated = true;
+            break;
           case 'w': {
             const bool fast = *f == 'f';
             if (fast) ++f;
             int size = 0;
-            while (digit(*f) && size < 1000) size = size * 10 + (*f++ - '0');
+            while (digit(int(*f)) && size < 1000) size = size * 10 + int(*f++ - Char('0'));
             len = exact_length(size, fast);
             break;
           }
           default:
-            if (digit(c)) width = width * 10 + size_t(c - '0');
+            if (digit(int(c))) width = width * 10 + size_t(c - Char('0'));
             else more = false;
             break;
         }
       }
-      literal = c == '%';
+      literal = c == Char('%');
     }
     if (literal) {
       const int got = in.peek();
       if (got < 0) return input_failure();
-      if (got != uint8_t(c)) return assigned;
+      if (got != (kWide ? int(c) : int(uint8_t(c)))) return assigned;
       in.next();
       continue;
     }
@@ -329,15 +374,46 @@ int scan(Source& source, const char* fmt, SysvVaList* ap) {
     if (allocated && !text) fortify_fatal("scanf 'm' only works with %c/%s/%[");
     if (allocated && suppress) fortify_fatal("scanf 'm' makes no sense with '*'");
     bool set[256];
-    if (c == '[') {
+    const Char* const wide_set = f;
+    if constexpr (kWide) {
+      if (c == '[') f = after_wide_set(f);
+    } else if (c == '[') {
       f = scan_set(f, set);
     } else if (c == 's') {
       for (int i = 0; i < 256; ++i) set[i] = !space(i);
     }
     if (c != 'c' && c != '[') {
-      while (space(in.peek())) in.next();
+      while (blank(in.peek())) in.next();
     }
-    if (in.peek() < 0) return input_failure();
+    if (in.peek() < 0 && !(kWide && c == '[')) return input_failure();
+    if constexpr (kWide) {
+      // To wchar_t as read, to char in UTF-8 with the width in bytes.
+      if (text) {
+        Text out(suppress, false, len == Len::kLong, ap);
+        size_t read = 0;
+        size_t left = width ? width : c == 'c' ? 1 : SIZE_MAX;
+        for (int got; left && (got = in.peek()) >= 0; ++read) {
+          if (c == 's' ? blank(got) : c == '[' && !in_wide_set(char32_t(got), wide_set)) break;
+          if (len == Len::kLong) {
+            out.put(char32_t(got));
+            --left;
+          } else {
+            char bytes[4];
+            const size_t n = encode_utf8(bytes, char32_t(got));
+            if (n == size_t(-1)) return input_failure();
+            if (n > left) break;
+            for (size_t i = 0; i < n; ++i) out.put(uint8_t(bytes[i]));
+            left -= n;
+          }
+          in.next();
+        }
+        if (c == 'c' && !read) return input_failure();
+        if (c == '[' && !read) return assigned;
+        out.finish(c != 'c');
+        if (!suppress) ++assigned;
+        continue;
+      }
+    }
     if (c == 'c') {
       Text out(suppress, allocated, len == Len::kLong, ap);
       for (size_t left = width ? width : 1; left && in.peek() >= 0; --left) {
@@ -363,7 +439,7 @@ int scan(Source& source, const char* fmt, SysvVaList* ap) {
           std::string bytes;
           if (!wide_character(in, &wide, &bytes)) return input_failure();
           if (c == '[' && wide < 0x80 && !set[wide]) {
-            while (!bytes.empty()) in.back(bytes.back()), bytes.pop_back();
+            while (!bytes.empty()) in.back(uint8_t(bytes.back())), bytes.pop_back();
             break;
           }
         }
@@ -409,83 +485,106 @@ int scan(Source& source, const char* fmt, SysvVaList* ap) {
   }
 }
 
-namespace {
+// --- What is read ---------------------------------------------------------------------------------
 
 // A string, whose NUL is the end.
-struct StringSource : Source {
+struct StringSource final : Source {
   explicit StringSource(const char* s) : at(s) {}
   int peek() override { return *at ? uint8_t(*at) : -1; }
   void next() override { ++at; }
-  void back(char) override { --at; }
+  void back(char32_t) override { --at; }
   const char* at;
 };
-int scan_string(const char* s, const char* fmt, SysvVaList* ap) {
+// One of wchar_t. As with a stream's, one character can wait to be read again: past it, what is
+// given back is lost, and the character looked at is one.
+struct WideStringSource final : Source {
+  explicit WideStringSource(const char32_t* s) : at(s) {}
+  int peek() override { return waiting >= 0 ? waiting : *at ? int(*at) : -1; }
+  void next() override {
+    if (waiting >= 0) waiting = -1;
+    else ++at;
+  }
+  void back(char32_t c) override {
+    if (peek() < 0) waiting = int(c);
+  }
+  const char32_t* at;
+  int waiting = -1;
+};
+struct StreamSource final : Source {
+  explicit StreamSource(Stream& f) : stream(f) {}
+  int peek() override {
+    const std::string_view in = stream.input();
+    return in.empty() ? -1 : uint8_t(in[0]);
+  }
+  void next() override { stream.consume(1); }
+  void back(char32_t c) override { stream.unget(char(c)); }
+  void fail() override { stream.error = true; }
+  Stream& stream;
+};
+struct WideStreamSource final : Source {
+  explicit WideStreamSource(Stream& f) : stream(f) {}
+  int peek() override {
+    const uint32_t c = stream.get_wide();
+    if (c == kWeof) return -1;
+    stream.unget_wide(c);
+    return int(c);
+  }
+  void next() override { stream.get_wide(); }
+  void back(char32_t c) override { stream.unget_wide(c); }
+  Stream& stream;
+};
+
+int AA_SYSV bi_vsscanf(const char* s, const char* fmt, SysvVaList* ap) {
   StringSource source(s);
   return scan(source, fmt, ap);
 }
+int AA_SYSV bi_vswscanf(const char32_t* s, const char32_t* fmt, SysvVaList* ap) {
+  WideStringSource source(s);
+  return scan(source, fmt, ap);
+}
+int AA_SYSV bi_vfscanf(Stream* f, const char* fmt, SysvVaList* ap) {
+  StreamGuard guard(checked(f, "vfscanf"));
+  f->orient(-1);
+  StreamSource source(*f);
+  return scan(source, fmt, ap);
+}
+int AA_SYSV bi_vfwscanf(Stream* f, const char32_t* fmt, SysvVaList* ap) {
+  StreamGuard guard(checked(f, "vfwscanf"));
+  f->orient(1);
+  WideStreamSource source(*f);
+  return scan(source, fmt, ap);
+}
+int AA_SYSV bi_vscanf(const char* fmt, SysvVaList* ap) { return bi_vfscanf(&standard_input(), fmt, ap); }
+int AA_SYSV bi_vwscanf(const char32_t* fmt, SysvVaList* ap) { return bi_vfwscanf(&standard_input(), fmt, ap); }
 
-int AA_SYSV bi_vsscanf(const char* str, const char* fmt, SysvVaList* ap) { return scan_string(str, fmt, ap); }
-int AA_SYSV bi_sscanf(const char* str, const char* fmt, ...) {
-  AA_SYSV_VA_START(ap, fmt);
-  int r = scan_string(str, fmt, AA_SYSV_VA_PTR(ap));
-  AA_SYSV_VA_END(ap);
-  return r;
-}
-
-// swprintf(wchar_t*, size_t, const wchar_t*, ...): the format in UTF-8 through the shims'
-// printf, the result back in UTF-32; -1 (EOVERFLOW) when it does not fit with its NUL. Wide
-// arguments (%ls, %lc) are not converted yet.
-std::string utf8_of(const char32_t* w) {
-  std::string out;
-  for (; *w; ++w) {
-    char32_t c = *w;
-    if (c < 0x80) out.push_back(char(c));
-    else if (c < 0x800) out += {char(0xc0 | (c >> 6)), char(0x80 | (c & 0x3f))};
-    else if (c < 0x10000) out += {char(0xe0 | (c >> 12)), char(0x80 | ((c >> 6) & 0x3f)), char(0x80 | (c & 0x3f))};
-    else out += {char(0xf0 | (c >> 18)), char(0x80 | ((c >> 12) & 0x3f)), char(0x80 | ((c >> 6) & 0x3f)), char(0x80 | (c & 0x3f))};
-  }
-  return out;
-}
-std::u32string utf32_of(const std::string& s) {
-  std::u32string out;
-  for (size_t i = 0; i < s.size();) {
-    uint8_t b = uint8_t(s[i]);
-    int n = b < 0x80 ? 1 : (b & 0xe0) == 0xc0 ? 2 : (b & 0xf0) == 0xe0 ? 3 : 4;
-    char32_t c = n == 1 ? b : n == 2 ? (b & 0x1f) : n == 3 ? (b & 0x0f) : (b & 0x07);
-    for (int k = 1; k < n && i + size_t(k) < s.size(); ++k) c = (c << 6) | (uint8_t(s[i + size_t(k)]) & 0x3f);
-    out.push_back(c);
-    i += size_t(n);
-  }
-  return out;
-}
-int AA_SYSV bi_vswprintf(char32_t* out, size_t n, const char32_t* fmt, SysvVaList* ap) {
-  std::u32string text = utf32_of(format(utf8_of(fmt).c_str(), ap));
-  if (n == 0 || text.size() >= n) {
-    if (n) {
-      size_t c = n - 1;
-      std::memcpy(out, text.data(), c * 4);
-      out[c] = 0;
-    }
-    set_errno(kEOVERFLOW);
-    return -1;
-  }
-  std::memcpy(out, text.c_str(), (text.size() + 1) * 4);
-  return int(text.size());
-}
-int AA_SYSV bi_swprintf(char32_t* out, size_t n, const char32_t* fmt, ...) {
-  AA_SYSV_VA_START(ap, fmt);
-  int r = bi_vswprintf(out, n, fmt, AA_SYSV_VA_PTR(ap));
-  AA_SYSV_VA_END(ap);
-  return r;
-}
+#define FORWARD(last, call)     \
+  AA_SYSV_VA_START(list, last); \
+  auto* ap = AA_SYSV_VA_PTR(list); \
+  const int r = call;           \
+  AA_SYSV_VA_END(list);         \
+  return r
+int AA_SYSV bi_sscanf(const char* s, const char* fmt, ...) { FORWARD(fmt, bi_vsscanf(s, fmt, ap)); }
+int AA_SYSV bi_swscanf(const char32_t* s, const char32_t* fmt, ...) { FORWARD(fmt, bi_vswscanf(s, fmt, ap)); }
+int AA_SYSV bi_fscanf(Stream* f, const char* fmt, ...) { FORWARD(fmt, bi_vfscanf(f, fmt, ap)); }
+int AA_SYSV bi_fwscanf(Stream* f, const char32_t* fmt, ...) { FORWARD(fmt, bi_vfwscanf(f, fmt, ap)); }
+int AA_SYSV bi_scanf(const char* fmt, ...) { FORWARD(fmt, bi_vscanf(fmt, ap)); }
+int AA_SYSV bi_wscanf(const char32_t* fmt, ...) { FORWARD(fmt, bi_vwscanf(fmt, ap)); }
 
 }  // namespace
 
 void add_scan(Table& t) {
   t["sscanf"] = addr(&bi_sscanf);
   t["vsscanf"] = addr(&bi_vsscanf);
-  t["swprintf"] = addr(&bi_swprintf);
-  t["vswprintf"] = addr(&bi_vswprintf);
+  t["fscanf"] = addr(&bi_fscanf);
+  t["vfscanf"] = addr(&bi_vfscanf);
+  t["scanf"] = addr(&bi_scanf);
+  t["vscanf"] = addr(&bi_vscanf);
+  t["swscanf"] = addr(&bi_swscanf);
+  t["vswscanf"] = addr(&bi_vswscanf);
+  t["fwscanf"] = addr(&bi_fwscanf);
+  t["vfwscanf"] = addr(&bi_vfwscanf);
+  t["wscanf"] = addr(&bi_wscanf);
+  t["vwscanf"] = addr(&bi_vwscanf);
 }
 
 }  // namespace aa::bionic

@@ -34,6 +34,7 @@ namespace {
 }
 [[noreturn]] void AA_SYSV bi_exit(int status) {
   run_exit_handlers();
+  flush_streams();
   bi__exit(status);
 }
 
@@ -345,6 +346,9 @@ void set_program_name(std::string_view name) {
   std::memcpy(g_progname_buffer, name.data(), n);
   g_progname_buffer[n] = 0;
 }
+
+void exit_process(int status) { bi_exit(status); }
+const char* program_name() { return g_progname; }
 
 void add_process(Table& t) {
   t["__system_property_set"] = addr(&bi_system_property_set);
