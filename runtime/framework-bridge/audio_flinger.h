@@ -101,6 +101,10 @@ class Track {
 
 // A new track on the primary output (AudioFlinger::createTrack); the mixer starts with the first.
 std::shared_ptr<Track> create_track(const TrackParams& params);
+// Starts the mixer ahead of a track, and whether the host's device is open (or known to be missing):
+// until then no track advances.
+void open_output();
+bool output_open();
 // AudioFlinger::newAudioUniqueId: one counter per use, from AUDIO_UNIQUE_ID_USE_MAX (8) by steps
 // of 8, the use in the low bits (AUDIO_UNIQUE_ID_USE_SESSION 1, _CLIENT 7).
 constexpr int kUseSession = 1, kUseClient = 7;

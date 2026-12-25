@@ -177,8 +177,12 @@ struct Output {
   std::vector<std::shared_ptr<Track::Impl>> all;  // for the summary, in creation order
   bool started = false;
   bool summary = false;
-  HWAVEOUT device = nullptr;
-  bool device_tried = false;
+  std::atomic<bool> opened{false};  // the device, or known to be none
+};
+
+// The host's device, the mixer thread's own.
+struct Device {
+  HWAVEOUT out = nullptr;
   std::vector<WAVEHDR> headers;
   std::vector<std::vector<int16_t>> blocks;
 };
@@ -189,8 +193,7 @@ Output& output() {
 }
 
 // waveOut on the default device, 48000 Hz stereo 16-bit; none when the host has no device.
-void open_device_locked(Output& o) {
-  o.device_tried = true;
+void open_device(Device& d) {
   WAVEFORMATEX fmt{};
   fmt.wFormatTag = WAVE_FORMAT_PCM;
   fmt.nChannels = kOutputChannels;
@@ -198,30 +201,30 @@ void open_device_locked(Output& o) {
   fmt.wBitsPerSample = 16;
   fmt.nBlockAlign = fmt.nChannels * fmt.wBitsPerSample / 8;
   fmt.nAvgBytesPerSec = fmt.nSamplesPerSec * fmt.nBlockAlign;
-  if (waveOutOpen(&o.device, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
-    o.device = nullptr;
+  if (waveOutOpen(&d.out, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
+    d.out = nullptr;
     return;
   }
   constexpr size_t kBlocks = 8;
-  o.headers.assign(kBlocks, WAVEHDR{});
-  o.blocks.assign(kBlocks, std::vector<int16_t>(kPeriodFrames * kOutputChannels));
+  d.headers.assign(kBlocks, WAVEHDR{});
+  d.blocks.assign(kBlocks, std::vector<int16_t>(kPeriodFrames * kOutputChannels));
 }
 
-void play_locked(Output& o, const float* mix) {
-  if (!o.device) return;
-  for (size_t i = 0; i < o.headers.size(); i++) {
-    WAVEHDR& h = o.headers[i];
+void play(Device& d, const float* mix) {
+  if (!d.out) return;
+  for (size_t i = 0; i < d.headers.size(); i++) {
+    WAVEHDR& h = d.headers[i];
     if ((h.dwFlags & WHDR_PREPARED) && !(h.dwFlags & WHDR_DONE)) continue;  // still queued
-    if (h.dwFlags & WHDR_PREPARED) waveOutUnprepareHeader(o.device, &h, sizeof h);
-    auto& block = o.blocks[i];
+    if (h.dwFlags & WHDR_PREPARED) waveOutUnprepareHeader(d.out, &h, sizeof h);
+    auto& block = d.blocks[i];
     for (size_t s = 0; s < block.size(); s++) {
       block[s] = int16_t(std::lround(std::clamp(mix[s], -1.0f, 1.0f) * 32767.0f));
     }
     h = WAVEHDR{};
     h.lpData = reinterpret_cast<LPSTR>(block.data());
     h.dwBufferLength = DWORD(block.size() * sizeof(int16_t));
-    waveOutPrepareHeader(o.device, &h, sizeof h);
-    waveOutWrite(o.device, &h, sizeof h);
+    waveOutPrepareHeader(d.out, &h, sizeof h);
+    waveOutWrite(d.out, &h, sizeof h);
     return;
   }
   // Every block still queued: the device is behind, this period is dropped.
@@ -230,6 +233,7 @@ void play_locked(Output& o, const float* mix) {
 // AudioFlinger::MixerThread::threadLoop: one period every 10 ms.
 void mixer_loop() {
   Output& o = output();
+  Device device;
   auto next = std::chrono::steady_clock::now();
   std::vector<float> mix(kPeriodFrames * kOutputChannels);
   std::vector<float> part(kPeriodFrames * kOutputChannels);
@@ -242,6 +246,14 @@ void mixer_loop() {
       std::lock_guard<std::mutex> guard(o.lock);
       tracks = o.active;
       summary = o.summary;
+    }
+    // Windows takes a quarter of a second to open its device: before any frame is mixed, or the first
+    // ones would wait for it, then come all at once and be dropped.
+    if (!summary && !o.opened) {
+      open_device(device);
+      o.opened = true;
+      next = std::chrono::steady_clock::now();
+      continue;
     }
     std::fill(mix.begin(), mix.end(), 0.0f);
     bool audible = false;
@@ -270,10 +282,7 @@ void mixer_loop() {
       }
       if (notify) notify();
     }
-    if (!audible || summary) continue;
-    std::lock_guard<std::mutex> guard(o.lock);
-    if (!o.device_tried) open_device_locked(o);
-    play_locked(o, mix.data());
+    if (audible && !summary) play(device, mix.data());
   }
 }
 
@@ -314,13 +323,8 @@ size_t Track::write(const uint8_t* data, size_t bytes) {
 
 void Track::start() {
   Impl& t = *impl_;
-  {
-    std::lock_guard<std::mutex> guard(t.lock);
-    t.state = State::kPlaying;
-  }
-  Output& o = output();
-  std::lock_guard<std::mutex> guard(o.lock);
-  ensure_mixer_locked(o);
+  std::lock_guard<std::mutex> guard(t.lock);
+  t.state = State::kPlaying;
 }
 
 void Track::stop() {
@@ -490,7 +494,20 @@ std::shared_ptr<Track> create_track(const TrackParams& params) {
   track->impl()->number = int(o.all.size()) + 1;
   o.all.push_back(track->impl());
   o.active.push_back(track->impl());
+  ensure_mixer_locked(o);
   return track;
+}
+
+void open_output() {
+  Output& o = output();
+  std::lock_guard<std::mutex> guard(o.lock);
+  ensure_mixer_locked(o);
+}
+
+bool output_open() {
+  Output& o = output();
+  std::lock_guard<std::mutex> guard(o.lock);
+  return o.summary || o.opened;
 }
 
 void release_track(const std::shared_ptr<Track>& track) {
