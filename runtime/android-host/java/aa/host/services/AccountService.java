@@ -208,9 +208,9 @@ public final class AccountService extends IAccountManager.Stub {
 
   /**
    * RegisteredServicesCache.generateServicesMap and AccountAuthenticatorCache.parseServiceAttributes:
-   * the &lt;account-authenticator&gt; of each authenticator service of the application. Its
-   * resources are the running application's (ActivityThread.currentApplication); before the
-   * application is bound there are none yet, and nothing is cached.
+   * the &lt;account-authenticator&gt; of each authenticator service, in the resources of its
+   * package, reached through the system context as AOSP's caches do: it is there from the start,
+   * when this process's Application may not be made yet (an application process can come first).
    */
   private List<AuthenticatorDescription> authenticators() {
     if (authenticators != null) return authenticators;
@@ -220,9 +220,7 @@ public final class AccountService extends IAccountManager.Stub {
       authenticators = out;
       return out;
     }
-    Object app = Reflect.callStatic(Reflect.type("android.app.ActivityThread"), "currentApplication");
-    if (app == null) return out;
-    Object res = Reflect.call(app, "getResources");
+    Object context = android.app.ActivityThread.currentSystemContext();
     Object system = Reflect.callStatic(Reflect.type("android.content.res.Resources"), "getSystem");
     // com.android.internal.R.styleable.AccountAuthenticator, in attribute id order.
     String[] names = {"icon", "label", "smallIcon", "accountType", "accountPreferences", "customTokens"};
@@ -236,20 +234,13 @@ public final class AccountService extends IAccountManager.Stub {
       if (si.metaData == null || !si.metaData.containsKey(AUTHENTICATOR_META_DATA_NAME)) continue;
       int xml = si.metaData.getInt(AUTHENTICATOR_META_DATA_NAME);
       if (xml == 0) continue;
-      // RegisteredServicesCache reads each package's resources (ADR-012: another package's
-      // authenticator, its own APK's resources).
-      Object pkgRes = res;
-      // Another package than the Application of this process (the application's, or the
-      // platform's with a system_server of its own, ADR-012 M2e): that package's resources.
-      if (!si.packageName.equals(Reflect.call(app, "getPackageName"))) {
-        try {
-          pkgRes = Reflect.call(Reflect.call(app, "createPackageContext", si.packageName, 0), "getResources");
-        } catch (RuntimeException e) {
-          System.err.println("W/Account: Unable to load resources for pacakge " + si.packageName + ": " + e);
-          continue;
-        }
+      final Object res2;
+      try {
+        res2 = Reflect.call(Reflect.call(context, "createPackageContext", si.packageName, 0), "getResources");
+      } catch (RuntimeException e) {
+        System.err.println("W/Account: Unable to load resources for pacakge " + si.packageName + ": " + e);
+        continue;
       }
-      final Object res2 = pkgRes;
       org.xmlpull.v1.XmlPullParser parser = (org.xmlpull.v1.XmlPullParser) Reflect.call(res2, "getXml", xml);
       try {
         int event = parser.next();

@@ -1114,12 +1114,13 @@ settle 3000
 quit"
              ${S}/jobs-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.jobs)
       # Diagnostics: with AA_STACKS_AFTER_MS, ProcessLauncher writes every thread's Java stack to
-      # the error output after that delay (the main thread at least, down to ProcessLauncher.main).
+      # the error output after that delay (the main thread at least, down to ProcessLauncher.main),
+      # well within the 3 s the run lasts after its first frame, however fast it started.
       aa_e2e(process-stacks CODE 0 ERROR_MATCH "pile de « main » \\([A-Z_]+\\) :.*at aa\\.host\\.ProcessLauncher\\.main"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nsettle 3000\nquit"
              ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic)
-      set_tests_properties(e2e-process-stacks PROPERTIES ENVIRONMENT "AA_STACKS_AFTER_MS=4000")
+      set_tests_properties(e2e-process-stacks PROPERTIES ENVIRONMENT "AA_STACKS_AFTER_MS=1500")
       # J9: a dialog of the framework (AlertDialog, its Material layout) over the activity:
       # its window centered by the framework's WindowLayout, the Dimmer's black layer of
       # alpha 0.6 (the theme's backgroundDimAmount) below it. Probes: the action bar and the

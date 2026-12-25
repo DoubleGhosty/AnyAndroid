@@ -1008,8 +1008,7 @@ public final class PackageService extends IPackageManager.Stub {
       ApplicationInfo ai = getApplicationInfo(provider, 0x80 /* GET_META_DATA */, 0);
       if (ai == null) throw new IllegalArgumentException(provider + " absent");
       xml = ai.metaData == null ? 0 : ai.metaData.getInt(MODULE_METADATA_KEY);
-      Object app = Reflect.callStatic(Reflect.type("android.app.ActivityThread"), "currentApplication");
-      Object pm = Reflect.call(app, "getPackageManager");
+      Object pm = Reflect.call(android.app.ActivityThread.currentSystemContext(), "getPackageManager");
       res = pm.getClass().getMethod("getResourcesForApplication", String.class).invoke(pm, provider);
     } catch (ReflectiveOperationException | RuntimeException e) {
       System.err.println("W/ModuleInfoProvider: Unable to discover metadata package: " + provider + " " + e);

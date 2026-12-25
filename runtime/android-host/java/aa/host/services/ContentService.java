@@ -75,8 +75,9 @@ public final class ContentService extends IContentService.Stub {
 
   /**
    * RegisteredServicesCache.generateServicesMap and SyncAdaptersCache.parseServiceAttributes: the
-   * &lt;sync-adapter&gt; of each service of the application answering android.content.SyncAdapter.
-   * Read with the running application's resources; before it is bound, nothing is cached.
+   * &lt;sync-adapter&gt; of each service answering android.content.SyncAdapter, in the resources of
+   * its package, reached through the system context (there from the start, as in AOSP; this
+   * process's Application may not be made yet).
    */
   private synchronized List<android.content.SyncAdapterType> syncAdapters() {
     if (syncAdapters != null) return syncAdapters;
@@ -86,9 +87,7 @@ public final class ContentService extends IContentService.Stub {
       syncAdapters = out;
       return out;
     }
-    Object app = aa.host.Reflect.callStatic(aa.host.Reflect.type("android.app.ActivityThread"), "currentApplication");
-    if (app == null) return out;
-    Object appRes = aa.host.Reflect.call(app, "getResources");
+    Object context = android.app.ActivityThread.currentSystemContext();
     Object system = aa.host.Reflect.callStatic(aa.host.Reflect.type("android.content.res.Resources"), "getSystem");
     // com.android.internal.R.styleable.SyncAdapter, read by attribute id.
     String[] names = {"contentAuthority", "accountType", "userVisible", "supportsUploading", "isAlwaysSyncable",
@@ -103,18 +102,13 @@ public final class ContentService extends IContentService.Stub {
       if (si.metaData == null || !si.metaData.containsKey(SYNC_ADAPTER_META_DATA)) continue;
       int xml = si.metaData.getInt(SYNC_ADAPTER_META_DATA);
       if (xml == 0) continue;
-      // RegisteredServicesCache reads each package's resources: another package than the
-      // Application of this process (ADR-012 M2e: the platform's), its own.
-      Object pkgRes = appRes;
-      if (!si.packageName.equals(aa.host.Reflect.call(app, "getPackageName"))) {
-        try {
-          pkgRes = aa.host.Reflect.call(aa.host.Reflect.call(app, "createPackageContext", si.packageName, 0), "getResources");
-        } catch (RuntimeException e) {
-          System.err.println("W/SyncAdapters: Unable to load resources for package " + si.packageName + ": " + e);
-          continue;
-        }
+      final Object res;
+      try {
+        res = aa.host.Reflect.call(aa.host.Reflect.call(context, "createPackageContext", si.packageName, 0), "getResources");
+      } catch (RuntimeException e) {
+        System.err.println("W/SyncAdapters: Unable to load resources for package " + si.packageName + ": " + e);
+        continue;
       }
-      final Object res = pkgRes;
       org.xmlpull.v1.XmlPullParser parser = (org.xmlpull.v1.XmlPullParser) aa.host.Reflect.call(res, "getXml", xml);
       try {
         int event = parser.next();

@@ -993,9 +993,10 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     boolean occludes = true;
     try {
       int theme = rec.info.getThemeResource();
-      Object app = Reflect.callStatic(Reflect.type("android.app.ActivityThread"), "currentApplication");
-      if (theme != 0 && app != null) {
-        Object context = Reflect.call(app, "createPackageContext", rec.info.packageName, 0);
+      if (theme != 0) {
+        // The system context, there from the start: this process's Application may not be yet.
+        Object context = Reflect.call(android.app.ActivityThread.currentSystemContext(), "createPackageContext",
+            rec.info.packageName, 0);
         Object resources = Reflect.call(context, "getResources");
         Object t = Reflect.call(resources, "newTheme");
         Reflect.call(t, "applyStyle", theme, true);

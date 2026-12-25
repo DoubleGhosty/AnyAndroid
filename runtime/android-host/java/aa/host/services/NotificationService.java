@@ -200,10 +200,9 @@ public final class NotificationService extends INotificationManager.Stub {
     if (title == null) {
       try {
         android.content.pm.ApplicationInfo ai = packages.getApplicationInfo(n.getPackageName(), 0L, n.getUserId());
-        // PackageItemInfo.loadLabel, through the package manager of the running application.
-        Object app = aa.host.Reflect.callStatic(aa.host.Reflect.type("android.app.ActivityThread"), "currentApplication");
-        Object label = ai != null && app != null
-            ? aa.host.Reflect.call(ai, "loadLabel", aa.host.Reflect.call(app, "getPackageManager")) : null;
+        // PackageItemInfo.loadLabel, through the package manager of the system context.
+        Object label = ai != null ? aa.host.Reflect.call(ai, "loadLabel",
+            aa.host.Reflect.call(ActivityThread.currentSystemContext(), "getPackageManager")) : null;
         if (label != null) shownTitle = label.toString();
       } catch (RuntimeException ignored) {
         // the package's name stays
