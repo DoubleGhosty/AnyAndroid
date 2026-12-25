@@ -59,7 +59,7 @@ const char* mime_of(const GUID& container) {
 
 }  // namespace
 
-bool decode_with_platform_codec(const uint8_t* data, size_t size, DecodedImage& out) {
+bool decode_with_platform_codec(const uint8_t* data, size_t size, DecodedImage& out, bool bounds_only) {
   if (size == 0 || size > 0x7FFFFFFF) return false;
   // Any apartment: the decoders are free-threaded. RPC_E_CHANGED_MODE leaves the thread's own.
   HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -87,7 +87,13 @@ bool decode_with_platform_codec(const uint8_t* data, size_t size, DecodedImage& 
                                                  decoder.out())) &&
         step(5, decoder->GetContainerFormat(&container)) && *mime_of(container) &&
         step(6, decoder->GetFrame(0, frame.out())) && step(7, frame->GetSize(&w, &h)) && w > 0 && h > 0 &&
-        uint64_t(w) * h <= (uint64_t(1) << 28) &&
+        uint64_t(w) * h <= (uint64_t(1) << 28)) {
+      if (bounds_only) {
+        out.width = w, out.height = h, out.mime = mime_of(container);
+        ok = true;
+      }
+    }
+    if (!ok && w > 0 && h > 0 && uint64_t(w) * h <= (uint64_t(1) << 28) &&
         step(8, WICConvertBitmapSource(GUID_WICPixelFormat32bppBGRA, frame.p, converted.out()))) {
       out.pixels.assign(size_t(w) * h, 0);
       // BGRA bytes are 0xAARRGGBB little-endian words.
@@ -209,7 +215,7 @@ std::vector<uint8_t> encode_with_platform_codec(EncodedFormat format, int32_t qu
   return out;
 }
 #else
-bool decode_with_platform_codec(const uint8_t*, size_t, DecodedImage&) { return false; }
+bool decode_with_platform_codec(const uint8_t*, size_t, DecodedImage&, bool) { return false; }
 bool platform_codec_available(const char*) { return false; }
 std::string platform_codec_last_error() { return {}; }
 std::vector<uint8_t> encode_with_platform_codec(EncodedFormat, int32_t, uint32_t, uint32_t, const uint32_t*) {

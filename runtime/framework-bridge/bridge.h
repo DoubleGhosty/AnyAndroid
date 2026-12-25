@@ -253,7 +253,8 @@ struct DecodedImage {
   std::vector<uint32_t> pixels;
   std::string mime;
 };
-bool decode_with_platform_codec(const uint8_t* data, size_t size, DecodedImage& out);
+// `bounds_only`: the size and the MIME type, without decoding the pixels.
+bool decode_with_platform_codec(const uint8_t* data, size_t size, DecodedImage& out, bool bounds_only = false);
 // Whether this Windows has a working decoder for the MIME type (WebP and HEIF are optional
 // components: Windows Server lists a WebP decoder that cannot be created).
 bool platform_codec_available(const char* mime);

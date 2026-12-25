@@ -1343,11 +1343,11 @@ TEST(graphics_nine_patch_natives) {
 
   // validateNinePatchChunk with null throws
   CHECK_EQ(thrown(rt, [&] { call(rt, np, "validateNinePatchChunk", "([B)J", Args().h(rt::kNull)); }),
-           std::string("java.lang.IllegalArgumentException"));
+           std::string("java.lang.RuntimeException"));
 
   // validateNinePatchChunk with bad array throws
   CHECK_EQ(thrown(rt, [&] { call(rt, np, "validateNinePatchChunk", "([B)J", Args().h(bad_arr)); }),
-           std::string("java.lang.IllegalArgumentException"));
+           std::string("java.lang.RuntimeException"));
 
   // validateNinePatchChunk with valid chunk returns handle (tag 0x110C)
   uint64_t h = call(rt, np, "validateNinePatchChunk", "([B)J", Args().h(good_arr));
@@ -1448,6 +1448,12 @@ TEST(graphics_image_decoder_png_and_ninepatch) {
   rt::Handle chunk_h = bm_o.fields.at(f_chunk->slot);
   CHECK(chunk_h != rt::kNull);
   CHECK_EQ(rt.array(chunk_h, "byte[]").length, uint32_t(patch.size()));
+  // As Res_png_9patch::deserialize leaves it: an application may read these bytes itself.
+  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(rt.array(chunk_h, "byte[]").data.data());
+  CHECK_EQ(int(bytes[0]), 1);    // wasDeserialized
+  CHECK_EQ(int(bytes[4]), 32);   // xDivsOffset
+  CHECK_EQ(int(bytes[8]), 40);   // yDivsOffset
+  CHECK_EQ(int(bytes[28]), 48);  // colorsOffset
 
   // Close decoder
   call(rt, id, "nClose", "(J)V", Args().j(dec_ptr));

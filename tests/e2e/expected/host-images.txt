@@ -1,0 +1,45 @@
+images : bornes seules : null 33x17 image/png ARGB_8888 sRGB IEC61966-2.1 (id=0, model=RGB) ; null 65x49 image/jpeg ARGB_8888 sRGB IEC61966-2.1 (id=0, model=RGB)
+images : PNG entier : 33x17, identique true, modifiable false, alpha true, prémultiplié true
+images : tailles échantillonnées (1 2 3 4 5 6 8 16 100) : PNG 33x17 16x8 11x5 8x4 6x3 5x2 4x2 2x1 1x1 ; JPEG 65x49 33x25 21x16 17x13 13x9 11x8 9x7 4x3 1x1
+images : PNG, un pixel sur 4 : le (0,0) vient de 2,2, le (3,2) de 14,10
+images : JPEG réduit par 2 : 33x25, alpha false, rouge vert bleu jaune
+images : densité 160 vers 240 : 98x74, outWidth 65, densité 240, rouge vert bleu jaune
+images : inBitmap : même objet true, 33x17 dans 6400 octets, identique true
+images : inBitmap trop petit : IllegalArgumentException (Problem decoding into existing bitmap)
+images : inMutable et inPremultiplied=false : modifiable true, prémultiplié false
+images : un descripteur lu deux fois : 33x17 puis 33x17, position 3
+images : données qui ne sont pas une image : null, outWidth -1, outMimeType null
+images : région : taille de l'image : 33x17
+images : région 10,5-20,12 : 10x7 (10x7 image/png), coins 10,5 et 19,11, modifiable true
+images : région au bord, -4,-2 à 6,8 : 10x10, dehors #00000000, premier pixel 0,0, dernier 5,7
+images : région au bord, 28,12 à 40,24, un pixel sur 2 : 5x5, premier pixel 29,13, dehors #00000000
+images : région hors de l'image : IllegalArgumentException (rectangle is outside the image)
+images : région dans un inBitmap : même objet true, 6x12, (0,0) 2,3, (5,7) 7,10, (5,8) #FF00FF00
+images : région après recycle : IllegalStateException (getWidth called on recycled region decoder)
+images : région d'un JPEG lu dans un flux, par 2 : 20x20, rouge vert bleu jaune
+images : région d'un fichier : 65x49, rouge vert bleu jaune
+images : région d'autre chose qu'une image : IOException (Image format not supported)
+images : en-tête 64x48 image/jpeg
+images : ImageDecoder : 64x48, rouge vert bleu jaune, modifiable false, alpha false
+images : ImageDecoder vers 100x30 : 100x30, rouge vert bleu jaune, modifiable false, alpha false
+images : ImageDecoder vers 20x20 : 20x20, rouge vert bleu jaune, modifiable false, alpha false
+images : ImageDecoder par 4 : 16x12, rouge vert bleu jaune, modifiable false, alpha false
+images : ImageDecoder coupé à droite : 32x48, vert vert jaune jaune, modifiable false, alpha false
+images : ImageDecoder modifiable : 64x48, rouge vert bleu jaune, modifiable true, alpha false
+images : ImageDecoder, orientation EXIF 1 : 64x48, rouge vert bleu jaune, modifiable false, alpha false
+images : ImageDecoder, orientation EXIF 2 : 64x48, vert rouge jaune bleu, modifiable false, alpha false
+images : ImageDecoder, orientation EXIF 3 : 64x48, jaune bleu vert rouge, modifiable false, alpha false
+images : ImageDecoder, orientation EXIF 4 : 64x48, bleu jaune rouge vert, modifiable false, alpha false
+images : ImageDecoder, orientation EXIF 5 : 48x64, rouge bleu vert jaune, modifiable false, alpha false
+images : ImageDecoder, orientation EXIF 6 : 48x64, bleu rouge jaune vert, modifiable false, alpha false
+images : ImageDecoder, orientation EXIF 7 : 48x64, jaune vert bleu rouge, modifiable false, alpha false
+images : ImageDecoder, orientation EXIF 8 : 48x64, vert jaune rouge bleu, modifiable false, alpha false
+images : en-tête 48x64
+images : ImageDecoder, orientation 6 vers 30x40 : 30x40, bleu rouge jaune vert, modifiable false, alpha false
+images : BitmapFactory, orientation 6 ignorée : 64x48, rouge vert bleu jaune
+images : ImageDecoder avec PostProcessor : 64x48, bleu bleu bleu bleu, modifiable false, alpha true
+images : ImageDecoder, limite de mémoire : IOException (Size (12288) exceeds allocation limit (1000))
+images : ImageDecoder, données illisibles : IOException
+images : ImageDecoder, PNG vers 66x34 : 66x34
+images : WebP 5x3, entier, par 2 et par 3 : 5x3 #FF336699, 3x2, 2x1
+images : WebP 5x3, orientation 6 : ImageDecoder 3x5 #FF336699, BitmapFactory 5x3

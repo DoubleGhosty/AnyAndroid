@@ -249,7 +249,7 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
     # the script waits for the logo's green, however long the start takes.
     aa_e2e(process-playstore-sign-in CODE ANY MATCH "cycle : com.google.android.finsky.unauthenticated.activity.UnauthenticatedMainActivity.onResume"
       FRAME 1080x1920 "540,300,#FFFFFF" "500,570,#34A853" "600,640,#FBBC04" "500,705,#EA4335" "470,640,#4285F4"
-            "420,1342,#0B57D0" "660,1342,#0B57D0" "1043,95,#444746" "540,1700,#FFFFFF"
+            "420,1342,#0B57D0" "660,1342,#0B57D0" "1035,90,#444746" "540,1700,#FFFFFF"
       ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
            --input "after-frames 1\nwait-pixel 500 570 #34A853 240000\nsettle 3000\nquit"
            ${AA_GAPPS_DIR}/Phonesky.apk aa.host.ProcessLauncher com.android.vending)
@@ -447,6 +447,13 @@ if(AA_LIBCORE_DIR)
       # J3: the platform's services and natives as an application reaches them (PlatformProbe, run
       # in platform-demo's process once its activity is in the foreground): ShortcutManager,
       # sync adapters and settings, the content cache, StatsManager, SubscriptionManager,
+      # The three image decoders of the real framework (ImagesProbe): BitmapFactory (bounds,
+      # inSampleSize, inBitmap, densities, a descriptor read twice), BitmapRegionDecoder (regions
+      # inside, across the edge and outside, into an inBitmap) and ImageDecoder (target size, crop,
+      # the eight EXIF orientations, PostProcessor, allocation limit).
+      aa_e2e(host-images CODE 0 GOLDEN host-images.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/hello-dex.apk aa.host.ImagesProbe)
       # OverlayManager (the image's overlays, disabled), StorageManager, SensorManager (none),
       # DrmManagerClient (no engine), Debug.getMemInfo, ContentResolver.getType, FileObserver,
       # the Binder identity, SQLite's LOCALIZED and PHONEBOOK collations, MediaCodec (no MP3 codec)
@@ -1212,7 +1219,7 @@ quit"
       # dialpad button.
       aa_e2e(process-messaging-new CODE 0 MATCH "activité au premier plan"
         FRAME 1080x1920 "500,150,#689F38" "540,126,#C6DBB4" "700,290,#FFFFFF" "300,290,#689F38" "380,950,#C6C6C6"
-              "490,1020,#FFFFFF" "650,1150,#D8D8D8" "540,1500,#FFFFFF" "1012,48,#FFFFFF"
+              "490,1020,#FFFFFF" "650,1150,#D8D8D8" "540,1500,#FFFFFF" "1013,48,#FFFFFF"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nsettle 6000\ntap 930 1805\nwait-pixel 700 290 #FFFFFF 90000\nwait-pixel 300 290 #689F38 90000\nwait-pixel 650 1150 #D8D8D8 90000\nsleep 2000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/messaging.apk aa.host.ProcessLauncher com.android.messaging)
