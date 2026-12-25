@@ -124,7 +124,8 @@ void usage() {
       "        publiées par le vrai framework) ; la souris et le clavier en sont les entrées (clic :\n"
       "        toucher, molette : défilement, Échap : retour) ; la fermer termine le processus.\n"
       "      --input \"<étapes>\" : entrées scriptées, étapes séparées par ';' ou des retours à la ligne :\n"
-      "        after-frames N (attend N images publiées), tap X Y, key NOM|CODE, text <caractères>,\n"
+      "        after-frames N (attend N images publiées), tap X Y, press X Y MS (appui long),\n"
+      "        swipe X1 Y1 X2 Y2 [MS] (glissement), key NOM|CODE, text <caractères>,\n"
       "        sleep MS, settle MS (attend la fin des événements puis MS ms sans nouvelle image),\n"
       "        wait-pixel X Y #RRVVBB MS (attend cette couleur sur l'écran, MS ms au plus),\n"
       "        rotate 0|90|180|270 (tourne l'appareil ; touchers suivants dans l'écran tourné), quit.\n"
@@ -174,8 +175,8 @@ struct Args {
   std::string command;
   std::vector<std::string> positional;
   std::map<std::string, std::string> options;  // "--x" -> value ("" for flags)
-  bool has(const std::string& k) const { return options.count(k) > 0; }
   std::vector<std::string> pushes;             // every --push of exec, in order
+  bool has(const std::string& k) const { return options.count(k) > 0; }
   std::string get(const std::string& k, const std::string& def = {}) const {
     auto it = options.find(k);
     return it == options.end() ? def : it->second;
@@ -208,8 +209,8 @@ bool parse_args(const std::vector<std::string>& argv, Args& a) {
       // exec: options before the class name; everything after belongs to main().
       if (with_value.count(s) && i + 1 < argv.size()) {
         a.options[s] = argv[++i];
-      } else {
         if (s == "--push") a.pushes.push_back(argv[i]);
+      } else {
         a.options[s] = "";
       }
     } else {
@@ -990,7 +991,6 @@ int cmd_exec(const Args& a) {
       } else {
         lo.data_root = fs::temp_directory_path() / "AnyAndroid" / "appdata";
       }
-      bridge::libcore_config().vfs = vfs::make_android_vfs(lo);
       // Who sees every application's own directory of the shared storage: the first process when
       // it is system_server only, and the providers of that storage.
       static const std::set<std::string> kStorageProviders = {
@@ -998,6 +998,7 @@ int cmd_exec(const Args& a) {
       lo.all_app_storage = kStorageProviders.count(package) > 0 ||
                            (cls == "aa.host.ProcessLauncher" && !a.has("--binder-pipe") && !a.has("--single-process") &&
                             !a.has("--app-in-system-server"));
+      bridge::libcore_config().vfs = vfs::make_android_vfs(lo);
       log::info("vfs", "données de l'application : " + path_utf8(lo.data_root));
       // --push <host file>=<device path>: a file put on the device before the start, as
       // `adb push` (a document for the application to open, in /sdcard).

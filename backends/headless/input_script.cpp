@@ -1,5 +1,6 @@
 #include "headless/input_script.h"
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cstdio>
@@ -15,6 +16,8 @@ namespace {
 
 constexpr uint64_t kMaxFrames = 1'000'000;
 constexpr uint64_t kMaxSleepMs = 3'600'000;
+constexpr uint64_t kSwipeMs = 300;       // InputShellCommand.sendSwipe
+constexpr double kSwipeEventHz = 120;  // SWIPE_EVENT_HZ_DEFAULT
 // What `quit` waits, at most, for the events sent to be finished.
 constexpr int64_t kQuitIdleTimeoutMs = 10'000;
 
@@ -86,6 +89,22 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     out.x = *x;
     out.y = *y;
     out.count = *n;
+  } else if (command == "swipe") {
+    if (!expect_args(4) && !expect_args(5)) return "attendu « swipe X1 Y1 X2 Y2 [MS] »";
+    float at[4] = {};
+    for (size_t i = 0; i < 4; i++) {
+      auto v = parse_coordinate(w[i + 1]);
+      if (!v) return "coordonnées invalides";
+      if (*v < 0 || *v >= float(i % 2 ? height : width)) {
+        return "point hors de l'écran (" + std::to_string(width) + "x" + std::to_string(height) + ")";
+      }
+      at[i] = *v;
+    }
+    auto n = expect_args(5) ? parse_count(w[5], kMaxSleepMs) : std::optional<uint64_t>(kSwipeMs);
+    if (!n) return "durée invalide : " + std::string(w[5]);
+    out.kind = InputStep::Kind::kSwipe;
+    out.x = at[0], out.y = at[1], out.to_x = at[2], out.to_y = at[3];
+    out.count = *n;
   } else if (command == "key") {
     if (!expect_args(1)) return "attendu « key NOM » ou « key CODE »";
     std::optional<int32_t> code;
@@ -151,9 +170,27 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     out.kind = InputStep::Kind::kQuit;
   } else {
     return "étape inconnue « " + std::string(command) +
-           " » (attendu after-frames, tap, press, key, text, sleep, settle, wait-pixel, rotate ou quit)";
+           " » (attendu after-frames, tap, press, swipe, key, text, sleep, settle, wait-pixel, rotate ou quit)";
   }
   return {};
+}
+
+// InputShellCommand.sendSwipe: at most 120 moves a second, each where the finger is by then.
+void send_swipe(const InputStep& s) {
+  using Clock = std::chrono::steady_clock;
+  using Millis = std::chrono::duration<double, std::milli>;
+  const Clock::time_point down = Clock::now();
+  const double duration = double(s.count);
+  bridge::inject_touch(bridge::TouchAction::kDown, s.x, s.y);
+  for (int moves = 1;; moves++) {
+    const double next = moves * 1000.0 / kSwipeEventHz;
+    if (std::max(next, Millis(Clock::now() - down).count()) >= duration) break;
+    std::this_thread::sleep_until(down + std::chrono::duration_cast<Clock::duration>(Millis(next)));
+    const float part = float(std::min(1.0, Millis(Clock::now() - down).count() / duration));
+    bridge::inject_touch(bridge::TouchAction::kMove, s.x + (s.to_x - s.x) * part, s.y + (s.to_y - s.y) * part);
+  }
+  std::this_thread::sleep_until(down + std::chrono::milliseconds(s.count));
+  bridge::inject_touch(bridge::TouchAction::kUp, s.to_x, s.to_y);
 }
 
 }  // namespace
@@ -210,6 +247,9 @@ void run_input_script(const std::vector<InputStep>& steps, const InputScriptHook
         bridge::inject_touch(bridge::TouchAction::kDown, s.x, s.y);
         std::this_thread::sleep_for(std::chrono::milliseconds(s.count));
         bridge::inject_touch(bridge::TouchAction::kUp, s.x, s.y);
+        break;
+      case InputStep::Kind::kSwipe:
+        send_swipe(s);
         break;
       case InputStep::Kind::kKey:
         bridge::inject_key(s.key_code, true);

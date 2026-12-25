@@ -290,7 +290,7 @@ TEST(input_scripts_are_parsed_up_front) {
   CHECK(fails("tap 10", "attendu « tap X Y »"));
   CHECK(fails("key RETOUR", "touche inconnue"));
   CHECK(fails("key 0", "touche inconnue"));
-  CHECK(fails("swipe 1 2", "étape inconnue"));
+  CHECK(fails("glisser 1 2", "étape inconnue"));
   CHECK(fails("after-frames 1; text", "étape 2"));
   CHECK(fails(" ; \n", "vide"));
   // After `rotate 90` the display is 1920 x 1080: taps are checked in its pixels.
@@ -305,6 +305,13 @@ TEST(input_scripts_are_parsed_up_front) {
         (*press)[0].y == 1010.0f && (*press)[0].count == 800u);
   CHECK(fails("press 10 20", "attendu « press X Y MS »"));
   CHECK(fails("press 10 2000 500", "hors de l'écran"));
+  // A finger moved in a straight line, 300 ms by default as the shell's `input swipe`.
+  auto swipe = backend::parse_input_script("swipe 900 1400 150 1399.5 200; swipe 1 2 3 4", 1080, 1920, &error);
+  CHECK(swipe.has_value() && (*swipe)[0].kind == Kind::kSwipe && (*swipe)[0].x == 900.0f && (*swipe)[0].y == 1400.0f &&
+        (*swipe)[0].to_x == 150.0f && (*swipe)[0].to_y == 1399.5f && (*swipe)[0].count == 200 && (*swipe)[1].count == 300);
+  CHECK(fails("swipe 10 20 30", "attendu « swipe X1 Y1 X2 Y2 [MS] »"));
+  CHECK(fails("swipe 10 20 1080 20", "hors de l'écran"));
+  CHECK(fails("swipe 10 20 30 40 vite", "durée invalide"));
   auto pixel = backend::parse_input_script("wait-pixel 700 290 #ffA001 60000", 1080, 1920, &error);
   CHECK(pixel.has_value() && (*pixel)[0].kind == Kind::kWaitPixel && (*pixel)[0].x == 700.0f &&
         (*pixel)[0].y == 290.0f && (*pixel)[0].rgb == 0xFFA001u && (*pixel)[0].count == 60000u);
