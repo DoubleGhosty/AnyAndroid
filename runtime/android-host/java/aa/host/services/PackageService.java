@@ -554,8 +554,27 @@ public final class PackageService extends IPackageManager.Stub {
     PackageParser.Package p = anyPackage(packageName);
     if (p == null) return null;
     if ((flags & (GET_SIGNATURES | GET_SIGNING_CERTIFICATES)) != 0) ensureCertificates(p);
-    return PackageParser.generatePackageInfo(
-        p, null, (int) flags, 0L, 0L, Collections.emptySet(), FrameworkPackageUserState.DEFAULT, userId);
+    // ComputerEngine.updateFlags: a caller without an opinion on direct boot sees, in an unlocked
+    // user, the components that support it and the others. Without these flags none matches.
+    if ((flags & (MATCH_DIRECT_BOOT_AWARE | MATCH_DIRECT_BOOT_UNAWARE)) == 0) {
+      flags |= MATCH_DIRECT_BOOT_AWARE | MATCH_DIRECT_BOOT_UNAWARE;
+    }
+    PackageInfo info = PackageParser.generatePackageInfo(p, null, (int) (flags | MATCH_DISABLED_COMPONENTS), 0L, 0L,
+        Collections.emptySet(), FrameworkPackageUserState.DEFAULT, userId);
+    if (info == null) return null;
+    info.activities = enabledOf(info.activities, flags);
+    info.receivers = enabledOf(info.receivers, flags);
+    info.services = enabledOf(info.services, flags);
+    info.providers = enabledOf(info.providers, flags);
+    return info;
+  }
+
+  /** The components the caller sees (PackageUserStateUtils.isMatch); null when none, as PackageInfoUtils gives. */
+  private <T extends android.content.pm.ComponentInfo> T[] enabledOf(T[] all, long flags) {
+    if (all == null) return null;
+    List<T> seen = new ArrayList<>();
+    for (T c : all) if (isEnabled(c, c.name, flags)) seen.add(c);
+    return seen.isEmpty() ? null : seen.toArray(java.util.Arrays.copyOf(all, seen.size()));
   }
 
   // --- Enabled state (PackageManagerService.setEnabledSettings, PackageUserStateUtils.isEnabled) ---
@@ -563,6 +582,8 @@ public final class PackageService extends IPackageManager.Stub {
   /** PackageManager.COMPONENT_ENABLED_STATE_*. */
   private static final int STATE_DEFAULT = 0, STATE_ENABLED = 1, STATE_DISABLED = 2, STATE_DISABLED_USER = 3,
       STATE_DISABLED_UNTIL_USED = 4;
+  /** PackageManager.MATCH_DIRECT_BOOT_UNAWARE, MATCH_DIRECT_BOOT_AWARE. */
+  private static final long MATCH_DIRECT_BOOT_UNAWARE = 0x40000, MATCH_DIRECT_BOOT_AWARE = 0x80000;
   /** PackageManager.MATCH_DISABLED_COMPONENTS, MATCH_DISABLED_UNTIL_USED_COMPONENTS. */
   private static final long MATCH_DISABLED_COMPONENTS = 0x200, MATCH_DISABLED_UNTIL_USED_COMPONENTS = 0x8000;
   /** The states set by setComponentEnabledSetting, and the application's. */

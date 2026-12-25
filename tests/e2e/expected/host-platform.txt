@@ -19,6 +19,7 @@ DRM : moteurs [], gère false, type d'objet 0, type d'origine «  », droits 1
 mémoire : total positif true, libre ≤ total true, disponible = libre true, tampons 0
 batterie : état connu true, courant inconnu, temps de charge restant -1, statistiques d'usage : SecurityException (Access denied, requires: android.permission.BATTERY_STATS)
 signatures : application aucune, com.android.settings 1 signature(s) (1 signataire(s)), sans drapeau aucune
+composants d'un paquet : .MainActivity .SyncService ; service désactivé : aucun, demandé quand même : .SyncService ; rétabli : .SyncService ; sans drapeau : aucun
 résolution d'un service : com.anyandroid.samples.platform.SyncService, action inconnue null
 configuration de l'appareil : toucher 3, clavier 1, navigation 1, entrées 0, OpenGL ES 0.0
 EGL : affichage et initialisation cohérents true (un affichage avec un pilote OpenGL, EGL_NO_DISPLAY et EGL_BAD_DISPLAY sans)

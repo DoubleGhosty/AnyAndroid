@@ -95,6 +95,7 @@ public final class PlatformProbe {
     check("mémoire", PlatformProbe::memory);
     check("batterie", PlatformProbe::battery);
     check("signatures", PlatformProbe::signatures);
+    check("composants d'un paquet", PlatformProbe::components);
     check("résolution d'un service", PlatformProbe::resolveService);
     check("configuration de l'appareil", PlatformProbe::deviceConfiguration);
     check("EGL", PlatformProbe::egl);
@@ -334,6 +335,32 @@ public final class PlatformProbe {
     }
     Object none = call(pm, "getPackageInfo", new Class<?>[] {String.class, int.class}, pkg, 0);
     return out + ", sans drapeau " + (Reflect.get(none, "signatures") == null ? "aucune" : "présentes");
+  }
+
+  /**
+   * getPackageInfo with GET_ACTIVITIES, GET_SERVICES, GET_RECEIVERS and GET_PROVIDERS: the
+   * components of the manifest, less one the application disables, unless MATCH_DISABLED_COMPONENTS.
+   */
+  static String components() throws Exception {
+    Object pm = call(context, "getPackageManager");
+    Object service = Reflect.newInstance(Class.forName("android.content.ComponentName"), pkg, pkg + ".SyncService");
+    String all = componentsOf(pm, 0x1 | 0x4 | 0x2 | 0x8);
+    Reflect.call(pm, "setComponentEnabledSetting", service, 2 /* DISABLED */, 1 /* DONT_KILL_APP */);
+    String disabled = componentsOf(pm, 0x4), matched = componentsOf(pm, 0x4 | 0x200);
+    Reflect.call(pm, "setComponentEnabledSetting", service, 0 /* DEFAULT */, 1);
+    return all + " ; service désactivé : " + disabled + ", demandé quand même : " + matched + " ; rétabli : "
+        + componentsOf(pm, 0x4) + " ; sans drapeau : " + componentsOf(pm, 0);
+  }
+
+  private static String componentsOf(Object pm, int flags) throws Exception {
+    Object info = call(pm, "getPackageInfo", new Class<?>[] {String.class, int.class}, pkg, flags);
+    StringBuilder out = new StringBuilder();
+    for (String kind : new String[] {"activities", "services", "receivers", "providers"}) {
+      Object[] found = (Object[]) Reflect.get(info, kind);
+      if (found == null) continue;
+      for (Object c : found) out.append(out.length() > 0 ? " " : "").append(((String) Reflect.get(c, "name")).substring(pkg.length()));
+    }
+    return out.length() == 0 ? "aucun" : out.toString();
   }
 
   /** resolveService: the application's sync adapter by its action, nothing for an unknown one. */
