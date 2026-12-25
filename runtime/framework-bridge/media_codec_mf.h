@@ -67,6 +67,13 @@ struct OutputFormat {
   int32_t stride = 0;
   int32_t slice_height = 0;
   int32_t color_format = 0;
+  // The colours the H.264 stream gives, as MediaFormat's KEY_COLOR_STANDARD, KEY_COLOR_RANGE and
+  // KEY_COLOR_TRANSFER name them; 0 when it does not say.
+  int32_t color_standard = 0;
+  int32_t color_range = 0;
+  int32_t color_transfer = 0;
+  // The application's, which CCodecConfig reports (0 without one): the decoder does not set it.
+  int32_t rotation = 0;
   bool operator==(const OutputFormat&) const = default;
 };
 
@@ -98,5 +105,9 @@ class Decoder {
 
 // Parses an AudioSpecificConfig (ISO 14496-3 1.6.2.1): sampling rate and channel count.
 bool parse_audio_specific_config(std::span<const uint8_t> asc, int32_t& sample_rate, int32_t& channels);
+
+// Reads the colours of the sequence parameter set before the first slice of an Annex B access unit
+// (ISO 14496-10 7.3.2.1.1 and annex E) into `format`; false when there is no such set.
+bool parse_h264_colors(std::span<const uint8_t> unit, OutputFormat& format);
 
 }  // namespace aa::bridge::media

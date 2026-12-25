@@ -61,13 +61,13 @@ void require_attributes(Runtime& rt, Handle list, std::vector<std::pair<int32_t,
 }
 
 // The Android Surface behind the native window object (a Surface, a SurfaceHolder's surface),
-// as android_view_Surface_getNativeWindow; 0 for anything else (a SurfaceTexture: GL2).
+// as android_view_Surface_getNativeWindow, or the producer of a SurfaceTexture.
 int64_t native_surface_of(Runtime& rt, Handle window) {
   if (window == kNull) return 0;
   rt::Object& o = rt.nonnull(window, "window");
   const std::string& cls = o.klass->descriptor;
   if (cls == "Landroid/view/Surface;") return long_field_of(rt, window, "mNativeObject");
-  if (cls == "Landroid/graphics/SurfaceTexture;") return 0;
+  if (rt.instance_of(window, rt.find_class("Landroid/graphics/SurfaceTexture;"))) return surface_texture_producer(rt, window);
   Handle surface = Handle(rt.call_virtual(window, "getSurface", "()Landroid/view/Surface;", {}));
   return surface != kNull ? long_field_of(rt, surface, "mNativeObject") : 0;
 }
@@ -229,9 +229,9 @@ void register_egl14(rt::NativeRegistry& r) {
     return rt::ret_obj(to_handle(rt, kSurfaceCls, core_create_window(handle_of(rt, a.h(1)), native_surface_of(rt, a.h(2)))));
   });
   r.bind(k, "_eglCreateWindowSurfaceTexture", sig({"(", D, C, "Ljava/lang/Object;[II)", F}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    if (display14_ok(rt, a.h(0))) fail(kEglBadNativeWindow);  // a SurfaceTexture: ADR-014, GL2
-    return rt::ret_obj(to_handle(rt, kSurfaceCls, 0));
-  }, S::kPartial, "SurfaceTexture non prise en charge (ADR-014, GL2)");
+    if (!display14_ok(rt, a.h(0))) return rt::ret_obj(to_handle(rt, kSurfaceCls, 0));
+    return rt::ret_obj(to_handle(rt, kSurfaceCls, core_create_window(handle_of(rt, a.h(1)), native_surface_of(rt, a.h(2)))));
+  });
   r.bind(k, "eglCreatePbufferSurface", sig({"(", D, C, "[II)", F}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display14_ok(rt, a.h(0))) return rt::ret_obj(to_handle(rt, kSurfaceCls, 0));
     std::vector<std::pair<int32_t, int32_t>> attribs;
@@ -422,9 +422,8 @@ void register_egl_ext(rt::NativeRegistry& r) {
          [](Runtime& rt, NativeArgs& a) -> uint64_t {
            int64_t display = required_handle(rt, a.h(0)), surface = required_handle(rt, a.h(1));
            if (!core_display_ok(display)) return rt::ret_bool(false);
-           if (!core_is_window(surface)) return fail(kEglBadSurface);
-           return rt::ret_bool(true);
-         }, S::kPartial, "heure acceptée ; l'image est montrée dès eglSwapBuffers, sans horodatage");
+           return rt::ret_bool(core_presentation_time(surface, a.i64(2)));
+         }, S::kPartial, "horodatage donné à une SurfaceTexture ; une fenêtre montre l'image dès eglSwapBuffers");
   // EGL_ANDROID_native_fence_sync is not announced and no fence here has a descriptor:
   // EGL_NO_NATIVE_FENCE_FD_ANDROID, of which EGLExt makes an empty SyncFence.
   r.bind(k, "eglDupNativeFenceFDANDROIDImpl", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSync;)I",
@@ -521,8 +520,8 @@ void register_framework_egl(rt::NativeRegistry& r) {
   r.bind(egl, "_eglCreateWindowSurfaceTexture", sig({"(", D, C, "Ljava/lang/Object;[I)J"}),
          [](Runtime& rt, NativeArgs& a) -> uint64_t {
            if (!display_ok(rt, a.h(1))) return rt::ret_long(0);
-           return fail_long(kEglBadNativeWindow);  // a SurfaceTexture: ADR-014, GL2
-         }, S::kPartial, "SurfaceTexture non prise en charge (ADR-014, GL2)");
+           return rt::ret_long(core_create_window(long_field_of(rt, a.h(2), "mEGLConfig"), native_surface_of(rt, a.h(3))));
+         });
   r.bind(egl, "_eglCreatePbufferSurface", sig({"(", D, C, "[I)J"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_long(0);
     std::vector<std::pair<int32_t, int32_t>> attribs;

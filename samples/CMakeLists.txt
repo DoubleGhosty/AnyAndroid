@@ -126,6 +126,12 @@ set(media_native SOURCE native-media/jni/nativemedia.c LIBS c log android median
 aa_native_library(libnativemedia OUT media_so ABI x86_64 ${media_native})
 aa_sample(native-media DEPENDS ${media_so} ${clip} EXTRA_ARGS
   --asset ${media_so}=lib/x86_64/libnativemedia.so --asset ${clip}=assets/clip.mp4)
+# native-video: a video in the window of a NativeActivity, by AMediaCodec.
+set(quadrants ${CMAKE_SOURCE_DIR}/tests/e2e/data/media/quadrants-96x64.h264)
+set(video_native SOURCE native-video/jni/nativevideo.c LIBS c log android mediandk)
+aa_native_library(libnativevideo OUT video_so ABI x86_64 ${video_native})
+aa_sample(native-video DEPENDS ${video_so} ${quadrants} EXTRA_ARGS
+  --asset ${video_so}=lib/x86_64/libnativevideo.so --asset ${quadrants}=assets/clip.h264)
 if(AA_ARM64)
   aa_native_library(libnative OUT native_arm_so ABI arm64-v8a SOURCE native-lib/jni/native.c LIBS c log)
   aa_sample(native-lib-arm64 DIR native-lib DEPENDS ${native_arm_so} EXTRA_ARGS
@@ -139,6 +145,9 @@ if(AA_ARM64)
   aa_native_library(libnativemedia OUT media_arm_so ABI arm64-v8a ${media_native})
   aa_sample(native-media-arm64 DIR native-media DEPENDS ${media_arm_so} ${clip} EXTRA_ARGS
     --asset ${media_arm_so}=lib/arm64-v8a/libnativemedia.so --asset ${clip}=assets/clip.mp4)
+  aa_native_library(libnativevideo OUT video_arm_so ABI arm64-v8a ${video_native})
+  aa_sample(native-video-arm64 DIR native-video DEPENDS ${video_arm_so} ${quadrants} EXTRA_ARGS
+    --asset ${video_arm_so}=lib/arm64-v8a/libnativevideo.so --asset ${quadrants}=assets/clip.h264)
 endif()
 
 # GMS-like profile delivered as an app bundle: base + per-ABI config splits.

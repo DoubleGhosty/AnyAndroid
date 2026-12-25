@@ -168,6 +168,7 @@ struct BufferQueue {
   std::unique_ptr<SharedFrameReader> remote;
   const uint32_t* remote_pixels = nullptr;
   bool has_frame = false;            // a frame of the current size was posted
+  std::shared_ptr<ImageConsumer> consumer;  // instead of a layer: it takes the images
   std::vector<LayerOp> next_frame_ops;  // mergeWithNextTransaction
   Callbacks next_frame_callbacks;
 
@@ -175,6 +176,18 @@ struct BufferQueue {
   const uint32_t* image() const {
     if (remote_pixels) return remote_pixels;
     return pixels && pixels->data.size() >= size_t(width) * size_t(height) ? pixels->data.data() : nullptr;
+  }
+  // The size a consumer asks for, before a canvas draws (with the lock held); false when it takes
+  // no image any more.
+  bool follow_consumer() {
+    int32_t w = 0, h = 0;
+    if (!consumer) return true;
+    if (!consumer->default_size(w, h)) return false;
+    if (w == width && h == height) return true;
+    width = w, height = h;
+    pixels = std::make_shared<PixelBuffer>(PixelBuffer{std::vector<uint32_t>(size_t(w) * size_t(h), 0)});
+    has_frame = false;
+    return true;
   }
 };
 
@@ -1060,6 +1073,12 @@ void register_buffer_queue(rt::NativeRegistry& r) {
     s->queue = std::move(q);
     return rt::ret_long(surfaces().add(std::move(s)));
   });
+  // new Surface(SurfaceTexture).
+  r.bind(sf, "nativeCreateFromSurfaceTexture", "(Landroid/graphics/SurfaceTexture;)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    const int64_t surface = another_native_surface(surface_texture_producer(rt, a.h(0)));
+    if (!surface) rt.throw_new("Ljava/lang/IllegalArgumentException;", "SurfaceTexture has already been released");
+    return rt::ret_long(surface);
+  });
   r.bind(sf, "nativeRelease", "(J)V", [](Runtime&, NativeArgs& a) -> uint64_t {
     surfaces().remove(a.i64(0));
     return 0;
@@ -1070,11 +1089,13 @@ void register_buffer_queue(rt::NativeRegistry& r) {
   r.bind(sf, "nativeGetWidth", "(J)I", with_surface([](Runtime&, std::shared_ptr<NativeSurface> s, NativeArgs&) {
     if (!s || !s->queue) return rt::ret_int(0);
     std::lock_guard<std::mutex> guard(s->queue->lock);
+    s->queue->follow_consumer();
     return rt::ret_int(s->queue->width);
   }));
   r.bind(sf, "nativeGetHeight", "(J)I", with_surface([](Runtime&, std::shared_ptr<NativeSurface> s, NativeArgs&) {
     if (!s || !s->queue) return rt::ret_int(0);
     std::lock_guard<std::mutex> guard(s->queue->lock);
+    s->queue->follow_consumer();
     return rt::ret_int(s->queue->height);
   }));
   r.bind(sf, "nativeGetNextFrameNumber", "(J)J", with_surface([](Runtime&, std::shared_ptr<NativeSurface> s, NativeArgs&) {
@@ -1091,14 +1112,16 @@ void register_buffer_queue(rt::NativeRegistry& r) {
            if (!s || !s->queue) rt.throw_new("Ljava/lang/IllegalArgumentException;", "");
            Handle dirty_rect = a.h(3);
            int32_t width, height, format;
-           bool has_frame;
+           bool has_frame, live;
            PixelTarget target;
            {
              std::lock_guard<std::mutex> guard(s->queue->lock);
+             live = s->queue->follow_consumer();
              width = s->queue->width, height = s->queue->height, format = s->queue->format;
              has_frame = s->queue->has_frame;
              target.pixels = s->queue->pixels;
            }
+           if (!live) rt.throw_new("Ljava/lang/IllegalArgumentException;");
            target.width = width;
            target.height = height;
            target.opaque = opaque_format(format);
@@ -1135,6 +1158,20 @@ void register_buffer_queue(rt::NativeRegistry& r) {
       std::lock_guard<std::mutex> guard(s->lock);
       if (!s->locked) rt.throw_new("Ljava/lang/IllegalStateException;", "surface non verrouillée");
       s->locked = false;
+    }
+    if (const auto consumer = s->queue->consumer) {
+      QueuedImage image;
+      {
+        // A copy: the canvas goes on drawing over this image (Surface::lock's copy-back).
+        std::lock_guard<std::mutex> guard(s->queue->lock);
+        s->queue->frame_number++;
+        s->queue->has_frame = true;
+        image.pixels = std::make_shared<PixelBuffer>(*s->queue->pixels);
+        image.width = s->queue->width, image.height = s->queue->height;
+      }
+      image.timestamp = clock::monotonic_nanos();
+      if (auto listener = consumer->queue_image(std::move(image))) listener(rt);
+      return 0;
     }
     std::vector<LayerOp> ops;
     Callbacks callbacks;
@@ -1177,12 +1214,37 @@ bool native_surface_size(int64_t handle, int32_t& width, int32_t& height) {
   auto s = surfaces().get(handle);
   if (!s || !s->queue) return false;
   std::lock_guard<std::mutex> guard(s->queue->lock);
-  width = s->queue->width, height = s->queue->height;
+  if (s->queue->consumer) {
+    if (!s->queue->consumer->default_size(width, height)) return false;
+  } else {
+    width = s->queue->width, height = s->queue->height;
+  }
   return width > 0 && height > 0;
 }
 
 bool retain_native_surface(int64_t handle) { return surfaces().retain(handle); }
 void release_native_surface(int64_t handle) { surfaces().remove(handle); }
+
+int64_t another_native_surface(int64_t handle) {
+  auto s = surfaces().get(handle);
+  if (!s || !s->queue) return 0;
+  auto other = std::make_shared<NativeSurface>();
+  other->queue = s->queue;
+  return surfaces().add(std::move(other));
+}
+
+int64_t consumer_surface(std::shared_ptr<ImageConsumer> consumer) {
+  auto s = std::make_shared<NativeSurface>();
+  s->queue = std::make_shared<BufferQueue>();
+  s->queue->consumer = std::move(consumer);
+  s->queue->format = 1;  // PIXEL_FORMAT_RGBA_8888, a BufferQueue's default
+  return surfaces().add(std::move(s));
+}
+
+std::shared_ptr<ImageConsumer> native_surface_consumer(int64_t handle) {
+  auto s = surfaces().get(handle);
+  return s && s->queue ? s->queue->consumer : nullptr;
+}
 
 std::function<void(Runtime&)> post_native_surface_frame(int64_t handle, std::shared_ptr<PixelBuffer> pixels,
                                                         int32_t width, int32_t height) {

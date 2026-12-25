@@ -128,7 +128,76 @@ void es_GetFramebufferAttachmentParameteriv(uint32_t target, uint32_t attachment
   if (name == kObjectType && params && *params != kNone) *params = kDefault;
 }
 
+// --- External textures (GL_OES_EGL_image_external) ---------------------------------------------------
+// The images of a SurfaceTexture (framework_surface_texture.cpp) are ordinary two-dimensional textures
+// here: GL_TEXTURE_EXTERNAL_OES is GL_TEXTURE_2D for the driver, samplerExternalOES a sampler2D. The
+// two targets of a texture unit are thus one: binding either replaces the other.
+
+constexpr uint32_t kExternal = 0x8D65, kExternalBinding = 0x8D67, kTexture2d = 0x0DE1, kTexture2dBinding = 0x8069,
+                   kMinFilter = 0x2801, kWrapS = 0x2802, kWrapT = 0x2803;
+
+uint32_t texture_target(uint32_t target) { return target == kExternal ? kTexture2d : target; }
+
+void es_BindTexture(uint32_t target, uint32_t texture) {
+  static Driver<void (*)(uint32_t, uint32_t)> bind("glBindTexture");
+  bind(texture_target(target), texture);
+  if (target != kExternal || texture == 0) return;
+  // An external texture starts with GL_LINEAR and GL_CLAMP_TO_EDGE, and has no mipmap to filter.
+  static Driver<void (*)(uint32_t, uint32_t, int32_t*)> get("glGetTexParameteriv");
+  static Driver<void (*)(uint32_t, uint32_t, int32_t)> set("glTexParameteri");
+  constexpr int32_t kNearestMipmapLinear = 0x2702, kLinear = 0x2601, kRepeat = 0x2901, kClampToEdge = 0x812F;
+  int32_t v = 0;
+  get(kTexture2d, kMinFilter, &v);
+  if (v != kNearestMipmapLinear) return;  // the application's own, or already set here
+  set(kTexture2d, kMinFilter, kLinear);
+  for (uint32_t wrap : {kWrapS, kWrapT}) {
+    get(kTexture2d, wrap, &v);
+    if (v == kRepeat) set(kTexture2d, wrap, kClampToEdge);
+  }
+}
+
+void es_TexParameteri(uint32_t target, uint32_t name, int32_t value) {
+  static Driver<void (*)(uint32_t, uint32_t, int32_t)> set("glTexParameteri");
+  set(texture_target(target), name, value);
+}
+void es_TexParameterf(uint32_t target, uint32_t name, float value) {
+  static Driver<void (*)(uint32_t, uint32_t, float)> set("glTexParameterf");
+  set(texture_target(target), name, value);
+}
+void es_TexParameteriv(uint32_t target, uint32_t name, const int32_t* values) {
+  static Driver<void (*)(uint32_t, uint32_t, const int32_t*)> set("glTexParameteriv");
+  set(texture_target(target), name, values);
+}
+void es_TexParameterfv(uint32_t target, uint32_t name, const float* values) {
+  static Driver<void (*)(uint32_t, uint32_t, const float*)> set("glTexParameterfv");
+  set(texture_target(target), name, values);
+}
+void es_GetTexParameteriv(uint32_t target, uint32_t name, int32_t* values) {
+  static Driver<void (*)(uint32_t, uint32_t, int32_t*)> get("glGetTexParameteriv");
+  get(texture_target(target), name, values);
+}
+void es_GetTexParameterfv(uint32_t target, uint32_t name, float* values) {
+  static Driver<void (*)(uint32_t, uint32_t, float*)> get("glGetTexParameterfv");
+  get(texture_target(target), name, values);
+}
+
+// OpenGL ES 1.x enables the target to texture with.
+void es_Enable(uint32_t capability) {
+  static Driver<void (*)(uint32_t)> enable("glEnable");
+  enable(texture_target(capability));
+}
+void es_Disable(uint32_t capability) {
+  static Driver<void (*)(uint32_t)> disable("glDisable");
+  disable(texture_target(capability));
+}
+uint8_t es_IsEnabled(uint32_t capability) {
+  static Driver<uint8_t (*)(uint32_t)> is("glIsEnabled");
+  return is(texture_target(capability));
+}
+
 // --- State -----------------------------------------------------------------------------------------
+
+uint32_t state_name(uint32_t name) { return name == kExternalBinding ? kTexture2dBinding : name; }
 
 // ES 3.0's answers where the driver gives its own.
 template <typename T>
@@ -157,19 +226,19 @@ void fix_state(uint32_t name, T* values) {
 
 void es_GetIntegerv(uint32_t name, int32_t* values) {
   static Driver<GetIntegerv> get("glGetIntegerv");
-  get(name, values);
+  get(state_name(name), values);
   fix_state(name, values);
 }
 
 void es_GetInteger64v(uint32_t name, int64_t* values) {
   static Driver<void (*)(uint32_t, int64_t*)> get("glGetInteger64v");
-  get(name, values);
+  get(state_name(name), values);
   fix_state(name, values);
 }
 
 void es_GetFloatv(uint32_t name, float* values) {
   static Driver<void (*)(uint32_t, float*)> get("glGetFloatv");
-  get(name, values);
+  get(state_name(name), values);
   fix_state(name, values);
 }
 
@@ -205,6 +274,35 @@ const uint8_t* es_GetStringi(uint32_t name, uint32_t index) {
 
 // --- Shaders ---------------------------------------------------------------------------------------
 
+bool name_char(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+// External textures in a shader: samplerExternalOES is a sampler2D, and the directives that ask for
+// it, which the driver would refuse, become blank lines (the line numbers of its log stay right).
+void plain_samplers(std::string& source) {
+  constexpr std::string_view kSampler = "samplerExternalOES", kExtension = "GL_OES_EGL_image_external";
+  if (source.find(kSampler) == std::string::npos && source.find(kExtension) == std::string::npos) return;
+  for (size_t line = 0; line < source.size();) {
+    const size_t end = std::min(source.find('\n', line), source.size());
+    std::string_view text(source.data() + line, end - line);
+    const size_t hash = text.find_first_not_of(" \t\r");
+    if (hash != std::string_view::npos && text[hash] == '#' && text.find(kExtension) != std::string_view::npos) {
+      const size_t word = text.find_first_not_of(" \t", hash + 1);
+      if (word != std::string_view::npos && text.compare(word, 9, "extension") == 0) source.replace(line, end - line, end - line, ' ');
+    }
+    line = end + 1;
+  }
+  for (size_t at = 0; (at = source.find(kSampler, at)) != std::string::npos;) {
+    const size_t end = at + kSampler.size();
+    if ((at > 0 && name_char(source[at - 1])) || (end < source.size() && name_char(source[end]))) {
+      at = end;
+      continue;
+    }
+    source.replace(at, kSampler.size(), "sampler2D");
+  }
+}
+
 // The strings joined; without #version, a shader is GLSL ES 1.00, which a desktop driver would
 // read as GLSL 1.10 (ARB_ES2_compatibility reads "#version 100").
 void es_ShaderSource(uint32_t shader, int32_t count, const char* const* strings, const int32_t* lengths) {
@@ -233,6 +331,7 @@ void es_ShaderSource(uint32_t shader, int32_t count, const char* const* strings,
     }
   }
   if (all.compare(i, 8, "#version") != 0) all.insert(0, "#version 100\n#line 1\n");
+  plain_samplers(all);
   const char* text = all.c_str();
   source(shader, 1, &text, nullptr);
 }
@@ -481,7 +580,7 @@ void es_TexEnvxv(uint32_t target, uint32_t name, const int32_t* x) {
 void es_TexEnvx(uint32_t target, uint32_t name, int32_t x) { es_TexEnvxv(target, name, &x); }
 void es_TexParameterxv(uint32_t target, uint32_t name, const int32_t* x) {
   static Driver<Param3> f("glTexParameterfv");
-  f(target, name, static_cast<const float*>(Reals(name, x).v));
+  f(texture_target(target), name, static_cast<const float*>(Reals(name, x).v));
 }
 void es_TexParameterx(uint32_t target, uint32_t name, int32_t x) { es_TexParameterxv(target, name, &x); }
 void query(Driver<Query3>& f, uint32_t target, uint32_t name, int32_t* x) {
@@ -503,7 +602,7 @@ void es_GetTexEnvxv(uint32_t target, uint32_t name, int32_t* x) {
 }
 void es_GetTexParameterxv(uint32_t target, uint32_t name, int32_t* x) {
   static Driver<Query3> f("glGetTexParameterfv");
-  query(f, target, name, x);
+  query(f, texture_target(target), name, x);
 }
 
 const std::unordered_map<std::string_view, void*>& wrappers() {
@@ -511,6 +610,8 @@ const std::unordered_map<std::string_view, void*>& wrappers() {
 #define AA_ES(name) {"gl" #name, reinterpret_cast<void*>(&es_##name)}
       AA_ES(BindFramebuffer), AA_ES(DeleteFramebuffers), AA_ES(DrawBuffers), AA_ES(ReadBuffer),
       AA_ES(InvalidateFramebuffer), AA_ES(InvalidateSubFramebuffer), AA_ES(GetFramebufferAttachmentParameteriv),
+      AA_ES(BindTexture), AA_ES(TexParameteri), AA_ES(TexParameterf), AA_ES(TexParameteriv), AA_ES(TexParameterfv),
+      AA_ES(GetTexParameteriv), AA_ES(GetTexParameterfv), AA_ES(Enable), AA_ES(Disable), AA_ES(IsEnabled),
       AA_ES(GetIntegerv), AA_ES(GetInteger64v), AA_ES(GetFloatv), AA_ES(GetString), AA_ES(GetStringi),
       AA_ES(ShaderSource), AA_ES(TexImage2D), AA_ES(TexSubImage2D), AA_ES(CompressedTexImage2D), AA_ES(ReadPixels),
       AA_ES(VertexAttribPointer),
@@ -534,11 +635,12 @@ const char* es_extensions() {
   return context_version() == 1
              ? "GL_OES_byte_coordinates GL_OES_fixed_point GL_OES_single_precision GL_OES_compressed_ETC1_RGB8_texture "
                "GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_depth24 GL_OES_packed_depth_stencil "
-               "GL_OES_texture_npot GL_OES_mapbuffer GL_EXT_texture_format_BGRA8888"
+               "GL_OES_texture_npot GL_OES_mapbuffer GL_OES_EGL_image_external GL_EXT_texture_format_BGRA8888"
              : "GL_OES_element_index_uint GL_OES_texture_npot GL_OES_rgb8_rgba8 GL_OES_depth24 GL_OES_depth_texture "
                "GL_OES_packed_depth_stencil GL_OES_standard_derivatives GL_OES_vertex_array_object "
                "GL_OES_vertex_half_float GL_OES_texture_float GL_OES_texture_half_float GL_OES_mapbuffer "
-               "GL_OES_compressed_ETC1_RGB8_texture GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra "
+               "GL_OES_compressed_ETC1_RGB8_texture GL_OES_EGL_image_external GL_OES_EGL_image_external_essl3 "
+               "GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra "
                "GL_EXT_color_buffer_float GL_EXT_texture_filter_anisotropic GL_EXT_blend_minmax "
                "GL_EXT_discard_framebuffer";
 }

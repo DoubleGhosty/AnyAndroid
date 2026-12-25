@@ -46,6 +46,15 @@ public final class MediaCodecProbe {
     System.out.println(label + " : " + out);
   }
 
+  /** The class of what `body` throws, or its answer. */
+  static String thrown(java.util.concurrent.Callable<Object> body) {
+    try {
+      return "→ " + body.call();
+    } catch (Throwable t) {
+      return t.getClass().getSimpleName();
+    }
+  }
+
   /** tests/e2e/data/media/sine440-mono-44k.aac. */
   static final String AAC =
       "//FQQBsf/NwATGF2YzYzLjEuMTAyAAI8qVspTFIerUV3rjWdNxJe7zVSoyj1kSIASOAiE5IgSIhkhnIqCSDEu2Vg2Bx5nSd7"
@@ -442,6 +451,54 @@ public final class MediaCodecProbe {
       Output out = decodeAsync(MediaCodec.createDecoderByType("video/avc"), avcFormat(sps.toByteArray(), pps.toByteArray()), units, 100000);
       return out.formats + ", " + out.buffers + " images, pts " + out.firstPts + ".." + out.lastPts + ", fin " + out.endOfStream
           + ", CRC-32 de la première " + crc(out.first);
+    });
+    check("après une erreur de décodage", () -> {
+      // A raw AAC frame whose AudioSpecificConfig was never given.
+      MediaCodec codec = MediaCodec.createDecoderByType("audio/mp4a-latm");
+      MediaFormat format = MediaFormat.createAudioFormat("audio/mp4a-latm", 44100, 1);
+      codec.configure(format, null, null, 0);
+      codec.start();
+      int index = codec.dequeueInputBuffer(0), other = codec.dequeueInputBuffer(0);
+      codec.getInputBuffer(index).put(frames.get(0));
+      codec.queueInputBuffer(index, 0, frames.get(0).length, 0, 0);
+      String s = "dequeueOutputBuffer " + thrown(() -> codec.dequeueOutputBuffer(new MediaCodec.BufferInfo(), 0))
+          + ", queueInputBuffer " + thrown(() -> { codec.queueInputBuffer(other, 0, 0, 0, 0); return null; })
+          + ", getOutputFormat " + thrown(codec::getOutputFormat) + ", flush " + thrown(() -> { codec.flush(); return null; });
+      codec.stop();
+      codec.configure(format, null, null, 0);
+      s += " ; après stop et configure : getOutputFormat " + thrown(() -> describe(codec.getOutputFormat()));
+      codec.release();
+      return s;
+    });
+    check("setCallback pour une seule exécution", () -> {
+      HandlerThread thread = new HandlerThread("codec-callbacks");
+      thread.start();
+      MediaCodec codec = MediaCodec.createDecoderByType("audio/mp4a-latm");
+      MediaCodec.Callback nothing = new MediaCodec.Callback() {
+        @Override
+        public void onInputBufferAvailable(MediaCodec c, int index) {}
+
+        @Override
+        public void onOutputBufferAvailable(MediaCodec c, int index, MediaCodec.BufferInfo info) {}
+
+        @Override
+        public void onError(MediaCodec c, MediaCodec.CodecException e) {}
+
+        @Override
+        public void onOutputFormatChanged(MediaCodec c, MediaFormat f) {}
+      };
+      codec.setCallback(nothing, new Handler(thread.getLooper()));
+      codec.configure(aacFormat(asc.toByteArray()), null, null, 0);
+      codec.start();
+      String s = "en marche : dequeueInputBuffer " + thrown(() -> codec.dequeueInputBuffer(0)) + ", getInputBuffers "
+          + thrown(codec::getInputBuffers) + ", setCallback " + thrown(() -> { codec.setCallback(nothing, new Handler(thread.getLooper())); return null; });
+      codec.stop();
+      codec.configure(aacFormat(asc.toByteArray()), null, null, 0);
+      codec.start();
+      s += " ; après stop, configure et start : dequeueInputBuffer " + thrown(() -> codec.dequeueInputBuffer(0));
+      codec.release();
+      thread.quitSafely();
+      return s;
     });
     check("AAC asynchrone (setCallback)", () -> {
       Output out = decodeAsync(MediaCodec.createDecoderByType("audio/mp4a-latm"), aacFormat(asc.toByteArray()), frames, 1024L * 1000000 / 44100);

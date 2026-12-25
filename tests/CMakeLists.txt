@@ -5,6 +5,7 @@ add_executable(aa_unit_tests
   unit/test_apk.cpp
   unit/test_runtime.cpp
   unit/test_threads_gc.cpp
+  unit/test_video_output.cpp
   unit/test_reflect.cpp
   unit/test_jni.cpp
   unit/test_image.cpp
@@ -518,6 +519,34 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.GlChecksProbe)
       set_tests_properties(e2e-process-gl-checks PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # android.graphics.SurfaceTexture (ADR-014; SurfaceTextureProbe) with each producer: a Canvas, an
+      # EGL window surface (eglPresentationTimeANDROID) and MediaCodec, its images drawn as external
+      # textures through their transform and read back; onFrameAvailable, images replaced while they
+      # wait, attaching and detaching, the exceptions. Skipped without an OpenGL driver or Media
+      # Foundation.
+      aa_e2e(process-surface-texture CODE 0 GOLDEN process-surface-texture.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.SurfaceTextureProbe)
+      set_tests_properties(e2e-process-surface-texture PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # MediaCodec on a SurfaceView (VideoProbe): setOutputSurface from a placeholder, pictures
+      # released with their time, onFrameRendered; the clip (red, green / blue, white) turned 90
+      # degrees clockwise by KEY_ROTATION and stretched over the view. Skipped without Media Foundation.
+      aa_e2e(process-video CODE 0
+        MATCH "vidéo : 96x64, format 0x7f000789, couleurs 1 2 3, rotation 90, tampon aucun, taille annoncée 1 ; fenêtre 1080x[0-9]+ ; images montrées 0 100 200 ms, dans l'ordre true, jamais en avance true"
+        FRAME 1080x1920 "200,700,#0100FF" "880,700,#FF0000" "200,1700,#FFFFFF" "880,1700,#00FF01"
+        ARGS exec --input "after-frames 1\nsleep 8000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+             --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.VideoProbe)
+      set_tests_properties(e2e-process-video PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # The same clip through a SurfaceTexture, drawn by the application's OpenGL ES over a
+      # SurfaceView (VideoTextureProbe). Skipped without an OpenGL driver or Media Foundation.
+      aa_e2e(process-video-texture CODE 0
+        MATCH "vidéo : plusieurs images dessinées dans 1080x[0-9]+, dernière à 200 ms, échangée true, glGetError 0x0"
+        FRAME 1080x1920 "200,700,#FF0000" "880,700,#00FF01" "200,1700,#0100FF" "880,1700,#FFFFFF"
+        ARGS exec --input "after-frames 1\nsleep 8000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+             --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.VideoTextureProbe)
+      set_tests_properties(e2e-process-video-texture PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # MessageQueue.addOnFileDescriptorEventListener (FdEventsProbe): the read end of a pipe
       # watched by the main Looper, the bytes another thread writes read on the looper thread
       # (EVENT_INPUT), the end of the stream once the writer closes, the listener then removed;
@@ -756,9 +785,24 @@ if(AA_LIBCORE_DIR)
       endif()
       foreach(apk ${media_abis})
         aa_e2e(process-${apk} CODE 0 MATCH "activité au premier plan.*pile d'activités vide"
-          ERROR_MATCH "I/native-media: piste 0 sur 2, plage de l'APK 1 : mime: string\\(video/avc\\), .*I/native-media: codec c2.android.avc.decoder, durée 500 ms, csd-0 de 28 octets, types respectés 1.*I/native-media: images : mime: string\\(video/raw\\), width: int32\\(80\\), height: int32\\(60\\), stride: int32\\(80\\), slice-height: int32\\(60\\), color-format: int32\\(19\\), crop: Rect\\(0, 0, 79, 59\\)}.*I/native-media: 5 images, dernière à 400000 us, CRC-32 de la première 26f85dc8 . configure 0, start 0, stop 0.*I/native-media: piste 1 sur 2, plage de l'APK 1 : mime: string\\(audio/mp4a-latm\\), .*I/native-media: son : mime: string\\(audio/raw\\), sample-rate: int32\\(44100\\), channel-count: int32\\(1\\), pcm-encoding: int32\\(2\\)}.*I/native-media: 10 tampons, 10240 échantillons, 123 passages par zéro en 6144, erreurs 0, autre fil 1 . appel synchrone -10000, états 0 0 0 0.*I/native-media: source de l'application : 0, lue 1 . 5 images, 2230 octets . à la fin -1 et -1 . retour 0 : temps 0, clé 1.*I/native-media: encodeur 0, codec inconnu 0, multiplexeur 0.*I/native-media: fin"
+          ERROR_MATCH "I/native-media: piste 0 sur 2, plage de l'APK 1 : mime: string\\(video/avc\\), .*I/native-media: codec c2.android.avc.decoder, durée 500 ms, csd-0 de 28 octets, types respectés 1.*I/native-media: images : mime: string\\(video/raw\\), width: int32\\(80\\), height: int32\\(60\\), stride: int32\\(80\\), slice-height: int32\\(60\\), color-format: int32\\(19\\), crop: Rect\\(0, 0, 79, 59\\), rotation-degrees: int32\\(0\\)}.*I/native-media: 5 images, dernière à 400000 us, CRC-32 de la première 26f85dc8 . configure 0, start 0, stop 0.*I/native-media: piste 1 sur 2, plage de l'APK 1 : mime: string\\(audio/mp4a-latm\\), .*I/native-media: son : mime: string\\(audio/raw\\), sample-rate: int32\\(44100\\), channel-count: int32\\(1\\), pcm-encoding: int32\\(2\\)}.*I/native-media: 10 tampons, 10240 échantillons, 123 passages par zéro en 6144, erreurs 0, autre fil 1 . appel synchrone -10000, états 0 0 0 0.*I/native-media: source de l'application : 0, lue 1 . 5 images, 2230 octets . à la fin -1 et -1 . retour 0 : temps 0, clé 1.*I/native-media: encodeur 0, codec inconnu 0, multiplexeur 0.*I/native-media: fin"
           ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativemedia)
+        set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      endforeach()
+      # AMediaCodec on the window of an activity without Java code (samples/native-video): pictures
+      # released at once and at their time, onFrameRendered, the last one stretched over the window.
+      set(video_abis native-video)
+      if(AA_ARM64)
+        list(APPEND video_abis native-video-arm64)
+      endif()
+      foreach(apk ${video_abis})
+        aa_e2e(process-${apk} CODE 0 MATCH "activité au premier plan"
+          ERROR_MATCH "I/native-video: images : mime: string\\(video/raw\\), width: int32\\(96\\), height: int32\\(64\\), .*color-format: int32\\(2130708361\\).*I/native-video: fenêtre 1080x1920 . 3 images rendues 0 . montrées 3, dans l'ordre 1, jamais en avance 1, autre fil 1 . surface 0, aucune -10000 . états 0 0 0 0"
+          FRAME 1080x1920 "200,700,#FF0000" "880,700,#00FF01" "200,1700,#0100FF" "880,1700,#FFFFFF"
+          ARGS exec --input "after-frames 1\nsleep 8000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+               --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativevideo)
         set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       endforeach()
       # J8 (input scripts: steps on separate lines, ';' being CMake's list

@@ -229,6 +229,44 @@ std::function<void(rt::Runtime&)> post_native_surface_frame(int64_t handle, std:
 // Surface.release() for an EGLSurface or an ANativeWindow; false when it is already gone.
 bool retain_native_surface(int64_t handle);
 void release_native_surface(int64_t handle);
+// Another Surface of the same buffer queue (Surface(IGraphicBufferProducer)), 0 if there is none.
+int64_t another_native_surface(int64_t handle);
+
+// An image queued to a consumer that is not a window: a BufferItem.
+struct QueuedImage {
+  std::shared_ptr<PixelBuffer> pixels;  // RGBA bytes, top row first; not written to any more
+  int32_t width = 0, height = 0;
+  int64_t timestamp = 0;   // nanoseconds: the producer's, or when it was queued
+  uint32_t transform = 0;  // NATIVE_WINDOW_TRANSFORM_*, for whoever shows it
+  int32_t data_space = 0;  // android_dataspace, 0 when the producer gives none
+  bool droppable = true;   // replaced by the next image when that one comes before it was taken
+};
+// The consumer of a queue whose images no window shows (SurfaceTexture, framework_surface_texture.cpp).
+// Any thread may call it, with or without the runtime's lock.
+class ImageConsumer {
+ public:
+  virtual ~ImageConsumer() = default;
+  // setDefaultBufferSize: the size of a producer that has none of its own (a Canvas, EGL); false
+  // once nobody consumes any more (an abandoned queue).
+  virtual bool default_size(int32_t& width, int32_t& height) = 0;
+  // What it returns, when it is not empty, is to be called once with the runtime's lock.
+  virtual std::function<void(rt::Runtime&)> queue_image(QueuedImage image) = 0;
+  // Whether an image that must not be dropped can be queued now, after waiting at most `nanos`;
+  // true too when nobody consumes any more. Without the runtime's lock.
+  virtual bool has_room(int64_t nanos) = 0;
+};
+// A Surface that draws into the consumer's queue (one reference), and the consumer of a Surface,
+// null for a window's.
+int64_t consumer_surface(std::shared_ptr<ImageConsumer> consumer);
+std::shared_ptr<ImageConsumer> native_surface_consumer(int64_t handle);
+// The Surface's native object an ANativeWindow draws into, and the runtime native code draws for
+// (gles_native.cpp).
+int64_t native_window_surface(void* window);
+rt::Runtime& native_graphics_runtime();
+// android.graphics.SurfaceTexture (framework_surface_texture.cpp), registered by
+// register_framework_graphics; the Surface of its producer (mProducer), 0 once it is finalized.
+void register_framework_surface_texture(rt::NativeRegistry& r);
+int64_t surface_texture_producer(rt::Runtime& rt, rt::Handle surface_texture);
 // The functions of libEGL, libGLESv2 and libandroid's ANativeWindow for native code, by name
 // (gles_native.cpp); null for any other name. They run on the runtime attached.
 void* graphics_symbol(std::string_view name);

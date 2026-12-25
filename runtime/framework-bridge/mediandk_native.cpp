@@ -8,17 +8,19 @@
 //
 // - AMediaFormat: AMessage's typed values (a getter only finds a value of its own type), in the
 //   order their keys were first set.
-// - AMediaCodec: a decoder by type or by name, configured without a surface; the synchronous calls
-//   with their timeouts (another thread may be feeding the codec), and the callbacks of
-//   setAsyncNotifyCallback on a thread of the codec's own (the "NDK MediaCodec_looper"). A buffer is
+// - AMediaCodec: a decoder by type or by name, into its own buffers or, given an ANativeWindow, into
+//   its Surface (video_output.h: releaseOutputBuffer, releaseOutputBufferAtTime, setOutputSurface,
+//   setOnFrameRenderedCallback); the synchronous calls with their timeouts (another thread may be
+//   feeding the codec), and the callbacks of setAsyncNotifyCallback on a thread of the codec's own
+//   (the "NDK MediaCodec_looper"). A buffer is
 //   decoded in queueInputBuffer, on the caller's thread; a decoding error is answered by every call
-//   until the codec is stopped. Stopping also forgets the callbacks (MediaCodec::setState, read at
-//   lineage-23.0, as the other rules on states).
+//   until the codec is stopped. Stopping also forgets the callbacks (MediaCodec::setState; what each
+//   state allows is MediaCodec.cpp's, android-17.0.0_r1).
 // - AMediaExtractor: a descriptor's range, a path, or an AMediaDataSource (local ones).
 //
 // Not done: encoders (createEncoderByType answers NULL, as on a device without one) and therefore
-// AMediaMuxer (AMediaMuxer_new answers NULL: there is no MP4 writer), output to a surface
-// (configure refuses a window), encrypted samples, http sources. AMediaCrypto, AMediaCodecCryptoInfo,
+// AMediaMuxer (AMediaMuxer_new answers NULL: there is no MP4 writer), encrypted samples, http
+// sources. AMediaCrypto, AMediaCodecCryptoInfo,
 // queueSecureInputBuffer, AMediaDrm, createPersistentInputSurface, AImage, AImageReader and the codec
 // capabilities of Android 15 and later (AMediaCodecStore...) are not exported: a library that
 // imports them fails to load, naming them.
@@ -48,6 +50,7 @@
 #include "framework-bridge/internal.h"
 #include "framework-bridge/media_codec_mf.h"
 #include "framework-bridge/media_extractor.h"
+#include "framework-bridge/video_output.h"
 
 namespace aa::bridge {
 
@@ -58,7 +61,7 @@ constexpr int32_t kOk = 0, kErrorUnknown = -10000, kErrorUnsupported = -10002, k
                   kErrorInvalidOperation = -10005;
 // AMediaCodec_dequeueOutputBuffer's answers that are not an index (NdkMediaCodec.h).
 constexpr int64_t kTryAgainLater = -1, kOutputFormatChanged = -2;
-constexpr uint32_t kConfigureEncode = 1;
+constexpr uint32_t kConfigureEncode = 1, kConfigureDetachedSurface = 8;
 constexpr uint32_t kSampleSync = 1;  // AMEDIAEXTRACTOR_SAMPLE_FLAG_SYNC
 
 template <typename Fn>
@@ -231,6 +234,7 @@ struct BufferInfo {  // AMediaCodecBufferInfo
   int64_t presentation_time_us;
   uint32_t flags;
 };
+using FrameRendered = void(AA_SYSV*)(Codec*, void* userdata, int64_t media_time_us, int64_t system_nano);
 struct AsyncCallback {  // AMediaCodecOnAsyncNotifyCallback, passed by value
   void(AA_SYSV* input_available)(Codec*, void* userdata, int32_t index);
   void(AA_SYSV* output_available)(Codec*, void* userdata, int32_t index, BufferInfo* info);
@@ -238,11 +242,18 @@ struct AsyncCallback {  // AMediaCodecOnAsyncNotifyCallback, passed by value
   void(AA_SYSV* error)(Codec*, void* userdata, int32_t error, int32_t action_code, const char* detail);
 };
 
+// What outlives a codec: a picture on its way to a window comes back to it through this.
+struct Alive {
+  std::mutex lock;  // taken before the codec's
+  Codec* codec = nullptr;
+};
+
 struct Codec {
   enum class State { kInitialized, kConfigured, kStarted, kFlushed };
   struct Slot {
     std::vector<uint8_t> data;
-    bool owned = false;  // by the application
+    bool owned = false;    // by the application
+    bool showing = false;  // on its way to the window
     media::DecodedBuffer decoded;  // output: its bytes, time and end of stream
     media::OutputFormat format;
   };
@@ -258,6 +269,16 @@ struct Codec {
   std::deque<media::DecodedBuffer> pending;
   media::OutputFormat output_format;
   bool failed = false;  // kFlagStickyError: a decoding error, until the codec is stopped
+
+  // Configured with a window (video_output.h).
+  std::shared_ptr<VideoOutput> output;
+  int32_t color_format = 0;  // the application's
+  VideoColors colors;
+  int32_t rotation = 0;
+  uint64_t run = 0;  // changes when the buffers go: a picture of before does not count
+  std::shared_ptr<Alive> alive = std::make_shared<Alive>();
+  FrameRendered rendered = nullptr;  // on the codec's own thread too
+  void* rendered_userdata = nullptr;
 
   // Asynchronous mode: the callbacks to make, in order, on the codec's own thread; those still
   // waiting no longer count after a stop or a flush (drop_events).
@@ -284,8 +305,17 @@ MediaFormat* output_format(const media::OutputFormat& o) {
     f->set("slice-height", o.slice_height);
     f->set("color-format", o.color_format);
     f->set("crop", Rect{0, 0, o.width - 1, o.height - 1});
+    if (o.color_standard) f->set("color-standard", o.color_standard);
+    if (o.color_range) f->set("color-range", o.color_range);
+    if (o.color_transfer) f->set("color-transfer", o.color_transfer);
+    f->set("rotation-degrees", o.rotation);
   }
   return f;
+}
+media::OutputFormat reported(const Codec& c, const media::OutputFormat& o) {
+  media::OutputFormat out = c.output ? surface_format(o, c.color_format, c.colors) : o;
+  out.rotation = c.rotation;
+  return out;
 }
 
 // Media bytes only ever move with the codec's lock held; so do these.
@@ -298,7 +328,7 @@ bool take_format_change(Codec& c) {
 
 int32_t free_slot(const std::vector<Codec::Slot>& slots) {
   for (size_t i = 0; i < slots.size(); ++i) {
-    if (!slots[i].owned) return int32_t(i);
+    if (!slots[i].owned && !slots[i].showing) return int32_t(i);
   }
   return -1;
 }
@@ -320,7 +350,9 @@ int32_t take_output(Codec& c, BufferInfo* info) {
   s.format = c.output_format;
   s.decoded.data.reserve(1);  // an empty buffer (the end of the stream) has an address too
   c.pending.pop_front();
-  *info = {0, int32_t(s.decoded.data.size()), s.decoded.pts_us, s.decoded.eos ? media::kFlagEndOfStream : 0};
+  // With a window, the buffer is CCodecBuffers' DummyContainerBuffer, of one byte.
+  const size_t size = c.output ? std::min<size_t>(s.decoded.data.size(), 1) : s.decoded.data.size();
+  *info = {0, int32_t(size), s.decoded.pts_us, s.decoded.eos ? media::kFlagEndOfStream : 0};
   return i;
 }
 
@@ -340,7 +372,7 @@ void progress(Codec& c) {
     if (take_format_change(c)) {
       if (auto fn = c.callback.format_changed) {
         // The application's to delete, as the real one gives it.
-        c.events.push_back([fn, codec, data, format = c.output_format] { fn(codec, data, output_format(format)); });
+        c.events.push_back([fn, codec, data, format = reported(c, c.output_format)] { fn(codec, data, output_format(format)); });
       }
       continue;
     }
@@ -384,6 +416,8 @@ void drop_events(Codec& c, std::unique_lock<std::mutex>& guard) {
 
 void reset(Codec& c, std::unique_lock<std::mutex>& guard) {
   c.state = Codec::State::kInitialized;  // first: the callback being waited for makes no new event
+  ++c.run;
+  c.output.reset();
   drop_events(c, guard);
   c.inputs.clear();
   c.outputs.clear();
@@ -406,6 +440,7 @@ Codec* create(const std::function<bool(const media::CodecDescription&)>& match, 
     if (!match(d) || !media::decoder_available(d.mime, &why)) continue;
     auto* c = new Codec;
     c->description = &d;
+    c->alive->codec = c;
     return c;
   }
   log_error("NdkMediaCodec", "Failed to create codec " + what + " (" + why + ")");
@@ -428,6 +463,10 @@ Codec* AA_SYSV codec_encoder(const char* mime) {
 int32_t AA_SYSV codec_delete(Codec* c) {
   if (!c) return kOk;
   {
+    std::lock_guard<std::mutex> last(c->alive->lock);
+    c->alive->codec = nullptr;
+  }
+  {
     std::unique_lock<std::mutex> guard(c->lock);
     reset(*c, guard);
     c->quit = true;
@@ -442,8 +481,8 @@ int32_t AA_SYSV codec_configure(Codec* c, const MediaFormat* format, void* windo
   if (!c || !format) return kErrorInvalidParameter;
   std::unique_lock<std::mutex> guard(c->lock);
   if (c->state != Codec::State::kInitialized || (flags & kConfigureEncode)) return kErrorUnknown;
-  if (window || crypto) {
-    log_error("NdkMediaCodec", window ? "[AnyAndroid] sortie vers une surface non prise en charge" : "[AnyAndroid] AMediaCrypto non pris en charge");
+  if (crypto) {
+    log_error("NdkMediaCodec", "[AnyAndroid] AMediaCrypto non pris en charge");
     return kErrorUnsupported;
   }
   media::CodecConfig config;
@@ -456,6 +495,15 @@ int32_t AA_SYSV codec_configure(Codec* c, const MediaFormat* format, void* windo
   config.color_format = format->int32("color-format");
   if (const auto* csd = format->get<std::vector<uint8_t>>("csd-0")) config.csd0 = *csd;
   if (const auto* csd = format->get<std::vector<uint8_t>>("csd-1")) config.csd1 = *csd;
+  const bool video = config.mime.rfind("video/", 0) == 0, shown = video && (window || (flags & kConfigureDetachedSurface));
+  const int32_t color_format = config.color_format;
+  VideoOutput::Options options;
+  if (shown) {
+    config.color_format = media::kColorYUV420SemiPlanar;  // the decoder's own, for the window
+    options.rotation = format->int32("rotation-degrees");
+    if (const int32_t* drop = format->get<int32_t>("allow-frame-drop")) options.may_drop = *drop != 0;
+    options.colors = {format->int32("color-standard"), format->int32("color-range"), format->int32("color-transfer")};
+  }
   std::string error;
   auto decoder = media::Decoder::create(config, &error);
   if (!decoder) {
@@ -463,7 +511,19 @@ int32_t AA_SYSV codec_configure(Codec* c, const MediaFormat* format, void* windo
     return kErrorUnknown;
   }
   // The input buffers of C2SoftAacDec and C2SoftAvcDec, larger when the format asks for it.
-  const bool video = config.mime.rfind("video/", 0) == 0;
+  std::shared_ptr<VideoOutput> output;
+  if (shown) {
+    const int64_t surface = native_window_surface(window);
+    if (!window || surface) output = VideoOutput::open(native_graphics_runtime(), surface, options);
+    if (!output) {
+      log_error("NdkMediaCodec", "configure: the window has no surface");
+      return kErrorUnknown;
+    }
+  }
+  c->output = std::move(output);
+  c->color_format = color_format;
+  c->colors = options.colors;
+  c->rotation = format->int32("rotation-degrees");
   c->max_input_size = std::max(video ? int32_t(2 << 20) : int32_t(8192), format->int32("max-input-size"));
   c->config = std::move(config);
   c->decoder = std::move(decoder);
@@ -577,37 +637,68 @@ uint8_t* AA_SYSV codec_get_output(Codec* c, size_t index, size_t* size) {
   if (!c) return nullptr;
   std::lock_guard<std::mutex> guard(c->lock);
   if (index >= c->outputs.size() || !c->outputs[index].owned) return nullptr;
+  if (c->output) {
+    static uint8_t dummy = 0;
+    if (size) *size = 1;
+    return &dummy;
+  }
   if (size) *size = c->outputs[index].decoded.data.size();
   return c->outputs[index].decoded.data.data();
 }
 
-int32_t release_output(Codec* c, size_t index) {
+// On the output's thread: a picture left the codec's hands, shown or not (-1).
+void picture_done(Alive& alive, uint64_t run, size_t index, int64_t pts_us, int64_t shown_at) {
+  std::lock_guard<std::mutex> living(alive.lock);
+  Codec* c = alive.codec;
+  if (!c) return;
+  std::lock_guard<std::mutex> guard(c->lock);
+  if (c->run != run) return;
+  c->outputs[index].showing = false;
+  if (shown_at >= 0 && c->rendered && c->state == Codec::State::kStarted) {
+    c->events.push_back([c, fn = c->rendered, data = c->rendered_userdata, pts_us, shown_at] { fn(c, data, pts_us, shown_at); });
+  }
+  progress(*c);
+  c->changed.notify_all();
+}
+
+// Shown at `when` (System.nanoTime), at once at the picture's media time when it is null, or not.
+int32_t release_output(Codec* c, size_t index, bool show, const int64_t* when) {
   if (!c) return kErrorInvalidParameter;
   std::lock_guard<std::mutex> guard(c->lock);
   if (c->failed || index >= c->outputs.size() || !c->outputs[index].owned) return kErrorUnknown;
-  c->outputs[index].owned = false;
+  Codec::Slot& s = c->outputs[index];
+  s.owned = false;
+  if (c->output && show && !s.decoded.data.empty()) {
+    s.showing = true;
+    const int64_t pts_us = s.decoded.pts_us;
+    c->output->show(std::move(s.decoded.data), s.format, when ? *when : pts_us * 1000,
+                    [alive = c->alive, run = c->run, index, pts_us](int64_t shown_at) {
+                      picture_done(*alive, run, index, pts_us, shown_at);
+                    });
+  }
   progress(*c);
   c->changed.notify_all();
   return kOk;
 }
-int32_t AA_SYSV codec_release_output(Codec* c, size_t index, bool) { return release_output(c, index); }
-int32_t AA_SYSV codec_release_output_at(Codec* c, size_t index, int64_t) { return release_output(c, index); }
+int32_t AA_SYSV codec_release_output(Codec* c, size_t index, bool show) { return release_output(c, index, show, nullptr); }
+int32_t AA_SYSV codec_release_output_at(Codec* c, size_t index, int64_t when) { return release_output(c, index, true, &when); }
 
 MediaFormat* AA_SYSV codec_output_format(Codec* c) {
   if (!c) return nullptr;
   std::lock_guard<std::mutex> guard(c->lock);
-  return c->state == Codec::State::kInitialized ? new MediaFormat : output_format(c->output_format);
+  if (c->state == Codec::State::kInitialized || c->failed) return new MediaFormat;
+  return output_format(reported(*c, c->output_format));
 }
 MediaFormat* AA_SYSV codec_buffer_format(Codec* c, size_t index) {
   if (!c) return nullptr;
   std::lock_guard<std::mutex> guard(c->lock);
-  return index < c->outputs.size() && c->outputs[index].owned ? output_format(c->outputs[index].format) : new MediaFormat;
+  return index < c->outputs.size() && c->outputs[index].owned ? output_format(reported(*c, c->outputs[index].format)) : new MediaFormat;
 }
 MediaFormat* AA_SYSV codec_input_format(Codec* c) {
   if (!c) return nullptr;
   std::lock_guard<std::mutex> guard(c->lock);
   auto* f = new MediaFormat;
-  if (c->state == Codec::State::kInitialized) return f;
+  if (c->state == Codec::State::kInitialized || c->failed) return f;
   f->set("mime", c->config.mime);
   if (c->config.mime.rfind("audio/", 0) == 0) {
     f->set("sample-rate", c->config.sample_rate);
@@ -629,6 +720,18 @@ int32_t AA_SYSV codec_get_name(Codec* c, char** out) {
 }
 void AA_SYSV codec_release_name(Codec*, char* name) { delete[] name; }
 
+// The thread of the callbacks, on the first one asked for.
+bool start_looper(Codec& c) {
+  if (c.looper) return true;
+  using Start = void* AA_SYSV(void*);
+  if (shim<int AA_SYSV(int64_t*, const void*, Start*, void*)>("pthread_create")(&c.looper, nullptr, &run_looper, &c) != 0) {
+    c.looper = 0;
+    return false;
+  }
+  shim<int AA_SYSV(int64_t, const char*)>("pthread_setname_np")(c.looper, "NDK MediaCodec_");
+  return true;
+}
+
 // Before the codec runs (MediaCodec::setCallback refuses an executing one); a structure of null
 // pointers brings the synchronous mode back.
 int32_t AA_SYSV codec_set_async(Codec* c, AsyncCallback callback, void* userdata) {
@@ -639,27 +742,30 @@ int32_t AA_SYSV codec_set_async(Codec* c, AsyncCallback callback, void* userdata
   c->async = callback.input_available || callback.output_available || callback.format_changed || callback.error;
   c->callback = callback;
   c->userdata = userdata;
-  if (c->async && !c->looper) {
-    using Start = void* AA_SYSV(void*);
-    if (shim<int AA_SYSV(int64_t*, const void*, Start*, void*)>("pthread_create")(&c->looper, nullptr, &run_looper, c) != 0) {
-      c->looper = 0;
-      c->async = false;
-      return kErrorUnknown;
-    }
-    shim<int AA_SYSV(int64_t, const char*)>("pthread_setname_np")(c->looper, "NDK MediaCodec_");
+  if (c->async && !start_looper(*c)) {
+    c->async = false;
+    return kErrorUnknown;
   }
   return kOk;
 }
 
-// Parameters change nothing in these decoders; the calls of encoders and surfaces fail as on a
-// decoder without a surface.
-int32_t AA_SYSV codec_set_parameters(Codec* c, const MediaFormat* f) {
-  if (!c || !f) return kErrorInvalidParameter;
+// Parameters change nothing in these decoders; the calls of encoders fail as on a decoder.
+int32_t AA_SYSV codec_set_parameters(Codec* c, const MediaFormat* f) { return c && f ? kOk : kErrorInvalidParameter; }
+int32_t AA_SYSV codec_set_output_surface(Codec* c, void* window) {
+  if (!c) return kErrorInvalidParameter;
   std::lock_guard<std::mutex> guard(c->lock);
-  return c->state == Codec::State::kStarted || c->state == Codec::State::kFlushed ? kOk : kErrorUnknown;
+  const int64_t surface = native_window_surface(window);
+  return c->output && surface && c->output->set_surface(surface) ? kOk : kErrorUnknown;
 }
-int32_t AA_SYSV codec_set_output_surface(Codec*, void*) { return kErrorUnknown; }
-int32_t AA_SYSV codec_set_rendered_callback(Codec* c, void*, void*) { return c ? kOk : kErrorInvalidParameter; }
+int32_t AA_SYSV codec_set_input_surface(Codec*, void*) { return kErrorUnknown; }
+int32_t AA_SYSV codec_set_rendered_callback(Codec* c, FrameRendered callback, void* userdata) {
+  if (!c) return kErrorInvalidParameter;
+  std::lock_guard<std::mutex> guard(c->lock);
+  if (callback && !start_looper(*c)) return kErrorUnknown;
+  c->rendered = callback;
+  c->rendered_userdata = userdata;
+  return kOk;
+}
 int32_t AA_SYSV codec_create_input_surface(Codec* c, void** surface) { return c && surface ? kErrorUnknown : kErrorInvalidParameter; }
 int32_t AA_SYSV codec_signal_end_of_input(Codec* c) { return c ? kErrorInvalidOperation : kErrorInvalidParameter; }
 bool AA_SYSV action_never(int32_t) { return false; }  // every error reported here is fatal
@@ -1122,7 +1228,7 @@ const std::unordered_map<std::string_view, void*>& symbols() {
         {"AMediaCodec_setAsyncNotifyCallback", addr(&codec_set_async)},
         {"AMediaCodec_setParameters", addr(&codec_set_parameters)},
         {"AMediaCodec_setOutputSurface", addr(&codec_set_output_surface)},
-        {"AMediaCodec_setInputSurface", addr(&codec_set_output_surface)},
+        {"AMediaCodec_setInputSurface", addr(&codec_set_input_surface)},
         {"AMediaCodec_setOnFrameRenderedCallback", addr(&codec_set_rendered_callback)},
         {"AMediaCodec_createInputSurface", addr(&codec_create_input_surface)},
         {"AMediaCodec_signalEndOfInputStream", addr(&codec_signal_end_of_input)},

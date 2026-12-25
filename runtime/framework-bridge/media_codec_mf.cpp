@@ -59,6 +59,149 @@ bool parse_audio_specific_config(std::span<const uint8_t> asc, int32_t& sample_r
   return true;
 }
 
+namespace {
+
+// The bits of a parameter set, its emulation prevention bytes (00 00 03) taken out.
+class BitReader {
+ public:
+  explicit BitReader(std::span<const uint8_t> nal) {
+    int zeros = 0;
+    for (uint8_t b : nal) {
+      if (zeros >= 2 && b == 3) {
+        zeros = 0;
+        continue;
+      }
+      zeros = b == 0 ? zeros + 1 : 0;
+      bytes_.push_back(b);
+    }
+  }
+  bool past_end() const { return past_end_; }
+  uint32_t bits(unsigned n) {
+    uint32_t v = 0;
+    for (; n > 0; --n, ++at_) {
+      if (at_ / 8 >= bytes_.size()) {
+        past_end_ = true;
+        return 0;
+      }
+      v = v << 1 | ((bytes_[at_ / 8] >> (7 - at_ % 8)) & 1u);
+    }
+    return v;
+  }
+  bool flag() { return bits(1) != 0; }
+  uint32_t ue() {  // ue(v)
+    unsigned zeros = 0;
+    while (!flag()) {
+      if (past_end_ || ++zeros > 31) {
+        past_end_ = true;
+        return 0;
+      }
+    }
+    return (1u << zeros) - 1 + bits(zeros);
+  }
+  int32_t se() {  // se(v)
+    const uint32_t k = ue();
+    return k & 1 ? int32_t(k / 2 + 1) : -int32_t(k / 2);
+  }
+
+ private:
+  std::vector<uint8_t> bytes_;
+  size_t at_ = 0;
+  bool past_end_ = false;
+};
+
+void skip_scaling_list(BitReader& r, int size) {
+  int last = 8, next = 8;
+  for (int i = 0; i < size && !r.past_end(); ++i) {
+    if (next != 0) next = (last + r.se() + 256) % 256;
+    if (next != 0) last = next;
+  }
+}
+
+// The colour description of a sequence parameter set (the bytes after its NAL header).
+void read_sps_colors(std::span<const uint8_t> sps, OutputFormat& format) {
+  format.color_standard = format.color_range = format.color_transfer = 0;
+  BitReader r(sps);
+  const uint32_t profile = r.bits(8);
+  r.bits(16);  // constraint flags, level_idc
+  r.ue();      // seq_parameter_set_id
+  static constexpr uint32_t kWithChroma[] = {100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135};
+  if (std::find(std::begin(kWithChroma), std::end(kWithChroma), profile) != std::end(kWithChroma)) {
+    const uint32_t chroma_format = r.ue();
+    if (chroma_format == 3) r.flag();  // separate_colour_plane_flag
+    r.ue(), r.ue();                    // bit depths
+    r.flag();                          // qpprime_y_zero_transform_bypass_flag
+    if (r.flag()) {
+      for (int i = 0; i < (chroma_format != 3 ? 8 : 12); ++i) {
+        if (r.flag()) skip_scaling_list(r, i < 6 ? 16 : 64);
+      }
+    }
+  }
+  r.ue();  // log2_max_frame_num_minus4
+  if (const uint32_t order = r.ue(); order == 0) {
+    r.ue();
+  } else if (order == 1) {
+    r.flag();
+    r.se(), r.se();
+    for (uint32_t n = std::min(r.ue(), 255u); n > 0 && !r.past_end(); --n) r.se();
+  }
+  r.ue();                    // max_num_ref_frames
+  r.flag();                  // gaps_in_frame_num_value_allowed_flag
+  r.ue(), r.ue();            // picture size
+  if (!r.flag()) r.flag();   // frame_mbs_only_flag, mb_adaptive_frame_field_flag
+  r.flag();                  // direct_8x8_inference_flag
+  if (r.flag()) r.ue(), r.ue(), r.ue(), r.ue();  // cropping
+  if (!r.flag()) return;     // vui_parameters_present_flag
+  if (r.flag() && r.bits(8) == 255) r.bits(32);  // sample aspect ratio (Extended_SAR)
+  if (r.flag()) r.flag();                        // overscan
+  if (!r.flag()) return;                         // video_signal_type_present_flag
+  r.bits(3);                                     // video_format
+  const bool full = r.flag();
+  uint32_t primaries = 2, transfer = 2, matrix = 2;  // unspecified (ISO 23091-2)
+  if (r.flag()) primaries = r.bits(8), transfer = r.bits(8), matrix = r.bits(8);
+  if (r.past_end()) return;
+  format.color_range = full ? 1 : 2;
+  // The matrix decides, as it is what turns the samples into colours; the primaries tell the two
+  // BT.601 apart, and stand in for a matrix that is not given.
+  if (matrix == 1 || (matrix == 2 && primaries == 1)) {
+    format.color_standard = 1;  // BT.709
+  } else if (matrix == 5 || matrix == 6 || (matrix == 2 && primaries >= 5 && primaries <= 7)) {
+    format.color_standard = primaries == 5 || (primaries == 2 && matrix == 5) ? 2 : 4;  // BT.601, 625 or 525 lines
+  } else if (matrix == 9 || matrix == 10 || (matrix == 2 && primaries == 9)) {
+    format.color_standard = 6;  // BT.2020
+  }
+  switch (transfer) {
+    case 1: case 6: case 14: case 15: format.color_transfer = 3; break;  // SDR video (SMPTE 170M)
+    case 8: format.color_transfer = 1; break;                             // linear
+    case 13: format.color_transfer = 2; break;                            // sRGB
+    case 16: format.color_transfer = 6; break;                            // ST 2084
+    case 18: format.color_transfer = 7; break;                            // HLG
+    default: break;
+  }
+}
+
+}  // namespace
+
+bool parse_h264_colors(std::span<const uint8_t> unit, OutputFormat& format) {
+  bool found = false;
+  for (size_t at = 0; at + 3 < unit.size();) {
+    if (unit[at] != 0 || unit[at + 1] != 0 || unit[at + 2] != 1) {
+      ++at;
+      continue;
+    }
+    const size_t nal = at + 3;
+    const int type = unit[nal] & 0x1F;
+    if (type >= 1 && type <= 5) break;  // the picture itself
+    size_t end = nal + 1;
+    while (end < unit.size() && !(end + 2 < unit.size() && unit[end] == 0 && unit[end + 1] == 0 && unit[end + 2] <= 1)) ++end;
+    if (type == 7) {
+      read_sps_colors(unit.subspan(nal + 1, end - nal - 1), format);
+      found = true;
+    }
+    at = end;
+  }
+  return found;
+}
+
 #ifdef _WIN32
 namespace {
 
@@ -284,6 +427,7 @@ class MfDecoder final : public Decoder {
         payload = unit;
       }
       send_csd_ = false;
+      if (video_) parse_h264_colors(payload, colors_);
       last_pts_us_ = pts_us;
       Com<IMFSample> sample;
       if (!make_sample(payload, pts_us, sample, error)) return false;
@@ -541,6 +685,9 @@ class MfDecoder final : public Decoder {
       format.stride = crop_w_;
       format.slice_height = crop_h_;
       format.color_format = output_color();
+      format.color_standard = colors_.color_standard;
+      format.color_range = colors_.color_range;
+      format.color_transfer = colors_.color_transfer;
     } else {
       BYTE* bytes = nullptr;
       DWORD length = 0;
@@ -597,6 +744,7 @@ class MfDecoder final : public Decoder {
   bool send_csd_ = true;
   bool pending_csd_ = false;  // the codec config buffers queued so far belong together
   OutputFormat format_;
+  OutputFormat colors_;  // only its colours: those of the last sequence parameter set
   bool format_reported_ = false;
   int64_t last_pts_us_ = 0;
   int32_t out_rate_ = 0, out_channels_ = 0;

@@ -420,13 +420,13 @@ TEST(mediandk_codec_synchronous) {
   BufferInfo info{};
   CHECK_EQ(start(codec), kUnknown);  // not configured
   CHECK_EQ(dequeue_input(codec, 0), int64_t(kUnknown));
-  int window = 0;
-  CHECK_EQ(configure(codec, clip.format, &window, nullptr, 0), kUnsupported);
   CHECK_EQ(configure(codec, clip.format, nullptr, nullptr, 1), kUnknown);  // an encoder's flag
   CHECK_EQ(configure(codec, nullptr, nullptr, nullptr, 0), kInvalidParameter);
   CHECK_EQ(configure(codec, clip.format, nullptr, nullptr, 0), 0);
   CHECK_EQ(configure(codec, clip.format, nullptr, nullptr, 0), kUnknown);
   CHECK_EQ(start(codec), 0);
+  // Configured without a window (samples/native-video has one): there is none to change.
+  CHECK_EQ(NDK(int32_t, "AMediaCodec_setOutputSurface", void*, void*)(codec, nullptr), kUnknown);
   CHECK_EQ(NDK(int32_t, "AMediaCodec_signalEndOfInputStream", void*)(codec), kInvalidOperation);
 
   // Nothing decoded: the timeout passes, and only then.
@@ -466,7 +466,7 @@ TEST(mediandk_codec_synchronous) {
     if (i == -2) {
       void* f = NDK(void*, "AMediaCodec_getOutputFormat", void*)(codec);
       CHECK_EQ(text_of(f), std::string("mime: string(video/raw), width: int32(80), height: int32(60), stride: int32(80), slice-height: int32(60), "
-                                       "color-format: int32(19), crop: Rect(0, 0, 79, 59)}"));
+                                       "color-format: int32(19), crop: Rect(0, 0, 79, 59), rotation-degrees: int32(0)}"));
       delete_format(f);
       ++formats;
     }
@@ -557,5 +557,55 @@ TEST(mediandk_codec_asynchronous) {
     if (round == 19) break;
     CHECK_EQ(stop(codec), 0);
   }
+  CHECK_EQ(NDK(int32_t, "AMediaCodec_delete", void*)(codec), 0);
+}
+
+// What MediaCodec.cpp allows in each state, and once a buffer failed to decode: a raw AAC frame whose
+// AudioSpecificConfig was never given.
+TEST(mediandk_codec_states) {
+  if (skip_without("audio/mp4a-latm")) return;
+  Fixture fx;
+  auto new_format = NDK(void*, "AMediaFormat_new");
+  auto delete_format = NDK(int32_t, "AMediaFormat_delete", void*);
+  auto set_int32 = NDK(void, "AMediaFormat_setInt32", void*, const char*, int32_t);
+  auto configure = NDK(int32_t, "AMediaCodec_configure", void*, void*, void*, void*, uint32_t);
+  auto start = NDK(int32_t, "AMediaCodec_start", void*);
+  auto flush = NDK(int32_t, "AMediaCodec_flush", void*);
+  auto parameters = NDK(int32_t, "AMediaCodec_setParameters", void*, void*);
+  auto dequeue_input = NDK(int64_t, "AMediaCodec_dequeueInputBuffer", void*, int64_t);
+  auto queue_input = NDK(int32_t, "AMediaCodec_queueInputBuffer", void*, size_t, int64_t, size_t, uint64_t, uint32_t);
+  auto output_text = [&](void* codec) {
+    void* f = NDK(void*, "AMediaCodec_getOutputFormat", void*)(codec);
+    std::string text = NDK(const char*, "AMediaFormat_toString", void*)(f);
+    delete_format(f);
+    return text;
+  };
+  void* codec = NDK(void*, "AMediaCodec_createDecoderByType", const char*)("audio/mp4a-latm");
+  CHECK(codec != nullptr);
+  void* format = new_format();
+  CHECK_EQ(parameters(codec, format), 0);  // from its creation on
+  CHECK_EQ(flush(codec), kUnknown);
+  const std::string none = output_text(codec);
+  set_int32(format, "sample-rate", 44100);
+  set_int32(format, "channel-count", 1);
+  CHECK_EQ(configure(codec, format, nullptr, nullptr, 0), 0);
+  CHECK_EQ(parameters(codec, format), 0);
+  const std::string configured = output_text(codec);
+  CHECK(configured != none);
+  CHECK_EQ(start(codec), 0);
+  const int64_t bad = dequeue_input(codec, 0), other = dequeue_input(codec, 0);
+  CHECK(bad >= 0 && other >= 0);
+  uint8_t* bytes = NDK(uint8_t*, "AMediaCodec_getInputBuffer", void*, size_t, size_t*)(codec, size_t(bad), nullptr);
+  std::memset(bytes, 0x5A, 64);
+  CHECK_EQ(queue_input(codec, size_t(bad), 0, 64, 0, 0), 0);
+  CHECK_EQ(queue_input(codec, size_t(other), 0, 0, 0, 0), kUnknown);
+  CHECK_EQ(dequeue_input(codec, 0), int64_t(kUnknown));
+  CHECK_EQ(flush(codec), kUnknown);
+  CHECK_EQ(output_text(codec), none);
+  CHECK_EQ(parameters(codec, format), 0);
+  CHECK_EQ(NDK(int32_t, "AMediaCodec_stop", void*)(codec), 0);
+  CHECK_EQ(configure(codec, format, nullptr, nullptr, 0), 0);
+  CHECK_EQ(output_text(codec), configured);
+  delete_format(format);
   CHECK_EQ(NDK(int32_t, "AMediaCodec_delete", void*)(codec), 0);
 }

@@ -117,6 +117,7 @@ struct EglSurface {
   std::shared_ptr<WindowGeometry> geometry;
   std::atomic<int32_t> swap_interval{1};
   int64_t next_swap = 0;  // clock::monotonic_nanos; used by the thread the surface is current on
+  std::atomic<int64_t> timestamp{0};  // eglPresentationTimeANDROID, 0 before it
 
   EglSurface() = default;
   EglSurface(const EglSurface&) = delete;
@@ -316,7 +317,8 @@ int64_t core_create_window(int64_t config, int64_t native, std::shared_ptr<Windo
   if (!native || !retain_native_surface(native)) return fail_long(kEglBadNativeWindow), 0;
   s->native_surface = native;
   s->geometry = std::move(geometry);
-  if (!window_size(*s, w, h)) return fail_long(kEglBadNativeWindow), 0;
+  // An abandoned SurfaceTexture is still a window, but one that lets no producer connect.
+  if (!window_size(*s, w, h)) return fail_long(native_surface_consumer(native) ? kEglBadAlloc : kEglBadNativeWindow), 0;
   s->surface = gl::create_surface(w, h, c->depth > 0 || c->stencil > 0);
   return egl_surfaces().add(std::move(s));
 }
@@ -393,10 +395,11 @@ bool core_swap(Runtime& rt, int64_t handle) {
   const int64_t start = clock::monotonic_nanos(), native = s->native_surface;
   if (!retain_native_surface(native)) return fail(kEglBadNativeWindow), false;
   std::shared_ptr<void> held(nullptr, [native](void*) { release_native_surface(native); });
-  const bool swapped = gl::swap(*s->surface, [&rt, native, held](std::shared_ptr<PixelBuffer> pixels, int32_t width,
-                                                                 int32_t height, int64_t read_nanos) {
+  const int64_t timestamp = s->timestamp;
+  const bool swapped = gl::swap(*s->surface, [&rt, native, held, timestamp](std::shared_ptr<PixelBuffer> pixels, int32_t width,
+                                                                            int32_t height, int64_t read_nanos) {
     const int64_t posting = clock::monotonic_nanos();
-    auto listeners = core_post({native, width, height, std::move(pixels)});
+    auto listeners = core_post({native, width, height, std::move(pixels), timestamp});
     if (log::enabled(log::Level::Debug)) swap_meter().add(read_nanos, clock::monotonic_nanos() - posting);
     if (!listeners) return;
     Runtime::Scope scope(rt, "GLReader");
@@ -426,7 +429,21 @@ bool core_swap_interval(int32_t interval) {
   return true;
 }
 
+bool core_presentation_time(int64_t surface, int64_t nanos) {
+  auto s = egl_surfaces().get(surface);
+  if (!s || !s->window) return fail(kEglBadSurface), false;
+  s->timestamp = nanos;
+  return true;
+}
+
 std::function<void(Runtime&)> core_post(Frame frame) {
+  if (auto consumer = native_surface_consumer(frame.native)) {
+    QueuedImage image;  // of any size: whoever takes it reads the image's own
+    image.pixels = std::move(frame.pixels);
+    image.width = frame.width, image.height = frame.height;
+    image.timestamp = frame.timestamp ? frame.timestamp : clock::monotonic_nanos();
+    return consumer->queue_image(std::move(image));
+  }
   int32_t w = 0, h = 0;
   if (!frame.native || !native_surface_size(frame.native, w, h)) return nullptr;
   if (w != frame.width || h != frame.height) {

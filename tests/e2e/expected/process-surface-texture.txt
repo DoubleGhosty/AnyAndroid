@@ -1,0 +1,24 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+extensions : true true
+avant une image : transformation 1 0 0 / 0 1 0, heure 0, texture liée true, filtre 0x2601, bords 0x812f
+canevas : appels 1, transformation 1 0 0 / 0 -1 1, à l'heure true, alignement 8, image FF0000FF 00FF00FF 0000FFFF FFFFFFFF
+trois images de suite : appels 2, montrée 303030FF, puis rien de neuf true
+après : appels 3
+releaseTexImage : heure 0, transformation 1 0 0 / 0 -1 1, image FFFFFFFF
+OpenGL : fenêtre 32x8, heure donnée true, échangée true, appels 1, sans contexte IllegalStateException(Unable to update texture contents (see logcat for details)), heure 123456789, image FF0000FF 00FF00FF 0000FFFF FFFFFFFF
+détachée : texture gardée false, deux fois RuntimeException(Error during detachFromGLContext (see logcat for details)), rattachée FF0000FF 00FF00FF 0000FFFF FFFFFFFF, deux fois RuntimeException(Error during attachToGLContext (see logcat for details))
+sans contexte courant : IllegalStateException(Unable to update texture contents (see logcat for details)) ; unité 1 true ; rendue false true : RuntimeException(Error during updateTexImage (see logcat for details)), RuntimeException(Error during updateTexImage (see logcat for details)), RuntimeException(Error during attachToGLContext (see logcat for details)), IllegalArgumentException(null)
+surface d'une texture rendue : canevas IllegalArgumentException(null), fenêtre EGL false, eglGetError 0x3003
+vidéo : 96x64, format 0x7f000789, couleurs 1 2 3
+vidéo, rotation 0 : 0 ms 000000FF 000000FF 000000FF 000000FF ; 100 ms 808080FF FEFF00FF 00FEFFFF FD00FEFF ; 200 ms FF0000FF 00FF01FF 0100FFFF FFFFFFFF ; transformation 1 0 0 / 0 -1 1, espace 0x10c10000
+vidéo : 96x64, format 0x7f000789, couleurs 1 2 3
+vidéo, rotation 90 : 0 ms 000000FF 000000FF 000000FF 000000FF ; 100 ms 00FEFFFF 808080FF FD00FEFF FEFF00FF ; 200 ms 0100FFFF FF0000FF FFFFFFFF 00FF01FF ; transformation 0 -1 1 / -1 0 1, espace 0x10c10000
+glGetError 0x0
+boucle principale quittée

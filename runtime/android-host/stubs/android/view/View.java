@@ -6,6 +6,13 @@ public class View {
     void onViewAttachedToWindow(View v);
   }
 
+  // Package-private in the framework: for its own subclasses.
+  View() {}
+
+  public View(android.content.Context context) {
+    throw new RuntimeException("stub");
+  }
+
   public android.content.Context getContext() {
     throw new RuntimeException("stub");
   }

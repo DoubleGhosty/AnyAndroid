@@ -467,9 +467,8 @@ EglBool AA_SYSV eg_SwapBuffers(EglHandle display, EglHandle surface) {
 EglBool AA_SYSV eg_SwapBuffersWithDamage(EglHandle display, EglHandle surface, const int32_t*, int32_t) {
   return eg_SwapBuffers(display, surface);  // the damage is a hint
 }
-EglBool AA_SYSV eg_PresentationTime(EglHandle display, EglHandle surface, int64_t) {
-  if (!core_display_ok(display)) return 0;
-  return core_is_window(surface) ? 1 : refused(kEglBadSurface);  // shown at once
+EglBool AA_SYSV eg_PresentationTime(EglHandle display, EglHandle surface, int64_t nanos) {
+  return as_bool(core_display_ok(display) && core_presentation_time(surface, nanos));
 }
 
 EglHandle AA_SYSV eg_CreateSync(EglHandle display, uint32_t type, const intptr_t* attribs) {
@@ -584,5 +583,9 @@ void* graphics_symbol(std::string_view name) {
 }
 
 void attach_native_graphics(rt::Runtime& rt) { g_runtime = &rt; }
+
+rt::Runtime& native_graphics_runtime() { return *g_runtime; }
+
+int64_t native_window_surface(void* window) { return window ? static_cast<NativeWindow*>(window)->surface : 0; }
 
 }  // namespace aa::bridge

@@ -99,6 +99,9 @@ void core_release_thread();
 // default): a render loop draws at the display's rate, as Android's buffer queue makes it.
 bool core_swap(rt::Runtime& rt, int64_t surface);
 bool core_swap_interval(int32_t interval);  // of the thread's current draw surface
+// eglPresentationTimeANDROID: the timestamp of a window's images from the next one on, which a
+// SurfaceTexture gives back; a window shows them at once.
+bool core_presentation_time(int64_t surface, int64_t nanos);
 
 // An image for an Android Surface (its native object), at the size of its buffers or not: scaled
 // then. As post_native_surface_frame for the runtime's lock and what it returns.
@@ -106,6 +109,7 @@ struct Frame {
   int64_t native = 0;
   int32_t width = 0, height = 0;
   std::shared_ptr<PixelBuffer> pixels;
+  int64_t timestamp = 0;  // of the image (eglPresentationTimeANDROID), 0: when it is posted
 };
 std::function<void(rt::Runtime&)> core_post(Frame frame);
 

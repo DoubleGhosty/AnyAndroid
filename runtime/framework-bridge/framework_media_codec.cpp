@@ -12,28 +12,39 @@
 //   output buffers grow), releaseOutputBuffer, getFormatNative; the asynchronous mode
 //   (setCallback: onInputBufferAvailable, onOutputBufferAvailable, onOutputFormatChanged,
 //   onError posted to the codec's EventHandler, as JMediaCodec::handleCallback does).
+//   What each state allows is MediaCodec.cpp's (frameworks/av, android-17.0.0_r1).
 //   Decoding happens in queueInputBuffer, on the caller's thread; a decoding error is sticky,
 //   thrown as MediaCodec.CodecException by the next dequeue (or reported by onError).
 //
-// Not done: encoders, output to a Surface (a codec configured with one decodes into its own
-// buffers; releaseOutputBuffer(render) shows nothing and getOutputBuffer answers null, as with
-// a surface), getOutputImage (null), the block model (LinearBlock), MediaCrypto and tunneling.
+// - Output to a Surface (video_output.h): releaseOutputBuffer(render) and (renderTimestampNs) show
+//   the picture on a thread of its own; the buffer comes back to the codec once it is shown, and a
+//   synchronous dequeueOutputBuffer waits for that. setOutputSurface, setVideoScalingMode,
+//   KEY_ROTATION, KEY_ALLOW_FRAME_DROP, the colour keys, onFrameRendered.
+//
+// Not done: encoders, getOutputImage (null), the block model (LinearBlock), MediaCrypto and
+// tunneling.
 //
 // Handle table: 0x113A (one entry per codec, in MediaCodec.mNativeContext).
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "common/clock.h"
 #include "framework-bridge/handles.h"
 #include "framework-bridge/internal.h"
 #include "framework-bridge/media_bridge.h"
 #include "framework-bridge/media_codec_mf.h"
 #include "framework-bridge/native_memory.h"
+#include "framework-bridge/video_output.h"
 
 namespace aa::bridge {
 
@@ -47,9 +58,11 @@ using rt::Runtime;
 constexpr int32_t kTryAgainLater = -1, kOutputFormatChanged = -2, kOutputBuffersChanged = -3;
 // MediaCodec.EVENT_CALLBACK and its CB_* codes.
 constexpr int32_t kEventCallback = 1, kCbInputAvailable = 1, kCbOutputAvailable = 2, kCbError = 3, kCbFormatChange = 4;
+constexpr int32_t kEventFrameRendered = 3;  // MediaCodec.EVENT_FRAME_RENDERED
 // utils/Errors.h and MediaErrors.h, as CodecException.getErrorCode reports them.
 constexpr int32_t kUnknownError = int32_t(0x80000000u), kEacces = -13, kEinval = -22;
-constexpr int32_t kConfigureEncode = 1, kConfigureBlockModel = 2;
+constexpr int32_t kConfigureEncode = 1, kConfigureBlockModel = 2, kConfigureDetachedSurface = 8;
+constexpr int32_t kScaleToFitWithCropping = 2;  // MediaCodec.VIDEO_SCALING_MODE_*
 // Buffers of a codec (CCodec's input and output arrays) and the decoded buffers waiting for an
 // output buffer beyond which no input buffer is handed out.
 constexpr size_t kInputBuffers = 4, kOutputBuffers = 4, kMaxPending = 4;
@@ -65,6 +78,9 @@ struct Buffer {
   int64_t pts_us = 0;
   int32_t flags = 0;
   media::OutputFormat format;
+  // With a Surface: the picture instead of bytes in memory, and whether it is on its way there.
+  std::vector<uint8_t> picture;
+  bool showing = false;
 };
 
 // The natives run with the GIL held and call no Java code while they change a codec (Java
@@ -75,7 +91,16 @@ struct Codec {
   const media::CodecDescription* description = nullptr;
   State state = State::kInitialized;
   bool async = false;
-  bool surface = false;
+  std::shared_ptr<VideoOutput> output;  // configured with a Surface
+  int32_t color_format = 0;             // with one: the application's
+  VideoColors colors;
+  int32_t rotation = 0;
+  bool tell_rendered = false;           // setOnFrameRenderedListener
+  std::unique_ptr<rt::GlobalRef> java;  // a WeakReference to the MediaCodec
+  uint64_t run = 0;                     // changes when the buffers go: a picture of before does not count
+  std::mutex shown_lock;                // of `shown`, which only changes with the GIL held as well
+  std::condition_variable shown_one;
+  uint64_t shown = 0;                   // buffers that came back from the Surface
   media::CodecConfig config;
   int32_t max_input_size = 0;
   std::unique_ptr<media::Decoder> decoder;
@@ -148,7 +173,8 @@ void put_string(Runtime& rt, Handle map, const char* key, const std::string& v) 
 }
 
 // The keys CCodec reports for a decoder's output (KEY_MIME, sample rate and channels with
-// KEY_PCM_ENCODING ENCODING_PCM_16BIT; picture size, stride, slice height, color format, crop).
+// KEY_PCM_ENCODING ENCODING_PCM_16BIT; picture size, stride, slice height, color format, crop,
+// rotation, there whatever its value).
 Handle output_format_map(Runtime& rt, const media::OutputFormat& f) {
   Handle map = new_map(rt);
   rt::GlobalRef keep(rt, map);
@@ -168,6 +194,10 @@ Handle output_format_map(Runtime& rt, const media::OutputFormat& f) {
     put_int(rt, map, "crop-top", 0);
     put_int(rt, map, "crop-right", f.width - 1);
     put_int(rt, map, "crop-bottom", f.height - 1);
+    if (f.color_standard) put_int(rt, map, "color-standard", f.color_standard);
+    if (f.color_range) put_int(rt, map, "color-range", f.color_range);
+    if (f.color_transfer) put_int(rt, map, "color-transfer", f.color_transfer);
+    put_int(rt, map, "rotation-degrees", f.rotation);
   }
   return map;
 }
@@ -175,6 +205,7 @@ Handle output_format_map(Runtime& rt, const media::OutputFormat& f) {
 struct Configuration {
   media::CodecConfig config;
   int32_t max_input_size = 0;
+  VideoOutput::Options output;
 };
 
 Handle input_format_map(Runtime& rt, const Configuration& c) {
@@ -238,27 +269,48 @@ void allocate(Runtime& rt, Buffer& b, uint64_t capacity) {
   b.regrow = false;
 }
 
+// A buffer came back from the Surface, or none will: wakes who waits for one.
+void wake(Codec& c) {
+  {
+    std::lock_guard<std::mutex> guard(c.shown_lock);
+    ++c.shown;
+  }
+  c.shown_one.notify_all();
+}
+
 void stop_codec(Runtime& rt, Codec& c) {
+  ++c.run;
+  c.output.reset();
+  wake(c);
   free_buffers(rt, c.inputs);
   free_buffers(rt, c.outputs);
   c.decoder.reset();
   c.pending.clear();
   c.error.clear();
+  c.async = false;  // setState forgets the callback: setCallback is for one run
   c.state = State::kInitialized;
+}
+
+media::OutputFormat reported(const Codec& c, const media::OutputFormat& f) {
+  media::OutputFormat out = c.output ? surface_format(f, c.color_format, c.colors) : f;
+  out.rotation = c.rotation;
+  return out;
 }
 
 // Something for the Java side, done once the codec's state is settled.
 struct Event {
-  int32_t what = 0;  // CB_*
+  int32_t what = 0;  // CB_*, or 0: a picture was shown
   int32_t index = 0;
   Buffer info;
   media::OutputFormat format;
   std::string error;
+  int64_t shown_at = 0;
 };
 
 // Larger output buffers when the next decoded buffer does not fit (a picture bigger than the
 // configured size): those the application holds are reallocated when it releases them.
 bool grow_outputs(Runtime& rt, Codec& c) {
+  if (c.output) return false;
   size_t needed = c.pending.front().data.size();
   if (needed <= c.output_capacity) return false;
   c.output_capacity = needed;
@@ -278,12 +330,15 @@ bool place_output(Runtime& rt, Codec& c, int32_t& index) {
   const media::DecodedBuffer& next = c.pending.front();
   for (size_t i = 0; i < c.outputs.size(); ++i) {
     Buffer& b = c.outputs[i];
-    if (b.owned || b.capacity < next.data.size()) continue;
-    if (!next.data.empty()) {
+    if (b.owned || b.showing || (!c.output && b.capacity < next.data.size())) continue;
+    b.size = int32_t(next.data.size());
+    if (c.output) {
+      b.size = next.data.empty() ? 0 : 1;  // DummyContainerBuffer
+      b.picture = std::move(c.pending.front().data);
+    } else if (!next.data.empty()) {
       std::memcpy(native_span(rt, b.address, next.data.size(), true).data(), next.data.data(), next.data.size());
     }
     b.owned = true;
-    b.size = int32_t(next.data.size());
     b.pts_us = next.pts_us;
     b.flags = next.eos ? int32_t(media::kFlagEndOfStream) : 0;
     b.format = c.output_format;
@@ -304,7 +359,7 @@ void async_progress(Runtime& rt, Codec& c, std::vector<Event>& events) {
       c.pending.pop_front();
       Event e;
       e.what = kCbFormatChange;
-      e.format = c.output_format;
+      e.format = reported(c, c.output_format);
       events.push_back(std::move(e));
       continue;
     }
@@ -314,7 +369,8 @@ void async_progress(Runtime& rt, Codec& c, std::vector<Event>& events) {
     Event e;
     e.what = kCbOutputAvailable;
     e.index = index;
-    e.info = c.outputs[size_t(index)];
+    const Buffer& b = c.outputs[size_t(index)];
+    e.info.size = b.size, e.info.pts_us = b.pts_us, e.info.flags = b.flags;
     events.push_back(std::move(e));
   }
   for (size_t i = 0; i < c.inputs.size() && c.pending.size() < kMaxPending; ++i) {
@@ -327,9 +383,20 @@ void async_progress(Runtime& rt, Codec& c, std::vector<Event>& events) {
   }
 }
 
+void put_long(Runtime& rt, Handle map, const char* key, int64_t v) { put(rt, map, key, box(rt, 'J', uint64_t(v))); }
+
 void post(Runtime& rt, Handle thiz, const std::vector<Event>& events) {
   for (const Event& e : events) {
     Handle obj = kNull;
+    if (e.what == 0) {
+      // handleFrameRenderedNotification: the picture's time, and System.nanoTime when it was shown.
+      obj = new_map(rt);
+      rt::GlobalRef keep(rt, obj);
+      put_long(rt, obj, "0-media-time-us", e.info.pts_us);
+      put_long(rt, obj, "0-system-nano", e.shown_at);
+      rt.call_virtual(thiz, "postEventFromNative", "(IIILjava/lang/Object;)V", {uint32_t(kEventFrameRendered), 0u, 0u, obj});
+      continue;
+    }
     if (e.what == kCbOutputAvailable) {
       obj = construct(rt, "Landroid/media/MediaCodec$BufferInfo;", "()V", {});
       rt::GlobalRef info(rt, obj);
@@ -348,6 +415,52 @@ void post(Runtime& rt, Handle thiz, const std::vector<Event>& events) {
     rt.call_virtual(thiz, "postEventFromNative", "(IIILjava/lang/Object;)V",
                     {uint32_t(kEventCallback), uint32_t(e.what), uint32_t(e.index), obj});
   }
+}
+
+// On the output's thread: a picture left the codec's hands, shown or not (-1).
+void picture_done(Runtime& rt, const std::weak_ptr<Codec>& codec, uint64_t run, int32_t index, int64_t pts_us,
+                  int64_t shown_at) {
+  Runtime::Scope scope(rt, "VideoOutput");
+  auto c = codec.lock();
+  if (!c || c->run != run) return;
+  c->outputs[size_t(index)].showing = false;
+  wake(*c);
+  std::vector<Event> events;
+  if (shown_at >= 0 && c->tell_rendered && c->state == State::kStarted) {
+    Event e;
+    e.info.pts_us = pts_us;
+    e.shown_at = shown_at;
+    events.push_back(std::move(e));
+  }
+  async_progress(rt, *c, events);
+  if (events.empty() || !c->java) return;
+  rt::GlobalRef thiz(rt, Handle(rt.call_virtual(c->java->get(), "get", "()Ljava/lang/Object;")));
+  if (thiz.get() != kNull) post(rt, thiz.get(), events);
+}
+
+// Waits until a buffer comes back from the Surface, at most until `timeout_us` microseconds after
+// `start` (negative: without limit); false when it is over or no buffer is on its way.
+bool wait_shown(Runtime& rt, Codec& c, int64_t start, int64_t timeout_us) {
+  if (std::none_of(c.outputs.begin(), c.outputs.end(), [](const Buffer& b) { return b.showing; })) return false;
+  constexpr int64_t kLongest = int64_t(3600) * 1000 * 1000;
+  int64_t left = 1'000'000'000;  // without limit: looks again every second
+  if (timeout_us >= 0) left = start + std::min(timeout_us, kLongest) * 1000 - clock::monotonic_nanos();
+  if (left <= 0) return false;
+  const uint64_t seen = c.shown;
+  rt.run_blocking([&] {
+    std::unique_lock<std::mutex> guard(c.shown_lock);
+    c.shown_one.wait_for(guard, std::chrono::nanoseconds(left), [&] { return c.shown != seen; });
+  });
+  return true;
+}
+
+// android_view_Surface_getSurface, for configure and setOutputSurface: never 0.
+int64_t surface_of(Runtime& rt, Handle surface) {
+  rt::Object& o = rt.nonnull(surface, "Surface");
+  rt::Field* f = field_or_throw(rt, o.klass, "mNativeObject", "J");
+  const auto native = int64_t(uint64_t(o.fields.at(f->slot)) | (uint64_t(o.fields.at(f->slot + 1)) << 32));
+  if (!native) rt.throw_new("Ljava/lang/IllegalArgumentException;", "The surface has been released");
+  return native;
 }
 
 Handle element(Runtime& rt, Handle array, uint32_t i) {
@@ -390,6 +503,11 @@ Configuration read_format(Runtime& rt, Handle keys, Handle values, const char* m
     else if (k == "height") c.config.height = number;
     else if (k == "color-format") c.config.color_format = number;
     else if (k == "max-input-size") c.max_input_size = number;
+    else if (k == "rotation-degrees") c.output.rotation = number;
+    else if (k == "allow-frame-drop") c.output.may_drop = number != 0;
+    else if (k == "color-standard") c.output.colors.standard = number;
+    else if (k == "color-range") c.output.colors.range = number;
+    else if (k == "color-transfer") c.output.colors.transfer = number;
     else if (k == "csd-0" || k == "csd-1") {
       if (rt.instance_of(value, rt.find_class("Ljava/nio/ByteBuffer;"))) {
         (k == "csd-0" ? c.config.csd0 : c.config.csd1) = byte_buffer_bytes(rt, value);
@@ -504,6 +622,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     }
     auto c = std::make_shared<Codec>();
     c->description = d;
+    c->java = std::make_unique<rt::GlobalRef>(rt, construct(rt, "Ljava/lang/ref/WeakReference;", "(Ljava/lang/Object;)V", {a.h(0)}));
     int64_t old = swap_context(rt, a.h(0), codecs().add(std::move(c)));
     if (old != 0) codecs().remove(old);
     return 0;
@@ -518,6 +637,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
   });
   r.bind(mc, "native_setCallback", "(Landroid/media/MediaCodec$Callback;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto c = codec_of(rt, a.h(0));
+    if (c->state == State::kStarted || c->state == State::kFlushed) rt.throw_new("Ljava/lang/IllegalStateException;");
     c->async = a.h(1) != kNull;
     return 0;
   });
@@ -535,19 +655,28 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     }
     Configuration format = read_format(rt, a.h(1), a.h(2), c->description->mime);
     if (c->state != State::kInitialized) rt.throw_new("Ljava/lang/IllegalStateException;");
+    const int64_t surface = a.h(3) != kNull ? surface_of(rt, a.h(3)) : 0;
+    const bool shown = surface || (flags & kConfigureDetachedSurface);
     c->config = std::move(format.config);
+    c->color_format = c->config.color_format;
+    c->colors = format.output.colors;
+    c->rotation = format.output.rotation;
+    if (shown) c->config.color_format = media::kColorYUV420SemiPlanar;  // the decoder's own, for the Surface
     // C2SoftAacDec's 8 KiB input buffers; for C2SoftAvcDec, at least the 2 MiB of its
     // kMinInputBufferSize. An application's max-input-size is honoured when larger.
     bool video = c->config.mime.rfind("video/", 0) == 0;
     c->max_input_size = std::max(video ? int32_t(2 << 20) : int32_t(8192), format.max_input_size);
-    c->surface = a.h(3) != kNull;
     std::string error;
     c->decoder = media::Decoder::create(c->config, &error);
     if (!c->decoder) throw_codec_exception(rt, kUnknownError, error);
+    if (shown && video) {
+      c->output = VideoOutput::open(rt, surface, format.output);
+      if (!c->output) throw_codec_exception(rt, kEinval, "surface sans objet natif");
+    }
     c->output_format = c->decoder->initial_format();
     c->state = State::kConfigured;
     return 0;
-  }, rt::ApiStatus::kPartial, "mode ByteBuffer ; une Surface ne montre pas les images");
+  }, rt::ApiStatus::kPartial, "ni chiffrement, ni modèle par blocs, ni encodeur");
   // MediaCodec::start: the input and output buffers (CCodecBufferChannel's arrays); after a
   // flush in asynchronous mode, resumes and hands out the input buffers again.
   r.bind(mc, "native_start", "()V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -562,7 +691,9 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
         c->inputs.assign(kInputBuffers, Buffer{});
         c->outputs.assign(kOutputBuffers, Buffer{});
         for (Buffer& b : c->inputs) allocate(rt, b, in);
-        for (Buffer& b : c->outputs) allocate(rt, b, out);
+        if (!c->output) {
+          for (Buffer& b : c->outputs) allocate(rt, b, out);
+        }
         c->output_capacity = out;
         c->state = State::kStarted;
       } else if (c->state == State::kFlushed) {
@@ -584,7 +715,6 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
   r.bind(mc, "native_reset", "()V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto c = codec_of(rt, a.h(0));
     stop_codec(rt, *c);
-    c->async = false;
     return 0;
   });
   // MediaCodec::flush: every buffer back to the codec, the decoded ones dropped; in
@@ -592,14 +722,16 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
   r.bind(mc, "native_flush", "()V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto c = codec_of(rt, a.h(0));
     if (c->state != State::kStarted && c->state != State::kFlushed) rt.throw_new("Ljava/lang/IllegalStateException;");
+    if (!c->error.empty()) throw_codec_exception(rt, kUnknownError, c->error);
     if (c->decoder) c->decoder->flush();
     c->pending.clear();
     for (Buffer& b : c->inputs) b.owned = false;
     for (Buffer& b : c->outputs) {
       b.owned = false;
+      b.picture = {};
       if (b.regrow) allocate(rt, b, c->output_capacity);
     }
-    c->error.clear();
+    wake(*c);
     if (c->async) c->state = State::kFlushed;
     return 0;
   });
@@ -622,7 +754,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     int64_t pts = a.i64(4);
     std::vector<Event> events;
     {
-      if (c->state != State::kStarted) rt.throw_new("Ljava/lang/IllegalStateException;");
+      if (c->state != State::kStarted || !c->error.empty()) rt.throw_new("Ljava/lang/IllegalStateException;");
       if (index < 0 || size_t(index) >= c->inputs.size() || !c->inputs[size_t(index)].owned) {
         throw_codec_exception(rt, kEacces, "le tampon d'entrée " + std::to_string(index) + " n'est pas à l'application");
       }
@@ -633,16 +765,14 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
       std::vector<uint8_t> bytes(static_cast<size_t>(size));
       if (size > 0) std::memcpy(bytes.data(), native_span(rt, b.address + offset, uint64_t(size)).data(), size_t(size));
       b.owned = false;
-      if (c->error.empty()) {
-        std::string error;
-        if (!c->decoder->queue(bytes, pts, uint32_t(flags), c->pending, &error)) {
-          c->error = error.empty() ? "erreur de décodage" : error;
-          if (c->async) {
-            Event e;
-            e.what = kCbError;
-            e.error = c->error;
-            events.push_back(std::move(e));
-          }
+      std::string error;
+      if (!c->decoder->queue(bytes, pts, uint32_t(flags), c->pending, &error)) {
+        c->error = error.empty() ? "erreur de décodage" : error;
+        if (c->async) {
+          Event e;
+          e.what = kCbError;
+          e.error = c->error;
+          events.push_back(std::move(e));
         }
       }
       if (c->error.empty()) async_progress(rt, *c, events);
@@ -654,9 +784,9 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
   // buffers it applies to, then the decoded buffers (the end of the stream last).
   r.bind(mc, "native_dequeueOutputBuffer", "(Landroid/media/MediaCodec$BufferInfo;J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto c = codec_of(rt, a.h(0));
-    Buffer info;
     int32_t index = kTryAgainLater;
-    {
+    const int64_t start = clock::monotonic_nanos(), timeout_us = a.i64(2);
+    for (;;) {
       if (c->state != State::kStarted || c->async) rt.throw_new("Ljava/lang/IllegalStateException;");
       if (!c->error.empty()) throw_codec_exception(rt, kUnknownError, c->error);
       if (!c->pending.empty() && c->pending.front().format_change) {
@@ -667,12 +797,14 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
       if (c->pending.empty()) return rt::ret_int(kTryAgainLater);
       // Buffers grown for the next output: the application learns it before it reads them.
       if (grow_outputs(rt, *c)) return rt::ret_int(kOutputBuffersChanged);
-      if (!place_output(rt, *c, index)) return rt::ret_int(kTryAgainLater);
-      info = c->outputs[size_t(index)];
+      if (place_output(rt, *c, index)) break;
+      if (!wait_shown(rt, *c, start, timeout_us)) return rt::ret_int(kTryAgainLater);
     }
+    const Buffer& b = c->outputs[size_t(index)];
+    const int32_t size = b.size, flags = b.flags;
+    const int64_t pts_us = b.pts_us;
     rt.call_virtual(a.h(1), "set", "(IIJI)V",
-                    {0u, uint32_t(info.size), uint32_t(uint64_t(info.pts_us)), uint32_t(uint64_t(info.pts_us) >> 32),
-                     uint32_t(info.flags)});
+                    {0u, uint32_t(size), uint32_t(uint64_t(pts_us)), uint32_t(uint64_t(pts_us) >> 32), uint32_t(flags)});
     return rt::ret_int(index);
   });
   r.bind(mc, "releaseOutputBuffer", "(IZZJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -681,12 +813,22 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     std::vector<Event> events;
     {
       if (c->state != State::kStarted && c->state != State::kFlushed) rt.throw_new("Ljava/lang/IllegalStateException;");
+      if (!c->error.empty()) throw_codec_exception(rt, kUnknownError, c->error);
       if (index < 0 || size_t(index) >= c->outputs.size() || !c->outputs[size_t(index)].owned) {
         throw_codec_exception(rt, kEacces, "le tampon de sortie " + std::to_string(index) + " n'est pas à l'application");
       }
       Buffer& b = c->outputs[size_t(index)];
       b.owned = false;
       if (b.regrow) allocate(rt, b, c->output_capacity);
+      std::vector<uint8_t> picture = std::exchange(b.picture, {});
+      if (c->output && a.z(2) && !picture.empty()) {
+        // MediaCodec::onReleaseOutputBuffer: without a time of its own, the picture's media time.
+        b.showing = true;
+        c->output->show(std::move(picture), b.format, a.z(3) ? a.i64(4) : b.pts_us * 1000,
+                        [&rt, codec = std::weak_ptr<Codec>(c), run = c->run, index, pts_us = b.pts_us](int64_t shown_at) {
+                          picture_done(rt, codec, run, index, pts_us, shown_at);
+                        });
+      }
       async_progress(rt, *c, events);
     }
     post(rt, a.h(0), events);
@@ -700,11 +842,11 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     Buffer b;
     {
       if (c->state != State::kStarted && c->state != State::kFlushed) rt.throw_new("Ljava/lang/IllegalStateException;");
-      if (!input && c->surface) return rt::ret_obj(kNull);
       const auto& list = input ? c->inputs : c->outputs;
       if (index < 0 || size_t(index) >= list.size() || !list[size_t(index)].owned) {
         rt.throw_new("Ljava/lang/IllegalStateException;");
       }
+      if (!input && c->output) return rt::ret_obj(kNull);
       b = list[size_t(index)];
     }
     if (input) return rt::ret_obj(byte_buffer(rt, b.address, b.capacity, false, 0, int32_t(b.capacity)));
@@ -716,8 +858,10 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     bool input = a.z(1);
     std::vector<Buffer> list;
     {
-      if (c->state != State::kStarted && c->state != State::kFlushed) rt.throw_new("Ljava/lang/IllegalStateException;");
-      if (!input && c->surface) return rt::ret_obj(kNull);
+      const bool executing = c->state == State::kStarted || c->state == State::kFlushed;
+      if (!executing || c->async) rt.throw_new("Ljava/lang/IllegalStateException;");
+      if (!c->error.empty()) throw_codec_exception(rt, kUnknownError, c->error);
+      if (!input && c->output) return rt::ret_obj(kNull);
       list = input ? c->inputs : c->outputs;
     }
     Handle array = rt.new_array("[Ljava/nio/ByteBuffer;", int32_t(list.size()));
@@ -738,9 +882,10 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     media::OutputFormat output;
     {
       if (c->state == State::kInitialized) rt.throw_new("Ljava/lang/IllegalStateException;");
+      if (!c->error.empty()) throw_codec_exception(rt, kUnknownError, c->error);
       input.config = c->config;
       input.max_input_size = c->max_input_size;
-      output = c->output_format;
+      output = reported(*c, c->output_format);
     }
     return rt::ret_obj(a.z(1) ? input_format_map(rt, input) : output_format_map(rt, output));
   });
@@ -752,7 +897,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
       if (c->state != State::kStarted || index < 0 || size_t(index) >= c->outputs.size() || !c->outputs[size_t(index)].owned) {
         rt.throw_new("Ljava/lang/IllegalStateException;");
       }
-      format = c->outputs[size_t(index)].format;
+      format = reported(*c, c->outputs[size_t(index)].format);
     }
     return rt::ret_obj(output_format_map(rt, format));
   });
@@ -773,16 +918,29 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     return 0;
   });
   r.bind(mc, "setVideoScalingMode", "(I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    codec_of(rt, a.h(0));
+    if (auto c = codec_of(rt, a.h(0)); c->output) c->output->set_crop(a.i32(1) == kScaleToFitWithCropping);
     return 0;
   });
   r.bind(mc, "native_setSurface", "(Landroid/view/Surface;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto c = codec_of(rt, a.h(0));
-    if (!c->surface) rt.throw_new("Ljava/lang/IllegalArgumentException;", "codec configuré sans surface");
+    const int64_t surface = a.h(1) != kNull ? surface_of(rt, a.h(1)) : 0;
+    if (!c->output) {
+      rt.throw_new("Ljava/lang/IllegalStateException;", "Cannot set surface if the codec is not configured with a surface already");
+    }
+    if (!surface) rt.throw_new("Ljava/lang/IllegalArgumentException;", "Unsetting surface is not supported");
+    if (!c->output->set_surface(surface)) rt.throw_new("Ljava/lang/IllegalArgumentException;", "surface sans objet natif");
     return 0;
-  }, rt::ApiStatus::kPartial, "les images ne sont pas affichées");
+  });
+  r.bind(mc, "native_detachOutputSurface", "()V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto c = codec_of(rt, a.h(0));
+    if (!c->output) {
+      rt.throw_new("Ljava/lang/IllegalStateException;", "Cannot detach surface if the codec is not configured with a surface already");
+    }
+    c->output->set_surface(0);
+    return 0;
+  });
   r.bind(mc, "native_enableOnFrameRenderedListener", "(Z)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    codec_of(rt, a.h(0));
+    codec_of(rt, a.h(0))->tell_rendered = a.z(1);
     return 0;
   });
   r.bind(mc, "native_getMetrics", "()Landroid/os/PersistableBundle;", [](Runtime& rt, NativeArgs& a) -> uint64_t {

@@ -24,6 +24,7 @@ add_library(aa_bridge STATIC
   framework_path.cpp
   framework_region.cpp
   framework_surface.cpp
+  framework_surface_texture.cpp
   shared_frames.cpp
   host_notifications.cpp
   egl_core.cpp
@@ -41,6 +42,7 @@ add_library(aa_bridge STATIC
   media_decoder.cpp
   framework_media_codec.cpp
   media_codec_mf.cpp
+  video_output.cpp
   framework_media_extractor.cpp
   media_extractor.cpp
   mediandk_native.cpp

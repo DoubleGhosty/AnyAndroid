@@ -69,6 +69,22 @@ public final class MediaCodec {
     throw new RuntimeException("stub");
   }
 
+  public final void releaseOutputBuffer(int index, long renderTimestampNs) {
+    throw new RuntimeException("stub");
+  }
+
+  public void setOutputSurface(Surface surface) {
+    throw new RuntimeException("stub");
+  }
+
+  public final void setVideoScalingMode(int mode) {
+    throw new RuntimeException("stub");
+  }
+
+  public void setOnFrameRenderedListener(OnFrameRenderedListener listener, Handler handler) {
+    throw new RuntimeException("stub");
+  }
+
   public final MediaFormat getOutputFormat() {
     throw new RuntimeException("stub");
   }
@@ -83,6 +99,10 @@ public final class MediaCodec {
 
   public MediaCodecInfo getCodecInfo() {
     throw new RuntimeException("stub");
+  }
+
+  public interface OnFrameRenderedListener {
+    void onFrameRendered(MediaCodec codec, long presentationTimeUs, long nanoTime);
   }
 
   public static final class BufferInfo {

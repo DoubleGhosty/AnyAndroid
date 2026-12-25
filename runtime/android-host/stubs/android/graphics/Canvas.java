@@ -8,4 +8,8 @@ public class Canvas {
   public void drawColor(int color) {
     throw new RuntimeException("stub");
   }
+
+  public void drawRect(float left, float top, float right, float bottom, Paint paint) {
+    throw new RuntimeException("stub");
+  }
 }
