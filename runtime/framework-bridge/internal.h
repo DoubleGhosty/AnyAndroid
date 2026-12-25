@@ -400,6 +400,9 @@ void register_resource_natives(rt::NativeRegistry& r);
 // Android system properties of the emulated device (build.prop and
 // AnyAndroid's identity), as android.os.SystemProperties sees them.
 std::optional<std::string> system_property(const std::string& key);
+// The language tag of the device (AndroidRuntime.cpp, readLocale): persist.sys.locale, else the
+// product's, else "en-US".
+std::string device_locale();
 // The network interfaces of the libcore's NetworkInterface (libcore_net.cpp), for the bionic shims'
 // getifaddrs and if_nametoindex.
 std::vector<aa::bionic::NetInterface> native_interfaces();

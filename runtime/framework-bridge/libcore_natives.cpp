@@ -670,11 +670,17 @@ void register_strings(rt::NativeRegistry& r) {
     return rt.new_string(std::move(v));
   });
 
-  // libcore.icu.ICU's default locale: fixed, never the host's. The other ICU
-  // and Character natives are in libcore_icu.cpp.
-  r.bind("Llibcore/icu/ICU;", "getDefaultLocale", "()Ljava/lang/String;",
-         [](Runtime& rt, NativeArgs&) -> uint64_t { return rt.new_string_utf8("en-US"); }, S::kPartial,
-         "locale fixe en-US");
+  // ICU4C's default locale (uloc_setDefault), which Locale.setDefault gives. The other ICU and
+  // Character natives are in libcore_icu.cpp.
+  static std::string icu_locale;
+  r.bind("Llibcore/icu/ICU;", "getDefaultLocale", "()Ljava/lang/String;", [](Runtime& rt, NativeArgs&) -> uint64_t {
+    return rt.new_string_utf8(icu_locale.empty() ? device_locale() : icu_locale);
+  });
+  r.bind("Lcom/android/icu/util/LocaleNative;", "setDefaultNative", "(Ljava/lang/String;)V",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           icu_locale = rt.string_utf8(a.raw(0));
+           return 0;
+         });
 }
 
 // --- dalvik.system.VMRuntime, VMStack ------------------------------------------------------------
@@ -682,7 +688,9 @@ void register_strings(rt::NativeRegistry& r) {
 void register_vm(rt::NativeRegistry& r) {
   const char* vm = "Ldalvik/system/VMRuntime;";
   r.bind(vm, "properties", "()[Ljava/lang/String;", [](Runtime& rt, NativeArgs&) -> uint64_t {
-    return string_array(rt, libcore_config().properties);
+    std::vector<std::string> all = libcore_config().properties;
+    all.push_back("user.locale=" + device_locale());  // AndroidRuntime::startVm's -Duser.locale
+    return string_array(rt, all);
   });
   r.bind(vm, "bootClassPath", "()Ljava/lang/String;", [](Runtime& rt, NativeArgs&) -> uint64_t {
     return rt.new_string_utf8(libcore_config().boot_class_path);
@@ -826,9 +834,6 @@ void register_vm(rt::NativeRegistry& r) {
   const char* ddm = "Lorg/apache/harmony/dalvik/ddmc/DdmServer;";
   r.bind(ddm, "isDdmDisabled", "()Z", boolean(true));
   r.bind(ddm, "nativeSendChunk", "(I[BII)V", noop, S::kStub, "pas de canal DDM dans AnyAndroid");
-  // ICU4C's default locale (uloc_setDefault): there is no ICU4C, ICU4J keeps its own in Java.
-  r.bind("Lcom/android/icu/util/LocaleNative;", "setDefaultNative", "(Ljava/lang/String;)V", noop, S::kPartial,
-         "pas d'ICU4C : la locale par défaut d'ICU4J suffit");
   r.bind(dbg, "isDebuggingEnabled", "()Z", boolean(false));
   r.bind(dbg, "lastDebuggerActivity", "()J", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_long(-1); });
   r.bind(dbg, "getMethodTracingMode", "()I", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });

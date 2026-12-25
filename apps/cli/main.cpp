@@ -36,6 +36,7 @@
 #include "common/file_io.h"
 #include "common/log.h"
 #include "common/text.h"
+#include "common/user_settings.h"
 #include "compat/compat.h"
 #include "compat/gaps.h"
 #include "dex-engine/opcodes.h"
@@ -140,6 +141,8 @@ void usage() {
       "        audio (trames lues et rendues, crête, somme de contrôle).\n"
       "      --wall-clock AAAA-MM-JJTHH:MM:SSZ : l'horloge murale part de cet instant (UTC) puis\n"
       "        avance normalement (dates affichées reproductibles).\n"
+      "      --timezone <Europe/Paris>, --locale <fr-FR> : fuseau horaire et langue de l'appareil ; par\n"
+      "        défaut ceux de Windows avec --window, sinon GMT et l'anglais.\n"
       "  libcore natives --bootclasspath <dossier> [--libcore-only] [--all] [--core] [--orphans]\n"
       "      Couverture des méthodes natives de la libcore par AnyAndroid ; --core liste les membres\n"
       "      des classes du cœur de la VM référencés mais absents ; --orphans, les liaisons qui ne\n"
@@ -192,7 +195,7 @@ bool parse_args(const std::vector<std::string>& argv, Args& a) {
                                                    "--get",       "--locale",   "--density", "--frame-out", "--title",
                                                    "--input", "--wall-clock", "--lib", "--call", "--process", "--binder-pipe",
                                                    "--uid", "--wall-clock-offset", "--push", "--apk", "--argv-hex",
-                                                   "--env-hex", "--dir", "--apex-cache"};
+                                                   "--env-hex", "--dir", "--apex-cache", "--timezone"};
   for (size_t i = 1; i < argv.size(); ++i) {
     const std::string& s = argv[i];
     if (a.command.empty() && !text::starts_with(s, "--")) {
@@ -300,14 +303,6 @@ res::ResConfig device_config(const std::string& locale, uint16_t density) {
   config.screen_layout = 0x42;  // normal, left to right
   config.ui_mode = 0x11;        // normal, not night
   return config;
-}
-
-// Language of the Windows user ("fr-FR"), as Android would take it from the
-// device settings.
-std::string user_locale() {
-  wchar_t name[LOCALE_NAME_MAX_LENGTH] = {};
-  if (GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH) <= 0) return "en-US";
-  return text::from_wide(name);
 }
 
 // Resources of an APK for `run`: the bridge widgets use dp as Windows units,
@@ -544,7 +539,7 @@ int cmd_run(const Args& a) {
   lifecycle::AppOptions ao;
   if (a.has("--max-instructions")) ao.max_instructions_per_event = std::stoull(a.get("--max-instructions"));
   try {
-    ao.resources = app_resources(*apk, a.has("--locale") ? a.get("--locale") : user_locale());
+    ao.resources = app_resources(*apk, a.has("--locale") ? a.get("--locale") : aa::windows_locale());
   } catch (const std::exception& e) {
     log::warn("ressources", std::string("resources.arsc illisible, ressources indisponibles : ") + e.what());
   }
@@ -886,8 +881,34 @@ void set_child_command(const Args& a, const std::string& file) {
   if (aa::clock::wall_clock_offset() != 0) {
     option("--wall-clock-offset", std::to_string(aa::clock::wall_clock_offset()));
   }
+  // The device's settings, the same for all its processes.
+  if (!cfg.time_zone.empty()) option("--timezone", cfg.time_zone);
+  if (!cfg.locale.empty()) option("--locale", cfg.locale);
   // Prepared: none yet, its identity brings it.
   cfg.child_apk = file.empty() || text::starts_with(file, "image:") ? file : path_utf8(fs::absolute(path_from_utf8(file)));
+}
+
+// The time zone and the language of the device: --timezone and --locale, else, for someone in front
+// of a window, those of Windows, else Android's own (GMT, English), which do not depend on the host.
+bool device_settings(const Args& a) {
+  auto& cfg = bridge::libcore_config();
+  const bool window = a.has("--window");
+  cfg.time_zone = a.has("--timezone") ? a.get("--timezone") : window ? aa::windows_time_zone() : "";
+  cfg.locale = a.has("--locale") ? a.get("--locale") : window ? aa::windows_locale() : "";
+  const auto made_of = [](const std::string& s, const char* punctuation) {
+    return std::all_of(s.begin(), s.end(), [&](char c) {
+      return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c && std::strchr(punctuation, c));
+    });
+  };
+  if (!made_of(cfg.time_zone, "/_+-")) {
+    err("--timezone : nom de fuseau attendu (Europe/Paris) : " + cfg.time_zone);
+    return false;
+  }
+  if (!made_of(cfg.locale, "-")) {
+    err("--locale : étiquette de langue attendue (fr-FR) : " + cfg.locale);
+    return false;
+  }
+  return true;
 }
 
 int cmd_exec(const Args& a) {
@@ -919,6 +940,7 @@ int cmd_exec(const Args& a) {
   }
   // A child process (ADR-011): its parent's wall clock, as an offset from the host's.
   if (a.has("--wall-clock-offset")) aa::clock::set_wall_clock_offset(std::stoll(a.get("--wall-clock-offset")));
+  if (!device_settings(a)) return kUsage;
   ExecApp app;
   if (!prepared && !load_exec_app(a, file, a.has("--uid") ? std::stoi(a.get("--uid")) : -1, app)) return kUsage;
   if (a.has("--bootclasspath")) {

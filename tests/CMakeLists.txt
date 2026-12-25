@@ -467,6 +467,16 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-platform CODE 0 GOLDEN host-platform.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.PlatformProbe)
+      # The device's language and time zone (RegionProbe): none set, as on a device never configured
+      # (en-US, GMT); then French in Paris: Locale, TimeZone, resources, dates and numbers of the
+      # real framework, and what RuntimeInit.commonInit gives each process.
+      aa_e2e(process-region-default CODE 0 GOLDEN process-region-default.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.RegionProbe)
+      aa_e2e(process-region CODE 0 GOLDEN process-region.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --timezone Europe/Paris --locale fr-FR
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.RegionProbe)
       # An exception nothing catches (CrashProbe): Thread.dispatchUncaughtException, RuntimeInit's
       # handlers and IActivityManager.handleApplicationCrash. The process ends, its activity leaves
       # the history, and the run ends with it, as an error of the application (1).

@@ -1,0 +1,22 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+réglages : langue : fr-FR
+réglages : fuseau : Europe/Paris
+réglages : configuration : fr-FR
+réglages : annuler : Annuler
+réglages : été : mercredi 1 juillet 2026 14:00:00 GMT+02:00
+réglages : hiver : jeudi 24 décembre 2026 13:00:00 GMT+01:00
+réglages : java.time : 2026-07-01T14:00+02:00[Europe/Paris]
+réglages : 24 heures : true
+réglages : heure : 14:00
+réglages : premier jour : 2
+réglages : nombre : 1 234 567,89
+réglages : http.agent : Dalvik/2.1.0 (Linux; U; Android 17; AnyAndroid (Windows) Build/CP3A.260905.010)
+réglages : journal : com.android.internal.logging.AndroidHandler
+boucle principale quittée

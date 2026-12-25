@@ -115,6 +115,9 @@ struct LibcoreConfig {
   std::string class_path;               // application class path
   std::vector<std::string> properties;  // VMRuntime.properties(): "key=value" (-D options)
   std::shared_ptr<vfs::Vfs> vfs;        // file system of the process (ADR-005); /dev only if unset
+  // The device's settings (persist.sys.timezone, an id of the tz database, and persist.sys.locale, a
+  // language tag). "": unset, as on a device never configured, which is in GMT and in English.
+  std::string time_zone, locale;
   // Internet sockets allowed: android.permission.INTERNET, without which
   // Android leaves the process out of the inet group and socket() fails
   // with EACCES for AF_INET and AF_INET6.

@@ -14,6 +14,7 @@
 #include "common/mapped_file.h"
 #include "common/parallel.h"
 #include "common/text.h"
+#include "common/user_settings.h"
 #include "test.h"
 
 using namespace aa;
@@ -302,4 +303,19 @@ TEST(mapped_file_shows_the_file) {
   std::filesystem::remove(path);
   std::filesystem::remove(empty);
   CHECK(!std::filesystem::exists(path));  // nothing holds it any more
+}
+
+// The tz database's name of a Windows time zone depends on the country: CLDR's table.
+TEST(windows_time_zones) {
+  CHECK_EQ(tz_id_of_windows_zone(L"Romance Standard Time", "FR"), "Europe/Paris");
+  CHECK_EQ(tz_id_of_windows_zone(L"Romance Standard Time", "BE"), "Europe/Brussels");
+  CHECK_EQ(tz_id_of_windows_zone(L"Romance Standard Time", "001"), "Europe/Paris");  // no country
+  CHECK_EQ(tz_id_of_windows_zone(L"Eastern Standard Time", "US"), "America/New_York");
+  CHECK_EQ(tz_id_of_windows_zone(L"UTC", "001"), "Etc/UTC");
+  CHECK_EQ(tz_id_of_windows_zone(L"No Such Time", "FR"), "");
+  CHECK(!windows_time_zone().empty());
+  const std::string locale = windows_locale();
+  CHECK(locale.size() >= 2 && std::all_of(locale.begin(), locale.end(), [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-';
+  }));
 }

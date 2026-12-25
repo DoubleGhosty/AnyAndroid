@@ -546,6 +546,8 @@ PropertyStore& properties() {
       std::string global = std::string("ro.build.") + k, sys = std::string("ro.system.build.") + k;
       if (!store.values.count(global) && store.values.count(sys)) store.values[global] = store.values[sys];
     }
+    if (const std::string& zone = libcore_config().time_zone; !zone.empty()) store.values["persist.sys.timezone"] = zone;
+    if (const std::string& locale = libcore_config().locale; !locale.empty()) store.values["persist.sys.locale"] = locale;
     // AA_SETPROP="key=value;key=value": what `adb shell setprop` would set before the application
     // starts (log.tag.<TAG> for a component's verbose logs, for one). Read-only (ro.) keys refused.
     if (const char* set = std::getenv("AA_SETPROP")) {
@@ -1116,6 +1118,12 @@ int32_t display_height() { return (g_display_rotation.load() & 1) ? kDisplayWidt
 void request_display_rotation(int32_t rotation) { g_requested_rotation.store(rotation & 3); }
 
 std::optional<std::string> system_property(const std::string& key) { return property(key); }
+std::string device_locale() {
+  for (const char* key : {"persist.sys.locale", "ro.product.locale"}) {
+    if (const auto tag = property(key); tag && !tag->empty()) return *tag;
+  }
+  return "en-US";
+}
 
 void register_framework_natives(rt::NativeRegistry& r) {
   register_log_clock_trace(r);
