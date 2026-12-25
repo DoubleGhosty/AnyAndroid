@@ -3,15 +3,21 @@
 // surfaces and pbuffers, fences. The bindings of the framework (framework_egl.cpp) and libEGL.so
 // for native code (gles_native.cpp) share it; an object is the 64-bit value both hold. A function
 // that fails leaves its error to eglGetError (core_take_error). None of them needs the runtime's
-// lock, except core_post.
+// lock; those that wait for images on their way (core_swap, core_make_current,
+// core_destroy_surface, core_release_thread) must be called without it.
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <utility>
 #include <vector>
 
 #include "dex-engine/runtime.h"
+
+namespace aa::bridge {
+struct PixelBuffer;  // internal.h
+}
 
 namespace aa::bridge::egl {
 
@@ -87,19 +93,21 @@ int64_t core_current_context();
 int64_t core_current_surface(int32_t which);  // kRead, or the draw surface
 void core_release_thread();
 
-// eglSwapBuffers in two steps: the image read back from the driver (the thread's context is
-// current), then posted to the Android Surface with the runtime's lock held. A pbuffer has
-// nothing to post.
+// eglSwapBuffers, without the runtime's lock: the image goes to the context's reader thread, which
+// posts it to the Android Surface, and the application draws the next one meanwhile. A pbuffer has
+// nothing to show. Waits for the surface's next frame period when its swap interval is 1 (the
+// default): a render loop draws at the display's rate, as Android's buffer queue makes it.
+bool core_swap(rt::Runtime& rt, int64_t surface);
+bool core_swap_interval(int32_t interval);  // of the thread's current draw surface
+
+// An image for an Android Surface (its native object), at the size of its buffers or not: scaled
+// then. As post_native_surface_frame for the runtime's lock and what it returns.
 struct Frame {
   int64_t native = 0;
   int32_t width = 0, height = 0;
-  std::vector<uint32_t> pixels;
+  std::shared_ptr<PixelBuffer> pixels;
 };
-// Waits for the surface's next frame period when its swap interval is 1 (the default): a render
-// loop draws at the display's rate, as Android's buffer queue makes it.
-bool core_read_frame(int64_t surface, Frame& out);
-bool core_swap_interval(int32_t interval);  // of the thread's current draw surface
-void core_post(rt::Runtime& rt, Frame frame);
+std::function<void(rt::Runtime&)> core_post(Frame frame);
 
 int64_t core_create_sync(int32_t type, bool has_attributes);
 bool core_destroy_sync(int64_t sync);

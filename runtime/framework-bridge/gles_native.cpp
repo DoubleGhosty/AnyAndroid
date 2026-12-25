@@ -294,22 +294,24 @@ int32_t AA_SYSV aw_post(NativeWindow* w) {
     w->locked = false;
     frame.native = w->surface;
     frame.width = w->locked_width, frame.height = w->locked_height;
-    frame.pixels.resize(size_t(frame.width) * size_t(frame.height));
+    frame.pixels = std::make_shared<PixelBuffer>();
+    std::vector<uint32_t>& pixels = frame.pixels->data;
+    pixels.resize(size_t(frame.width) * size_t(frame.height));
     if (w->locked_format == kRgb565) {
-      for (size_t i = 0; i < frame.pixels.size(); ++i) {
+      for (size_t i = 0; i < pixels.size(); ++i) {
         uint16_t p;
         std::memcpy(&p, &w->pixels[i * 2], 2);
         const uint32_t r = p >> 11, g = (p >> 5) & 0x3F, b = p & 0x1F;
-        frame.pixels[i] = 0xFF000000u | ((b << 3 | b >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (r << 3 | r >> 2);
+        pixels[i] = 0xFF000000u | ((b << 3 | b >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (r << 3 | r >> 2);
       }
     } else {
-      std::memcpy(frame.pixels.data(), w->pixels.data(), w->pixels.size());
+      std::memcpy(pixels.data(), w->pixels.data(), w->pixels.size());
       if (w->locked_format == kRgbx8888) {
-        for (uint32_t& p : frame.pixels) p |= 0xFF000000u;
+        for (uint32_t& p : pixels) p |= 0xFF000000u;
       }
     }
   }
-  with_runtime([&] { core_post(*g_runtime, std::move(frame)); });
+  if (auto listeners = core_post(std::move(frame))) with_runtime([&] { listeners(*g_runtime); });
   return 0;
 }
 
@@ -460,10 +462,7 @@ EglBool AA_SYSV eg_SwapInterval(EglHandle display, int32_t interval) {
   return as_bool(core_display_ok(display) && core_swap_interval(interval));
 }
 EglBool AA_SYSV eg_SwapBuffers(EglHandle display, EglHandle surface) {
-  Frame frame;
-  if (!core_display_ok(display) || !core_read_frame(surface, frame)) return 0;
-  if (frame.native) with_runtime([&] { core_post(*g_runtime, std::move(frame)); });
-  return 1;
+  return as_bool(core_display_ok(display) && core_swap(*g_runtime, surface));
 }
 EglBool AA_SYSV eg_SwapBuffersWithDamage(EglHandle display, EglHandle surface, const int32_t*, int32_t) {
   return eg_SwapBuffers(display, surface);  // the damage is a hint

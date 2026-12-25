@@ -1021,23 +1021,21 @@ bool native_surface_size(int64_t handle, int32_t& width, int32_t& height) {
 bool retain_native_surface(int64_t handle) { return surfaces().retain(handle); }
 void release_native_surface(int64_t handle) { surfaces().remove(handle); }
 
-bool post_native_surface_frame(Runtime& rt, int64_t handle, std::vector<uint32_t> pixels, int32_t width,
-                               int32_t height) {
+std::function<void(Runtime&)> post_native_surface_frame(int64_t handle, std::shared_ptr<PixelBuffer> pixels,
+                                                        int32_t width, int32_t height) {
   auto s = surfaces().get(handle);
-  if (!s || !s->queue) return false;
+  if (!s || !s->queue) return nullptr;
   std::vector<LayerOp> ops;
-  Callbacks callbacks;
+  auto callbacks = std::make_shared<Callbacks>();
   {
     std::lock_guard<std::mutex> guard(s->queue->lock);
     // A frame of another size than the queue's is dropped, as a buffer of the old size would be.
-    if (width != s->queue->width || height != s->queue->height) return false;
-    auto buffer = std::make_shared<PixelBuffer>();
-    buffer->data = std::move(pixels);
-    s->queue->pixels = std::move(buffer);
+    if (width != s->queue->width || height != s->queue->height) return nullptr;
+    s->queue->pixels = std::move(pixels);
     s->queue->frame_number++;
     s->queue->has_frame = true;
     ops.swap(s->queue->next_frame_ops);
-    callbacks.take(s->queue->next_frame_callbacks);
+    callbacks->take(s->queue->next_frame_callbacks);
   }
   apply_ops(ops);
   if (in_child()) {
@@ -1045,8 +1043,11 @@ bool post_native_surface_frame(Runtime& rt, int64_t handle, std::vector<uint32_t
     send_frame(*s->queue);
   }
   present_display();
-  run_callbacks(rt, callbacks);
-  return true;
+  if (callbacks->committed.empty() && callbacks->completed.empty()) return nullptr;
+  return [callbacks](Runtime& rt) {
+    const Callbacks taken = std::move(*callbacks);  // its references go with the lock held too
+    run_callbacks(rt, taken);
+  };
 }
 
 namespace {

@@ -208,9 +208,11 @@ void post_queue_callback(rt::Runtime& rt, int64_t queue_ptr, int64_t deadline, s
 int64_t current_message_queue();
 // The size of a Surface's (its native object's) buffer queue, and a frame of raw pixels (0xAARRGGBB,
 // premultiplied, top row first) posted to it as unlockCanvasAndPost posts a canvas (eglSwapBuffers).
+// Neither needs the runtime's lock. What the post returns, when it is not empty, is to be called
+// once with it: the listeners of the transactions shown with this frame.
 bool native_surface_size(int64_t handle, int32_t& width, int32_t& height);
-bool post_native_surface_frame(rt::Runtime& rt, int64_t handle, std::vector<uint32_t> pixels, int32_t width,
-                               int32_t height);
+std::function<void(rt::Runtime&)> post_native_surface_frame(int64_t handle, std::shared_ptr<PixelBuffer> pixels,
+                                                            int32_t width, int32_t height);
 // A reference of a Surface's native object (Surface::incStrong, decStrong), which outlives
 // Surface.release() for an EGLSurface or an ANativeWindow; false when it is already gone.
 bool retain_native_surface(int64_t handle);

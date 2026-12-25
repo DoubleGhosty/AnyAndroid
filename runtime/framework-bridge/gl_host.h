@@ -2,12 +2,17 @@
 // OpenGL ES over the driver's desktop OpenGL (ADR-014): the host side of EGL. A context is a WGL
 // context of OpenGL 4.3 or later (compatibility profile, whose ARB_ES2/ES3_compatibility accept
 // GLES shaders as they are) made on its own hidden window; a surface is a framebuffer object of
-// that context, whose image eglSwapBuffers reads back for Android's compositor.
+// that context with several colour buffers, whose images eglSwapBuffers has a thread read back for
+// Android's compositor.
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
-#include <vector>
+
+namespace aa::bridge {
+struct PixelBuffer;  // internal.h
+}
 
 namespace aa::bridge::gl {
 
@@ -35,9 +40,21 @@ std::shared_ptr<Surface> current_surface();
 // The current context's EGL_CONTEXT_CLIENT_VERSION (1, 2 or 3); 0 without one.
 int32_t context_version();
 
-// The surface's image, top row first, in RGBA bytes (Skia's N32 in this build, as the compositor's
-// buffers hold it), premultiplied as GL leaves it.
-std::vector<uint32_t> read_back(Surface& s);
+// An image of a surface: top row first, in RGBA bytes (Skia's N32 in this build, as the
+// compositor's buffers hold it), premultiplied as GL leaves it; and what reading it took. Called
+// on the context's reader thread, without the runtime's lock.
+using Deliver =
+    std::function<void(std::shared_ptr<PixelBuffer> pixels, int32_t width, int32_t height, int64_t read_nanos)>;
+
+// eglSwapBuffers of the current surface: its image goes to the context's reader, which waits for
+// the driver, reads it and delivers it, the images of a surface in their order. The application
+// goes on at once in another colour buffer, whose content is undefined, as Android's buffer queue
+// gives one; with three buffers, it waits here while two images are on their way. False without a
+// current context of the surface, or when the driver refuses the reader's context.
+bool swap(Surface& s, Deliver deliver);
+// Waits until every image given to the reader has been delivered. Without the runtime's lock:
+// a delivery may take it.
+void finish(Surface& s);
 
 // A GL entry point of the driver (opengl32 for 1.1, wglGetProcAddress beyond); null if absent.
 // Needs a current context.

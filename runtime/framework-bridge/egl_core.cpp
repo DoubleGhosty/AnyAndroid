@@ -8,11 +8,13 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include "common/clock.h"
+#include "common/log.h"
 #include "framework-bridge/gl_host.h"
 #include "framework-bridge/handles.h"
 #include "framework-bridge/internal.h"
@@ -179,6 +181,51 @@ HandleTable<EglSync>& syncs() {
   return *t;
 }
 
+// The rate of the images shown and what each costs, on average, for the debug log: one line every
+// 60 images of the process.
+class SwapMeter {
+ public:
+  void add(int64_t read_nanos, int64_t post_nanos) {
+    const int64_t now = clock::monotonic_nanos();
+    std::lock_guard<std::mutex> guard(lock_);
+    if (since_ == 0) {
+      since_ = now;  // the first image only starts the measure
+      return;
+    }
+    read_ += read_nanos, post_ += post_nanos;
+    if (++count_ < kImages) return;
+    auto each = [](int64_t nanos) {
+      const int64_t hundredths = nanos / kImages / 10000;
+      const std::string cents = std::to_string(hundredths % 100);
+      return std::to_string(hundredths / 100) + (cents.size() < 2 ? ",0" : ",") + cents + " ms";
+    };
+    log::debug("egl", std::to_string(kImages) + " images, une toutes les " + each(now - since_) + " : relecture " +
+                          each(read_) + ", présentation " + each(post_) + " ; fil de l'application retenu " +
+                          each(swap_.exchange(0)));
+    since_ = now, count_ = 0, read_ = post_ = 0;
+  }
+  // What eglSwapBuffers took from the application's thread, the display's period left out.
+  void add_swap(int64_t nanos) { swap_ += nanos; }
+
+ private:
+  static constexpr int kImages = 60;
+  std::mutex lock_;
+  int64_t since_ = 0, read_ = 0, post_ = 0;
+  std::atomic<int64_t> swap_{0};
+  int count_ = 0;
+};
+
+SwapMeter& swap_meter() {
+  static auto* m = new SwapMeter;  // never destroyed
+  return *m;
+}
+
+// Before the thread leaves its draw surface: the images still on their way are shown, so that none
+// comes over what another user of the window draws next.
+void finish_current() {
+  if (auto s = egl_surfaces().get(t_current_draw)) gl::finish(*s->surface);
+}
+
 std::mutex g_display_lock;
 int32_t g_init_count = 0;  // eglInitialize calls not yet terminated (getInitCount)
 
@@ -291,6 +338,7 @@ int64_t core_create_pbuffer(int64_t config, const Attributes& attribs) {
 bool core_make_current(int64_t draw, int64_t read, int64_t ctx) {
   if (ctx == 0) {
     if (draw || read) return fail(kEglBadMatch), false;
+    finish_current();
     gl::make_current(nullptr, nullptr);
     t_current_context = t_current_draw = t_current_read = 0;
     return true;
@@ -303,6 +351,7 @@ bool core_make_current(int64_t draw, int64_t read, int64_t ctx) {
     if (!s) return fail(kEglBadSurface), false;
     target = s->surface;
   }
+  if (draw != t_current_draw || ctx != t_current_context) finish_current();  // another context has another reader
   if (!gl::make_current(c->context, target)) return fail(kEglBadContext), false;
   t_current_context = ctx, t_current_draw = draw, t_current_read = read;
   return true;
@@ -336,20 +385,32 @@ bool core_is_window(int64_t surface) {
   return s && s->window;
 }
 
-bool core_read_frame(int64_t handle, Frame& out) {
+bool core_swap(Runtime& rt, int64_t handle) {
   auto s = egl_surfaces().get(handle);
   if (!s) return fail(kEglBadSurface), false;
   if (!s->window) return true;  // a pbuffer has no back buffer to show
   if (handle != t_current_draw) return fail(kEglBadSurface), false;
-  out.native = s->native_surface;
-  out.width = gl::surface_width(*s->surface), out.height = gl::surface_height(*s->surface);
-  out.pixels = gl::read_back(*s->surface);
+  const int64_t start = clock::monotonic_nanos(), native = s->native_surface;
+  if (!retain_native_surface(native)) return fail(kEglBadNativeWindow), false;
+  std::shared_ptr<void> held(nullptr, [native](void*) { release_native_surface(native); });
+  const bool swapped = gl::swap(*s->surface, [&rt, native, held](std::shared_ptr<PixelBuffer> pixels, int32_t width,
+                                                                 int32_t height, int64_t read_nanos) {
+    const int64_t posting = clock::monotonic_nanos();
+    auto listeners = core_post({native, width, height, std::move(pixels)});
+    if (log::enabled(log::Level::Debug)) swap_meter().add(read_nanos, clock::monotonic_nanos() - posting);
+    if (!listeners) return;
+    Runtime::Scope scope(rt, "GLReader");
+    listeners(rt);
+  });
+  if (!swapped) return fail(kEglBadAlloc), false;
   // The framebuffer then follows the window's size (a resized SurfaceView).
   int32_t w = 0, h = 0;
-  if (window_size(*s, w, h) && (w != out.width || h != out.height)) gl::resize_surface(*s->surface, w, h);
+  if (window_size(*s, w, h)) gl::resize_surface(*s->surface, w, h);
+  const int64_t now = clock::monotonic_nanos();
+  swap_meter().add_swap(now - start);
   if (s->swap_interval > 0) {
     constexpr int64_t kPeriod = 16666667;  // 60 Hz, the display's rate
-    const int64_t now = clock::monotonic_nanos(), wait = s->next_swap - now;
+    const int64_t wait = s->next_swap - now;
     if (wait > 0 && !clock::precise_sleep(wait)) std::this_thread::sleep_for(std::chrono::nanoseconds(wait));
     // A late frame starts a new period: the lost ones are not caught up.
     s->next_swap = std::max(s->next_swap, now) + kPeriod;
@@ -365,11 +426,15 @@ bool core_swap_interval(int32_t interval) {
   return true;
 }
 
-void core_post(Runtime& rt, Frame frame) {
+std::function<void(Runtime&)> core_post(Frame frame) {
   int32_t w = 0, h = 0;
-  if (!frame.native || !native_surface_size(frame.native, w, h)) return;
-  if (w != frame.width || h != frame.height) frame.pixels = scaled(frame.pixels, frame.width, frame.height, w, h);
-  post_native_surface_frame(rt, frame.native, std::move(frame.pixels), w, h);
+  if (!frame.native || !native_surface_size(frame.native, w, h)) return nullptr;
+  if (w != frame.width || h != frame.height) {
+    auto resized = std::make_shared<PixelBuffer>();
+    resized->data = scaled(frame.pixels->data, frame.width, frame.height, w, h);
+    frame.pixels = std::move(resized);
+  }
+  return post_native_surface_frame(frame.native, std::move(frame.pixels), w, h);
 }
 
 bool core_destroy_context(int64_t h) {
@@ -379,20 +444,22 @@ bool core_destroy_context(int64_t h) {
 }
 
 bool core_destroy_surface(int64_t h) {
-  if (!egl_surfaces().get(h)) return fail(kEglBadSurface), false;
-  egl_surfaces().remove(h);
+  auto s = egl_surfaces().get(h);
+  if (!s) return fail(kEglBadSurface), false;
+  egl_surfaces().remove(h);  // no image more
+  gl::finish(*s->surface);
   return true;
 }
 
 void core_release_thread() {
+  finish_current();
   gl::make_current(nullptr, nullptr);
   t_current_context = t_current_draw = t_current_read = 0;
 }
 
 // --- Fences (EGL_KHR_fence_sync, EGL_KHR_wait_sync, EGL 1.5). Any thread may wait for an EGL fence,
 // with or without a context, while a GL sync object is only known to its share group: creating the
-// fence waits for the driver instead, and every later wait finds it signalled. eglSwapBuffers
-// reads the image back and so waits for the driver at each frame already.
+// fence waits for the driver instead, and every later wait finds it signalled.
 int64_t core_create_sync(int32_t type, bool has_attributes) {
   if (type != kSyncFence) return fail_long(kEglBadParameter), 0;
   if (has_attributes) return fail_long(kEglBadAttribute), 0;

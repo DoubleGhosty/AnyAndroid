@@ -1,5 +1,5 @@
-// OpenGL ES over the driver's desktop OpenGL (ADR-014): contexts, offscreen surfaces and their
-// read-back. See gl_host.h.
+// OpenGL ES over the driver's desktop OpenGL (ADR-014): contexts, offscreen surfaces and the
+// thread that reads their images. See gl_host.h.
 
 #include "framework-bridge/gl_host.h"
 
@@ -12,12 +12,17 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
+
+#include "common/clock.h"
+#include "framework-bridge/internal.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -32,8 +37,8 @@ namespace {
 constexpr unsigned kVersion = 0x1F02, kRenderer = 0x1F01, kRenderbuffer = 0x8D41,
                    kRgba8 = 0x8058, kDepth24Stencil8 = 0x88F0, kColorAttachment0 = 0x8CE0,
                    kDepthStencilAttachment = 0x821A, kRgba = 0x1908,
-                   kUnsignedByte = 0x1401, kPackAlignment = 0x0D05, kReadFramebuffer = 0x8CA8,
-                   kReadFramebufferBinding = 0x8CAA, kPixelPackBufferBinding = 0x88ED, kPixelPackBuffer = 0x88EB,
+                   kUnsignedByte = 0x1401, kReadFramebuffer = 0x8CA8, kReadFramebufferBinding = 0x8CAA,
+                   kColorBufferBit = 0x4000, kNearest = 0x2600, kSyncGpuCommandsComplete = 0x9117,
                    kDrawFramebuffer = 0x8CA9, kDrawFramebufferBinding = 0x8CA6, kRenderbufferBinding = 0x8CA7,
                    kProgramPointSize = 0x8642, kPointSprite = 0x8861, kFramebufferSrgb = 0x8DB9,
                    kCubeMapSeamless = 0x884F;
@@ -47,7 +52,11 @@ using RenderbufferStorage = void(WINAPI*)(unsigned, unsigned, int, int);
 using FramebufferRenderbuffer = void(WINAPI*)(unsigned, unsigned, unsigned, unsigned);
 using DeleteObjects = void(WINAPI*)(int, const unsigned*);
 using ReadPixels = void(WINAPI*)(int, int, int, int, unsigned, unsigned, void*);
-using PixelStorei = void(WINAPI*)(unsigned, int);
+using BlitFramebuffer = void(WINAPI*)(int, int, int, int, int, int, int, int, unsigned, unsigned);
+using FenceSync = void*(WINAPI*)(unsigned, unsigned);
+using WaitSync = void(WINAPI*)(void*, unsigned, uint64_t);
+using DeleteSync = void(WINAPI*)(void*);
+using Flush = void(WINAPI*)();
 using GetIntegerv = void(WINAPI*)(unsigned, int*);
 using SetCapability = void(WINAPI*)(unsigned);
 using SetBox = void(WINAPI*)(int, int, int, int);
@@ -146,6 +155,204 @@ HDC prepare_dc(HWND window) {
   return dc;
 }
 
+template <typename F>
+F fn(const char* name) {
+  return reinterpret_cast<F>(raw_proc(name));
+}
+
+// As many buffers as a window of Android usually has: one drawn into, two on their way.
+constexpr int kColorBuffers = 3;
+
+// The colour buffers of a surface besides the one drawn into, and its images on their way: shared
+// with the reader, which may still have some when the surface is resized or gone.
+struct Swaps {
+  std::mutex lock;
+  std::condition_variable changed;
+  std::vector<unsigned> free;  // read, ready to be drawn into again, the oldest first
+  int made = 0;                // the buffers of this generation, the one drawn into included
+  uint64_t generation = 0;     // one per size and context: the reader deletes the buffers of a past one
+  int pending = 0;             // images not delivered yet
+};
+
+// OpenGL objects nobody uses any more, deleted when their context is current next.
+struct Trash {
+  std::mutex lock;
+  std::vector<unsigned> framebuffers, renderbuffers;
+};
+
+// Reads the images of a context's surfaces on a thread of its own, in a context that shares its
+// objects, and delivers them.
+class Reader {
+ public:
+  struct Job {
+    std::shared_ptr<Swaps> swaps;
+    unsigned color = 0;
+    uint64_t generation = 0;
+    void* fence = nullptr;  // signalled once the image is drawn
+    int32_t width = 0, height = 0;
+    Deliver deliver;
+  };
+
+  // For the context `share`, current here. Null when the driver refuses one more.
+  static std::shared_ptr<Reader> start(HGLRC share) {
+    auto r = std::make_shared<Reader>();
+    HWND window = WindowThread::get().make();
+    r->dc_ = window ? prepare_dc(window) : nullptr;
+    auto create = fn<CreateContextAttribs>("wglCreateContextAttribsARB");
+    const int attribs[] = {kWglContextMajor, 4, kWglContextMinor, 3, kWglContextProfileMask, kWglCompatibilityProfile, 0};
+    r->rc_ = r->dc_ && create ? create(r->dc_, share, attribs) : nullptr;
+    if (!r->rc_) return nullptr;
+    std::thread([r] { r->run(); }).detach();  // the thread owns the context, and may outlive `share`
+    std::unique_lock<std::mutex> guard(r->lock_);
+    r->changed_.wait(guard, [&] { return r->state_ != State::kStarting; });
+    return r->state_ == State::kReady ? r : nullptr;
+  }
+
+  void add(Job job) {
+    std::lock_guard<std::mutex> guard(lock_);
+    jobs_.push_back(std::move(job));
+    changed_.notify_all();
+  }
+
+  // The thread ends once what it has is delivered.
+  void stop() {
+    std::lock_guard<std::mutex> guard(lock_);
+    stopped_ = true;
+    changed_.notify_all();
+  }
+
+ private:
+  enum class State { kStarting, kReady, kFailed };
+
+  void run() {
+    const bool current = wglMakeCurrent(dc_, rc_) != 0;
+    const bool ready = current && load();
+    {
+      std::lock_guard<std::mutex> guard(lock_);
+      state_ = ready ? State::kReady : State::kFailed;
+    }
+    changed_.notify_all();
+    while (ready) {
+      Job job;
+      {
+        std::unique_lock<std::mutex> guard(lock_);
+        changed_.wait(guard, [&] { return stopped_ || !jobs_.empty(); });
+        if (jobs_.empty()) break;
+        job = std::move(jobs_.front());
+        jobs_.pop_front();
+      }
+      serve(job);
+    }
+    if (current) wglMakeCurrent(nullptr, nullptr);
+    wglDeleteContext(rc_);
+  }
+
+  bool load() {
+    wait_sync_ = fn<WaitSync>("glWaitSync");
+    delete_sync_ = fn<DeleteSync>("glDeleteSync");
+    bind_framebuffer_ = fn<BindObject>("glBindFramebuffer");
+    bind_renderbuffer_ = fn<BindObject>("glBindRenderbuffer");
+    attach_ = fn<FramebufferRenderbuffer>("glFramebufferRenderbuffer");
+    storage_ = fn<RenderbufferStorage>("glRenderbufferStorage");
+    blit_ = fn<BlitFramebuffer>("glBlitFramebuffer");
+    read_pixels_ = fn<ReadPixels>("glReadPixels");
+    delete_renderbuffers_ = fn<DeleteObjects>("glDeleteRenderbuffers");
+    auto gen_framebuffers = fn<GenObjects>("glGenFramebuffers");
+    auto gen_renderbuffers = fn<GenObjects>("glGenRenderbuffers");
+    if (!wait_sync_ || !delete_sync_ || !bind_framebuffer_ || !bind_renderbuffer_ || !attach_ || !storage_ || !blit_ ||
+        !read_pixels_ || !delete_renderbuffers_ || !gen_framebuffers || !gen_renderbuffers) {
+      return false;
+    }
+    gen_framebuffers(1, &source_);
+    gen_framebuffers(1, &upright_);
+    gen_renderbuffers(1, &upright_color_);
+    return true;
+  }
+
+  void serve(Job& job) {
+    const int64_t start = clock::monotonic_nanos();
+    std::shared_ptr<PixelBuffer> pixels = read(job);
+    const int64_t took = clock::monotonic_nanos() - start;
+    Swaps& s = *job.swaps;
+    bool past = false;
+    {
+      std::lock_guard<std::mutex> guard(s.lock);
+      past = job.generation != s.generation;
+      if (!past) s.free.push_back(job.color);
+    }
+    s.changed.notify_all();
+    if (past) delete_renderbuffers_(1, &job.color);
+    try {
+      job.deliver(std::move(pixels), job.width, job.height, took);
+    } catch (...) {  // a Java listener's exception, or the end of the runtime: no caller to give it to
+    }
+    job.deliver = nullptr;
+    {
+      std::lock_guard<std::mutex> guard(s.lock);
+      --s.pending;
+    }
+    s.changed.notify_all();
+  }
+
+  std::shared_ptr<PixelBuffer> read(const Job& job) {
+    const int32_t w = job.width, h = job.height;
+    wait_sync_(job.fence, 0, std::numeric_limits<uint64_t>::max() /* GL_TIMEOUT_IGNORED */);
+    delete_sync_(job.fence);
+    // GL's first row is the bottom one: the driver turns the image over.
+    bind_framebuffer_(kReadFramebuffer, source_);
+    attach_(kReadFramebuffer, kColorAttachment0, kRenderbuffer, job.color);
+    bind_framebuffer_(kDrawFramebuffer, upright_);
+    if (w != width_ || h != height_) {
+      bind_renderbuffer_(kRenderbuffer, upright_color_);
+      storage_(kRenderbuffer, kRgba8, w, h);
+      attach_(kDrawFramebuffer, kColorAttachment0, kRenderbuffer, upright_color_);
+      width_ = w, height_ = h;
+    }
+    blit_(0, 0, w, h, 0, h, w, 0, kColorBufferBit, kNearest);
+    attach_(kReadFramebuffer, kColorAttachment0, kRenderbuffer, 0);
+    bind_framebuffer_(kReadFramebuffer, upright_);
+    std::shared_ptr<PixelBuffer> out = buffer(size_t(w) * size_t(h));
+    read_pixels_(0, 0, w, h, kRgba, kUnsignedByte, out->data.data());
+    return out;
+  }
+
+  // A buffer nobody else holds, or a new one: 8 MiB zeroed and mapped again for every image of a
+  // 1080x1920 window otherwise.
+  std::shared_ptr<PixelBuffer> buffer(size_t size) {
+    std::erase_if(buffers_, [&](const auto& b) { return b->data.size() != size; });
+    for (const auto& b : buffers_) {
+      if (b.use_count() != 1) continue;
+      std::atomic_thread_fence(std::memory_order_acquire);  // after what its last holder did
+      return b;
+    }
+    auto b = std::make_shared<PixelBuffer>();
+    b->data.resize(size);
+    if (buffers_.size() < size_t(kColorBuffers)) buffers_.push_back(b);
+    return b;
+  }
+
+  HDC dc_ = nullptr;
+  HGLRC rc_ = nullptr;
+  std::mutex lock_;
+  std::condition_variable changed_;
+  State state_ = State::kStarting;
+  bool stopped_ = false;
+  std::deque<Job> jobs_;
+
+  // The thread's own.
+  WaitSync wait_sync_ = nullptr;
+  DeleteSync delete_sync_ = nullptr;
+  BindObject bind_framebuffer_ = nullptr, bind_renderbuffer_ = nullptr;
+  FramebufferRenderbuffer attach_ = nullptr;
+  RenderbufferStorage storage_ = nullptr;
+  BlitFramebuffer blit_ = nullptr;
+  ReadPixels read_pixels_ = nullptr;
+  DeleteObjects delete_renderbuffers_ = nullptr;
+  unsigned source_ = 0, upright_ = 0, upright_color_ = 0;
+  int32_t width_ = 0, height_ = 0;  // of upright_color_
+  std::vector<std::shared_ptr<PixelBuffer>> buffers_;
+};
+
 }  // namespace
 
 struct Context {
@@ -154,8 +361,12 @@ struct Context {
   HWND window = nullptr;
   HDC dc = nullptr;
   HGLRC rc = nullptr;
-  unsigned window_fbo = 0;  // what the application's framebuffer 0 was last, 0 before any surface
+  unsigned window_fbo = 0;  // what the application's framebuffer 0 was last, 0 when that one is gone
+  bool has_boxes = false;    // its first surface has given its viewport and scissor box
+  std::shared_ptr<Reader> reader;  // from the first eglSwapBuffers on
+  std::shared_ptr<Trash> trash = std::make_shared<Trash>();
   ~Context() {
+    if (reader) reader->stop();
     if (rc) wglDeleteContext(rc);
   }
 };
@@ -165,7 +376,34 @@ struct Surface {
   bool depth_stencil = false;
   // The framebuffer and its renderbuffers in the context that made them (FBOs are not shared).
   uint64_t owner = 0;  // that context's id
+  std::weak_ptr<Trash> trash;  // and where its objects end
   unsigned fbo = 0, color = 0, depth = 0;
+  std::shared_ptr<Swaps> swaps = std::make_shared<Swaps>();
+
+  Surface() = default;
+  Surface(const Surface&) = delete;
+  Surface& operator=(const Surface&) = delete;
+  ~Surface() { drop_buffers(); }
+
+  // Gives its OpenGL objects up; the reader deletes the buffers it still has to read.
+  void drop_buffers() {
+    std::vector<unsigned> buffers;
+    {
+      std::lock_guard<std::mutex> guard(swaps->lock);
+      ++swaps->generation;
+      buffers.swap(swaps->free);
+      swaps->made = 0;
+    }
+    if (color) buffers.push_back(color);
+    if (depth) buffers.push_back(depth);
+    if (auto t = trash.lock()) {
+      std::lock_guard<std::mutex> guard(t->lock);
+      if (fbo) t->framebuffers.push_back(fbo);
+      t->renderbuffers.insert(t->renderbuffers.end(), buffers.begin(), buffers.end());
+    }
+    owner = 0;
+    fbo = color = depth = 0;
+  }
 };
 
 namespace {
@@ -222,15 +460,28 @@ const Probe& driver() {
   return p;
 }
 
-template <typename F>
-F fn(const char* name) {
-  return reinterpret_cast<F>(raw_proc(name));
-}
-
 int integer(unsigned name) {
   int v = 0;
   if (auto get = fn<GetIntegerv>("glGetIntegerv")) get(name, &v);
   return v;
+}
+
+// Deletes what the current context's surfaces gave up.
+void empty_trash() {
+  std::vector<unsigned> framebuffers, renderbuffers;
+  {
+    std::lock_guard<std::mutex> guard(t_context->trash->lock);
+    framebuffers.swap(t_context->trash->framebuffers);
+    renderbuffers.swap(t_context->trash->renderbuffers);
+  }
+  // The driver then binds its framebuffer 0 where one of them was, and may give its name again.
+  if (std::count(framebuffers.begin(), framebuffers.end(), t_context->window_fbo) > 0) t_context->window_fbo = 0;
+  if (!framebuffers.empty()) {
+    if (auto remove = fn<DeleteObjects>("glDeleteFramebuffers")) remove(int(framebuffers.size()), framebuffers.data());
+  }
+  if (!renderbuffers.empty()) {
+    if (auto remove = fn<DeleteObjects>("glDeleteRenderbuffers")) remove(int(renderbuffers.size()), renderbuffers.data());
+  }
 }
 
 // The surface's framebuffer in the current context, (re)made when another context owns it. The
@@ -238,6 +489,7 @@ int integer(unsigned name) {
 void ensure_framebuffer(Surface& s) {
   const Context* c = t_context.get();
   if (s.owner == c->id && s.fbo) return;
+  s.drop_buffers();
   auto gen_fb = fn<GenObjects>("glGenFramebuffers");
   auto gen_rb = fn<GenObjects>("glGenRenderbuffers");
   auto bind_rb = fn<BindObject>("glBindRenderbuffer");
@@ -248,7 +500,11 @@ void ensure_framebuffer(Surface& s) {
   const unsigned renderbuffer = unsigned(integer(kRenderbufferBinding));
   const unsigned framebuffer = unsigned(integer(kDrawFramebufferBinding));
   s.owner = c->id;
-  s.depth = 0;
+  s.trash = c->trash;
+  {
+    std::lock_guard<std::mutex> guard(s.swaps->lock);
+    s.swaps->made = 1;
+  }
   gen_fb(1, &s.fbo);
   gen_rb(1, &s.color);
   bind_rb(kRenderbuffer, s.color);
@@ -331,18 +587,12 @@ void resize_surface(Surface& s, int32_t width, int32_t height) {
   width = std::max(1, width), height = std::max(1, height);
   if (s.width == width && s.height == height) return;
   s.width = width, s.height = height;
-  const unsigned fbo = s.fbo, buffers[] = {s.color, s.depth};
-  const bool here = t_context && s.owner == t_context->id;
-  s.owner = 0;  // remade now, or at the next make_current
-  s.fbo = s.color = s.depth = 0;
+  s.drop_buffers();  // remade now, or at the next make_current
   if (t_surface.get() == &s && t_context) {
     ensure_framebuffer(s);
     bind_window_framebuffer(s.fbo);
   }
-  if (here && fbo) {  // in another context, they go with it
-    if (auto remove = fn<DeleteObjects>("glDeleteFramebuffers")) remove(1, &fbo);
-    if (auto remove = fn<DeleteObjects>("glDeleteRenderbuffers")) remove(2, buffers);
-  }
+  if (t_context) empty_trash();
 }
 
 int32_t surface_width(const Surface& s) { return s.width; }
@@ -359,7 +609,7 @@ bool make_current(const std::shared_ptr<Context>& c, const std::shared_ptr<Surfa
   t_context = c;
   t_surface = draw;
   if (draw) {
-    const bool first = c->window_fbo == 0;
+    const bool first = !std::exchange(c->has_boxes, true);
     ensure_framebuffer(*draw);
     bind_window_framebuffer(draw->fbo);
     if (first) {
@@ -368,6 +618,7 @@ bool make_current(const std::shared_ptr<Context>& c, const std::shared_ptr<Surfa
       }
     }
   }
+  empty_trash();
   return true;
 }
 
@@ -375,33 +626,58 @@ std::shared_ptr<Context> current_context() { return t_context; }
 std::shared_ptr<Surface> current_surface() { return t_surface; }
 int32_t context_version() { return t_context ? t_context->es_version : 0; }
 
-std::vector<uint32_t> read_back(Surface& s) {
-  std::vector<uint32_t> out(size_t(s.width) * size_t(s.height), 0);
-  if (!t_context || s.owner != t_context->id || !s.fbo) return out;
+bool swap(Surface& s, Deliver deliver) {
+  if (!t_context || s.owner != t_context->id || !s.fbo) return false;
+  Context& c = *t_context;
+  auto fence_sync = fn<FenceSync>("glFenceSync");
+  auto flush = fn<Flush>("glFlush");
+  auto gen_rb = fn<GenObjects>("glGenRenderbuffers");
+  auto bind_rb = fn<BindObject>("glBindRenderbuffer");
+  auto storage = fn<RenderbufferStorage>("glRenderbufferStorage");
   auto bind_fb = fn<BindObject>("glBindFramebuffer");
-  auto read = fn<ReadPixels>("glReadPixels");
-  auto store = fn<PixelStorei>("glPixelStorei");
-  auto get = fn<GetIntegerv>("glGetIntegerv");
-  auto bind_buffer = fn<BindObject>("glBindBuffer");
-  if (!bind_fb || !read || !store || !get || !bind_buffer) return out;
-  int read_binding = 0, pack_alignment = 4, pack_buffer = 0;
-  get(kReadFramebufferBinding, &read_binding);
-  get(kPackAlignment, &pack_alignment);
-  get(kPixelPackBufferBinding, &pack_buffer);
-  bind_fb(kReadFramebuffer, s.fbo);
-  store(kPackAlignment, 4);
-  if (pack_buffer) bind_buffer(kPixelPackBuffer, 0);
-  std::vector<uint32_t> rows(out.size());
-  read(0, 0, s.width, s.height, kRgba, kUnsignedByte, rows.data());
-  // GL's first row is the bottom one.
-  for (int32_t y = 0; y < s.height; ++y) {
-    std::memcpy(&out[size_t(y) * size_t(s.width)], &rows[size_t(s.height - 1 - y) * size_t(s.width)],
-                size_t(s.width) * 4);
+  auto attach = fn<FramebufferRenderbuffer>("glFramebufferRenderbuffer");
+  if (!fence_sync || !flush || !gen_rb || !bind_rb || !storage || !bind_fb || !attach) return false;
+  if (!c.reader && !(c.reader = Reader::start(c.rc))) return false;
+  void* fence = fence_sync(kSyncGpuCommandsComplete, 0);
+  if (!fence) return false;
+  flush();  // or the reader could wait for commands never sent to the driver
+  Swaps& swaps = *s.swaps;
+  uint64_t generation = 0;
+  {
+    std::lock_guard<std::mutex> guard(swaps.lock);
+    ++swaps.pending;
+    generation = swaps.generation;
   }
-  store(kPackAlignment, pack_alignment);
-  if (pack_buffer) bind_buffer(kPixelPackBuffer, unsigned(pack_buffer));
-  bind_fb(kReadFramebuffer, unsigned(read_binding));
-  return out;
+  c.reader->add({s.swaps, s.color, generation, fence, s.width, s.height, std::move(deliver)});
+  // The buffer of the next image.
+  s.color = 0;
+  {
+    std::unique_lock<std::mutex> guard(swaps.lock);
+    swaps.changed.wait(guard, [&] { return !swaps.free.empty() || swaps.made < kColorBuffers; });
+    if (swaps.free.empty()) {
+      ++swaps.made;
+    } else {
+      s.color = swaps.free.front();
+      swaps.free.erase(swaps.free.begin());
+    }
+  }
+  if (!s.color) {
+    const unsigned renderbuffer = unsigned(integer(kRenderbufferBinding));
+    gen_rb(1, &s.color);
+    bind_rb(kRenderbuffer, s.color);
+    storage(kRenderbuffer, kRgba8, s.width, s.height);
+    bind_rb(kRenderbuffer, renderbuffer);
+  }
+  const unsigned framebuffer = unsigned(integer(kDrawFramebufferBinding));
+  if (framebuffer != s.fbo) bind_fb(kDrawFramebuffer, s.fbo);
+  attach(kDrawFramebuffer, kColorAttachment0, kRenderbuffer, s.color);
+  if (framebuffer != s.fbo) bind_fb(kDrawFramebuffer, framebuffer);
+  return true;
+}
+
+void finish(Surface& s) {
+  std::unique_lock<std::mutex> guard(s.swaps->lock);
+  s.swaps->changed.wait(guard, [&] { return s.swaps->pending == 0; });
 }
 
 void* proc(const char* name) { return raw_proc(name); }
@@ -432,7 +708,8 @@ bool make_current(const std::shared_ptr<Context>&, const std::shared_ptr<Surface
 std::shared_ptr<Context> current_context() { return nullptr; }
 std::shared_ptr<Surface> current_surface() { return nullptr; }
 int32_t context_version() { return 0; }
-std::vector<uint32_t> read_back(Surface&) { return {}; }
+bool swap(Surface&, Deliver) { return false; }
+void finish(Surface&) {}
 void* proc(const char*) { return nullptr; }
 uint32_t default_framebuffer() { return 0; }
 #endif

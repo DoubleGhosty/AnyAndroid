@@ -72,13 +72,21 @@ int64_t native_surface_of(Runtime& rt, Handle window) {
   return surface != kNull ? long_field_of(rt, surface, "mNativeObject") : 0;
 }
 
-// eglSwapBuffers: the driver works without the runtime's lock.
-bool swap(Runtime& rt, int64_t surface) {
-  Frame frame;
+// Without the runtime's lock: the calls that wait for the images on their way, whose delivery may
+// take it.
+bool unlocked(Runtime& rt, const std::function<bool()>& call) {
   bool ok = false;
-  rt.run_blocking([&] { ok = core_read_frame(surface, frame); });
-  if (ok) core_post(rt, std::move(frame));
+  rt.run_blocking([&] { ok = call(); });
   return ok;
+}
+bool swap(Runtime& rt, int64_t surface) {
+  return unlocked(rt, [&] { return core_swap(rt, surface); });
+}
+bool make_current(Runtime& rt, int64_t draw, int64_t read, int64_t context) {
+  return unlocked(rt, [&] { return core_make_current(draw, read, context); });
+}
+bool destroy_surface(Runtime& rt, int64_t surface) {
+  return unlocked(rt, [&] { return core_destroy_surface(surface); });
 }
 
 Handle new_impl(Runtime& rt, const char* cls, int64_t value) {
@@ -244,7 +252,7 @@ void register_egl14(rt::NativeRegistry& r) {
   }
   r.bind(k, "eglMakeCurrent", sig({"(", D, F, F, X, ")Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display14_ok(rt, a.h(0))) return rt::ret_bool(false);
-    return rt::ret_bool(core_make_current(handle_of(rt, a.h(1)), handle_of(rt, a.h(2)), handle_of(rt, a.h(3))));
+    return rt::ret_bool(make_current(rt, handle_of(rt, a.h(1)), handle_of(rt, a.h(2)), handle_of(rt, a.h(3))));
   });
   r.bind(k, "eglGetCurrentContext", sig({"()", X}), [](Runtime& rt, NativeArgs&) -> uint64_t {
     return rt::ret_obj(to_handle(rt, kContextCls, core_current_context()));
@@ -279,7 +287,7 @@ void register_egl14(rt::NativeRegistry& r) {
   });
   r.bind(k, "eglDestroySurface", sig({"(", D, F, ")Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display14_ok(rt, a.h(0))) return rt::ret_bool(false);
-    return rt::ret_bool(core_destroy_surface(handle_of(rt, a.h(1))));
+    return rt::ret_bool(destroy_surface(rt, handle_of(rt, a.h(1))));
   });
   r.bind(k, "eglCopyBuffers", sig({"(", D, F, "I)Z"}), [](Runtime&, NativeArgs&) -> uint64_t { return fail(kEglBadMatch); });
   r.bind(k, "eglBindTexImage", sig({"(", D, F, "I)Z"}), [](Runtime&, NativeArgs&) -> uint64_t { return fail(kEglBadMatch); });
@@ -295,8 +303,8 @@ void register_egl14(rt::NativeRegistry& r) {
     return fail(kEglBadParameter);  // only OpenGL ES, as Android
   });
   r.bind(k, "eglQueryAPI", "()I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(kOpenGlEsApi); });
-  r.bind(k, "eglReleaseThread", "()Z", [](Runtime&, NativeArgs&) -> uint64_t {
-    core_release_thread();
+  r.bind(k, "eglReleaseThread", "()Z", [](Runtime& rt, NativeArgs&) -> uint64_t {
+    rt.run_blocking(core_release_thread);
     return rt::ret_bool(true);
   });
   for (const char* name : {"eglWaitClient", "eglWaitGL"}) {
@@ -528,8 +536,8 @@ void register_framework_egl(rt::NativeRegistry& r) {
          });
   r.bind(egl, "eglMakeCurrent", sig({"(", D, F, F, X, ")Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_bool(false);
-    return rt::ret_bool(core_make_current(long_field_of(rt, a.h(2), "mEGLSurface"), long_field_of(rt, a.h(3), "mEGLSurface"),
-                                          long_field_of(rt, a.h(4), "mEGLContext")));
+    return rt::ret_bool(make_current(rt, long_field_of(rt, a.h(2), "mEGLSurface"), long_field_of(rt, a.h(3), "mEGLSurface"),
+                                     long_field_of(rt, a.h(4), "mEGLContext")));
   });
   r.bind(egl, "_eglGetCurrentContext", "()J", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_long(core_current_context()); });
   r.bind(egl, "_eglGetCurrentDisplay", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
@@ -562,14 +570,14 @@ void register_framework_egl(rt::NativeRegistry& r) {
   });
   r.bind(egl, "eglDestroySurface", sig({"(", D, F, ")Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_bool(false);
-    return rt::ret_bool(core_destroy_surface(long_field_of(rt, a.h(2), "mEGLSurface")));
+    return rt::ret_bool(destroy_surface(rt, long_field_of(rt, a.h(2), "mEGLSurface")));
   });
   r.bind(egl, "eglCopyBuffers", sig({"(", D, F, "Ljava/lang/Object;)Z"}), [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (!display_ok(rt, a.h(1))) return rt::ret_bool(false);
     return fail(kEglBadMatch);  // no native pixmap
   });
-  r.bind(egl, "eglReleaseThread", "()Z", [](Runtime&, NativeArgs&) -> uint64_t {
-    core_release_thread();
+  r.bind(egl, "eglReleaseThread", "()Z", [](Runtime& rt, NativeArgs&) -> uint64_t {
+    rt.run_blocking(core_release_thread);
     return rt::ret_bool(true);
   });
   r.bind(egl, "eglWaitGL", "()Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(true); });

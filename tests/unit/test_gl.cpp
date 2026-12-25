@@ -3,10 +3,14 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <future>
+#include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "framework-bridge/gl_host.h"
+#include "framework-bridge/internal.h"
 #include "test.h"
 
 namespace gl = aa::bridge::gl;
@@ -24,7 +28,20 @@ using ClearColor = void(__stdcall*)(float, float, float, float);
 using Clear = void(__stdcall*)(unsigned);
 using Scissor = void(__stdcall*)(int, int, int, int);
 using Enable = void(__stdcall*)(unsigned);
-constexpr unsigned kColorBufferBit = 0x4000, kScissorTest = 0x0C11;
+using GetIntegerv = void(__stdcall*)(unsigned, int*);
+using GetError = unsigned(__stdcall*)();
+constexpr unsigned kColorBufferBit = 0x4000, kScissorTest = 0x0C11, kDrawFramebufferBinding = 0x8CA6;
+
+// The image eglSwapBuffers shows, waited for.
+std::vector<uint32_t> swapped(gl::Surface& surface) {
+  std::vector<uint32_t> image;
+  const bool ok = gl::swap(surface, [&](std::shared_ptr<aa::bridge::PixelBuffer> pixels, int32_t, int32_t, int64_t) {
+    image = pixels->data;
+  });
+  gl::finish(surface);
+  CHECK(ok);
+  return image;
+}
 
 }  // namespace
 
@@ -48,7 +65,7 @@ TEST(gl_surface_is_cleared_and_read_back) {
   scissor(0, 0, 4, 1);
   clear_color(0, 0, 1, 1);
   clear(kColorBufferBit);
-  auto pixels = gl::read_back(*surface);
+  auto pixels = swapped(*surface);
   CHECK_EQ(pixels.size(), size_t(8));
   // RGBA bytes: red is 0xFF0000FF as a little-endian word, blue 0xFFFF0000.
   CHECK_EQ(pixels[0], 0xFF0000FFu);
@@ -71,7 +88,8 @@ TEST(gl_contexts_are_current_per_thread) {
     auto clear = reinterpret_cast<Clear>(gl::proc("glClear"));
     clear_color(red, 1, 0, 1);
     clear(kColorBufferBit);
-    seen[i] = gl::read_back(*surface)[0];
+    auto image = swapped(*surface);
+    if (!image.empty()) seen[i] = image[0];
     gl::make_current(nullptr, nullptr);
   };
   std::thread a(run, 0, 0.0f), b(run, 1, 1.0f);
@@ -79,6 +97,68 @@ TEST(gl_contexts_are_current_per_thread) {
   b.join();
   CHECK_EQ(seen[0], 0xFF00FF00u);
   CHECK_EQ(seen[1], 0xFF00FFFFu);
+}
+
+// eglSwapBuffers does not wait for its image: the application draws the next ones meanwhile, in
+// other buffers, until two are on their way. The images come in their order, each at the size it was
+// drawn at, and one still held by the compositor is not written over.
+TEST(gl_images_are_delivered_in_order_while_drawing) {
+  if (skip_without_gpu()) return;
+  auto context = gl::create_context(nullptr, 2);
+  auto surface = gl::create_surface(64, 32, true);
+  CHECK(gl::make_current(context, surface));
+  auto clear_color = reinterpret_cast<ClearColor>(gl::proc("glClearColor"));
+  auto clear = reinterpret_cast<Clear>(gl::proc("glClear"));
+  auto get = reinterpret_cast<GetIntegerv>(gl::proc("glGetIntegerv"));
+  auto error = reinterpret_cast<GetError>(gl::proc("glGetError"));
+  CHECK(clear_color && clear && get && error);
+  struct Image {
+    std::shared_ptr<aa::bridge::PixelBuffer> pixels;
+    int32_t width, height;
+  };
+  std::vector<Image> images;  // written by the reader's thread, read here after finish
+  std::promise<void> open;
+  std::shared_future<void> gate = open.get_future().share();
+  auto draw = [&](int i) {
+    clear_color(float(i) / 255.0f, 0, 0, 1);
+    clear(kColorBufferBit);
+    return gl::swap(*surface, [&](std::shared_ptr<aa::bridge::PixelBuffer> pixels, int32_t w, int32_t h, int64_t) {
+      gate.wait();
+      images.push_back({std::move(pixels), w, h});
+    });
+  };
+  CHECK(draw(0) && draw(1));  // both return while the compositor still has not taken the first one
+  open.set_value();
+  for (int i = 2; i < 10; ++i) CHECK(draw(i));
+  // Resized with images on their way: they keep their size, the next ones have the new one.
+  gl::resize_surface(*surface, 16, 8);
+  int bound = 0;
+  get(kDrawFramebufferBinding, &bound);
+  CHECK_EQ(uint32_t(bound), gl::default_framebuffer());  // still the application's framebuffer 0
+  for (int i = 10; i < 14; ++i) CHECK(draw(i));
+  gl::finish(*surface);
+  CHECK_EQ(images.size(), size_t(14));
+  for (size_t i = 0; i < images.size(); ++i) {
+    const bool resized = i >= 10;
+    CHECK_EQ(images[i].width, resized ? 16 : 64);
+    CHECK_EQ(images[i].height, resized ? 8 : 32);
+    CHECK_EQ(images[i].pixels->data.size(), size_t(images[i].width) * size_t(images[i].height));
+    CHECK_EQ(images[i].pixels->data.front(), 0xFF000000u | uint32_t(i));
+    CHECK_EQ(images[i].pixels->data.back(), 0xFF000000u | uint32_t(i));
+  }
+  // The surface goes while an image of it is on its way; another one takes its place.
+  CHECK(draw(14));
+  std::weak_ptr<gl::Surface> gone = surface;
+  surface = gl::create_surface(8, 8, false);
+  CHECK(gl::make_current(context, surface));
+  CHECK(gone.expired());
+  CHECK(draw(15));
+  gl::finish(*surface);
+  CHECK_EQ(images.size(), size_t(16));
+  CHECK_EQ(images[14].pixels->data.front(), 0xFF00000Eu);
+  CHECK_EQ(images.back().pixels->data.front(), 0xFF00000Fu);
+  CHECK_EQ(error(), 0u);
+  gl::make_current(nullptr, nullptr);
 }
 
 // AA_NO_GPU is honoured at the first question only; the refusal names its cause.
