@@ -35,8 +35,8 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 
 **ABI ARM64 incomplète** (STATUS G4 « Pas encore », ADR-013 « Écarts connus »).
 - *Manque* : les structures de plus de 16 octets passées ou rendues par valeur (AAPCS64 : par
-  adresse et X8 ; System V : autrement), les HFA, plus de huit arguments flottants, les positions
-  `%n$` dans les `va_list` reconstruits, `fenv`/FPCR, `mallinfo`, les `syscall` bruts (`SVC #0`)
+  adresse et X8 ; System V : autrement), les HFA, plus de huit arguments flottants (sauf `printf`, `scanf` et
+  les `Call…Method` de JNI, faits), `fenv`/FPCR, `mallinfo`, les `syscall` bruts (`SVC #0`)
   autres que `futex`, `gettid` et `getrandom`, le masque de signaux de `sigsetjmp`.
 - *Pourquoi* : chaque écart fait planter ou rend un résultat faux dans une bibliothèque ARM
   seulement. Ces bibliothèques font la majorité du Play Store et des jeux.
@@ -84,8 +84,8 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
   `ALooper`, `ANativeWindow`, `ANativeActivity`, `AInputQueue`, `AAssetManager`, `AConfiguration`,
   `AChoreographer` et `ASensorManager` (sans capteur) depuis le 24 décembre ; il lui manque
   `AHardwareBuffer`, `ASurfaceControl`, `AFont`, `APerformanceHint`… `libmediandk` a
-  `AMediaFormat`, `AMediaCodec` et `AMediaExtractor` depuis le même jour ; il lui manque la sortie vers une
-  `Surface`, les encodeurs, `AMediaMuxer`, `AMediaCrypto`, `AMediaDrm` et `AImageReader`. Relevé du
+  `AMediaFormat`, `AMediaCodec` et `AMediaExtractor` depuis le même jour, et la sortie vers une `Surface` depuis le
+  25 décembre ; il lui manque les encodeurs, `AMediaMuxer`, `AMediaCrypto`, `AMediaDrm` et `AImageReader`. Relevé du
   24 décembre : CameraX, Mapbox, OpenCV et WebRTC se chargent ; il manque `libdataloader.so` à une
   bibliothèque du Play Store.
 - *Comment* : `runtime/bionic/jnigraphics.cpp` et `looper.cpp` servent de modèles ;
@@ -175,15 +175,15 @@ les codecs. *Utilisateur* : APK venus de l'image GMS ou fournis par lui, et un c
 ([ADR-014](adr/ADR-014-opengl-es.md)) : EGL10, EGL14, EGL15, EGLExt, GLES 1.x à 3.0, `GLUtils`, `SurfaceView` (e2e
 `process-gl-*`). Depuis le 24 décembre, `libEGL`, `libGLESv2` et `ANativeWindow` servent aussi le code
 natif x86_64 et arm64, et `NativeActivity` fonctionne (e2e `process-gl-native*`, `process-native-activity*`).
-Gallery2 aussi depuis le 25 décembre (e2e `process-gallery-*`). Restent : un vrai jeu (critère de GL3),
-`SurfaceTexture`, les images EGL,
-`TextureView` (décision), Vulkan. Défauts connus : HANDOFF §8.5. *Effort* : XL.
+Gallery2 et `SurfaceTexture` aussi depuis le 25 décembre (e2e `process-gallery-*`, `process-surface-texture`).
+Restent : un vrai jeu (critère de GL3), les images EGL, `TextureView` (décision), Vulkan. Défauts connus : HANDOFF §8.5. *Effort* : XL.
 
 **Codecs média.** `MediaCodec` décode AAC et H.264 sur Media Foundation depuis le 23 décembre
 (`framework_media_codec.cpp`, `media_codec_mf.cpp`, e2e `host-media-codec`) ; `MediaPlayer` lit
 WAV, Ogg Vorbis, MP3 et AAC ; `MediaExtractor` lit MP4, M4A et ADTS (e2e `host-media-extractor*`,
-`process-media-player-aac`). Restent : le MP4 fragmenté et les autres conteneurs, la vidéo dans
-`MediaPlayer`, la sortie vidéo sur une `Surface` (images à composer), les encodeurs, Opus, FLAC, VP8/VP9,
+`process-media-player-aac`). La sortie vidéo sur une `Surface` est faite depuis le 25 décembre (e2e `process-video*`,
+`process-native-video*`). Restent : le MP4 fragmenté et les autres conteneurs, la vidéo dans
+`MediaPlayer`, les encodeurs, Opus, FLAC, VP8/VP9,
 AV1, HEVC, `VolumeShaper`, les effets. *Comment* : Media Foundation de Windows, ou libopus, libvpx
 et dav1d. *Effort* : L à XL.
 
@@ -296,7 +296,8 @@ entières d'applications.
     télécharger ; ANGLE reste une option à approuver.
 12. **MediaCodec sur Media Foundation** (AAC, H.264) (L). Sans utilisateur. **Fait le 23 décembre**
     en mode ByteBuffer, synchrone et asynchrone (e2e `host-media-codec`, tests unitaires `media_*`) ;
-    `MediaExtractor` fait le même jour ; restent la sortie sur une `Surface` et les encodeurs (voir « Codecs média »).
+    `MediaExtractor` fait le même jour ; sortie sur une `Surface` faite le 25 décembre ; restent les encodeurs (voir
+    « Codecs média »).
 13. **Le Play Store : parcourir le catalogue, installer une application gratuite** (M, après le
     point 3). **Avec l'utilisateur** (compte, réseau).
 14. **Un message FCM reçu par une application d'exemple** : critère de sortie de G5 (M). **Avec

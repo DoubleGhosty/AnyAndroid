@@ -2,7 +2,7 @@
 
 Ce document est le prompt complet à donner à un agent IA qui poursuit le développement
 **sans supervision**. Tout ce qui suit lui est adressé. Il est tenu à jour au fil des jalons
-(dernière mise à jour : **23 décembre 2026** ; lis aussi [CLAUDE.md](../CLAUDE.md) et le §13).
+(dernière mise à jour : **25 décembre 2026** ; lis aussi [CLAUDE.md](../CLAUDE.md) et le §13).
 
 **Pressé ? Lis le §8** (ce qui marche, ce qui n'est pas testé, le travail non fusionné, les défauts
 connus) puis le §9 (quoi faire, dans l'ordre).
@@ -165,7 +165,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j5                               # 166 suites, environ 25 min ; rien d'autre sur la machine
+ctest -j5                               # 171 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -280,6 +280,8 @@ test automatique.
 | Images | PNG, JPEG, WebP, GIF, BMP, ICO, HEIF lus par WIC ; `compress` en JPEG et PNG ; `BitmapFactory`, `BitmapRegionDecoder` et `ImageDecoder` avec leurs options | tests `graphics_platform_codecs_*`, e2e `host-images` |
 | Photos | `/sdcard` commun à l'appareil, analysé par MediaProvider dans MediaStore ; Gallery2 : album, grille, photo en plein écran, glissement, zoom | e2e `process-gallery-album`, `-photo` |
 | Média | `MediaCodec` AAC et H.264, `MediaExtractor` MP4/M4A/ADTS, `MediaPlayer` WAV, Ogg, MP3, AAC | e2e `host-media-*`, `process-media-player-aac` |
+| Vidéo sur une `Surface` | `MediaCodec` et `AMediaCodec` vers une fenêtre ou une `SurfaceTexture` : heure, rotation, couleurs, `onFrameRendered` | e2e `process-video`, `process-video-texture`, `process-native-video`, `-arm64` ; tests `video_output_*` |
+| `SurfaceTexture` | images d'un `Canvas`, d'EGL ou d'un codec en texture externe | e2e `process-surface-texture` |
 | `libmediandk` | `AMediaFormat`, `AMediaExtractor`, `AMediaCodec` (synchrone et par rappels) pour les `.so` x86_64 et arm64 | e2e `process-native-media`, `-arm64` ; tests `mediandk_*` |
 | OpenGL ES (ADR-014) | EGL10, EGL14, GLES 2.0 et 3.0, `GLUtils`, `SurfaceView` ; `libEGL`, `libGLESv2`, `ANativeWindow` natifs | e2e `process-gl-triangle`, `-texture`, `-egl14`, `-native`, `-native-arm64` |
 | `NativeActivity` | application sans code Java : fenêtre, `AInputQueue`, `ALooper_pollOnce`, `AAssetManager`, `AConfiguration`, état gardé à la rotation | e2e `process-native-activity`, `-arm64` |
@@ -288,10 +290,10 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **166 suites** en configuration complète (161 e2e) et **275 tests unitaires**. La CI
+- `main` compte **171 suites** en configuration complète (166 e2e) et **282 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **Les 166 suites sont vertes en un seul passage** avec EGL, GLES, `NativeActivity` et `libmediandk` natifs
-  (25 décembre, `ctest -j5`, 1474 s, aucune sautée).
+- **Les 171 suites sont vertes en un seul passage** avec EGL, GLES, `NativeActivity` et `libmediandk` natifs
+  (25 décembre, `ctest -j5`, 1525 s, aucune sautée).
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
 - Ne lance pas `ctest` sous `timeout` : à l'échéance, `timeout` tue les programmes en cours et `ctest` les
@@ -341,9 +343,13 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
 - **Bibliothèques réelles chargées par `native load`** (GmsCore, Play Store, microG, Mapbox) : édition des
   liens et initialiseurs seulement, aucune de leurs fonctions n'a été appelée. Les fonctions de zlib, de
   `scanf` et de `regex.h` écrites pour elles ne sont appelées que par nos tests.
-- **`libmediandk`** : essayée avec notre échantillon et les tests unitaires, jamais par WebRTC ni un vrai
-  lecteur. Pas de sortie vers une `Surface`, d'encodeur ni d'`AMediaMuxer`. Les règles d'état du codec
-  viennent de `MediaCodec.cpp` de la branche `lineage-23.0`, pas de la balise d'Android 17.
+- **`libmediandk`** : essayée avec nos échantillons et les tests unitaires, jamais par WebRTC ni un vrai
+  lecteur. Pas d'encodeur ni d'`AMediaMuxer`.
+- **Vidéo sur une `Surface`** : essayée avec nos échantillons seulement (H.264 8 bits), jamais avec un vrai lecteur
+  (ExoPlayer, VLC). En 1920x1080, mesurée à 60 images par seconde pour une seule vidéo, sans autre charge.
+  Aucun test automatique ne garde cette vitesse.
+- **Textures externes** : une unité de texture n'a qu'une liaison pour `GL_TEXTURE_2D` et
+  `GL_TEXTURE_EXTERNAL_OES`. Une application qui lie les deux à la même unité n'a que la dernière.
 - **`AChoreographer`** : 60 Hz fixes, une seule échéance par image (Android en donne jusqu'à 7).
 - **GPU** : la machine a une NVIDIA RTX 3050 et un AMD Radeon. Lequel a servi n'a pas été relevé ;
   aucun essai sur Intel. Aucune mesure d'images par seconde.
@@ -398,7 +404,8 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
   `java.nio.Buffer` de pixels trop petit (`glReadPixels`, `glTexImage2D`) n'est pas vérifié, comme sur
   Android.
 - `eglCreateSync` attend le pilote (`glFinish`) : la barrière est signalée dès sa création.
-  `eglPresentationTimeANDROID` accepte l'heure sans s'en servir. Images EGL et `HardwareBuffer` : refusés.
+  `eglPresentationTimeANDROID` donne l'heure à une `SurfaceTexture` ; une fenêtre montre l'image tout de suite.
+  Images EGL et `HardwareBuffer` : refusés.
 
 5. ~~Framebuffers de `resize_surface` jamais libérés~~ : corrigé le 24 décembre.
 6. ~~MediaProvider échoue sur « FOREIGN KEY constraint failed » (787) en planifiant une tâche
@@ -407,8 +414,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
    fois le volume interne, un « UNIQUE constraint failed: files._data » qu'il rattrape.
 7. **`TextureView`** ne peut rien afficher : elle exige le rendu matériel des vues, que l'ADR-006
    remplace par du logiciel. Il faut une décision, pas un correctif.
-8. **`MediaCodec`** : une `Surface` de sortie est acceptée mais rien ne s'affiche ; le décodage tient le
-   verrou global.
+8. **`MediaCodec`** : le décodage tient le verrou global (la sortie sur une `Surface`, faite le 25 décembre, non).
 9. **Permissions** : SMS et journal d'appels impossibles à accorder ; « Only this time » vaut un accord
    permanent ; révoquer n'arrête pas l'application.
 10. **Descripteurs surveillés** par sondage toutes les 10 ms, faute d'`epoll`.
@@ -417,7 +423,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 
 ### 8.6 Relevé antérieur (octobre à mi-décembre) et étiquettes
 
-Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x1142**.
+Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x1143**.
 
 - G0-G2 : runtime Dalvik complet, threads, GC, JNI, libcore d'AOSP réelle, VFS, images.
 - G3/J0-J2 : DEX d'hôte (javac + D8), `ServiceManager` local, vrais `PathClassLoader`.
@@ -496,7 +502,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 UnixNativeDispatcher), 0x112D interpolateurs natifs de HWUI (`NativeInterpolatorFactory`), 0x112E
 ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`, 0x1130 connexions SQLite, 0x1131 instructions SQLite, 0x1132
 `CursorWindow`, 0x1133 `VelocityTracker`, 0x1134 `MediaPlayer`, 0x1135 analyseurs Expat (`ExpatParser`), 0x1136 jeux d'attributs Expat. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
-(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL, 0x1141 `BitmapRegionDecoder`. **Suivante : 0x1142.**
+(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL, 0x1141 `BitmapRegionDecoder`, 0x1142 `SurfaceTexture`. **Suivante : 0x1143.**
 
 ## 9. Prochaines étapes, dans l'ordre
 
@@ -509,7 +515,9 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    Play Store et de microG demandent encore se réduit à `libdataloader.so` (une bibliothèque du Play
    Store) ; `anyandroid native load <apk>` donne la liste complète pour une autre application.
 4. ~~**GL4** : Gallery2 en e2e, relecture asynchrone des images~~ : faits le 25 décembre.
-5. **`SurfaceTexture`**, sortie vidéo de `MediaCodec` et d'`AMediaCodec` sur une `Surface`.
+5. ~~**`SurfaceTexture`**, sortie vidéo de `MediaCodec` et d'`AMediaCodec` sur une `Surface`~~ : faits le
+   25 décembre. Suite naturelle : la vidéo de `MediaPlayer` (`_setVideoSurface`) par le même chemin
+   (`video_output.h`).
 6. **G4** : signaux de l'invité ARM64, `libandroid` complète, versions de symboles ELF, état AF_UNIX entre
    processus.
 7. **Média** : MP4 fragmenté, extracteurs MP3, Ogg, Matroska et TS, encodeurs.
@@ -609,7 +617,7 @@ liste ci-dessus fait foi : une « suite » annoncée ci-dessous est souvent déj
    lit MP4 et ADTS (23 décembre, `media_extractor.cpp` d'après `MPEG4Extractor`, `AACExtractor` et
    `NuMediaExtractor` d'`android-17.0.0_r1`, natives dans `framework_media_extractor.cpp`, e2e
    `host-media-extractor`, `host-media-extractor-decode`, `process-media-player-aac`) et
-   `MediaPlayer`/`SoundPool` jouent l'AAC par lui ; reste la sortie sur `Surface`. Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
+   `MediaPlayer`/`SoundPool` jouent l'AAC par lui ; la sortie sur une `Surface` est faite (25 décembre). Relancer : `exec --trace-services … DeskClock.apk aa.host.ProcessLauncher
    com.android.deskclock --until-resumed` (APK extrait de `/system/product/app/DeskClock`). Les motifs de césure `.hyb` et le pilotage déterministe des tests sont à concevoir
    sur l'horloge commune (`common/clock.h`).
 2. **G2 terminée** (10 décembre) : `libcore natives --libcore-only` à 0 native manquante (1003

@@ -72,7 +72,11 @@ ANGLE reste possible plus tard derrière la même interface (chargement de `libE
 - **GL1** : EGL sur WGL et GLES 2.0 par `android.opengl` ; un échantillon `GLSurfaceView` dessine un
   triangle coloré, affiché par le compositeur et vérifié au pixel (e2e, sauté sans GPU).
 - **GL2** : GLES 3.0 et les extensions courantes ; textures depuis des `Bitmap` (`GLUtils`) ;
-  `TextureView` et `SurfaceTexture` alimentées par OpenGL.
+  `TextureView` et `SurfaceTexture` alimentées par OpenGL. `SurfaceTexture` faite le 25 décembre 2026
+  (`framework_surface_texture.cpp`, e2e `process-surface-texture`), alimentée aussi par un `Canvas` et par les codecs.
+  `GL_TEXTURE_EXTERNAL_OES` est `GL_TEXTURE_2D` pour le pilote (`gles_host.cpp`) : l'image est copiée dans la
+  texture à `updateTexImage`, là où Android lie le tampon du producteur, et les deux cibles d'une unité n'en
+  font qu'une. `TextureView` demande le rendu matériel des vues (ADR-006) : une décision à prendre.
 - **GL3** : `libEGL.so`/`libGLESv2.so` pour le code natif x86_64 puis arm64 ; `NativeActivity` et
   `native_app_glue` ; un jeu d'F-Droid qui dessine en GLES. Fait le 24 décembre 2026, sauf le jeu :
   les natives de `NativeActivity` et d'`InputQueue` sont des fonctions JNI de l'hôte

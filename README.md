@@ -30,8 +30,9 @@ Le code natif **ARM64 seulement** (la plupart des jeux et beaucoup d'application
 tourne par traduction (option `AA_ARM64`) : la lecture de PDF MuPDF, dont le code natif n'existe
 qu'en ARM, ouvre et affiche un document ; d'autres applications de ce type restent à essayer.
 
-Ce qui ne marche pas encore : l'OpenGL et la 3D, l'essentiel des vrais Google Play Services, les vérifications
-d'intégrité des applications bancaires. Voir [Limites](#limites).
+Ce qui ne marche pas encore : Vulkan, l'essentiel des vrais Google Play Services, les vérifications
+d'intégrité des applications bancaires. L'OpenGL ES fonctionne dans nos exemples et dans la galerie de photos
+d'Android, mais aucun vrai jeu n'a encore été essayé. Voir [Limites](#limites).
 
 ## Comment ça marche
 
@@ -179,7 +180,8 @@ le code d'un APK, `run` demande une confirmation.
   plus lent que le code x86_64, et quelques cas manquent encore (`setjmp`, structures passées par
   valeur de plus de 16 octets, exceptions C++ qui traversent l'hôte). Le code ARM 32 bits ne tourne
   pas.
-- **Pas d'OpenGL** : le dessin est fait par le processeur ; les jeux et la 3D ne marchent pas.
+- **OpenGL ES 1 à 3.0 seulement**, sur le pilote de la carte graphique : pas de Vulkan, et aucun vrai jeu
+  essayé. Les fenêtres et les boutons sont toujours dessinés par le processeur.
 - **Services système partiels** : chaque appel manquant est consigné, et beaucoup d'applications
   rencontrent encore un manque.
 - **Vrais Google Play Services à leurs débuts** : microG fonctionne (connexion à un compte Google,

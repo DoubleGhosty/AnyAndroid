@@ -1,7 +1,7 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 25 décembre 2026.* `main` compte 166 suites (`ctest`, configuration complète) et 275
-tests unitaires, **toutes vertes en un seul passage** (1474 s, aucune sautée). Ce qui marche, ce
+*Mis à jour le 25 décembre 2026.* `main` compte 171 suites (`ctest`, configuration complète) et 282
+tests unitaires, **toutes vertes en un seul passage** (1525 s, aucune sautée). Ce qui marche, ce
 qui n'est pas testé et les défauts connus : [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
@@ -530,9 +530,8 @@ accès bruts après l'AudioSpecificConfig et en ADTS ; cinq images H.264 80x60 d
 configuration, NV12, mode asynchrone), lancé trois fois. Sans Media Foundation (Windows Server
 sans sa fonctionnalité, éditions N ; `AA_NO_MEDIA_FOUNDATION=1` pour le reproduire), la liste est
 vide comme sur un appareil sans codec : les tests le disent et l'e2e est sauté (vérifié). Non
-faits : encodeurs, sortie sur une `Surface` (acceptée, rien n'est affiché ; `getOutputBuffer`
-rend null comme avec une surface), `getOutputImage` (null), modèle par blocs (`LinearBlock`),
-`MediaCrypto`, tunnel ; HE-AAC non vérifié ; le décodage se fait dans `queueInputBuffer`, verrou
+faits : encodeurs, `getOutputImage` (null), modèle par blocs (`LinearBlock`),
+`MediaCrypto`, tunnel (la sortie sur une `Surface` est faite, voir « Vidéo sur une `Surface` ») ; HE-AAC non vérifié ; le décodage se fait dans `queueInputBuffer`, verrou
 global tenu ; MP3, Vorbis, Opus, VP8/VP9, AV1 et HEVC n'ont pas de `MediaCodec`.
 
 **Conteneurs : `MediaExtractor` sur MP4 et ADTS, l'AAC dans `MediaPlayer`** (23 décembre).
@@ -581,14 +580,43 @@ arm64 `AMediaFormat` (valeurs typées d'`AMessage`, texte de `toString`, 163 cl�
 valeurs), `AMediaExtractor` (plage d'un descripteur, chemin, `AMediaDataSource` de l'application) et
 `AMediaCodec` sur les mêmes décodeurs et extracteurs que Java : appels synchrones avec leurs délais,
 rappels de `setAsyncNotifyCallback` sur un fil du codec (aucun après `stop` ou `flush` ; `stop` les
-oublie), erreurs par état. Comportements repris des sources du NDK à `android-17.0.0_r1` ; les états de
-`MediaCodec.cpp`, illisibles à cette balise, viennent de la branche `lineage-23.0`. La structure de rappels passée
+oublie), erreurs par état. Comportements repris des sources du NDK et, depuis le 25 décembre, de
+`MediaCodec.cpp` à `android-17.0.0_r1`. La structure de rappels passée
 par valeur a demandé une conversion de plus entre AAPCS64 et System V (`guest_by_value`). Preuves : 5
 tests unitaires `mediandk_*` et les e2e `process-native-media` et `-arm64` (application sans code Java,
 trois passages chacun) : le MP4 de ses assets donne 5 images, la première de CRC-32 26f85dc8, et 10 240
 échantillons à 440 Hz par les rappels. WebRTC (`libjingle_peerconnection_so`) se charge : 38
-bibliothèques de GmsCore sur 38. Non faits : sortie vers une `Surface` (`configure` la refuse),
-encodeurs et `AMediaMuxer` (rendent `NULL`), `AMediaCrypto`, `AMediaDrm`, `AImageReader`, sources http.
+bibliothèques de GmsCore sur 38. Non faits : encodeurs et `AMediaMuxer` (rendent `NULL`), `AMediaCrypto`, `AMediaDrm`, `AImageReader`, sources http.
+
+**Vidéo sur une `Surface` et `SurfaceTexture`** (25 décembre). `MediaCodec` et `AMediaCodec` configurés avec
+une surface y montrent leurs images (`video_output.cpp`).
+- **À l'heure et dans l'ordre.** Un fil par codec convertit chaque image en RVBA avec les couleurs du flux
+  (BT.601, BT.709, BT.2020, plage pleine ou réduite, lues dans le SPS), la tourne (`KEY_ROTATION`), l'étire à la
+  fenêtre ou la recadre (`setVideoScalingMode`) et la montre à l'heure demandée. `onFrameRendered`,
+  `setOutputSurface`, `CONFIGURE_FLAG_DETACHED_SURFACE` et `KEY_ALLOW_FRAME_DROP` répondent. Le tampon revient au codec
+  une fois l'image montrée.
+- **`SurfaceTexture`** (`framework_surface_texture.cpp`, poignées 0x1142) reçoit les images d'un `Canvas`, d'une
+  fenêtre EGL (heure d'`eglPresentationTimeANDROID` comprise) ou d'un codec, et les donne en texture externe :
+  matrice, heure, espace de couleurs, attache et détache d'un contexte, erreurs d'Android 17. Côté pilote, une texture
+  externe est une texture 2D ordinaire où l'image est copiée, et `samplerExternalOES` un `sampler2D`.
+- **États du codec relus dans `MediaCodec.cpp` d'Android 17.** `stop` fait oublier `setCallback` ; après une erreur de
+  décodage, `flush`, `getOutputFormat` et `releaseOutputBuffer` échouent jusqu'à `stop` ; `setCallback` est refusé en
+  marche ; `AMediaCodec_setParameters` est accepté dès la création ; le format de sortie donne `rotation-degrees`.
+- **arm64 : appels variadiques de toute longueur.** Un appel à `printf`, `scanf` ou `CallVoidMethod(...)` ne passait que
+  huit mots de pile, et plaçait mal les entiers qui suivent un neuvième `double` : les derniers arguments étaient
+  des valeurs au hasard. Ils sont maintenant retrouvés par le format ou la signature de la méthode.
+
+Preuves, trois passages chacun : e2e `process-video` (vidéo tournée de 90° dans une `SurfaceView`),
+`process-video-texture` (par une `SurfaceTexture` et l'OpenGL de l'application), `process-native-video` et `-arm64`
+(`samples/native-video`, sans code Java), `process-surface-texture` et `host-media-codec`, avec les pixels exacts des quatre
+couleurs du clip ; tests unitaires `video_output_*`, `mediandk_codec_states` et `arm64_calls_the_host`. Les deux
+derniers échouent sans leur correctif. **Vitesse mesurée** avec `samples/native-video` modifié (hors dépôt) et une mire
+H.264 de 1920x1080 de 4 s, étirée à une fenêtre de 1080x1920 : 120 images montrées sur 120 à 30 images par seconde,
+239 sur 240 à 60, avec 1 ms de retard en moyenne et 14 au plus (trois passages). La première mesure en
+montrait 3 sur 120 : Skia mettait 42 à 52 ms à étirer une image, et une image prête était jetée dès que la suivante
+était due. L'étirement est maintenant écrit pour cela (`fit_picture`, test `video_output_scales_as_gl_linear`).
+Jamais essayé avec un vrai lecteur. Non faits :
+`TextureView` (décision, ADR-006), la vidéo de `MediaPlayer`, HDR, `ImageReader`.
 
 **Le reste de la libc que ces bibliothèques demandaient** (24 décembre). Les flux de zlib
 (`deflate`, `inflate`, `deflateParams`, `inflateReset2`, dictionnaires) et ses fichiers (`gzopen` à
@@ -1095,7 +1123,7 @@ vrais gestionnaires d'`ActivityThread`.
    tous les symboles manquants, charge les 38 bibliothèques x86_64 de GmsCore (30 avant), dont WebRTC avec
    `libmediandk` (voir « `libmediandk` pour le code natif »), les 6 de microG, dont Mapbox et OpenCV, et 8 des
    9 du Play Store (la neuvième veut `libdataloader.so`). Aucun vrai jeu essayé. Restent
-   `TextureView`/`SurfaceTexture` (GL2), ce jeu (GL3). **GL4 fait** le 25 décembre : Gallery2 (e2e `process-gallery-*`)
+   `TextureView` (GL2 ; `SurfaceTexture` faite le 25 décembre), ce jeu (GL3). **GL4 fait** le 25 décembre : Gallery2 (e2e `process-gallery-*`)
    et la relecture des images sur un fil à part (voir « Cadence et couches des fenêtres »).
 2. **Fin de G2** (réseau, NIO réseau, AF_UNIX, `UnixNativeDispatcher`, `VMDebug` faits) : les
    natives de libcore : toutes liées (Expat, `LinuxWatchService`, `mkfifo` ; fils virtuels désactivés comme dans Android 17)
