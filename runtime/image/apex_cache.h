@@ -15,8 +15,10 @@
 // Layout: <root>/<image id>/<module>@<version>-<crc32>-<size>.apex, where the image id is a digest
 // of the image file's path, size and modification time. Packages of one image are therefore never
 // served to another, even one that copies its module names, versions and CRCs. A cached package is
-// checked against the size and the CRC-32 its .capex declares each time it is opened, exactly what
-// inflating it checks: a file cut short or damaged is inflated again and replaced.
+// checked against the size and the CRC-32 its .capex declares, exactly what inflating it checks: a
+// file cut short or damaged is inflated again and replaced. Its size and modification time are then
+// noted beside it (<package>.ok) by the next process to check it: the CRC-32 is computed again only
+// once either has changed. Every process reading some 200 MB again was a tenth of a start-up.
 //
 // Losing the cache only costs time; every failure (read-only disk, disk full, file held by another
 // process) falls back to the package in memory.

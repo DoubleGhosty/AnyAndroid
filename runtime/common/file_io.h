@@ -14,6 +14,8 @@ std::vector<uint8_t> read_file(const std::filesystem::path& path, uint64_t max_s
 std::string read_text_file(const std::filesystem::path& path, uint64_t max_size = 16u << 20);
 void write_file(const std::filesystem::path& path, std::span<const uint8_t> data);
 void write_text_file(const std::filesystem::path& path, const std::string& text);
+// Has what was written to the file reach the disk (fsync). Throws std::runtime_error.
+void flush_file(const std::filesystem::path& path);
 
 // Path rendered as UTF-8 for messages, and the reverse.
 std::string path_utf8(const std::filesystem::path& path);

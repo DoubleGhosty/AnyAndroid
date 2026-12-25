@@ -33,8 +33,11 @@ dérivé de l'image, commun à tous les appareils lancés avec elle.
 
 - Un sous-dossier par image, nommé d'après le condensé de son chemin, de sa taille et de sa date : une
   image non fiable ne peut pas fournir un module à une autre, même en copiant ses noms, versions et CRC.
-- À chaque ouverture, la taille et le CRC-32 annoncés par le `.capex` sont vérifiés sur tout le fichier,
-  comme le faisait la décompression : un module tronqué ou abîmé est refait.
+- La taille et le CRC-32 annoncés par le `.capex` sont vérifiés sur tout le fichier, comme le faisait la
+  décompression : un module tronqué ou abîmé est refait. Une fois vérifié, sa taille et sa date sont notées
+  à côté de lui (`<module>.apex.ok`) ; le CRC-32 n'est recalculé que si l'une d'elles a changé. Relire tous
+  les modules à chaque processus prenait un dixième du démarrage. Ce que cela ne voit plus : un fichier
+  abîmé sans que sa date change (disque défaillant) ; supprimer les `.ok` ou le dossier refait tout vérifier.
 - Écriture sous un nom temporaire puis renommage : les processus qui démarrent ensemble voient un module
   entier ou rien. Tout échec (disque plein, dossier interdit) laisse le module en mémoire, comme avant.
 - Place : 431 Mo pour les 28 modules que DeskClock ouvre dans l'image GSI. Une image inutilisée depuis

@@ -1278,7 +1278,7 @@ TEST(apex_cache_keeps_decompressed_packages) {
   auto packages = [&] {
     std::vector<std::filesystem::path> files;
     for (const auto& e : std::filesystem::directory_iterator(cache->directory())) {
-      if (e.path().filename() != "image.txt") files.push_back(e.path());
+      if (e.path().filename() != "image.txt" && e.path().extension() != ".ok") files.push_back(e.path());
     }
     return files;
   };
@@ -1300,6 +1300,26 @@ TEST(apex_cache_keeps_decompressed_packages) {
     CHECK(!open(cache.get()));
     CHECK(read_file(file, 1 << 24) == good);
     CHECK(open(cache.get()));
+  }
+  // Checked once: as long as neither its size nor its date changes, it is not read whole again (what
+  // is damaged here with the date put back is served as it is). Without its note, it is.
+  {
+    const auto note = std::filesystem::path(file).concat(".ok");
+    CHECK(!std::filesystem::exists(note));  // just written
+    const auto date = std::filesystem::last_write_time(file) - std::chrono::minutes(1);
+    std::filesystem::last_write_time(file, date);
+    const ApexCache::Key key{"com.android.test", 42, good.size(), hash::crc32(good)};
+    CHECK(cache->find(key) != nullptr);
+    CHECK(std::filesystem::exists(note));
+    Bytes altered = good;
+    altered[good.size() / 2] ^= 1;
+    write_file(file, altered);
+    std::filesystem::last_write_time(file, date);
+    CHECK(cache->find(key) != nullptr);
+    std::filesystem::remove(note);
+    CHECK(cache->find(key) == nullptr);
+    write_file(file, good);
+    CHECK(cache->find(key) != nullptr);
   }
   // Repair refused (the file is held open): served from memory.
   write_file(file, flipped);

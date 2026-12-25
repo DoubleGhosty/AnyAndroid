@@ -27,12 +27,27 @@ constexpr const char* kStamp = "image.txt";  // names the image; its date is the
 constexpr std::chrono::hours kStampAge{24};
 constexpr std::chrono::hours kTemporaryAge{24};
 constexpr std::chrono::hours kUnusedAge{24 * 30};
+// A package written less than that before it was checked is not noted: written again within the same
+// tick of the clock, its date would not tell.
+constexpr std::chrono::seconds kSettled{2};
 constexpr size_t kImageIdLength = 32;
 
-bool older_than(const fs::path& file, std::chrono::hours age) {
+bool older_than(const fs::path& file, std::chrono::seconds age) {
   std::error_code ec;
   auto written = fs::last_write_time(file, ec);
   return !ec && fs::file_time_type::clock::now() - written > age;
+}
+
+// The note that `package`, as it is now, has the CRC-32 its name tells: "<size> <modification time>".
+fs::path note_of(const fs::path& package) { return fs::path(package).concat(".ok"); }
+
+std::string state_of(const fs::path& package) {
+  std::error_code ec;
+  const uint64_t size = fs::file_size(package, ec);
+  if (ec) return {};
+  const auto written = fs::last_write_time(package, ec);
+  if (ec) return {};
+  return std::to_string(size) + " " + std::to_string(written.time_since_epoch().count());
 }
 
 bool is_image_id(std::string_view name) {
@@ -93,8 +108,19 @@ std::shared_ptr<const Source> ApexCache::find(const Key& key) const {
   std::error_code ec;
   if (file.empty() || !fs::is_regular_file(file, ec)) return nullptr;
   try {
-    auto src = std::make_shared<FileSource>(file);
-    if (src->size() == key.size && source_crc32(*src, 0, key.size) == key.crc32) return src;
+    auto src = std::make_shared<FileSource>(file);  // no one writes to it from here on
+    if (src->size() == key.size) {
+      const std::string state = state_of(file);
+      const fs::path note = note_of(file);
+      if (!state.empty() && fs::exists(note, ec) && read_text_file(note) == state) return src;
+      if (source_crc32(*src, 0, key.size) == key.crc32) {
+        try {
+          if (!state.empty() && older_than(file, kSettled)) write_text_file(note, state);
+        } catch (const std::exception&) {  // checked again next time
+        }
+        return src;
+      }
+    }
     log::warn("image", "APEX décompressé abîmé, refait : " + path_utf8(file));
   } catch (const std::exception& e) {
     log::debug("image", std::string("APEX décompressé illisible : ") + e.what());
@@ -114,6 +140,7 @@ std::shared_ptr<const Source> ApexCache::store(const Key& key, std::span<const u
   try {
     prepare();
     write_file(temporary, package);
+    flush_file(temporary);  // on the disk before it is noted as checked: a power cut would leave zeros
     fs::rename(temporary, file, ec);
     // Refused while another process has the file open: it has just stored the same package.
     if (ec) log::debug("image", "APEX décompressé non renommé : " + path_utf8(file) + " (" + ec.message() + ")");
@@ -152,7 +179,7 @@ void ApexCache::remove_unused_images() const {
     std::vector<fs::path> files;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
       const fs::path ext = it->path().extension();
-      if (ext == ".apex" || ext == ".tmp") files.push_back(it->path());
+      if (ext == ".apex" || ext == ".ok" || ext == ".tmp") files.push_back(it->path());
     }
     for (const fs::path& f : files) fs::remove(f, ec);
     fs::remove(dir / kStamp, ec);

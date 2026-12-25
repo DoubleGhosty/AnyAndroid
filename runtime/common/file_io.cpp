@@ -5,6 +5,13 @@
 
 #include "common/text.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 namespace aa {
 
 std::string path_utf8(const std::filesystem::path& path) {
@@ -62,6 +69,19 @@ void write_file(const std::filesystem::path& path, std::span<const uint8_t> data
 
 void write_text_file(const std::filesystem::path& path, const std::string& text) {
   write_file(path, std::span(reinterpret_cast<const uint8_t*>(text.data()), text.size()));
+}
+
+void flush_file(const std::filesystem::path& path) {
+#ifdef _WIN32
+  HANDLE file = CreateFileW(path.wstring().c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  bool done = file != INVALID_HANDLE_VALUE && FlushFileBuffers(file);
+  if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+#else
+  int file = ::open(path.c_str(), O_RDONLY);
+  bool done = file >= 0 && ::fsync(file) == 0;
+  if (file >= 0) ::close(file);
+#endif
+  if (!done) throw std::runtime_error("écriture sur le disque impossible : " + path_utf8(path));
 }
 
 }  // namespace aa
