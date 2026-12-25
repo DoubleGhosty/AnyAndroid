@@ -1,7 +1,7 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 24 décembre 2026.* `main` compte 161 suites (`ctest`, configuration complète) et 270
-tests unitaires, **toutes vertes en un seul passage** (1441 s, aucune sautée). Ce qui marche, ce
+*Mis à jour le 25 décembre 2026.* `main` compte 165 suites (`ctest`, configuration complète) et 271
+tests unitaires, **toutes vertes en un seul passage** (1416 s, aucune sautée). Ce qui marche, ce
 qui n'est pas testé et les défauts connus : [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
@@ -605,6 +605,44 @@ de ceux de zlib (même contenu une fois lu), et `Z_BLOCK` et `Z_TREES` ne s'arr�
 de bloc. Absents, dits dans l'en-tête de `zlib.cpp` : `inflateBack`, `inflateSync`, les copies de flux et
 les en-têtes gzip choisis par l'application.
 
+**Stockage partagé, MediaStore et Gallery2** (25 décembre). Gallery2 de l'image montre deux photos
+posées dans `/sdcard/DCIM/Camera` : couverture de l'album, grille, photo en plein écran à sa pleine
+définition et dans le sens de son EXIF, glissement vers la suivante, zoom d'un double appui. Il a fallu :
+- **un seul `/sdcard` par appareil** (`<données>/sdcard`), et non plus un par application ; une
+  application n'y voit pas `Android/data/<autre paquet>` ni `Android/obb/<autre paquet>`, MediaProvider et
+  `ExternalStorageProvider` voient tout ; l'ancien dossier par application y est versé au premier
+  lancement. `--push` se répète ;
+- **la session de stockage de MediaProvider** (`StorageSessions`, comme `StorageUserConnection`) : son
+  démon FUSE reçoit une vraie paire de sockets à messages, répond à `FUSE_INIT`, et l'analyse du volume
+  remplit MediaStore. Aucun fichier ne passe par FUSE : le VFS sert `/sdcard` lui-même. `read`,
+  `write`, `readv` et `writev` natifs sur une socket AF_UNIX passaient par le VFS et échouaient ;
+- **les permissions dérivées** (`SplitPermissions`, 27 règles des fichiers de permissions de l'image) : une
+  application visant une vieille API qui demande `READ_EXTERNAL_STORAGE` demande aussi
+  `READ_MEDIA_IMAGES`, comme sur un téléphone ;
+- **un `byte[]` vide dans SQLite** : il était écrit comme `NULL`. C'était la cause de l'échec « FOREIGN KEY
+  constraint failed » de `androidx.work` dans MediaProvider ;
+- **les décodeurs d'images** : `BitmapRegionDecoder` n'existait pas ; `BitmapFactory` ignorait `inBitmap`
+  et `inPremultiplied`, et lire les dimensions puis les pixels du même descripteur donnait `null` ;
+  `ImageDecoder` ignorait taille, découpe, options et orientation EXIF. Les trois partagent les tailles et
+  l'échantillonnage de Skia (`SkAndroidCodec`, `SkSampledCodec`). Une image mise à la densité de
+  l'écran est interpolée comme par HWUI, et non plus prise au pixel le plus proche : l'icône du pavé
+  numérique de Messaging, recalculée à part, est la même à un niveau près sur ses 3 969 pixels (avant, 908
+  s'écartaient, jusqu'à 175 niveaux). Une icône que le framework demande à une autre taille
+  (`ResourcesImpl`, par `ImageDecoder`) a cette taille : le menu du Play Store était dessiné en 96 pixels au
+  lieu de 84. Le bloc `npTc` d'un 9-patch est
+  rendu à Java comme sur un téléphone : le fil OpenGL de Gallery2 s'arrêtait en le lisant.
+
+Preuves, sur le vrai framework : e2e `process-gallery-album` et `process-gallery-photo` (trois passages
+chacun ; des raies d'un pixel de la photo y sont noires et blanches en plein écran, grises dans la
+vignette), `host-images` (45 lignes, WebP compris : tailles, `inBitmap`, densités, descripteur lu deux fois, régions
+dans l'image, à cheval sur son bord et dehors, les huit orientations, `PostProcessor`), `host-sqlite` et
+`host-services` complétés ; `process-native-lib` et `-arm64` pour les sockets ; tests unitaires
+`vfs_shared_storage` et `graphics_image_decoder_png_and_ninepatch`. Le script d'entrée a un pas
+`swipe X1 Y1 X2 Y2 [MS]`, comme `input swipe`. Non faits : pixels toujours en ARGB_8888 et sRGB
+(`inPreferredConfig`, `inPreferredColorSpace` et les masques alpha ignorés) ; `BitmapRegionDecoder` garde
+toute l'image décodée en mémoire ; un WebP réduit saute des pixels au lieu de les moyenner comme libwebp ;
+gain maps ignorées ; l'identifiant de quota par projet d'un fichier accepté sans être gardé.
+
 **J9 fait : navigation, toasts et dialogues, fenêtres composées comme sur un téléphone.**
 - Le service `notification` de l'hôte (`NotificationService`) reprend la file de
   NotificationManagerService : un toast à la fois, au plus 5 par paquet, 2 s (`LENGTH_SHORT`) ou
@@ -1032,7 +1070,8 @@ vrais gestionnaires d'`ActivityThread`.
    tous les symboles manquants, charge les 38 bibliothèques x86_64 de GmsCore (30 avant), dont WebRTC avec
    `libmediandk` (voir « `libmediandk` pour le code natif »), les 6 de microG, dont Mapbox et OpenCV, et 8 des
    9 du Play Store (la neuvième veut `libdataloader.so`). Aucun vrai jeu essayé. Restent
-   `TextureView`/`SurfaceTexture` (GL2), ce jeu (GL3) et GL4 (Gallery2, relecture asynchrone).
+   `TextureView`/`SurfaceTexture` (GL2), ce jeu (GL3) et la relecture asynchrone de GL4, dont Gallery2 est
+   faite (25 décembre, e2e `process-gallery-*`).
 2. **Fin de G2** (réseau, NIO réseau, AF_UNIX, `UnixNativeDispatcher`, `VMDebug` faits) : les
    natives de libcore : toutes liées (Expat, `LinuxWatchService`, `mkfifo` ; fils virtuels désactivés comme dans Android 17)
    (finaliseurs et lecture seule du chargement dynamique de code faits le 9 décembre) ;

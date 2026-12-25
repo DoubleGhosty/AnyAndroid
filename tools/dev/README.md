@@ -38,6 +38,12 @@ sample.exe samples.txt build/apps/cli/anyandroid.exe exec --bootclasspath $AA_IN
 python3 -I tools/dev/sample_report.py samples.txt build/apps/cli/anyandroid.exe
 ```
 
+Redessiner les photos des tests de Gallery2 (Windows) :
+
+```
+powershell -ExecutionPolicy Bypass -File tools/dev/test-photos.ps1 tests/e2e/data/media
+```
+
 Banc de l'interpréteur (javac, puis D8 du jar de R8) :
 
 ```

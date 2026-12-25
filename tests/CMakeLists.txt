@@ -447,9 +447,6 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-sqlite CODE 0 GOLDEN host-sqlite.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/hello-dex.apk aa.host.SqliteProbe)
-      # J3: the platform's services and natives as an application reaches them (PlatformProbe, run
-      # in platform-demo's process once its activity is in the foreground): ShortcutManager,
-      # sync adapters and settings, the content cache, StatsManager, SubscriptionManager,
       # The three image decoders of the real framework (ImagesProbe): BitmapFactory (bounds,
       # inSampleSize, inBitmap, densities, a descriptor read twice), BitmapRegionDecoder (regions
       # inside, across the edge and outside, into an inBitmap) and ImageDecoder (target size, crop,
@@ -457,6 +454,9 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-images CODE 0 GOLDEN host-images.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/hello-dex.apk aa.host.ImagesProbe)
+      # J3: the platform's services and natives as an application reaches them (PlatformProbe, run
+      # in platform-demo's process once its activity is in the foreground): ShortcutManager,
+      # sync adapters and settings, the content cache, StatsManager, SubscriptionManager,
       # OverlayManager (the image's overlays, disabled), StorageManager, SensorManager (none),
       # DrmManagerClient (no engine), Debug.getMemInfo, ContentResolver.getType, FileObserver,
       # the Binder identity, SQLite's LOCALIZED and PHONEBOOK collations, MediaCodec (no MP3 codec)
@@ -1306,6 +1306,35 @@ quit"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --wall-clock 2026-03-04T10:30:00Z ${calendar} --probe aa.host.CalendarEventSetup)
       set_tests_properties(e2e-process-calendar-event PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # AOSP's Gallery2 of the image on two photos pushed to DCIM/Camera (tools/dev/test-photos.ps1:
+      # four plain quarters each, EXIF data of a camera). MediaProvider scans the shared storage in
+      # its own process, behind its FUSE daemon; Gallery2 reads MediaStore, decodes with
+      # BitmapFactory then BitmapRegionDecoder and draws with OpenGL ES 2 on its own threads.
+      # Album: the cover (the latest photo), then a tap opens the grid: the portrait photo first,
+      # upright as its EXIF orientation asks, the landscape one below; its block of one-pixel
+      # stripes is plain grey in the thumbnail.
+      add_test(NAME e2e-gsi-Gallery2 COMMAND ${CLI} image cat ${AA_SYSTEM_IMAGE}
+               /system/product/app/Gallery2/Gallery2.apk --output ${CMAKE_CURRENT_BINARY_DIR}/gsi/Gallery2.apk)
+      set_tests_properties(e2e-gsi-Gallery2 PROPERTIES FIXTURES_SETUP gsi-apps)
+      set(gallery ${CMAKE_CURRENT_BINARY_DIR}/gsi/Gallery2.apk aa.host.ProcessLauncher com.android.gallery3d)
+      set(photos --push ${E}/data/media/photo-paysage.jpg=/sdcard/DCIM/Camera/photo-paysage.jpg
+                 --push ${E}/data/media/photo-portrait.jpg=/sdcard/DCIM/Camera/photo-portrait.jpg)
+      aa_e2e(process-gallery-album CODE 0
+        FRAME 1080x1920 "430,690,#F67C01" "600,650,#7A1FA2" "650,690,#808080" "430,900,#5D4038" "650,900,#0098A6"
+              "430,1130,#D32F2E" "650,1130,#398E3D" "430,1350,#1976D3" "650,1350,#FAC02E" "100,1000,#1A1A1A"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX} ${photos}
+             --input "wait-pixel 330 830 #F67C01 120000\nsettle 800\ntap 540 1000\nwait-pixel 430 1130 #D32F2E 60000\nwait-pixel 430 690 #F67C01 60000\nsettle 1500\nquit"
+             ${gallery})
+      # A photo full screen, at its full resolution: the one-pixel stripes of the portrait photo are
+      # black and white (BitmapRegionDecoder's tiles), grey in the reduced picture shown first. A
+      # swipe goes to the landscape photo, another one back; a double tap zooms around the stripes.
+      aa_e2e(process-gallery-photo CODE 0
+        FRAME 1080x1920 "100,900,#F67C01" "540,300,#7A1FA2" "100,1500,#5D4038" "800,1500,#0098A6" "780,618,#FAFAFA"
+              "780,620,#343434"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX} ${photos}
+             --input "wait-pixel 330 830 #F67C01 120000\nsettle 800\ntap 540 1000\nwait-pixel 430 690 #F67C01 60000\nsettle 1500\ntap 430 690\nwait-pixel 780 618 #F1F1F1 60000\nwait-pixel 780 619 #2B2B2B 5000\nsettle 1000\nswipe 900 1400 150 1400 200\nwait-pixel 270 750 #D32F2E 60000\nwait-pixel 810 1200 #FAC02E 5000\nsettle 1000\nswipe 150 1400 900 1400 200\nwait-pixel 780 618 #F1F1F1 60000\nsettle 1000\ntap 780 618\nsleep 80\ntap 780 618\nwait-pixel 100 900 #F67C01 30000\nwait-pixel 780 618 #FAFAFA 60000\nsettle 1000\nquit"
+             ${gallery})
+      set_tests_properties(e2e-process-gallery-album e2e-process-gallery-photo PROPERTIES FIXTURES_REQUIRED gsi-apps)
       # J10, usage: a tap on the header "THU 5" of the week (DayView's GO_TO) shows that day:
       # "TOMORROW, THURSDAY / March 5, 2026" (a stroke of the first line and of the second), the
       # hours column, the day white throughout (no greyed past).
@@ -1473,7 +1502,8 @@ foreach(spec
     "e2e-process-bind-activity-back 2" "e2e-process-bind-system-server 3" "e2e-process-bind-self-restart 2"
     "e2e-process-playstore-add-account 6" "e2e-process-bind-other-receiver 3"
     # MediaProvider in its own process (ADR-012 M1 bis) for DeskClock's ringtones and the sound sample.
-    "e2e-process-deskclock 3" "e2e-process-deskclock-alarms 3" "e2e-process-deskclock-expand-alarm 3" "e2e-process-deskclock-new-alarm 3" "e2e-process-deskclock-stopwatch 3" "e2e-process-deskclock-timer 3" "e2e-process-deskclock-timer-expired 3" "e2e-process-sound 3")
+    "e2e-process-deskclock 3" "e2e-process-deskclock-alarms 3" "e2e-process-deskclock-expand-alarm 3" "e2e-process-deskclock-new-alarm 3" "e2e-process-deskclock-stopwatch 3" "e2e-process-deskclock-timer 3" "e2e-process-deskclock-timer-expired 3" "e2e-process-sound 3"
+    "e2e-process-gallery-album 3" "e2e-process-gallery-photo 3")
   string(REPLACE " " ";" spec "${spec}")
   list(GET spec 0 aa_test)
   list(GET spec 1 aa_procs)

@@ -165,7 +165,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j5                               # 161 suites, environ 25 min ; rien d'autre sur la machine
+ctest -j5                               # 165 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -277,7 +277,8 @@ test automatique.
 | Exécutables natifs | `ProcessBuilder` lance un ELF de l'application (GnuGo dans GoDroid) | e2e `host-exec`, `host-exec-arm64` |
 | Mémoire partagée | `SharedMemory`, `memfd`, `ASharedMemory`, grands blobs de `Parcel` | e2e `host-processes`, test `bionic_shared_memory` |
 | Descripteurs surveillés | `MessageQueue.addOnFileDescriptorEventListener` (sockets, tubes) | e2e `host-fd-events` |
-| Images | PNG, JPEG, WebP, GIF, BMP, ICO, HEIF lus par WIC ; `compress` en JPEG et PNG | test `graphics_platform_codecs_*` ; `compress` seulement par CrossWords |
+| Images | PNG, JPEG, WebP, GIF, BMP, ICO, HEIF lus par WIC ; `compress` en JPEG et PNG ; `BitmapFactory`, `BitmapRegionDecoder` et `ImageDecoder` avec leurs options | tests `graphics_platform_codecs_*`, e2e `host-images` |
+| Photos | `/sdcard` commun à l'appareil, analysé par MediaProvider dans MediaStore ; Gallery2 : album, grille, photo en plein écran, glissement, zoom | e2e `process-gallery-album`, `-photo` |
 | Média | `MediaCodec` AAC et H.264, `MediaExtractor` MP4/M4A/ADTS, `MediaPlayer` WAV, Ogg, MP3, AAC | e2e `host-media-*`, `process-media-player-aac` |
 | `libmediandk` | `AMediaFormat`, `AMediaExtractor`, `AMediaCodec` (synchrone et par rappels) pour les `.so` x86_64 et arm64 | e2e `process-native-media`, `-arm64` ; tests `mediandk_*` |
 | OpenGL ES (ADR-014) | EGL10, EGL14, GLES 2.0 et 3.0, `GLUtils`, `SurfaceView` ; `libEGL`, `libGLESv2`, `ANativeWindow` natifs | e2e `process-gl-triangle`, `-texture`, `-egl14`, `-native`, `-native-arm64` |
@@ -287,10 +288,10 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **161 suites** en configuration complète (156 e2e) et **270 tests unitaires**. La CI
+- `main` compte **165 suites** en configuration complète (160 e2e) et **271 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **Les 161 suites sont vertes en un seul passage** avec EGL, GLES, `NativeActivity` et `libmediandk` natifs
-  (24 décembre, `ctest -j5`, 1441 s, aucune sautée).
+- **Les 165 suites sont vertes en un seul passage** avec EGL, GLES, `NativeActivity` et `libmediandk` natifs
+  (25 décembre, `ctest -j5`, 1416 s, aucune sautée).
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
 - Ne lance pas `ctest` sous `timeout` : à l'échéance, `timeout` tue les programmes en cours et `ctest` les
@@ -301,7 +302,11 @@ test automatique.
   `process-messaging-new` a échoué ainsi le 24 décembre (l'onglet « All contacts » vient en moins d'une
   seconde sur une machine libre, en 7 à 10 s sur une machine saturée, pour un `sleep 8000`). Écris
   `wait-pixel X Y #RRVVBB MS`, qui attend la couleur voulue et dit celle qu'il a vue si elle ne vient pas,
-  ou `settle` quand l'écran finit par ne plus bouger.
+  ou `settle` quand l'écran finit par ne plus bouger. La couleur doit être exacte : un JPEG la décale souvent
+  d'une unité, lis-la sur une image (`image probe`) au lieu de la recopier de la source.
+- Une référence `GOLDEN` compare l'ordre des lignes. Ce qu'un autre processus écrit (« application : … »
+  de MediaProvider) vient à son heure : donne-le à `UNORDERED <regex>` d'`aa_e2e`, sinon le test échoue un
+  jour sous charge, comme `process-sound` le 25 décembre.
 - `--frame-out` écrit son PNG sur un fil à lui, quatre fois par seconde au plus et toujours la dernière image
   avant une fin normale (`quit`, `System.exit`, fenêtre fermée). Il l'écrivait avant sur le fil qui lit les
   messages d'un processus enfant : pendant la roue d'attente du Play Store, les appels Binder de
@@ -317,9 +322,12 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
 - **Un message FCM reçu**, critère de sortie de G5 : jamais essayé (projet Firebase nécessaire).
 - **Gmail, Maps, YouTube** : jamais lancés.
 - **Clic sur une notification Windows** : le code envoie le `contentIntent`, personne n'a cliqué.
-- **Gallery2** : ouverte **une fois à la main**. Sa `GLRootView` reçoit sa surface et la barre
-  « Albums » s'affiche, mais l'appareil n'avait aucune photo : ni vignette, ni album, ni défilement
-  vérifiés. Pas de test e2e.
+- **Gallery2** : ses deux tests couvrent les photos. Jamais essayés : une vidéo, l'éditeur (`FilterShowActivity`,
+  RenderScript), le partage, la suppression, un album de centaines de photos, une photo de plus de 12 Mpx.
+- **Images** : un WebP avec pertes ou animé, un HEIF tourné par son conteneur, un GIF animé par
+  `ImageDecoder` (`AnimatedImageDrawable`) ; `host-images` n'a que des PNG, des JPEG et des WebP unis.
+- **MediaProvider** : l'analyse n'a servi qu'au démarrage, sur des photos ; ni la musique ou la vidéo posées
+  ensuite, ni `MediaStore.createWriteRequest`, ni le sélecteur de photos.
 - **GLES11, GLES31, GLES32 et les classes `Ext`** : liaisons générées, jamais appelées. GLES10 : seuls les
   tableaux de sommets et de couleurs, `glDrawArrays` et `glGetString` ont servi. La plupart des 150 de GLES30 n'ont
   jamais été appelées non plus.
@@ -393,8 +401,10 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
   `eglPresentationTimeANDROID` accepte l'heure sans s'en servir. Images EGL et `HardwareBuffer` : refusés.
 
 5. ~~Framebuffers de `resize_surface` jamais libérés~~ : corrigé le 24 décembre.
-6. **MediaProvider** : son `PickerSyncManager` échoue sur « FOREIGN KEY constraint failed » (787) en
-   planifiant une tâche `androidx.work`. Vu avec Gallery2, sans effet visible, cause inconnue.
+6. ~~MediaProvider échoue sur « FOREIGN KEY constraint failed » (787) en planifiant une tâche
+   `androidx.work`~~ : corrigé le 25 décembre. Un `byte[]` vide était écrit `NULL` dans une colonne `NOT NULL` :
+   `INSERT OR IGNORE` ignorait la ligne, et la suivante perdait sa clé. Reste, quand MediaProvider analyse deux
+   fois le volume interne, un « UNIQUE constraint failed: files._data » qu'il rattrape.
 7. **`TextureView`** ne peut rien afficher : elle exige le rendu matériel des vues, que l'ADR-006
    remplace par du logiciel. Il faut une décision, pas un correctif.
 8. **`MediaCodec`** : une `Surface` de sortie est acceptée mais rien ne s'affiche ; le décodage tient le
@@ -407,7 +417,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 
 ### 8.6 Relevé antérieur (octobre à mi-décembre) et étiquettes
 
-Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x1141**.
+Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x1142**.
 
 - G0-G2 : runtime Dalvik complet, threads, GC, JNI, libcore d'AOSP réelle, VFS, images.
 - G3/J0-J2 : DEX d'hôte (javac + D8), `ServiceManager` local, vrais `PathClassLoader`.
@@ -486,7 +496,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 UnixNativeDispatcher), 0x112D interpolateurs natifs de HWUI (`NativeInterpolatorFactory`), 0x112E
 ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`, 0x1130 connexions SQLite, 0x1131 instructions SQLite, 0x1132
 `CursorWindow`, 0x1133 `VelocityTracker`, 0x1134 `MediaPlayer`, 0x1135 analyseurs Expat (`ExpatParser`), 0x1136 jeux d'attributs Expat. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
-(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL. **Suivante : 0x1141.**
+(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL, 0x1141 `BitmapRegionDecoder`. **Suivante : 0x1142.**
 
 ## 9. Prochaines étapes, dans l'ordre
 
@@ -498,7 +508,7 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    (téléchargement à demander au propriétaire). D'ici là, ce que les vraies bibliothèques de GmsCore, du
    Play Store et de microG demandent encore se réduit à `libdataloader.so` (une bibliothèque du Play
    Store) ; `anyandroid native load <apk>` donne la liste complète pour une autre application.
-4. **Gallery2 en e2e** avec une vraie photo, puis relecture asynchrone des images (GL4).
+4. ~~Gallery2 en e2e~~ : fait le 25 décembre. Reste de **GL4** : la relecture asynchrone des images.
 5. **`SurfaceTexture`**, sortie vidéo de `MediaCodec` et d'`AMediaCodec` sur une `Surface`.
 6. **G4** : signaux de l'invité ARM64, `libandroid` complète, versions de symboles ELF, état AF_UNIX entre
    processus.

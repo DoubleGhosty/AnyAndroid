@@ -79,7 +79,8 @@ ANGLE reste possible plus tard derrière la même interface (chargement de `libE
   (`NativeRegistry::bind_jni`), appelées sans le verrou du runtime comme celles d'un `.so`. Un rappel
   de l'activité peut ainsi attendre le fil de l'application, ce que fait `native_app_glue`, pendant
   que ce fil se sert du runtime (`framework_native_activity.cpp`).
-- **GL4** : Gallery2 de la GSI affichée ; relecture asynchrone (PBO) pour la cadence.
+- **GL4** : Gallery2 de la GSI affichée (fait le 25 décembre 2026, e2e `process-gallery-*`) ; relecture
+  asynchrone (PBO) pour la cadence.
 
 ## Conséquences
 

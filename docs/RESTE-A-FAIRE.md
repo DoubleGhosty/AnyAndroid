@@ -175,7 +175,8 @@ les codecs. *Utilisateur* : APK venus de l'image GMS ou fournis par lui, et un c
 ([ADR-014](adr/ADR-014-opengl-es.md)) : EGL10, EGL14, EGL15, EGLExt, GLES 1.x à 3.0, `GLUtils`, `SurfaceView` (e2e
 `process-gl-*`). Depuis le 24 décembre, `libEGL`, `libGLESv2` et `ANativeWindow` servent aussi le code
 natif x86_64 et arm64, et `NativeActivity` fonctionne (e2e `process-gl-native*`, `process-native-activity*`).
-Restent : un vrai jeu (critère de GL3), `SurfaceTexture`, les images EGL, Gallery2 en e2e et la relecture asynchrone (GL4),
+Gallery2 aussi depuis le 25 décembre (e2e `process-gallery-*`). Restent : un vrai jeu (critère de GL3),
+`SurfaceTexture`, les images EGL, la relecture asynchrone (GL4),
 `TextureView` (décision), Vulkan. Défauts connus : HANDOFF §8.5. *Effort* : XL.
 
 **Codecs média.** `MediaCodec` décode AAC et H.264 sur Media Foundation depuis le 23 décembre
