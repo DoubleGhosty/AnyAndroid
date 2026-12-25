@@ -85,6 +85,12 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     boolean awaitingProcess;
     /** Deaths of its process in a row before it came back (a crash loop past three). */
     int processDeaths;
+    /**
+     * What it saved as it stopped (setSavedState, mPersistentState): given back if it is launched
+     * again in another process; the first is dropped once it is resumed.
+     */
+    Bundle savedState;
+    PersistableBundle persistentState;
     /** Its client reported it resumed since it was last launched (activityResumed). */
     boolean reportedResumed;
     /**
@@ -651,7 +657,10 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     synchronized (this) {
       ActivityRecord rec = activities.get(token);
       if (rec != null && !rec.finishing) rec.state = STATE_RESUMED;
-      if (rec != null) rec.reportedResumed = true;
+      if (rec != null) {
+        rec.reportedResumed = true;
+        rec.savedState = null;  // activityResumedLocked
+      }
       // ActivityRecord.activityResumedLocked: scheduleEnterAnimationCompleteIfNeeded. There is no
       // transition animation here: its enter "animation" is over once it is resumed.
       if (rec != null && rec.enteringAnimation && !rec.finishing) {
@@ -695,11 +704,15 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
 
   private final java.util.List<ActivityRecord> pendingNoHistory = new java.util.ArrayList<>();
 
-  void onActivityStopped(IBinder token) {
+  void onActivityStopped(IBinder token, Bundle state, PersistableBundle persistentState) {
     boolean movedToBack;
     synchronized (this) {
       ActivityRecord rec = activities.get(token);
-      if (rec != null) rec.state = STATE_STOPPED;
+      if (rec != null) {
+        rec.state = STATE_STOPPED;
+        if (persistentState != null) rec.persistentState = persistentState;
+        if (state != null) rec.savedState = state;
+      }
       movedToBack = movingToBack && rec != null && rec == stack.peekLast();
       if (movedToBack) movingToBack = false;
     }
@@ -956,10 +969,14 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     rec.lastConfig = DisplayService.displayConfiguration();
     try {
       Object clientController = client;
+      // realStartActivityLocked: the results and the intents that came while it had no process.
+      java.util.List<Object> results = rec.results, newIntents = rec.newIntents;
+      rec.results = null;
+      rec.newIntents = null;
       Object launch = Reflect.newInstance(Reflect.type("android.app.servertransaction.LaunchActivityItem"),
           rec.token, rec.intent, 0, rec.info, rec.lastConfig,
           Reflect.newInstance(Reflect.type("android.content.res.Configuration")),
-          0, null, null, PROCESS_STATE_TOP, null, null, null, null, null, true, null,
+          0, null, null, PROCESS_STATE_TOP, rec.savedState, rec.persistentState, results, newIntents, null, true, null,
           new Binder(), clientController, new Binder(), false, null, new Binder(),
           Reflect.newInstance(Reflect.type("android.window.ActivityWindowInfo")), 0);
       Object resume = Reflect.newInstance(Reflect.type("android.app.servertransaction.ResumeActivityItem"),
@@ -1467,7 +1484,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     @Override
     public void activityStopped(IBinder token, Bundle state, PersistableBundle persistentState,
         HandoffActivityData handoffActivityData, CharSequence description) {
-      service.onActivityStopped(token);
+      service.onActivityStopped(token, state, persistentState);
     }
 
     /** enableTaskLocaleOverride: the task keeps the application's locale (one locale here). */

@@ -1,0 +1,25 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.rotation (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+MainActivity.onCreate : portrait 411x731 dp, rotation 0, relances 0
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+plantage : attendu dans l'écran suivant
+cycle : MainActivity.onPause
+cycle : HandlesActivity.onCreate
+HandlesActivity.onCreate : portrait 411x731 dp, rotation 0
+cycle : HandlesActivity.onStart
+cycle : HandlesActivity.onResume
+activité au premier plan
+cycle : MainActivity.onStop
+plantage : com.anyandroid.samples.rotation : java.lang.IllegalStateException : essai de plantage dans HandlesActivity
+processus attaché : com.anyandroid.samples.rotation (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+MainActivity.onCreate : portrait 411x731 dp, rotation 0, relances 1
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan

@@ -501,6 +501,12 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nsettle 1500\ntap 540 261\nsettle 4000\nquit"
              ${S}/two-screens.apk aa.host.ProcessLauncher com.anyandroid.samples.nav --probe aa.host.CrashProbe)
+      # ... and gets back the state it had saved as it stopped (onSaveInstanceState): the counter
+      # that rotation-demo keeps there, 0 at first, then 1.
+      aa_e2e(process-crash-state CODE 0 GOLDEN process-crash-state.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 1500\ntap 500 500\nsettle 4000\nquit"
+             ${S}/rotation-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.rotation --probe aa.host.CrashProbe)
       # MediaCodec decoding (MediaCodecProbe): the real MediaCodec, MediaCodecList and
       # MediaCodecInfo of Android 17 over the bridge's decoders on Media Foundation, fed an AAC LC
       # tone and five H.264 pictures (the bytes of tests/e2e/data/media, held by the probe; see
