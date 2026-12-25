@@ -374,6 +374,10 @@ sqlite3_stmt* statement(Runtime& rt, int64_t h) {
   return s->stmt;
 }
 
+// What sqlite3_bind_blob takes for these bytes: never null, which it would read as SQL NULL (an
+// empty Java array has an address on Android, an empty std::vector has none).
+const void* blob_pointer(const std::vector<uint8_t>& v) { return v.empty() ? static_cast<const void*>("") : v.data(); }
+
 std::u16string java_string(Runtime& rt, Handle h) {
   if (h == kNull) rt.throw_npe({});
   return rt.string_value(h);
@@ -715,7 +719,7 @@ static void register_raw_statement(rt::NativeRegistry& r) {
       rt.throw_new("Ljava/lang/ArrayIndexOutOfBoundsException;", "");
     }
     std::vector<uint8_t> v(bytes.begin() + offset, bytes.begin() + offset + length);
-    check(rt, s, sqlite3_bind_blob(s, a.i32(2), v.data(), length, SQLITE_TRANSIENT));
+    check(rt, s, sqlite3_bind_blob(s, a.i32(2), blob_pointer(v), length, SQLITE_TRANSIENT));
     return 0;
   });
   r.bind(rs, "nativeColumnCount", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -755,7 +759,8 @@ static void register_raw_statement(rt::NativeRegistry& r) {
     const void* data = sqlite3_column_blob(s, a.i32(2));
     if (!data) {
       if_error(rt, s);
-      return rt::ret_obj(kNull);
+      // A zero-length blob has no pointer either: an empty array, null for NULL only.
+      return rt::ret_obj(sqlite3_column_type(s, a.i32(2)) == SQLITE_NULL ? kNull : rt.new_array("[B", 0));
     }
     int size = sqlite3_column_bytes(s, a.i32(2));
     Handle arr = rt.new_array("[B", size);
@@ -1222,7 +1227,7 @@ void register_framework_sqlite(rt::NativeRegistry& r) {
     if (a.h(5) == kNull) rt.throw_npe({});
     std::vector<uint8_t> v = rt.array(a.h(5), "byte[]").data;
     check_bind(rt, a.i64(0),
-               sqlite3_bind_blob(statement(rt, a.i64(2)), a.i32(4), v.data(), int(v.size()), SQLITE_TRANSIENT));
+               sqlite3_bind_blob(statement(rt, a.i64(2)), a.i32(4), blob_pointer(v), int(v.size()), SQLITE_TRANSIENT));
     return 0;
   });
   r.bind(sc, "nativeResetStatementAndClearBindings", "(JJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {

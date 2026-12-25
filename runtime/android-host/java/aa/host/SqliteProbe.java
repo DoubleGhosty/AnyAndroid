@@ -186,6 +186,40 @@ public final class SqliteProbe {
         db.endTransaction();
       }
     });
+    // An empty array is a blob of zero bytes and not NULL (the WorkSpec table of WorkManager has
+    // such ones in NOT NULL columns), whether SQLiteConnection or SQLiteRawStatement binds it.
+    check("blob vide", () -> {
+      db.execSQL("CREATE TABLE empty (id INTEGER PRIMARY KEY, b BLOB NOT NULL, n BLOB)");
+      db.execSQL("INSERT OR IGNORE INTO empty (id, b, n) VALUES (1, ?, NULL)", new Object[] {new byte[0]});
+      ContentValues v = new ContentValues();
+      v.put("id", 2);
+      v.put("b", new byte[0]);
+      long id = db.insert("empty", null, v);
+      StringBuilder out = new StringBuilder("identifiant " + id);
+      db.beginTransaction();
+      try {
+        Object ins = raw(db, "createRawStatement", new Class<?>[] {String.class}, "INSERT OR IGNORE INTO empty VALUES (3, ?1, NULL)");
+        raw(ins, "bindBlob", new Class<?>[] {int.class, byte[].class}, 1, new byte[0]);
+        raw(ins, "step", new Class<?>[0]);
+        raw(ins, "close", new Class<?>[0]);
+        Object q = raw(db, "createRawStatement", new Class<?>[] {String.class}, "SELECT b, n FROM empty WHERE id = 3");
+        out.append(", brute ").append(raw(q, "step", new Class<?>[0])).append(' ')
+            .append(java.util.Arrays.toString((byte[]) raw(q, "getColumnBlob", new Class<?>[] {int.class}, 0))).append(' ')
+            .append(java.util.Arrays.toString((byte[]) raw(q, "getColumnBlob", new Class<?>[] {int.class}, 1)));
+        raw(q, "close", new Class<?>[0]);
+        db.setTransactionSuccessful();
+      } finally {
+        db.endTransaction();
+      }
+      try (Cursor c = db.rawQuery("SELECT id, typeof(b), length(b), b, n FROM empty ORDER BY id", null)) {
+        while (c.moveToNext()) {
+          out.append(", ligne ").append(c.getLong(0)).append(' ').append(c.getString(1)).append(' ').append(c.getLong(2))
+              .append(' ').append(java.util.Arrays.toString(c.getBlob(3))).append(' ')
+              .append(java.util.Arrays.toString(c.getBlob(4)));
+        }
+      }
+      return out.toString();
+    });
     db.close();
     check("réouverture", () -> {
       SQLiteDatabase again = SQLiteDatabase.openOrCreateDatabase(file, null);

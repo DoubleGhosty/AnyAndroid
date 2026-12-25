@@ -9,4 +9,5 @@ transaction annulée : lignes 4
 mise à jour et suppression : modifiées 2, supprimées 1
 3000 lignes de 1 Kio : compte 3000, lues 3000, somme des id 4501500
 instruction brute : paramètres 4, :d en 4 (:d), insérée false, ligne true, colonnes 4 s, types 1342, valeurs 7 été [1, 2, 3] 2.5, tampon 2 [0, 2, 3, 0], suivante false, colonne 9 : SQLiteBindOrColumnIndexOutOfRangeException: column index out of range (code 25 SQLITE_RANGE): column index 9 out of bounds [0,3]
+blob vide : identifiant 2, brute true [] null, ligne 1 blob 0 [] null, ligne 2 blob 0 [] null, ligne 3 blob 0 [] null
 réouverture : version 3, lignes 3
