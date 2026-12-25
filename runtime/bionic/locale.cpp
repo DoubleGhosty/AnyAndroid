@@ -422,7 +422,7 @@ __float128 AA_SYSV bi_strtold(const char* s, char** end) {
   return v;
 }
 
-// --- strxfrm, strftime ------------------------------------------------------------------------------
+// --- strxfrm, wcsftime ------------------------------------------------------------------------------
 
 size_t AA_SYSV bi_strxfrm(char* dst, const char* src, size_t n) {  // bionic: strlcpy
   size_t len = std::strlen(src);
@@ -432,125 +432,6 @@ size_t AA_SYSV bi_strxfrm(char* dst, const char* src, size_t n) {  // bionic: st
     dst[c] = 0;
   }
   return len;
-}
-
-// bionic's struct tm on LP64: nine ints, tm_gmtoff, tm_zone.
-struct Tm {
-  int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst;
-  int64_t tm_gmtoff;
-  const char* tm_zone;
-};
-const char* const kDays[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
-const char* const kMonths[] = {"January", "February", "March",     "April",   "May",      "June",
-                               "July",    "August",   "September", "October", "November", "December"};
-
-// ISO 8601 week-based year and week of `t`.
-void iso_week(const Tm* t, int& year, int& week) {
-  year = t->tm_year + 1900;
-  int wday = (t->tm_wday + 6) % 7;  // Monday 0
-  int yday = t->tm_yday;
-  week = (yday - wday + 10) / 7;
-  auto leap = [](int y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; };
-  if (week < 1) {
-    --year;
-    int prev_days = leap(year) ? 366 : 365;
-    week = (yday + prev_days - wday + 10) / 7;
-  } else if (week == 53) {
-    int days = leap(year) ? 366 : 365;
-    if (yday - wday + 3 >= days) {  // Thursday of this week is in the next year
-      ++year;
-      week = 1;
-    }
-  }
-}
-
-void put_strftime(std::string& out, const char* fmt, const Tm* t) {
-  auto num = [&](int v, int width, char pad = '0') {
-    std::string s = std::to_string(v);
-    if (int(s.size()) < width) s.insert(0, size_t(width - int(s.size())), pad);
-    out += s;
-  };
-  auto valid = [](int v, int n) { return v >= 0 && v < n; };
-  for (const char* p = fmt; *p; ++p) {
-    if (*p != '%') {
-      out.push_back(*p);
-      continue;
-    }
-    ++p;
-    while (*p == 'E' || *p == 'O' || *p == '_' || *p == '-' || *p == '0' || *p == '^' || *p == '#') ++p;
-    switch (*p) {
-      case 'a': out += valid(t->tm_wday, 7) ? std::string(kDays[t->tm_wday], 3) : "?"; break;
-      case 'A': out += valid(t->tm_wday, 7) ? kDays[t->tm_wday] : "?"; break;
-      case 'b': case 'h': out += valid(t->tm_mon, 12) ? std::string(kMonths[t->tm_mon], 3) : "?"; break;
-      case 'B': out += valid(t->tm_mon, 12) ? kMonths[t->tm_mon] : "?"; break;
-      case 'c': put_strftime(out, "%a %b %e %H:%M:%S %Y", t); break;
-      case 'C': num((t->tm_year + 1900) / 100, 2); break;
-      case 'd': num(t->tm_mday, 2); break;
-      case 'D': put_strftime(out, "%m/%d/%y", t); break;
-      case 'e': num(t->tm_mday, 2, ' '); break;
-      case 'F': put_strftime(out, "%Y-%m-%d", t); break;
-      case 'g': case 'G': case 'V': {
-        int y, w;
-        iso_week(t, y, w);
-        if (*p == 'V') num(w, 2);
-        else if (*p == 'g') num(((y % 100) + 100) % 100, 2);
-        else num(y, 4);
-        break;
-      }
-      case 'H': num(t->tm_hour, 2); break;
-      case 'I': num(t->tm_hour % 12 ? t->tm_hour % 12 : 12, 2); break;
-      case 'j': num(t->tm_yday + 1, 3); break;
-      case 'k': num(t->tm_hour, 2, ' '); break;
-      case 'l': num(t->tm_hour % 12 ? t->tm_hour % 12 : 12, 2, ' '); break;
-      case 'm': num(t->tm_mon + 1, 2); break;
-      case 'M': num(t->tm_min, 2); break;
-      case 'n': out.push_back('\n'); break;
-      case 'p': out += t->tm_hour < 12 ? "AM" : "PM"; break;
-      case 'P': out += t->tm_hour < 12 ? "am" : "pm"; break;
-      case 'r': put_strftime(out, "%I:%M:%S %p", t); break;
-      case 'R': put_strftime(out, "%H:%M", t); break;
-      case 's': {
-        int64_t y = t->tm_year + 1900LL, m = t->tm_mon + 1, d = t->tm_mday;
-        y -= m <= 2;
-        int64_t era = (y >= 0 ? y : y - 399) / 400, yoe = y - era * 400;
-        int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-        int64_t days = era * 146097 + doe - 719468;
-        out += std::to_string(days * 86400 + t->tm_hour * 3600 + t->tm_min * 60 + t->tm_sec - t->tm_gmtoff);
-        break;
-      }
-      case 'S': num(t->tm_sec, 2); break;
-      case 't': out.push_back('\t'); break;
-      case 'T': put_strftime(out, "%H:%M:%S", t); break;
-      case 'u': num(t->tm_wday ? t->tm_wday : 7, 1); break;
-      case 'U': num((t->tm_yday + 7 - t->tm_wday) / 7, 2); break;
-      case 'w': num(t->tm_wday, 1); break;
-      case 'W': num((t->tm_yday + 7 - (t->tm_wday + 6) % 7) / 7, 2); break;
-      case 'x': put_strftime(out, "%m/%d/%y", t); break;
-      case 'X': put_strftime(out, "%H:%M:%S", t); break;
-      case 'y': num(((t->tm_year + 1900) % 100 + 100) % 100, 2); break;
-      case 'Y': num(t->tm_year + 1900, 1); break;
-      case 'z': {
-        int64_t off = t->tm_gmtoff;
-        out.push_back(off < 0 ? '-' : '+');
-        off = off < 0 ? -off : off;
-        num(int(off / 3600), 2);
-        num(int(off / 60 % 60), 2);
-        break;
-      }
-      case 'Z': out += t->tm_zone ? t->tm_zone : "GMT"; break;
-      case '%': out.push_back('%'); break;
-      case 0: --p; break;
-      default: out.push_back('%'); out.push_back(*p); break;
-    }
-  }
-}
-// strftime in the C locale: 0 when the result and its NUL do not fit (ISO C).
-size_t AA_SYSV bi_strftime(char* s, size_t max, const char* fmt, const Tm* t) {
-  std::string out;
-  put_strftime(out, fmt, t);
-  if (out.size() >= max) return 0;
-  std::memcpy(s, out.c_str(), out.size() + 1);
-  return out.size();
 }
 
 // _ctype_ (bionic's ctype_.c, from OpenBSD): `const char* _ctype_`, a pointer to 1 + 256 class
@@ -585,8 +466,7 @@ size_t AA_SYSV bi_wcsftime(char32_t* out, size_t max, const char32_t* format, co
   if (length == kIllegal) return 0;
   std::string narrow(length + 1, '\0');
   bi_wcstombs(narrow.data(), format, length + 1);
-  std::string text;
-  put_strftime(text, narrow.c_str(), t);
+  const std::string text = format_date(narrow.c_str(), *t);
   if (text.size() >= max) return set_errno(kERANGE), 0;
   const size_t n = bi_mbstowcs(out, text.c_str(), max);
   return n == kIllegal ? 0 : n;
@@ -656,7 +536,6 @@ void add_locale(Table& t) {
   t["wcstold"] = addr(&bi_wcstold);
   t["strtold"] = addr(&bi_strtold);
   t["strxfrm"] = addr(&bi_strxfrm);
-  t["strftime"] = addr(&bi_strftime);
   // The *_l variants: bionic's __strong_alias of the function without locale (the extra
   // argument, in a register, is ignored).
   for (const char* name : {"isalnum", "isalpha", "isblank", "iscntrl", "isdigit", "isgraph", "islower", "isprint",

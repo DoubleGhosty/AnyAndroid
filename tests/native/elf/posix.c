@@ -204,7 +204,7 @@ int misc(void) {
   long when = 1772620200;  // 2026-03-04 10:30:00 UTC
   struct tm g;
   if (!gmtime_r(&when, &g) || g.tm_year != 126 || g.tm_mon != 2 || g.tm_mday != 4 || g.tm_hour != 10 || g.tm_min != 30 ||
-      g.tm_wday != 3 || g.tm_yday != 62 || strcmp(g.tm_zone, "GMT") != 0)
+      g.tm_wday != 3 || g.tm_yday != 62 || strcmp(g.tm_zone, "UTC") != 0)
     return 8;
   struct tm n = {0, 0, 0, 32, 11, 125, 0, 0, 0, 0, 0};  // 32 December 2025: 1 January 2026
   if (timegm(&n) != 1767225600 || n.tm_year != 126 || n.tm_mon != 0 || n.tm_mday != 1 || n.tm_wday != 4) return 9;

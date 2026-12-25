@@ -65,6 +65,14 @@ void flush_streams();  // stdio.cpp: fflush(NULL)
 void add_files(Table& t);
 void add_threads(Table& t);
 void add_time(Table& t);
+void add_calendar(Table& t);
+// bionic's struct tm on LP64, and strftime's text for it (calendar.cpp).
+struct Tm {
+  int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst;
+  int64_t tm_gmtoff;
+  const char* tm_zone;
+};
+std::string format_date(const char* format, const Tm& t);
 void add_log(Table& t);
 // log.cpp: a message of the shims themselves in the application's log (priority as android/log.h).
 void shim_log(int priority, const char* tag, std::string message);
@@ -272,6 +280,8 @@ T parse_integer(const Char* s, Char** end, int base) {
 
 // A variable of the process's environment (stdlib.cpp).
 std::optional<std::string> environment_value(const char* name);
+// A system property (Process::property; process.cpp).
+std::optional<std::string> property_value(const std::string& key);
 
 // Descriptors on the process's VFS (files.cpp), for stdio: -1 with errno on failure.
 int fd_open(const char* path, int flags, uint32_t mode);

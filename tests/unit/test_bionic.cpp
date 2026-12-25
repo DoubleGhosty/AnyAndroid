@@ -23,6 +23,7 @@
 #include "common/clock.h"
 #include "elf/elf_loader.h"
 #include "test.h"
+#include "tzdata.h"
 #include "vfs/vfs.h"
 
 using namespace aa;
@@ -50,6 +51,7 @@ struct Fixture {
                      [](std::string_view name) { return bionic::is_system_library(name); }};
   std::vector<Logged> logs;
   std::string fatal;
+  std::string zone;  // persist.sys.timezone
 
   Fixture() {
     dir = std::filesystem::temp_directory_path() / ("aa-bionic-" + std::to_string(GetCurrentProcessId()));
@@ -66,8 +68,9 @@ struct Fixture {
       fatal = message;
       ExitThread(0);  // only ever reached on a thread made by fatal_message()
     };
-    p.property = [](const std::string& key) -> std::optional<std::string> {
+    p.property = [this](const std::string& key) -> std::optional<std::string> {
       if (key == "ro.aa.test") return std::string("oui");
+      if (key == "persist.sys.timezone" && !zone.empty()) return zone;
       return std::nullopt;
     };
     bionic::attach(std::move(p));
@@ -357,6 +360,20 @@ TEST(bionic_whole_stdio) {
     CHECK_EQ(std::string(name) + " " + std::to_string(fn<int(AA_SYSV*)(const char*)>(lib, name)("/data")),
              std::string(name) + " 0");
   }
+}
+
+// Time zones of $TZ, of the image's tzdata and of the device, strftime and strptime (ndk_time.c).
+TEST(bionic_whole_time) {
+  Fixture f;
+  f.vfs.mount("/system", vfs::host_mount(f.dir / "system", false));
+  for (const char* d : {"/system/usr", "/system/usr/share", "/system/usr/share/zoneinfo"}) f.vfs.mkdir(d, 0755);
+  f.vfs.write_file("/system/usr/share/zoneinfo/tzdata", test::tzdata());
+  elf::Library& lib = f.linker.load("libaa_ndk_timetest.so");
+  for (const char* name : {"utc_times", "local_times", "named_zones", "formatted_dates", "parsed_dates"}) {
+    CHECK_EQ(std::string(name) + " " + std::to_string(fn<int(AA_SYSV*)()>(lib, name)()), std::string(name) + " 0");
+  }
+  f.zone = "Test/Paris";
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "device_zone")(), 0);
 }
 
 TEST(bionic_umask_and_exec) {

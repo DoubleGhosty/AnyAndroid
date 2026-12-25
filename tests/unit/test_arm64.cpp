@@ -22,6 +22,7 @@
 #include "elf/elf_loader.h"
 #include "elf/elf_tls.h"
 #include "test.h"
+#include "tzdata.h"
 #include "vfs/vfs.h"
 
 using namespace aa;
@@ -346,8 +347,15 @@ void with_library(const char* file_name, const char* tag, Body body) {
   vfs::Vfs fs;
   fs.mount("/data", vfs::host_mount(dir, false));
   fs.mount("/dev", vfs::dev_mount());
+  fs.mount("/system", vfs::host_mount(dir / "system", false));
+  for (const char* d : {"/system/usr", "/system/usr/share", "/system/usr/share/zoneinfo"}) fs.mkdir(d, 0755);
+  fs.write_file("/system/usr/share/zoneinfo/tzdata", test::tzdata());
   bionic::Process p;
   p.vfs = &fs;
+  p.property = [](const std::string& key) -> std::optional<std::string> {
+    if (key == "persist.sys.timezone") return std::string("Test/Paris");
+    return std::nullopt;
+  };
   bionic::attach(std::move(p));
   std::vector<uint8_t> file = arm64_lib(file_name);
   CHECK(file.size() > 1000);
@@ -423,6 +431,14 @@ TEST(arm64_whole_libc_and_stdio) {
                              "stream_buffers", "stream_lines", "stream_functions", "stream_memory",
                              "temporary_files", "stream_wide", "scan_text"}) {
       CHECK_EQ(std::string(name) + " " + std::to_string(int32_t(call(lib, name, {data}))), std::string(name) + " 0");
+    }
+  });
+}
+
+TEST(arm64_whole_time) {  // ndk_time.c
+  with_library("libaa_arm64ndk_time.so", "time", [&](const elf::Library& lib) {
+    for (const char* name : {"utc_times", "local_times", "named_zones", "formatted_dates", "parsed_dates", "device_zone"}) {
+      CHECK_EQ(std::string(name) + " " + std::to_string(int32_t(call(lib, name))), std::string(name) + " 0");
     }
   });
 }

@@ -21,6 +21,11 @@
 
 namespace aa::bionic {
 
+std::optional<std::string> property_value(const std::string& key) {
+  const auto& get = process().property;
+  return get ? get(key) : std::nullopt;
+}
+
 namespace {
 
 
@@ -248,11 +253,6 @@ struct PropInfo {
 };
 
 constexpr size_t kPropValueMax = 92;  // PROP_VALUE_MAX, terminator included
-
-std::optional<std::string> property_value(const std::string& key) {
-  const auto& get = process().property;
-  return get ? get(key) : std::nullopt;
-}
 
 const PropInfo* AA_SYSV bi_system_property_find(const char* name) {
   if (!name || !property_value(name)) return nullptr;
