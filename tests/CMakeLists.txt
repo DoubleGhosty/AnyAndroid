@@ -26,6 +26,7 @@ add_executable(aa_unit_tests
   unit/test_media_extractor.cpp
   unit/test_media_mp3.cpp
   unit/test_mediandk.cpp
+  unit/test_native_audio.cpp
   unit/test_elf.cpp
   unit/test_elf_tls.cpp
   unit/test_bionic.cpp)
@@ -876,6 +877,22 @@ if(AA_LIBCORE_DIR)
           ERROR_MATCH "I/native-media: piste 0 sur 2, plage de l'APK 1 : mime: string\\(video/avc\\), .*I/native-media: codec c2.android.avc.decoder, durée 500 ms, csd-0 de 28 octets, types respectés 1.*I/native-media: images : mime: string\\(video/raw\\), width: int32\\(80\\), height: int32\\(60\\), stride: int32\\(80\\), slice-height: int32\\(60\\), color-format: int32\\(19\\), crop: Rect\\(0, 0, 79, 59\\), rotation-degrees: int32\\(0\\)}.*I/native-media: 5 images, dernière à 400000 us, CRC-32 de la première 26f85dc8 . configure 0, start 0, stop 0.*I/native-media: piste 1 sur 2, plage de l'APK 1 : mime: string\\(audio/mp4a-latm\\), .*I/native-media: son : mime: string\\(audio/raw\\), sample-rate: int32\\(44100\\), channel-count: int32\\(1\\), pcm-encoding: int32\\(2\\)}.*I/native-media: 10 tampons, 10240 échantillons, 123 passages par zéro en 6144, erreurs 0, autre fil 1 . appel synchrone -10000, états 0 0 0 0.*I/native-media: source de l'application : 0, lue 1 . 5 images, 2230 octets . à la fin -1 et -1 . retour 0 : temps 0, clé 1.*I/native-media: encodeur 0, codec inconnu 0, multiplexeur 0.*I/native-media: fin"
           ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativemedia)
+        set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      endforeach()
+      # libOpenSLES (samples/native-sound): an application without Java code plays 250 ms of 440 Hz from
+      # the callback of a buffer queue (25 buffers and the two calls that find nothing left); what the
+      # output mixed is summed up. It draws one picture when everything was played, hence the script.
+      set(sound_abis native-sound)
+      if(AA_ARM64)
+        list(APPEND sound_abis native-sound-arm64)
+      endif()
+      foreach(apk ${sound_abis})
+        aa_e2e(process-${apk} CODE 0
+          MATCH "activité au premier plan.*sortie audio : piste 1 : 48000 Hz mono, 12000 trames lues, 12000 trames rendues, crête 16383, somme 6c9f1685f71934ab"
+          ERROR_MATCH "I/native-sound: OpenSL ES : moteur 0 0 0, mixeur 0 0, lecteur 0 0 0.*I/native-sound: OpenSL ES : enregistrement 12.*I/native-sound: OpenSL ES : joué, 27 appels, autre fil 1.*I/native-sound: fin"
+          ARGS exec --app-in-system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               --audio-summary --input "after-frames 1\nquit"
+               ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativesound)
         set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       endforeach()
       # AMediaCodec on the window of an activity without Java code (samples/native-video): pictures

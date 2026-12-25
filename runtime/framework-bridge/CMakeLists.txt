@@ -49,6 +49,9 @@ add_library(aa_bridge STATIC
   media_mp3_extractor.cpp
   media_mp3_decoder.cpp
   mediandk_native.cpp
+  opensles_engine.cpp
+  opensles_player.cpp
+  opensles_track.cpp
   framework_velocity_tracker.cpp
   input_dispatcher.cpp
   input_routing.cpp

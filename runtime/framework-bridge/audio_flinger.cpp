@@ -22,12 +22,89 @@ size_t bytes_per_sample(Format f) {
       return 1;
     case Format::kPcm16:
       return 2;
+    case Format::kPcm24:
+      return 3;
     case Format::kPcm32:
     case Format::kFloat:
       return 4;
   }
   return 2;
 }
+
+namespace {
+
+// How much of each channel goes to each side.
+struct Gains {
+  float side[kMaxChannels][2] = {};
+};
+
+// The usual places of a number of channels (audio_channel_out_mask_from_count).
+uint32_t mask_of_count(uint32_t channels) {
+  switch (channels) {
+    case 3:
+      return 0x7;  // front left, right, centre
+    case 4:
+      return 0x33;  // front and back pairs
+    case 5:
+      return 0x37;
+    case 6:
+      return 0x3F;  // 5.1
+    case 7:
+      return 0x13F;  // 5.1 and back centre
+    case 8:
+      return 0x63F;  // 7.1
+    default:
+      return kIndexMask | (channels >= 31 ? 0x7FFFFFFFu : (1u << channels) - 1);
+  }
+}
+
+Gains gains_of(const TrackParams& p) {
+  constexpr float kHalfPower = 0.70710678f;
+  Gains g;
+  const uint32_t mask = p.channel_mask ? p.channel_mask : mask_of_count(p.channels);
+  uint32_t channel = 0;
+  for (uint32_t bit = 0; bit < 31 && channel < std::min(p.channels, kMaxChannels); bit++) {
+    if (!(mask & (1u << bit))) continue;
+    float* side = g.side[channel++];
+    if (mask & kIndexMask) {
+      if (bit < 2) side[bit] = 1;
+      continue;
+    }
+    switch (1u << bit) {
+      case 0x1:   // front left
+      case 0x40:  // front left of centre
+        side[0] = 1;
+        break;
+      case 0x2:  // the same, right
+      case 0x80:
+        side[1] = 1;
+        break;
+      case 0x10:     // back left
+      case 0x200:    // side left
+      case 0x1000:   // top front left
+      case 0x8000:   // top back left
+      case 0x40000:  // top side left
+        side[0] = kHalfPower;
+        break;
+      case 0x20:  // the same, right
+      case 0x400:
+      case 0x4000:
+      case 0x20000:
+      case 0x80000:
+        side[1] = kHalfPower;
+        break;
+      case 0x8:  // low frequencies
+        side[0] = side[1] = 0.5f;
+        break;
+      default:  // centres
+        side[0] = side[1] = kHalfPower;
+        break;
+    }
+  }
+  return g;
+}
+
+}  // namespace
 
 struct Track::Impl {
   mutable std::mutex lock;
@@ -50,6 +127,13 @@ struct Track::Impl {
   int32_t loop_count = 0;
   bool end_reported = false;
   uint32_t underruns = 0;
+  uint32_t underrun_events = 0;
+  bool underrunning = false;
+  size_t buffer_size = 0;  // of frame_count, what write() may fill
+  size_t notify_free = 0;
+  bool mixed_down = false;  // `gains` apply: more than two channels, or channels without a place
+  Gains gains;
+  std::chrono::steady_clock::time_point moved{};  // when the head last moved
   std::vector<TrackEvent> events;
   std::function<void()> listener;
   // The e2e summary of what this track rendered.
@@ -57,6 +141,8 @@ struct Track::Impl {
   uint64_t rendered = 0, read = 0;
   int32_t peak = 0;
   uint64_t checksum = 1469598103934665603ull;  // FNV-1a
+  bool capture = false;
+  std::vector<int16_t> captured;
 
   // Source frame k frames after the read point, as float samples; false when there is none.
   bool frame(size_t k, float* out) const {
@@ -70,6 +156,22 @@ struct Track::Impl {
       index = size_t((consumed + k) % p.frame_count);
     }
     const uint8_t* f = buffer.data() + index * frame_size;
+    if (mixed_down) {
+      float in[kMaxChannels];
+      samples(f, in);
+      out[0] = out[1] = 0;
+      for (uint32_t c = 0; c < p.channels; c++) {
+        for (int side = 0; side < 2; side++) out[side] += in[c] * gains.side[c][side];
+      }
+      return true;
+    }
+    samples(f, out);
+    if (p.channels == 1) out[1] = out[0];
+    return true;
+  }
+
+  // The samples of the frame at `f`, one per channel.
+  void samples(const uint8_t* f, float* out) const {
     for (uint32_t c = 0; c < p.channels; c++) {
       switch (p.format) {
         case Format::kPcm8:
@@ -79,6 +181,12 @@ struct Track::Impl {
           int16_t s;
           std::memcpy(&s, f + c * 2, 2);
           out[c] = float(s) / 32768.0f;
+          break;
+        }
+        case Format::kPcm24: {
+          const uint8_t* b = f + c * 3;
+          const int32_t s = int32_t(uint32_t(b[0]) << 8 | uint32_t(b[1]) << 16 | uint32_t(b[2]) << 24) >> 8;
+          out[c] = float(s) / 8388608.0f;
           break;
         }
         case Format::kPcm32: {
@@ -92,8 +200,12 @@ struct Track::Impl {
           break;
       }
     }
-    if (p.channels == 1) out[1] = out[0];
-    return true;
+  }
+
+  // Frames write() may still take (stream tracks).
+  size_t room() const {
+    const size_t queued = size_t(written - consumed);
+    return buffer_size > queued ? buffer_size - queued : 0;
   }
 
   // One source frame is consumed: the read point moves, the head advances, loops apply.
@@ -134,6 +246,7 @@ struct Track::Impl {
       for (float v : {l, r}) {
         int32_t s = int32_t(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f));
         peak = std::max(peak, std::abs(s));
+        if (capture) captured.push_back(int16_t(s));
         uint16_t u = uint16_t(int16_t(s));
         for (int byte = 0; byte < 2; byte++) {
           checksum ^= (u >> (8 * byte)) & 0xff;
@@ -177,6 +290,8 @@ struct Output {
   std::vector<std::shared_ptr<Track::Impl>> all;  // for the summary, in creation order
   bool started = false;
   bool summary = false;
+  bool capture = false;
+  int created = 0;
   std::atomic<bool> opened{false};  // the device, or known to be none
 };
 
@@ -263,7 +378,9 @@ void mixer_loop() {
         std::lock_guard<std::mutex> guard(t->lock);
         if (t->state != Track::State::kPlaying && t->state != Track::State::kStopping) continue;
         std::fill(part.begin(), part.end(), 0.0f);
+        const uint32_t head = t->position;
         uint32_t n = t->render(part.data(), kPeriodFrames);
+        if (t->position != head) t->moved = std::chrono::steady_clock::now();
         if (n > 0) audible = true;
         for (size_t s = 0; s < size_t(n) * kOutputChannels; s++) mix[s] += part[s];
         if (n < kPeriodFrames) {
@@ -276,9 +393,15 @@ void mixer_loop() {
             t->state = Track::State::kStopped;  // drained
           } else if (t->written > 0) {
             t->underruns++;
+            if (!t->underrunning) t->underrun_events++;
+            t->underrunning = true;
           }
+        } else {
+          t->underrunning = false;
         }
-        if ((t->post_position_events() || !t->events.empty()) && t->listener) notify = t->listener;
+        bool wake = t->post_position_events() || !t->events.empty();
+        if (t->notify_free > 0 && t->room() >= t->notify_free) wake = true;
+        if (wake && t->listener) notify = t->listener;
       }
       if (notify) notify();
     }
@@ -296,6 +419,9 @@ void ensure_mixer_locked(Output& o) {
 
 Track::Track(const TrackParams& params) : params_(params), impl_(std::make_shared<Impl>()) {
   impl_->p = params;
+  impl_->buffer_size = params.frame_count;
+  impl_->mixed_down = params.channels > 2 || (params.channel_mask & kIndexMask);
+  if (impl_->mixed_down) impl_->gains = gains_of(params);
   impl_->frame_size = frame_size();
   impl_->buffer.assign(params.frame_count * impl_->frame_size, 0);
 }
@@ -311,8 +437,7 @@ size_t Track::write(const uint8_t* data, size_t bytes) {
     t.end_reported = false;
     return n;
   }
-  size_t free_frames = t.p.frame_count - size_t(t.written - t.consumed);
-  size_t frames = std::min(free_frames, bytes / fs);
+  size_t frames = std::min(t.room(), bytes / fs);
   for (size_t i = 0; i < frames; i++) {
     size_t index = size_t((t.written + i) % t.p.frame_count);
     std::memcpy(t.buffer.data() + index * fs, data + i * fs, fs);
@@ -350,10 +475,10 @@ void Track::pause() {
   if (t.state == State::kPlaying || t.state == State::kStopping) t.state = State::kPaused;
 }
 
-void Track::flush() {
+void Track::flush(bool while_stopping) {
   Impl& t = *impl_;
   std::lock_guard<std::mutex> guard(t.lock);
-  if (t.p.is_static || t.state == State::kPlaying || t.state == State::kStopping) return;
+  if (t.p.is_static || t.state == State::kPlaying || (t.state == State::kStopping && !while_stopping)) return;
   // AudioFlinger::Track::flush: what was not played is dropped; the head goes back to 0.
   t.written = t.consumed = 0;
   t.position = 0;
@@ -469,10 +594,37 @@ uint32_t Track::underruns() const {
   return impl_->underruns;
 }
 
+uint32_t Track::underrun_events() const {
+  std::lock_guard<std::mutex> guard(impl_->lock);
+  return impl_->underrun_events;
+}
+
 size_t Track::free_frames() const {
   std::lock_guard<std::mutex> guard(impl_->lock);
   if (impl_->p.is_static) return 0;
-  return impl_->p.frame_count - size_t(impl_->written - impl_->consumed);
+  return impl_->room();
+}
+
+void Track::set_buffer_size(size_t frames) {
+  std::lock_guard<std::mutex> guard(impl_->lock);
+  impl_->buffer_size = std::min(frames, impl_->p.frame_count);
+}
+
+size_t Track::buffer_size() const {
+  std::lock_guard<std::mutex> guard(impl_->lock);
+  return impl_->buffer_size;
+}
+
+void Track::set_notify_free(size_t frames) {
+  std::lock_guard<std::mutex> guard(impl_->lock);
+  impl_->notify_free = frames;
+}
+
+bool Track::timestamp(uint32_t& position, std::chrono::steady_clock::time_point& when) const {
+  std::lock_guard<std::mutex> guard(impl_->lock);
+  position = impl_->position;
+  when = impl_->moved;
+  return impl_->moved != std::chrono::steady_clock::time_point{};
 }
 
 std::vector<TrackEvent> Track::take_events() {
@@ -491,7 +643,8 @@ std::shared_ptr<Track> create_track(const TrackParams& params) {
   auto track = std::make_shared<Track>(params);
   Output& o = output();
   std::lock_guard<std::mutex> guard(o.lock);
-  track->impl()->number = int(o.all.size()) + 1;
+  track->impl()->number = ++o.created;
+  track->impl()->capture = o.summary && o.capture;
   o.all.push_back(track->impl());
   o.active.push_back(track->impl());
   ensure_mixer_locked(o);
@@ -521,12 +674,32 @@ void release_track(const std::shared_ptr<Track>& track) {
   std::lock_guard<std::mutex> guard(o.lock);
   auto& a = o.active;
   a.erase(std::remove(a.begin(), a.end(), track->impl()), a.end());
+  // Kept for the summary only: a game opens and closes tracks for as long as it runs.
+  if (!o.summary) o.all.erase(std::remove(o.all.begin(), o.all.end(), track->impl()), o.all.end());
 }
 
 void configure_output(const OutputOptions& options) {
   Output& o = output();
   std::lock_guard<std::mutex> guard(o.lock);
   o.summary = options.summary;
+  o.capture = options.capture;
+}
+
+int track_count() {
+  Output& o = output();
+  std::lock_guard<std::mutex> guard(o.lock);
+  return o.created;
+}
+
+std::vector<int16_t> captured_samples(int number) {
+  Output& o = output();
+  std::lock_guard<std::mutex> guard(o.lock);
+  for (const auto& t : o.all) {
+    if (t->number != number) continue;
+    std::lock_guard<std::mutex> tg(t->lock);
+    return t->captured;
+  }
+  return {};
 }
 
 std::vector<std::string> output_summary() {
@@ -536,11 +709,14 @@ std::vector<std::string> output_summary() {
   if (!o.summary) return lines;
   for (const auto& t : o.all) {
     std::lock_guard<std::mutex> tg(t->lock);
+    const std::string channels = t->p.channels == 1   ? "mono"
+                                 : t->p.channels == 2 ? "stéréo"
+                                                      : std::to_string(t->p.channels) + " canaux";
     char line[256];
     std::snprintf(line, sizeof line,
                   "sortie audio : piste %d : %u Hz %s, %llu trames lues, %llu trames rendues, crête %d, "
                   "somme %016llx",
-                  t->number, t->p.sample_rate, t->p.channels == 1 ? "mono" : "stéréo",
+                  t->number, t->p.sample_rate, channels.c_str(),
                   static_cast<unsigned long long>(t->read), static_cast<unsigned long long>(t->rendered),
                   t->peak, static_cast<unsigned long long>(t->checksum));
     lines.push_back(line);

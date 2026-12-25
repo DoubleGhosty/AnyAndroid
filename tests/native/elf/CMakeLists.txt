@@ -184,5 +184,18 @@ foreach(abi x86_64 arm64)
     VERBATIM)
   list(APPEND exec_outputs ${exe})
 endforeach()
+# The sound of native code (test_native_audio.cpp), for both ABIs. Their imports of the platform's libraries
+# are left undefined, as those of the libraries above.
+foreach(lib ndk_opensles)
+  aa_elf_test_lib(libaa_${lib}test.so SOURCES ${lib}.c OPTIONS -fno-builtin -fstack-protector-strong)
+  set(out ${CMAKE_CURRENT_BINARY_DIR}/libaa_arm64${lib}.so)
+  add_custom_command(OUTPUT ${out}
+    COMMAND ${AA_CLANG} --target=aarch64-linux-android29 -fPIC -O2 -nostdlib -shared -fuse-ld=lld
+            -fno-builtin -Wl,-soname,libaa_arm64${lib}.so ${CMAKE_CURRENT_SOURCE_DIR}/${lib}.c -o ${out}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${lib}.c
+    COMMENT "clang : libaa_arm64${lib}.so"
+    VERBATIM)
+  list(APPEND outputs ${out})
+endforeach()
 add_custom_target(aa_elf_test_libs ALL DEPENDS ${outputs} ${arm} ${arm_calc} ${arm_imports} ${arm_callbacks} ${arm_atomics} ${arm_abi} ${arm_libc}
                   ${exec_outputs})
