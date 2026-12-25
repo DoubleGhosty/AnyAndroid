@@ -14,6 +14,7 @@ add_library(aa_bionic STATIC
   log.cpp
   looper.cpp
   math.cpp
+  math_long.cpp
   net.cpp
   process.cpp
   signals.cpp

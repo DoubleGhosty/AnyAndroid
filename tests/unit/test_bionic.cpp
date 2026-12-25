@@ -343,6 +343,15 @@ TEST(bionic_regular_expressions) {
   elf::Library& lib = f.linker.load("libaa_regextest.so");
   CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "regular_expressions")(), 0);
 }
+// The whole of libm: long double, complex numbers, fenv.h, BSD's functions (ndk_math.c).
+TEST(bionic_whole_libm) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_ndk_mathtest.so");
+  for (const char* name : {"long_doubles", "old_functions", "complex_numbers", "floating_environment"}) {
+    CHECK_EQ(std::string(name) + " " + std::to_string(fn<int(AA_SYSV*)()>(lib, name)()), std::string(name) + " 0");
+  }
+}
+
 TEST(bionic_umask_and_exec) {
   Fixture f;
   elf::Library& lib = f.linker.load("libaa_regextest.so");

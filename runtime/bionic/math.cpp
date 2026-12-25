@@ -1,6 +1,6 @@
 // libm: the host's math functions (same double and float results for the usual functions; both
 // follow IEEE 754), behind System V entry points. lround and lrint return a 64-bit long.
-// long double functions (binary128 on Android x86_64) are not provided.
+// The rest of libm is in math_long.cpp.
 
 #include <math.h>
 
@@ -55,7 +55,6 @@ double AA_SYSV bi_modf(double v, double* i) { return ::modf(v, i); }
 float AA_SYSV bi_modff(float v, float* i) { return ::modff(v, i); }
 double AA_SYSV bi_fma(double a, double b, double c) { return ::fma(a, b, c); }
 float AA_SYSV bi_fmaf(float a, float b, float c) { return ::fmaf(a, b, c); }
-int AA_SYSV bi_ilogb(double v) { return ::ilogb(v); }
 // nan/nanf: a quiet NaN (bionic's ignores the tag's payload the same way: 0x7ff8000000000000).
 double AA_SYSV bi_nan(const char*) { return ::nan(""); }
 float AA_SYSV bi_nanf(const char*) { return ::nanf(""); }
@@ -75,11 +74,11 @@ void add_math(Table& t) {
   t["nanf"] = addr(&bi_nanf);
   D(sin), D(cos), D(tan), D(asin), D(acos), D(atan), D(sinh), D(cosh), D(tanh), D(asinh), D(acosh), D(atanh);
   D(exp), D(exp2), D(expm1), D(log), D(log2), D(log10), D(log1p), D(logb), D(sqrt), D(cbrt);
-  D(fabs), D(floor), D(ceil), D(round), D(trunc), D(rint), D(nearbyint), D(erf), D(erfc), D(tgamma), D(lgamma);
+  D(fabs), D(floor), D(ceil), D(round), D(trunc), D(rint), D(nearbyint), D(erf), D(erfc), D(tgamma);
   DD(atan2), DD(pow), DD(hypot), DD(fmod), DD(remainder), DD(copysign), DD(fmin), DD(fmax), DD(fdim), DD(nextafter);
   F(sinf), F(cosf), F(tanf), F(asinf), F(acosf), F(atanf), F(sinhf), F(coshf), F(tanhf), F(asinhf), F(acoshf), F(atanhf);
   F(expf), F(exp2f), F(expm1f), F(logf), F(log2f), F(log10f), F(log1pf), F(logbf), F(sqrtf), F(cbrtf);
-  F(fabsf), F(floorf), F(ceilf), F(roundf), F(truncf), F(rintf), F(nearbyintf), F(erff), F(erfcf), F(tgammaf), F(lgammaf);
+  F(fabsf), F(floorf), F(ceilf), F(roundf), F(truncf), F(rintf), F(nearbyintf), F(erff), F(erfcf), F(tgammaf);
   FF(atan2f), FF(powf), FF(hypotf), FF(fmodf), FF(remainderf), FF(copysignf), FF(fminf), FF(fmaxf), FF(fdimf), FF(nextafterf);
   t["lround"] = addr(&bi_lround);
   t["lroundf"] = addr(&bi_lroundf);
@@ -101,9 +100,9 @@ void add_math(Table& t) {
   t["modff"] = addr(&bi_modff);
   t["fma"] = addr(&bi_fma);
   t["fmaf"] = addr(&bi_fmaf);
-  t["ilogb"] = addr(&bi_ilogb);
   t["sincos"] = addr(&bi_sincos);
   t["sincosf"] = addr(&bi_sincosf);
+  add_math_long(t);
 }
 
 }  // namespace aa::bionic

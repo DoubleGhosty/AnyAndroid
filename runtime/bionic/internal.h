@@ -57,6 +57,7 @@ void add_memory(Table& t);
 void add_string(Table& t);
 void add_stdlib(Table& t);
 void add_math(Table& t);
+void add_math_long(Table& t);  // math.cpp's, after its own
 void add_stdio(Table& t);
 void add_files(Table& t);
 void add_threads(Table& t);

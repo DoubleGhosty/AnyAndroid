@@ -400,6 +400,15 @@ TEST(arm64_results_in_memory) {
   });
 }
 
+// libm's long double and complex numbers, which AAPCS64 passes in other registers (ndk_math.c).
+TEST(arm64_whole_libm) {
+  with_library("libaa_arm64ndk_math.so", "libm", [&](const elf::Library& lib) {
+    for (const char* name : {"long_doubles", "old_functions", "complex_numbers", "floating_environment"}) {
+      CHECK_EQ(std::string(name) + " " + std::to_string(int32_t(call(lib, name))), std::string(name) + " 0");
+    }
+  });
+}
+
 // The checks of test_bionic.cpp on libz, scanf and regex.h (compress.c, regex.c), built for arm64:
 // their variadic calls (fscanf, gzprintf), structures and callbacks through the translator.
 TEST(arm64_zlib_scanf_and_regex) {

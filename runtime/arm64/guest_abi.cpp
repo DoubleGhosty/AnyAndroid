@@ -340,6 +340,66 @@ uint64_t AA_SYSV g_getauxval(uint64_t type) {
   return 0;
 }
 
+// --- complex numbers ---------------------------------------------------------------------------------
+
+// AAPCS64 passes and returns a _Complex as a homogeneous aggregate, each part in a vector register
+// of its own. System V packs a float _Complex into one register and keeps a long double _Complex
+// in memory; a double _Complex is the same on both sides.
+__extension__ typedef __complex__ float ComplexFloat;
+__extension__ typedef __complex__ float __attribute__((mode(TC))) ComplexQuad;  // of __float128, as quadmath.h
+struct TwoRegisters {  // returned in %xmm0 and %xmm1
+  double first, second;
+};
+template <typename C, typename T>
+C complex_of(T re, T im) {
+  C z;
+  __real__ z = re;
+  __imag__ z = im;
+  return z;
+}
+TwoRegisters two_registers(ComplexFloat z) {
+  const float parts[2] = {__real__ z, __imag__ z};
+  TwoRegisters r{};
+  std::memcpy(&r.first, &parts[0], 4);
+  std::memcpy(&r.second, &parts[1], 4);
+  return r;
+}
+// No C type returns two binary128 in %xmm0 and %xmm1: the last thing the function does.
+#define AA_RETURN_QUADS(value)                              \
+  const ComplexQuad result = value;                         \
+  __asm__ volatile("movdqu %0, %%xmm0\n\tmovdqu %1, %%xmm1" \
+                   : : "m"(__real__ result), "m"(__imag__ result) : "xmm0", "xmm1")
+#define AA_COMPLEX_FUNCTIONS(X) \
+  X(cacos) X(cacosh) X(casin) X(casinh) X(catan) X(catanh) X(ccos) X(ccosh) X(cexp) X(clog) X(csin) X(csinh) \
+  X(csqrt) X(ctan) X(ctanh) X(cproj) X(conj)
+#define AA_REAL_FUNCTIONS(X) X(cabs) X(carg) X(creal) X(cimag)
+#define X(name)                                                                                                   \
+  TwoRegisters AA_SYSV g_##name##f(float re, float im) {                                                          \
+    return two_registers(shim<ComplexFloat(AA_SYSV*)(ComplexFloat)>(#name "f")(complex_of<ComplexFloat>(re, im))); \
+  }                                                                                                               \
+  void AA_SYSV g_##name##l(__float128 re, __float128 im) {                                                        \
+    AA_RETURN_QUADS(shim<ComplexQuad(AA_SYSV*)(ComplexQuad)>(#name "l")(complex_of<ComplexQuad>(re, im)));         \
+  }
+AA_COMPLEX_FUNCTIONS(X)
+#undef X
+#define X(name)                                                                                         \
+  float AA_SYSV g_##name##f(float re, float im) {                                                       \
+    return shim<float(AA_SYSV*)(ComplexFloat)>(#name "f")(complex_of<ComplexFloat>(re, im));             \
+  }                                                                                                     \
+  __float128 AA_SYSV g_##name##l(__float128 re, __float128 im) {                                        \
+    return shim<__float128(AA_SYSV*)(ComplexQuad)>(#name "l")(complex_of<ComplexQuad>(re, im));          \
+  }
+AA_REAL_FUNCTIONS(X)
+#undef X
+TwoRegisters AA_SYSV g_cpowf(float re, float im, float power_re, float power_im) {
+  return two_registers(shim<ComplexFloat(AA_SYSV*)(ComplexFloat, ComplexFloat)>("cpowf")(
+      complex_of<ComplexFloat>(re, im), complex_of<ComplexFloat>(power_re, power_im)));
+}
+void AA_SYSV g_cpowl(__float128 re, __float128 im, __float128 power_re, __float128 power_im) {
+  AA_RETURN_QUADS(shim<ComplexQuad(AA_SYSV*)(ComplexQuad, ComplexQuad)>("cpowl")(
+      complex_of<ComplexQuad>(re, im), complex_of<ComplexQuad>(power_re, power_im)));
+}
+
 }  // namespace
 
 uint64_t guest_hwcap() {
@@ -358,6 +418,9 @@ uintptr_t guest_override(std::string_view name) {
         {"__open_2", f(&g_open_2)},     {"__openat_2", f(&g_openat_2)},   {"fcntl", f(&g_fcntl)},
         {"epoll_ctl", f(&g_epoll_ctl)}, {"epoll_wait", f(&g_epoll_wait)}, {"epoll_pwait", f(&g_epoll_pwait)},
         {"syscall", f(&g_syscall)},     {"getauxval", f(&g_getauxval)},   {"mallinfo", f(&g_mallinfo)},
+#define X(name) {#name "f", f(&g_##name##f)}, {#name "l", f(&g_##name##l)},
+        AA_COMPLEX_FUNCTIONS(X) AA_REAL_FUNCTIONS(X) X(cpow)
+#undef X
     };
   }();
   auto it = kOverrides.find(std::string(name));
