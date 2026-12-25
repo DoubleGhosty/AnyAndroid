@@ -1095,6 +1095,12 @@ privilèges des tâches accélérées et lancées par l'utilisateur, déclencheu
   ([ADR-005](adr/ADR-005-systeme-de-fichiers-virtuel.md), `--apex-cache`). DeskClock jusqu'à `onResume`,
   trois paires alternées, machine au repos : 7,4, 5,7 et 5,7 s avant, 3,9, 3,8 et 3,9 s après
   (sortie identique) ; 7,9 s au lancement qui remplit le cache.
+- **Démarrage (25 décembre)** : DeskClock jusqu'à sa première image, trois paires alternées, machine au
+  repos : 3,9 s avant, 1,83 s après ; mémoire engagée au plus haut par ses deux processus : 2 268 Mio
+  avant, 1 020 après. Images et sorties identiques avant et après (DeskClock, `basic-activity`,
+  `platform-demo`). Détail dans [HANDOFF.md §8.4](HANDOFF.md) ; le processus de l'application préparé pendant
+  que `system_server` démarre est décrit par l'[ADR-011](adr/ADR-011-processus-multiples.md) (P6, e2e
+  `process-prepared` et `process-prepared-off`). Reste lent : tout ce qui interprète beaucoup de bytecode.
 
 - **Densité (corrigé le 23 octobre)** : jusque-là, la configuration donnée à l'application
   n'avait pas de `densityDpi` : tout était mis en page à 160 dpi (barre d'action de 56 pixels au

@@ -221,8 +221,8 @@ d'`appops` gardés entre deux exécutions, les octrois par défaut des paquets d
   l'utilisateur accepte).
 - *Effort* : L. *Utilisateur* : décisions (forme de distribution, certificat de signature).
 
-**Performance.** Le bytecode est interprété, sans JIT. GmsCore met encore environ 18 s à
-démarrer. Chaque processus refait l'amorçage. *Mesuré le 23 décembre* (`tools/dev/sample.cpp`,
+**Performance.** Le bytecode est interprété, sans JIT. Chaque processus refait l'amorçage ; le processus
+principal de l'application le fait pendant que `system_server` démarre (ADR-011, P6). *Mesuré le 23 décembre* (`tools/dev/sample.cpp`,
 profileur par échantillonnage) : le premier poste n'était pas l'interpréteur mais l'ouverture des
 modules APEX (66 % du temps de calcul du démarrage de DeskClock : décompression des `.capex` et
 CRC). Après inflate par table et boucle rapide, CRC par PCLMULQDQ, image des APEX lue en place,
@@ -231,9 +231,10 @@ basic-activity jusqu'à sa 1re image 20,8-21,7 s -> 8,4-9,3 s, DeskClock jusqu'�
 13,6 s (23,2 s au premier lancement) -> 5,8 s (24 décembre, 3 paires alternées, machine au repos, même image). Les `.capex` décompressés sont
 gardés d'un lancement à l'autre depuis le 24 décembre (`--apex-cache`, ADR-005). DeskClock jusqu'à `onResume` : de
 5,7 s à 3,9 s (trois paires alternées ; 7,9 s au lancement qui remplit le cache), sortie identique.
-*Comment*, pour la suite : une image préchargée des classes du framework
-(ce qui tiendrait lieu de zygote, puisque `fork` n'existe pas sous Windows), puis un JIT x86_64 ou
-une compilation à l'avance. *Effort* : XL.
+Le 25 décembre (HANDOFF §8.4) : sa première image de 3,9 s à 1,83 s, et de 2 268 à 1 020 Mio engagés au plus haut.
+*Comment*, pour la suite : mesurer le débit de l'interpréteur sur une application lourde, puis un JIT x86_64 ou
+une compilation à l'avance ; ensuite seulement une image du tas et des classes du framework, si
+l'initialisation des classes domine encore. *Effort* : XL.
 
 **Sécurité et isolation.** Le modèle de menaces traite le code Android comme non fiable. Pourtant,
 le code natif des `.so` tourne directement dans le processus, avec tous les droits de l'utilisateur

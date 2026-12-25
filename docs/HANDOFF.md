@@ -59,7 +59,9 @@ t'arrête que pour ce qui relève vraiment de son choix (voir §2 et §3).
   pousser, jamais de `--force`. N'ouvre pas de pull request sans demande explicite.
 - **Un `git worktree` par agent**, avec son propre dossier de construction (`C:/aa-<sujet>`). Ne copie
   jamais `AA_HOST_DEX` ni `AA_SAMPLES_DIR` d'un autre `CMakeCache.txt` : ils désignent les fichiers de
-  l'autre construction, qui seraient écrasés. Deux agents au plus.
+  l'autre construction, qui seraient écrasés. Deux agents au plus. Depuis le 25 décembre, l'un d'eux travaille
+  dans `C:\aa-cli` (branche `dev-cli`) : il commite sans pousser et ne touche ni à STATUS, ni à HANDOFF, ni à
+  RESTE-A-FAIRE ; son travail est relu, ses tests relancés, puis ses commits repris dans `main`.
 - **Commits** : un commit par avancée cohérente, message en français avec un titre
   `type(étape/jalon): résumé` (ex. `feat(G3/J4): …`, `fix(vfs): …`) et un corps qui explique le
   pourquoi et la preuve, avec les nombres exacts. **Aucune ligne `Co-Authored-By` ni mention d'une
@@ -365,6 +367,7 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
 | Dossier | Branche | Contenu | Que faire |
 |---|---|---|---|
 | `C:\AnyAndroid` | `main` | l'arbre principal (jonction vers `Downloads\AnyAndroid-main (1)\AnyAndroid-main`), construction `build-aa` | travailler ici |
+| `C:\aa-cli` | `dev-cli` | le deuxième agent (§3), sa construction dans `C:\aa-cli\build` | garder ; y écrire seulement quand il est arrêté |
 | `C:\aa-perf` | `dev-perf` | fusionné dans `main` le 24 décembre (`dev-perf-avant-rebase` garde l'original) | supprimable |
 | `C:\aa-gl3` | `dev-gl3` | rien : l'agent a été arrêté pendant la première construction ; GL3 a été fait dans `main` | supprimable |
 | `C:\aa-dev` | `dev-egl14` | déjà dans `main` | supprimable |
@@ -382,8 +385,26 @@ d'une classe tableau. Pour profiler : `tools/dev/sample.cpp`.
 5,7 s à 3,9 s (trois paires alternées ; 7,9 s au lancement qui remplit le cache), sortie identique.
 Le cache est dans `%LOCALAPPDATA%\AnyAndroid\apex` (431 Mo pour la GSI, un dossier par image), partagé par
 tous les `--data-dir` ; `--apex-cache <dossier|none>` le déplace ou l'enlève. Les tests ont le leur dans
-`build-aa/apex-cache`. Un module gardé est relu et vérifié (taille, CRC-32) à chaque ouverture ; abîmé, il est
-refait. Une image inutilisée depuis 30 jours perd le sien ([ADR-005](adr/ADR-005-systeme-de-fichiers-virtuel.md)).
+`build-aa/apex-cache`. Un module gardé est relu et vérifié (taille, CRC-32) une fois, puis seulement si sa taille ou
+sa date change ; abîmé, il est refait. Une image inutilisée depuis 30 jours perd le sien
+([ADR-005](adr/ADR-005-systeme-de-fichiers-virtuel.md)).
+
+**Démarrage, suite (25 décembre).** DeskClock jusqu'à sa première image, trois paires alternées, machine au
+repos : de 3,9 s à 1,83 s (8,5 s au premier lancement d'un exécutable neuf, que l'antivirus lit en entier : jette
+la première mesure). Mémoire engagée au plus haut par les deux processus : de 2 268 à 1 020 Mio. Images et sorties
+identiques avant et après pour DeskClock, `basic-activity` et `platform-demo`. Ce qui a été fait :
+- inodes, répertoires et liens de l'image lus une seule fois (`runtime/image/filesystem.*`) ;
+- archives d'amorçage projetées en mémoire et DEX analysés en parallèle (`common/mapped_file.*`,
+  `common/parallel.h`). Tant qu'un processus tourne, Windows refuse donc de remplacer les `.jar` de `--bootclasspath` ;
+- pas de collecte pendant les dix premières secondes d'un processus, sauf si le tas grossit trop
+  (`ro.gc_startup_ms`), comme `Heap::PostForkChildAction` d'ART ;
+- processus principal préparé pendant que `system_server` démarre (ADR-011, P6 ; `--no-prepared` pour comparer) ;
+- CRC-32 des modules gardés et locales des polices : calculés seulement quand il le faut.
+
+Profil refait ensuite (trois lancements, fils principaux) : 92 % des échantillons passent par l'interpréteur,
+45 % sous une initialisation de classe ; 13 % de `system_server` cherche encore des chemins (`Vfs::resolve`), et
+l'application attend un autre processus 10 % du temps. Outils : `tools/dev/sample.cpp`, `exec --profile`. Une mesure
+de vitesse prise pendant qu'autre chose compile ne vaut rien.
 
 Les autres dossiers `build-*` de l'arbre principal (`build-extract`, `build-media`, `build-perm`,
 `build-exec`, `build-clip`, `build-arm64`…) sont des constructions d'agents terminés, ignorées par git.
@@ -507,8 +528,9 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 
 ## 9. Prochaines étapes, dans l'ordre
 
-1. **Démarrage, suite** : refaire un profil (`tools/dev/sample.cpp`) maintenant que les modules APEX sont
-   gardés décompressés, puis une image préchargée des classes.
+1. ~~**Démarrage, suite**~~ : profil refait et coûts évitables retirés le 25 décembre (§8.4) ; le processus
+   principal préparé d'avance tient lieu d'image préchargée des classes, qui demanderait de figer le tas et les
+   statiques dans un fichier (à reprendre avec le point 10, si l'interprétation cesse de dominer).
 2. ~~Défauts 1 à 4 du §8.5 (EGL et GLES)~~ : faits le 24 décembre.
 3. **GL3** (ADR-014) : ~~`libEGL.so`, `libGLESv2.so` et `ANativeWindow` pour le code natif, puis
    `NativeActivity`~~ : faits le 24 décembre. Reste son critère : un jeu d'F-Droid qui dessine en GLES
