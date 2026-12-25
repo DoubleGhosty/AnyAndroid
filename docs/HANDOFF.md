@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j5                               # 176 suites, environ 25 min ; rien d'autre sur la machine
+ctest -j5                               # 185 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -252,14 +252,33 @@ Pièges connus :
   `platform/external/skia/+/refs/heads/main/src/core/...`. Range-les dans un dossier de travail
   hors du dépôt.
 
-## 8. Où en est le projet (23 décembre 2026)
+## 8. Où en est le projet (25 décembre 2026)
 
-Cette section dit l'état **vérifié** au soir du 23 décembre, `main` au commit `1dd2dec`. Le détail
+Cette section dit l'état **vérifié** au soir du 25 décembre. Le détail
 des preuves est dans [STATUS.md](STATUS.md), la liste longue de ce qui manque dans
 [RESTE-A-FAIRE.md](RESTE-A-FAIRE.md). L'ancien relevé d'octobre suit au §8.6.
 
-**Tout est arrêté** : le propriétaire a stoppé les agents. Aucun travail n'est en cours. Ne relance
-rien de ce qu'ils faisaient sans avoir lu §8.4.
+**Pour reprendre.** Le propriétaire a demandé une pause le 25 décembre au soir. Tout est commité dans la
+branche `main` **locale**, mais **rien de ce soir n'est poussé**, depuis « caractères larges, iconv… » jusqu'à cette note.
+Le deuxième agent est arrêté et ses deux commits sont relus et repris. À faire d'abord :
+- comprendre deux échecs de la campagne du 25 décembre au soir (`ctest -j5`, relevée avant sa fin, à 153 suites sur
+  185) : `process-media-player-video` et `process-native-media`. Cause **non établie**. Le second venait de réussir dans
+  un lot plus petit, sur la même construction ; le premier n'a pas été relancé. À voir : la charge, ou les
+  changements du mélangeur (`audio_flinger.cpp`) venus avec OpenSL ES et AAudio ;
+- campagne complète (`ctest -j5`, 185 suites), entièrement verte ;
+- `git fetch origin && git rebase origin/main`, push sur `main`, lecture de la CI Windows ;
+- remettre `dev-cli` (`C:\aa-cli`) sur `origin/main`.
+
+Ensuite, dans cet ordre :
+1. **Finir `libc`** : 603 symboles absents, par familles dans RESTE-A-FAIRE §2.1 ; puis `libdl`, `liblog`, `libz`,
+   `libjnigraphics`, `libandroid`. Modèles : `runtime/bionic/calendar.cpp` (code d'après la source de bionic) et
+   `tests/native/elf/ndk_time.c` (test compilé pour les deux architectures). Mesure : `tools/dev/ndk_coverage.py`.
+2. **Le Play Store plante de temps en temps en arrière-plan** (défaut 12 du §8.5).
+3. **Fin des plantages** : dialogue d'une application qui plante sans cesse, processus « mauvais » (`AppErrors`).
+4. Les points 6, 8, 9 et 10 du §9.
+
+Pour un deuxième agent, des sujets indépendants : extracteur Ogg, délais de l'encodeur AAC, MP4 fragmenté,
+extracteurs Matroska et TS.
 
 ### 8.1 Ce qui marche
 
@@ -285,6 +304,9 @@ test automatique.
 | Vidéo sur une `Surface` | `MediaCodec` et `AMediaCodec` vers une fenêtre ou une `SurfaceTexture` : heure, rotation, couleurs, `onFrameRendered` | e2e `process-video`, `process-video-texture`, `process-native-video`, `-arm64` ; tests `video_output_*` |
 | Vidéo dans `MediaPlayer` | MP4 H.264 et AAC, `VideoView`, `seekTo`, boucle, rotation, pistes | e2e `process-video-view`, `process-media-player-video` |
 | `SurfaceTexture` | images d'un `Canvas`, d'EGL ou d'un codec en texture externe | e2e `process-surface-texture` |
+| Son natif | `libOpenSLES` (lecteur sur file de tampons) et `libaaudio` (écriture et rappels), x86_64 et arm64 | e2e `process-native-sound`, `-arm64` ; tests `opensles_*`, `aaudio_*` |
+| Plantage | « FATAL EXCEPTION », processus tué, écran d'en dessous relancé avec son état | e2e `process-crash*` |
+| Langue et fuseau | ceux de Windows avec `--window`, ou `--locale` et `--timezone` | e2e `process-region*` ; à la main sur un Windows français |
 | `libmediandk` | `AMediaFormat`, `AMediaExtractor`, `AMediaCodec` (synchrone et par rappels) pour les `.so` x86_64 et arm64 | e2e `process-native-media`, `-arm64` ; tests `mediandk_*` |
 | OpenGL ES (ADR-014) | EGL10, EGL14, GLES 2.0 et 3.0, `GLUtils`, `SurfaceView` ; `libEGL`, `libGLESv2`, `ANativeWindow` natifs | e2e `process-gl-triangle`, `-texture`, `-egl14`, `-native`, `-native-arm64` |
 | `NativeActivity` | application sans code Java : fenêtre, `AInputQueue`, `ALooper_pollOnce`, `AAssetManager`, `AConfiguration`, état gardé à la rotation | e2e `process-native-activity`, `-arm64` |
@@ -293,10 +315,10 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **176 suites** en configuration complète (171 e2e) et **302 tests unitaires**. La CI
+- `main` compte **185 suites** en configuration complète (180 e2e) et **323 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **Les 176 suites sont vertes en un seul passage** avec EGL, GLES, `NativeActivity` et `libmediandk` natifs
-  (25 décembre, `ctest -j5`, 1263 s, aucune sautée).
+- **Dernière campagne entièrement verte : 176 suites** (25 décembre, `ctest -j5`, 1263 s, aucune sautée), avant les
+  commits du soir. Les tests de chaque commit du soir ont été lancés à part ; la campagne des 185 n'a pas été relue.
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
 - Ne lance pas `ctest` sous `timeout` : à l'échéance, `timeout` tue les programmes en cours et `ctest` les
@@ -348,6 +370,8 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
   `scanf` et de `regex.h` écrites pour elles ne sont appelées que par nos tests.
 - **`libmediandk`** : essayée avec nos échantillons et les tests unitaires, jamais par WebRTC ni un vrai
   lecteur. Pas d'encodeur ni d'`AMediaMuxer`.
+- **Son natif** : vérifié sur les échantillons du mélangeur, jamais écouté sur une vraie sortie ni essayé avec un vrai
+  jeu (Oboe, FMOD). La réduction de plus de deux canaux n'a pas été comparée à `audio_utils`.
 - **Vidéo sur une `Surface`** : essayée avec nos échantillons seulement (H.264 8 bits), jamais avec un vrai lecteur
   (ExoPlayer, VLC). En 1920x1080, mesurée à 60 images par seconde pour une seule vidéo, sans autre charge.
   Aucun test automatique ne garde cette vitesse.
@@ -367,7 +391,7 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
 | Dossier | Branche | Contenu | Que faire |
 |---|---|---|---|
 | `C:\AnyAndroid` | `main` | l'arbre principal (jonction vers `Downloads\AnyAndroid-main (1)\AnyAndroid-main`), construction `build-aa` | travailler ici |
-| `C:\aa-cli` | `dev-cli` | le deuxième agent (§3), sa construction dans `C:\aa-cli\build` | garder ; y écrire seulement quand il est arrêté |
+| `C:\aa-cli` | `dev-cli` | le deuxième agent (§3), sa construction dans `C:\aa-cli\build` ; arrêté le 25 décembre, ses commits repris dans `main` | garder ; y écrire seulement quand il est arrêté |
 | `C:\aa-perf` | `dev-perf` | fusionné dans `main` le 24 décembre (`dev-perf-avant-rebase` garde l'original) | supprimable |
 | `C:\aa-gl3` | `dev-gl3` | rien : l'agent a été arrêté pendant la première construction ; GL3 a été fait dans `main` | supprimable |
 | `C:\aa-dev` | `dev-egl14` | déjà dans `main` | supprimable |
@@ -442,6 +466,12 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 10. **Descripteurs surveillés** par sondage toutes les 10 ms, faute d'`epoll`.
 11. **Exécutables** : toute application peut lancer un ELF de ses données ; Android l'interdit depuis
     l'API 29 (W^X).
+12. **Le Play Store plante de temps en temps en arrière-plan** à côté de GmsCore (vu dans deux passages sur trois de
+    `process-gmscore-settings`, qui reste vert) : `VpaService` passe au premier plan avec le type `systemExempted`, et
+    `ActiveServices.validateForegroundServiceType` lui refuse les permissions `SCHEDULE_EXACT_ALARM`,
+    `USE_EXACT_ALARM` ou l'opération `activate_vpn`. Un téléphone les accorde sans doute à une application privilégiée ;
+    cause non cherchée (permission non accordée par `PackageService`, ou `appops`). On ne sait pas si le défaut existait
+    avant que les plantages soient journalisés.
 
 ### 8.6 Relevé antérieur (octobre à mi-décembre) et étiquettes
 
@@ -540,8 +570,8 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 4. ~~**GL4** : Gallery2 en e2e, relecture asynchrone des images~~ : faits le 25 décembre.
 5. ~~**`SurfaceTexture`**, sortie vidéo de `MediaCodec` et d'`AMediaCodec` sur une `Surface`~~ : faits le
    25 décembre, puis la vidéo de `MediaPlayer` et de `VideoView` (`file_player.cpp`).
-6. **G4** : signaux de l'invité ARM64, `libandroid` complète, versions de symboles ELF, état AF_UNIX entre
-   processus.
+6. **G4** : le reste de `libc` (§8, « Pour reprendre »), signaux de l'invité ARM64, `libandroid` complète, versions de
+   symboles ELF, état AF_UNIX entre processus.
 7. **Média** : MP4 fragmenté, extracteurs Ogg, Matroska et TS (le MP3 est fait), retrait des délais de
    l'encodeur AAC, encodeurs ; dans `MediaPlayer`, vitesse de lecture, sous-titres et flux réseau.
 8. **Intégration** : saisie composée (TSF), actions et icônes des notifications, plusieurs fenêtres.
@@ -564,9 +594,8 @@ recevoir un message FCM (critère de sortie de G5) ; Gmail.
 **Décisions du propriétaire** : licence du projet, lanceur et installateur, isolation par AppContainer,
 rendu matériel des vues (`TextureView`), ARM 32 bits, téléchargement d'ANGLE.
 
-Pourcentages : G0 à G3 100 %, G4 91 %, G5 52 %, total ≈ 88 %. Ils n'ont pas été relevés pour le travail
-du 23 décembre. OpenGL, le média et la vitesse ne comptent dans aucune
-étape.
+Pourcentages : G0 à G3 100 %, G4 92 %, G5 52 %, total ≈ 88 %. OpenGL, le média et la vitesse ne comptent dans
+aucune étape.
 
 ### 9.1 Historique détaillé des étapes (jusqu'au 23 décembre)
 
@@ -1116,3 +1145,13 @@ mal passé, pour que cela ne se reproduise pas (les règles correspondantes sont
    Vérifie qu'un composant fonctionne, pas qu'il existe.
 7. **Une vérification qui ne voit pas tout rassure à tort.** `check_handle_kinds` ignorait 41 tables sur 75,
    dont deux doublons réels.
+
+### Leçons du 25 décembre
+
+1. **La leçon 5 encore.** Le commit « plantage d'une application » fait appeler `RuntimeInit.commonInit`, qui attache l'étiqueteur de sockets
+   d'Android : `TrafficStats` n'avait pas ses natives, et GmsCore plantait en boucle. Le commit était fait quand
+   `process-gmscore-settings` l'a montré (réparé par « étiquettes de trafic des sockets », avant tout push). Un changement du démarrage des
+   processus se commite après les tests de GmsCore et du Play Store.
+2. **CMake par le chemin sans accent.** `cmake build-aa` depuis la jonction retient le vrai chemin (`C:\Users\Léo\…`)
+   et javac ne trouve plus les sources (« package android.app.appsearch.aidl does not exist »). Toujours
+   `cmake -S C:/AnyAndroid -B C:/AnyAndroid/build-aa`.

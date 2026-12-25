@@ -74,7 +74,7 @@ bornée), liblog écrit vers un puits fourni par le processus (logcat sur stderr
 `DT_NEEDED` vers `libc.so`, `libm.so`, `libdl.so` ou `liblog.so` n'ouvre aucun fichier : le
 `Linker` le satisfait par les shims (`HostLibrary`). Les `va_list` du `.so` sont lues à la main
 (`SysvVaList`) ; le `long double` d'Android x86_64 est un binaire128, réduit en `double` pour
-l'affichage. Prouvé par les tests unitaires `bionic_*` sur `libaa_bionictest.so` (clang et lld,
+l'affichage (jusqu'au 25 décembre ; affiché et lu en entier depuis). Prouvé par les tests unitaires `bionic_*` sur `libaa_bionictest.so` (clang et lld,
 `x86_64-linux-android26`, `DT_NEEDED` vers les quatre bibliothèques système), pas encore sur le
 vrai framework. Restent hors de J5 : `pthread_create`, signaux, sockets, `mmap`, locale et
 caractères larges, `scanf`, TLS ELF et `%fs` (le protecteur de pile lit `%fs:0x28` : J8).

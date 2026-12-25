@@ -18,7 +18,7 @@ qu'il doit accepter, ou une décision qui lui revient.
 | G1 Runtime | 100 % | fait |
 | G2 libcore AOSP | 100 % | fait (0 native manquante) |
 | G3 framework.jar, application AOSP | 100 % | fait (DeskClock, Calendar, Settings…) |
-| G4 Couche native ELF | 91 % | les écarts de l'ABI ARM64, les signaux, la mémoire partagée, `libandroid` |
+| G4 Couche native ELF | 92 % | les écarts de l'ABI ARM64, les signaux, la mémoire partagée, `libandroid` |
 | G5 microG puis GApps | 52 % | critère de l'ADR-002 : « GSF + GmsCore démarrent, connexion d'un compte de test, **notification FCM reçue** » ; puis le Play Store qui installe |
 | **Total pondéré** | **≈ 88 %** | |
 
@@ -31,7 +31,7 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 
 ## 2. Par étape
 
-### 2.1 G4 : code natif (91 %)
+### 2.1 G4 : code natif (92 %)
 
 **ABI ARM64 incomplète** (STATUS G4 « Pas encore », ADR-013 « Écarts connus »).
 - *Manque* : les structures de plus de 16 octets passées ou rendues par valeur (AAPCS64 : par
@@ -81,10 +81,17 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 
 **Bibliothèques NDK de la plateforme.**
 - *Mesure* : `tools/dev/ndk_coverage.py` compare les symboles des vraies bibliothèques de l'image aux
-  nôtres (une bibliothèque dont un symbole manque ne se charge pas). Le 25 décembre : `libm` 286/286,
-  `libc` 676/1454, `liblog` 18/56, `libz` 60/99, `libandroid` 215/459, `libmediandk` 237/379, GLES 2/3
-  409/846 ; rien pour `libaaudio`, `libOpenSLES`, `libvulkan`, `libbinder_ndk`, `libcamera2ndk`,
-  `libamidi` et `libsync`.
+  nôtres (une bibliothèque dont un symbole manque ne se charge pas). Le 25 décembre au soir : `libm` 286/286,
+  `libaaudio` 89/89, `libOpenSLES` 56/56, `libc` 851/1454, `liblog` 18/56, `libdl` 6/12, `libz` 60/99,
+  `libandroid` 215/459, `libmediandk` 237/379, GLES 2/3 409/846 ; rien pour `libvulkan`, `libbinder_ndk`,
+  `libcamera2ndk`, `libamidi` et `libsync`.
+- *Manque à `libc`*, par familles : aléatoire, recherche (`tsearch`, `hsearch`…), chaînes, `getopt`, fils C11,
+  barrières, verrous tournants et variantes `clock` de `pthread`, attributs de `posix_spawn`, utilisateurs et
+  groupes, `glob`, `fts`, `ftw`, `scandir`, `xattr`, fonctions `*at` et `preadv`, terminaux, signaux, minuteries,
+  `inotify`, IPC de System V, `netdb` et résolveur, compléments de `malloc`, `backtrace`, `getauxval`.
+- *Manque au son natif* : enregistrement (`AudioRecord`, permission `RECORD_AUDIO`), sources URI, descripteur et
+  `AndroidBufferQueue` d'OpenSL ES, effets, `AcquireJavaProxy`, vitesse sans changement de hauteur, liste des
+  périphériques (`getDeviceIds`), rappels de déconnexion et de routage, essai d'un jeu réel sous Oboe ou FMOD.
 - *Manque* : `libjnigraphics` ne gère que les `Bitmap` ARGB_8888. `libandroid` a
   `ALooper`, `ANativeWindow`, `ANativeActivity`, `AInputQueue`, `AAssetManager`, `AConfiguration`,
   `AChoreographer` et `ASensorManager` (sans capteur) depuis le 24 décembre ; il lui manque

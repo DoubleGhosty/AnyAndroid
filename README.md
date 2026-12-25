@@ -171,7 +171,9 @@ avec son APK téléchargé dans `C:/aosp/microg` et le paquet `com.google.androi
 | `anyandroid image ls` / `image cat` | parcourt une image système Android et en extrait des fichiers |
 | `anyandroid help` | toutes les commandes et options |
 
-Dans une fenêtre : clic = toucher, molette = défilement, Échap = bouton Retour. Avant d'exécuter
+Dans une fenêtre : clic = toucher, molette = défilement, Échap = bouton Retour. L'application prend la
+langue et le fuseau horaire de Windows ; `--locale fr-CA` et `--timezone America/Montreal` en choisissent
+d'autres. Avant d'exécuter
 le code d'un APK, `run` demande une confirmation.
 
 ## Limites
@@ -198,7 +200,7 @@ le code d'un APK, `run` demande une confirmation.
 | G1 | La machine virtuelle : fils, mémoire, réflexion, JNI | terminée |
 | G2 | La vraie bibliothèque Java d'Android (libcore) | terminée |
 | G3 | Le vrai framework : activités, fenêtres, dessin, texte, son | terminée |
-| G4 | Le code natif des applications (`.so`) | 91 % |
+| G4 | Le code natif des applications (`.so`) | 92 % |
 | G5 | Les services Google : microG, puis les GApps | 52 % |
 
 Chaque avancée est prouvée par des tests automatiques sur les vraies applications d'Android ; le
