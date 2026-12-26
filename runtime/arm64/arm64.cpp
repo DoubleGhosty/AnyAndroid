@@ -67,8 +67,9 @@ enum class VaKind : uint8_t { kNone, kPrintf, kWidePrintf, kScanf, kWideScanf, k
 // address AAPCS64 passes in X8 and System V as a hidden first argument.
 // by_value: an argument that is a structure on the stack for System V (guest_by_value).
 // variadic: the guest calls the "..." function, `host` is the one that takes a va_list instead.
+// function: the host's function under the symbol's name (`host`, unless variadic).
 struct Import {
-  uintptr_t host = 0;
+  uintptr_t host = 0, function = 0;
   VaKind va = VaKind::kNone;
   uint8_t format_arg = 0, va_arg = 0;
   bool variadic = false;
@@ -151,12 +152,13 @@ constexpr std::pair<std::string_view, std::string_view> kVariadic[] = {
     {"error_at_line", "error_at_line$va"},
 };
 
+constexpr size_t kTrampolineChunk = 64 * 1024, kTrampolineSize = 16;
 struct Imports {
   std::mutex lock;
   std::vector<Import> entries;
   std::unordered_map<uintptr_t, uintptr_t> trampolines;  // host function -> trampoline
-  uint8_t* chunk = nullptr;
-  size_t used = 0, size = 0;
+  std::vector<uint8_t*> chunks;                          // of kTrampolineChunk bytes; the last one is filled
+  size_t used = kTrampolineChunk;                        // of the last chunk
 };
 Imports& imports() {
   static Imports* i = new Imports();  // used by threads until the process ends
@@ -188,6 +190,7 @@ uintptr_t import_symbol(uintptr_t host, std::string_view name) {
   if (auto it = im.trampolines.find(host); it != im.trampolines.end()) return it->second;
   Import entry;
   entry.host = called;
+  entry.function = host;
   entry.variadic = called != host;
   entry.name = std::string(name);
   entry.indirect_result = guest_indirect_result(name);
@@ -199,15 +202,14 @@ uintptr_t import_symbol(uintptr_t host, std::string_view name) {
       entry.va_arg = f.va_arg;
     }
   }
-  if (im.used + 16 > im.size) {
-    constexpr size_t kChunk = 64 * 1024;
-    im.chunk = static_cast<uint8_t*>(VirtualAlloc(nullptr, kChunk, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    if (!im.chunk) throw std::runtime_error("arm64 : mémoire des trampolines impossible");
+  if (im.used == kTrampolineChunk) {
+    void* chunk = VirtualAlloc(nullptr, kTrampolineChunk, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!chunk) throw std::runtime_error("arm64 : mémoire des trampolines impossible");
+    im.chunks.push_back(static_cast<uint8_t*>(chunk));
     im.used = 0;
-    im.size = kChunk;
   }
-  uint8_t* t = im.chunk + im.used;
-  im.used += 16;
+  uint8_t* t = im.chunks.back() + im.used;
+  im.used += kTrampolineSize;
   const uint32_t svc = 0xD4000001u | (kImportSvc << 5);
   const uint64_t index = im.entries.size();
   std::memcpy(t, &svc, 4);
@@ -224,6 +226,22 @@ Import import_at(uint64_t index) {
   std::lock_guard<std::mutex> guard(im.lock);
   if (index >= im.entries.size()) throw std::runtime_error("arm64 : import inconnu");
   return im.entries[index];
+}
+
+// The host's function behind the trampoline at `address`, 0 if there is none: AArch64 code gives
+// the trampoline's address where the C library calls a function back (qsort(..., strcmp)).
+uintptr_t function_at(uintptr_t address) {
+  Imports& im = imports();
+  std::lock_guard<std::mutex> guard(im.lock);
+  for (const uint8_t* chunk : im.chunks) {
+    const uintptr_t at = address - reinterpret_cast<uintptr_t>(chunk);
+    if (at >= (chunk == im.chunks.back() ? im.used : kTrampolineChunk)) continue;  // or before it: a huge number
+    if (at % kTrampolineSize != 0) return 0;
+    uint64_t index;
+    std::memcpy(&index, chunk + at + 8, sizeof index);
+    return im.entries[index].function;
+  }
+  return 0;
 }
 
 // --- va_list ------------------------------------------------------------------------------------
@@ -945,13 +963,18 @@ void note_code(uintptr_t begin, uintptr_t end, bool added) {
 }
 
 // A host function called an AArch64 function as System V code: an execute fault at the function's
-// own address. The fault resumes in aa_arm64_guest_entry (host_call.S), the function in R11.
+// own address. The fault resumes in aa_arm64_guest_entry (host_call.S), the function in R11; or,
+// when it is the trampoline of an import, in the host's function itself.
 LONG CALLBACK on_guest_call(EXCEPTION_POINTERS* e) {
   const EXCEPTION_RECORD* r = e->ExceptionRecord;
   if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || r->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
   const uintptr_t rip = uintptr_t(e->ContextRecord->Rip);
-  if (r->ExceptionInformation[0] != 8 || uintptr_t(r->ExceptionInformation[1]) != rip || !guest_code(rip)) {
-    return EXCEPTION_CONTINUE_SEARCH;
+  if (r->ExceptionInformation[0] != 8 || uintptr_t(r->ExceptionInformation[1]) != rip) return EXCEPTION_CONTINUE_SEARCH;
+  if (!guest_code(rip)) {
+    const uintptr_t function = function_at(rip);
+    if (!function) return EXCEPTION_CONTINUE_SEARCH;
+    e->ContextRecord->Rip = function;
+    return EXCEPTION_CONTINUE_EXECUTION;
   }
   e->ContextRecord->R11 = rip;
   e->ContextRecord->Rip = reinterpret_cast<uintptr_t>(&aa_arm64_guest_entry);

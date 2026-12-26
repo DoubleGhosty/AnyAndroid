@@ -324,3 +324,32 @@ long mallinfo_counts(void) {
   if (after.uordblks + kBig / 2 > during.uordblks) return -5;
   return 1;
 }
+
+// The C library's own functions given back to it as callbacks: an array of strings sorted by
+// strcmp, found by it, a thread's value freed by free.
+int strcmp(const char* a, const char* b);
+void qsort(void* base, size_t n, size_t size, int (*compare)(const void*, const void*));
+void* bsearch(const void* key, const void* base, size_t n, size_t size, int (*compare)(const void*, const void*));
+int pthread_key_create(int* key, void (*destructor)(void*));
+int pthread_key_delete(int key);
+int pthread_setspecific(int key, const void* value);
+int pthread_create(long* thread, const void* attr, void* (*start)(void*), void* arg);
+int pthread_join(long thread, void** result);
+static int g_free_key;
+static void* leave_a_block(void* arg) {
+  void* p = malloc(100);
+  return p && !pthread_setspecific(g_free_key, p) ? arg : 0;
+}
+long library_functions_as_callbacks(void) {
+  char words[5][8] = {"pomme", "banane", "kiwi", "cerise", "abricot"};
+  qsort(words, 5, 8, (int (*)(const void*, const void*))strcmp);
+  for (int i = 1; i < 5; ++i) {
+    if (strcmp(words[i - 1], words[i]) >= 0) return -i;
+  }
+  if (bsearch("kiwi", words, 5, 8, (int (*)(const void*, const void*))strcmp) != words[3]) return -10;
+  long thread;
+  void* result = 0;
+  if (pthread_key_create(&g_free_key, free)) return -11;
+  if (pthread_create(&thread, 0, leave_a_block, words) || pthread_join(thread, &result) || result != words) return -12;
+  return pthread_key_delete(g_free_key) ? -13 : 1;
+}

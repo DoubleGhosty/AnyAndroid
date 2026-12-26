@@ -408,6 +408,13 @@ TEST(arm64_results_in_memory) {
   });
 }
 
+TEST(arm64_library_functions_as_callbacks) {
+  with_abi_library("callbacks", [](const elf::Library& lib) {
+    // qsort(..., strcmp): the C library calls the trampoline of its own function.
+    CHECK_EQ(int64_t(call(lib, "library_functions_as_callbacks")), int64_t(1));
+  });
+}
+
 // libm's long double and complex numbers, which AAPCS64 passes in other registers (ndk_math.c).
 TEST(arm64_whole_libm) {
   with_library("libaa_arm64ndk_math.so", "libm", [&](const elf::Library& lib) {
