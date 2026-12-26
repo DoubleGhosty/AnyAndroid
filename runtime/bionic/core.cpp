@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <malloc.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -33,6 +34,10 @@ const Table& table() {
     add_memory_streams(t);
     add_files(t);
     add_threads(t);
+    add_search(t);
+    add_random(t);
+    add_options(t);
+    add_system(t);
     add_barriers(t);
     add_time(t);
     add_calendar(t);
@@ -149,8 +154,11 @@ void* aligned_alloc_impl(size_t align, size_t size) {
 
 bool power_of_two(size_t v) { return v && !(v & (v - 1)); }
 
+std::atomic<bool> g_zeroed{false};  // mallopt(M_BIONIC_ZERO_INIT, 1)
+
 void* AA_SYSV bi_malloc(size_t size) {
-  void* p = std::malloc(size ? size : 1);
+  if (!size) size = 1;
+  void* p = g_zeroed.load(std::memory_order_relaxed) ? std::calloc(1, size) : std::malloc(size);
   if (!p) set_errno(kENOMEM);
   return p;
 }
@@ -216,6 +224,65 @@ void* AA_SYSV bi_aligned_alloc(size_t align, size_t size) {
   return aligned_alloc_impl(align, size);
 }
 
+void* AA_SYSV bi_reallocarray(void* p, size_t n, size_t size) {
+  size_t bytes;
+  if (__builtin_mul_overflow(n, size, &bytes)) return set_errno(kENOMEM), nullptr;
+  return bi_realloc(p, bytes);
+}
+void AA_SYSV bi_free_sized(void* p, size_t) { bi_free(p); }
+void AA_SYSV bi_free_aligned_sized(void* p, size_t, size_t) { bi_free(p); }
+
+// mallopt: 1 when the option is known. What tunes scudo (decay, purge, caches, memory tagging) has no
+// effect on the host's heap, but for a purge, which gives its free memory back; memory given out
+// zeroed is done here (bi_malloc). No heap tagging on this processor: only its absence is accepted.
+int AA_SYSV bi_mallopt(int option, int value) {
+  constexpr int kDecayTime = -100, kPurge = -101, kMemtagTuning = -102, kDisableMemInit = -103, kPurgeAll = -104,
+                kPurgeFast = -105, kCacheCount = -200, kCacheSize = -201, kTsdsCount = -202, kZeroInit = -203,
+                kTaggingLevel = -204, kLogStats = -205;
+  switch (option) {
+    case kPurge: case kPurgeAll: case kPurgeFast: _heapmin(); return 1;
+    case kZeroInit: g_zeroed = value != 0; return 1;
+    case kTaggingLevel: return value == 0;
+    case kDecayTime: case kMemtagTuning: case kDisableMemInit: case kCacheCount: case kCacheSize: case kTsdsCount:
+    case kLogStats: return 1;
+    default: return 0;
+  }
+}
+
+// bionic's struct mallinfo (malloc.h; mallinfo2 is the same symbol): ten size_t, 80 bytes, returned in
+// memory. The shims' malloc is the C runtime's, on its heap: the committed bytes of its regions
+// (arena), the blocks in use (uordblks; those outside every region, allocated apart by the system,
+// also in hblkhd), the free blocks (fordblks, their count in ordblks). The unused fields stay 0.
+struct Mallinfo {
+  uint64_t arena, ordblks, smblks, hblks, hblkhd, usmblks, fsmblks, uordblks, fordblks, keepcost;
+};
+static_assert(sizeof(Mallinfo) == 80);
+Mallinfo AA_SYSV bi_mallinfo() {
+  Mallinfo m{};
+  HANDLE heap = reinterpret_cast<HANDLE>(_get_heap_handle());
+  if (HeapLock(heap)) {
+    PROCESS_HEAP_ENTRY e{};
+    uintptr_t first = 0, last = 0;  // the current region's blocks
+    while (HeapWalk(heap, &e)) {
+      const uintptr_t at = reinterpret_cast<uintptr_t>(e.lpData);
+      if (e.wFlags & PROCESS_HEAP_REGION) {
+        m.arena += e.Region.dwCommittedSize;
+        first = reinterpret_cast<uintptr_t>(e.Region.lpFirstBlock);
+        last = reinterpret_cast<uintptr_t>(e.Region.lpLastBlock);
+      } else if (e.wFlags & PROCESS_HEAP_ENTRY_BUSY) {
+        m.uordblks += e.cbData;
+        if (at < first || at >= last) m.hblkhd += e.cbData;
+      } else if (!(e.wFlags & PROCESS_HEAP_UNCOMMITTED_RANGE)) {
+        m.fordblks += e.cbData;
+        ++m.ordblks;
+      }
+    }
+    HeapUnlock(heap);
+  }
+  m.usmblks = m.arena + m.hblkhd;
+  return m;
+}
+
 // android_set_abort_message: the message abort() reports (bionic keeps the first one).
 std::mutex g_abort_lock;
 std::string g_abort_message;
@@ -272,6 +339,11 @@ void add_memory(Table& t) {
   t["free"] = addr(&bi_free);
   t["calloc"] = addr(&bi_calloc);
   t["realloc"] = addr(&bi_realloc);
+  t["reallocarray"] = addr(&bi_reallocarray);
+  t["free_sized"] = addr(&bi_free_sized);
+  t["free_aligned_sized"] = addr(&bi_free_aligned_sized);
+  t["mallopt"] = addr(&bi_mallopt);
+  t["mallinfo"] = addr(&bi_mallinfo);
   t["malloc_usable_size"] = addr(&bi_malloc_usable_size);
   t["posix_memalign"] = addr(&bi_posix_memalign);
   t["memalign"] = addr(&bi_memalign);

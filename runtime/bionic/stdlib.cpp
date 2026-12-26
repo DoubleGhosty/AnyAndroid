@@ -1,19 +1,14 @@
-// stdlib.h (numbers, sorting, environment, randomness, exit handlers) and assert.h. long is 64
+// stdlib.h (numbers, sorting, environment, exit handlers; the generators: random.cpp) and assert.h. long is 64
 // bits for the .so.
-
-#include <windows.h>
-// bcrypt.h needs windows.h first.
-#include <bcrypt.h>
 
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <map>
-#include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "bionic/internal.h"
@@ -57,7 +52,8 @@ Quotient<T> AA_SYSV bi_div(T a, T b) {
 // qsort and bsearch: the comparator is the .so's, System V.
 using Compare = int(AA_SYSV*)(const void*, const void*);
 
-void AA_SYSV bi_qsort(void* base, size_t n, size_t size, Compare cmp) {
+template <typename F>
+void sort(void* base, size_t n, size_t size, F cmp) {
   if (n < 2 || size == 0) return;
   // A bottom-up merge sort: O(n log n), and the comparator stays a System V call (the host's
   // qsort would call it with the Windows convention).
@@ -81,6 +77,7 @@ void AA_SYSV bi_qsort(void* base, size_t n, size_t size, Compare cmp) {
     std::memcpy(a, tmp.data(), n * size);
   }
 }
+void AA_SYSV bi_qsort(void* base, size_t n, size_t size, Compare cmp) { sort(base, n, size, cmp); }
 
 void* AA_SYSV bi_bsearch(const void* key, const void* base, size_t n, size_t size, Compare cmp) {
   const char* a = static_cast<const char*>(base);
@@ -98,99 +95,111 @@ void* AA_SYSV bi_bsearch(const void* key, const void* base, size_t n, size_t siz
   return nullptr;
 }
 
-// The process environment as the .so sees it. Strings are never freed: getenv's pointers stay
-// valid, as they do in bionic until the variable changes.
-std::mutex g_env_lock;
-const char* keep(std::string s) {
-  static std::vector<std::unique_ptr<char[]>> kept;
-  auto p = std::make_unique<char[]>(s.size() + 1);
-  std::memcpy(p.get(), s.c_str(), s.size() + 1);
-  kept.push_back(std::move(p));
-  return kept.back().get();
+// qsort_r (POSIX 2024, API 36): the comparator's last argument is the caller's.
+using CompareWith = int(AA_SYSV*)(const void*, const void*, void*);
+void AA_SYSV bi_qsort_r(void* base, size_t n, size_t size, CompareWith cmp, void* context) {
+  sort(base, n, size, [&](const void* a, const void* b) { return cmp(a, b, context); });
 }
-// environ: "NAME=value" strings, the array rebuilt after each change (the previous ones stay
-// valid, as their strings do).
+
+// The environment is the array `environ`, as in bionic's env.cpp: the .so may put another one in
+// its place, and the strings of putenv stay the caller's.
+std::mutex g_env_lock;
 char* g_empty_environ[] = {nullptr};
 char** g_environ = g_empty_environ;
-std::map<std::string, const char*>& environment();
-void rebuild_environ() {
-  static std::vector<std::unique_ptr<char*[]>> arrays;
-  auto& env = environment();
-  auto arr = std::make_unique<char*[]>(env.size() + 1);
-  size_t i = 0;
-  for (const auto& [name, value] : env) arr[i++] = const_cast<char*>(keep(name + "=" + value));
-  arr[i] = nullptr;
-  g_environ = arr.get();
-  arrays.push_back(std::move(arr));
+
+// Length of the name `name` starts with; 0 when it is not one that getenv, setenv... take.
+size_t name_length(const char* name) {
+  if (!name) return 0;
+  const size_t n = std::strcspn(name, "=");
+  return name[n] == '=' ? 0 : n;
 }
-// The process's environment (under g_env_lock), Process::environment at attach.
-std::map<std::string, const char*>& environment() {
-  static std::map<std::string, const char*> env;
-  return env;
+// The value of a name, and its place from `offset` on.
+char* find_variable(const char* name, size_t length, size_t* offset) {
+  if (!g_environ) return nullptr;
+  for (char** p = g_environ + *offset; *p; ++p) {
+    if (!std::strncmp(name, *p, length) && (*p)[length] == '=') {
+      *offset = size_t(p - g_environ);
+      return *p + length + 1;
+    }
+  }
+  return nullptr;
+}
+// A free slot at the end of environ, reallocated when it is ours and copied when it is not.
+bool add_slot(size_t* offset) {
+  static char** ours = nullptr;
+  size_t count = 0;
+  while (g_environ && g_environ[count]) ++count;
+  auto** grown = static_cast<char**>(reallocate(ours, (count + 2) * sizeof(char*)));
+  if (!grown) return false;
+  if (ours != g_environ && g_environ) std::memcpy(grown, g_environ, count * sizeof(char*));
+  g_environ = ours = grown;
+  g_environ[count] = g_environ[count + 1] = nullptr;
+  *offset = count;
+  return true;
+}
+// name=value, made by `text` once its place is known.
+template <typename F>
+int put_variable(const char* name, size_t length, bool overwrite, F text) {
+  std::lock_guard<std::mutex> lock(g_env_lock);
+  size_t offset = 0;
+  if (find_variable(name, length, &offset)) {
+    if (!overwrite) return 0;
+  } else if (!add_slot(&offset)) {
+    return -1;
+  }
+  char* s = text();
+  g_environ[offset] = s;
+  return s ? 0 : -1;
 }
 
 char* AA_SYSV bi_getenv(const char* name) {
+  const size_t length = name_length(name);
+  if (!length) return set_errno(kEINVAL), nullptr;
   std::lock_guard<std::mutex> lock(g_env_lock);
-  auto it = environment().find(name);
-  return it == environment().end() ? nullptr : const_cast<char*>(it->second);
+  size_t offset = 0;
+  return find_variable(name, length, &offset);
 }
 }  // namespace
 std::optional<std::string> environment_value(const char* name) {
+  const int saved = error_number();
   const char* v = bi_getenv(name);
+  error_number() = saved;
   return v ? std::optional<std::string>(v) : std::nullopt;
 }
 namespace {
 int AA_SYSV bi_setenv(const char* name, const char* value, int overwrite) {
-  if (!name || !*name || std::strchr(name, '=')) return fail(kEINVAL);
-  std::lock_guard<std::mutex> lock(g_env_lock);
-  auto it = environment().find(name);
-  if (it != environment().end() && !overwrite) return 0;
-  environment()[name] = keep(value);
-  rebuild_environ();
-  return 0;
+  const size_t length = name_length(name);
+  if (!length) return fail(kEINVAL);
+  return put_variable(name, length, overwrite != 0, [&] {
+    const size_t size = std::strlen(value) + 1;
+    auto* s = static_cast<char*>(allocate(length + 1 + size));
+    if (s) {
+      std::memcpy(s, name, length);
+      s[length] = '=';
+      std::memcpy(s + length + 1, value, size);
+    }
+    return s;
+  });
+}
+int AA_SYSV bi_putenv(char* s) {
+  const size_t length = s ? std::strcspn(s, "=") : 0;
+  if (!length || !s[length]) return fail(kEINVAL);
+  return put_variable(s, length, true, [&] { return s; });
 }
 int AA_SYSV bi_unsetenv(const char* name) {
-  if (!name || !*name || std::strchr(name, '=')) return fail(kEINVAL);
+  const size_t length = name_length(name);
+  if (!length) return fail(kEINVAL);
   std::lock_guard<std::mutex> lock(g_env_lock);
-  environment().erase(name);
-  rebuild_environ();
+  for (size_t offset = 0; find_variable(name, length, &offset);) {  // every one of that name
+    for (char** p = &g_environ[offset]; (*p = p[1]); ++p) {
+    }
+  }
   return 0;
 }
-
-// arc4random: the system's generator, as bionic's (getrandom).
-void AA_SYSV bi_arc4random_buf(void* buf, size_t n) {
-  if (n && BCryptGenRandom(nullptr, static_cast<PUCHAR>(buf), ULONG(n), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
-    fatal("arc4random: BCryptGenRandom failed");
-  }
-}
-uint32_t AA_SYSV bi_arc4random() {
-  uint32_t v;
-  bi_arc4random_buf(&v, sizeof(v));
-  return v;
-}
-uint32_t AA_SYSV bi_arc4random_uniform(uint32_t bound) {
-  if (bound < 2) return 0;
-  uint32_t min = uint32_t(-bound) % bound;  // rejects the biased low values
-  for (;;) {
-    uint32_t r = bi_arc4random();
-    if (r >= min) return r % bound;
-  }
-}
-
-// rand/srand: a per-process linear congruential generator (bionic's is random(); only the
-// range matters to callers: 0..RAND_MAX, RAND_MAX = 0x7fffffff).
-std::mutex g_rand_lock;
-uint64_t g_rand_state = 1;
-int AA_SYSV bi_rand() {
-  std::lock_guard<std::mutex> lock(g_rand_lock);
-  g_rand_state = g_rand_state * 6364136223846793005ULL + 1442695040888963407ULL;
-  return int(g_rand_state >> 33);
-}
-// random/srandom: bionic's rand is random(); a long here, 0..0x7fffffff.
-int64_t AA_SYSV bi_random() { return bi_rand(); }
-void AA_SYSV bi_srand(unsigned seed) {
-  std::lock_guard<std::mutex> lock(g_rand_lock);
-  g_rand_state = seed;
+int AA_SYSV bi_clearenv() {
+  std::lock_guard<std::mutex> lock(g_env_lock);
+  for (char** p = std::exchange(g_environ, nullptr); p && *p; ++p) *p = nullptr;
+  return 0;
 }
 
 // __cxa_atexit / __cxa_finalize: C++ static destructors and atexit handlers, by shared object
@@ -227,6 +236,27 @@ void AA_SYSV bi_cxa_finalize(void* dso) {
     }
     e.fn(e.arg);  // outside the lock: a handler may register another one
   }
+}
+
+// at_quick_exit, quick_exit: the last handler first, then _Exit (no atexit handler, no flush).
+std::mutex g_quick_lock;
+std::vector<void(AA_SYSV*)()>& quick_handlers() {
+  static std::vector<void(AA_SYSV*)()> v;
+  return v;
+}
+int AA_SYSV bi_at_quick_exit(void(AA_SYSV* fn)()) {
+  std::lock_guard<std::mutex> lock(g_quick_lock);
+  quick_handlers().push_back(fn);
+  return 0;
+}
+[[noreturn]] void AA_SYSV bi_quick_exit(int status) {
+  std::vector<void(AA_SYSV*)()> handlers;
+  {
+    std::lock_guard<std::mutex> lock(g_quick_lock);
+    handlers = quick_handlers();
+  }
+  for (size_t i = handlers.size(); i-- > 0;) handlers[i]();
+  end_process(status);
 }
 
 [[noreturn]] void AA_SYSV bi_assert2(const char* file, int line, const char* function, const char* expr) {
@@ -279,18 +309,17 @@ void add_stdlib(Table& t) {
   t["div"] = addr(&bi_div<int32_t>);
   t["ldiv"] = addr(&bi_div<int64_t>);
   t["lldiv"] = addr(&bi_div<int64_t>);
+  t["imaxdiv"] = addr(&bi_div<int64_t>);
   t["qsort"] = addr(&bi_qsort);
+  t["qsort_r"] = addr(&bi_qsort_r);
   t["bsearch"] = addr(&bi_bsearch);
   t["getenv"] = addr(&bi_getenv);
   t["setenv"] = addr(&bi_setenv);
   t["unsetenv"] = addr(&bi_unsetenv);
-  t["arc4random"] = addr(&bi_arc4random);
-  t["arc4random_buf"] = addr(&bi_arc4random_buf);
-  t["arc4random_uniform"] = addr(&bi_arc4random_uniform);
-  t["rand"] = addr(&bi_rand);
-  t["srand"] = addr(&bi_srand);
-  t["random"] = addr(&bi_random);
-  t["srandom"] = addr(&bi_srand);
+  t["putenv"] = addr(&bi_putenv);
+  t["clearenv"] = addr(&bi_clearenv);
+  t["at_quick_exit"] = addr(&bi_at_quick_exit);
+  t["quick_exit"] = addr(&bi_quick_exit);
   t["__cxa_atexit"] = addr(&bi_cxa_atexit);
   t["__cxa_finalize"] = addr(&bi_cxa_finalize);
   t["environ"] = &g_environ;
@@ -323,10 +352,11 @@ char** current_environ() {
 }
 
 void seed_environment() {
-  std::lock_guard<std::mutex> lock(g_env_lock);
-  environment().clear();
-  for (const auto& [name, value] : process().environment) environment()[name] = keep(value);
-  rebuild_environ();
+  {
+    std::lock_guard<std::mutex> lock(g_env_lock);
+    g_environ = g_empty_environ;
+  }
+  for (const auto& [name, value] : process().environment) bi_setenv(name.c_str(), value.c_str(), 1);
 }
 
 }  // namespace aa::bionic

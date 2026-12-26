@@ -130,7 +130,7 @@ std::string error_message(int e) {
   const char* text = error_text(e);
   return text ? text : "Unknown error " + std::to_string(e);
 }
-// To stderr, as one write, stdout first.
+}  // namespace
 void complain(const std::string& text) {
   {
     Stream& out = standard_output();
@@ -141,6 +141,8 @@ void complain(const std::string& text) {
   StreamGuard guard(f);
   f.write(text.data(), text.size());
 }
+void warn_line(const std::string& message) { complain(std::string(program_name()) + ": " + message + "\n"); }
+namespace {
 void AA_SYSV bi_perror(const char* msg) {
   const int e = error_number();
   complain(std::string(msg ? msg : "") + (msg && *msg ? ": " : "") + error_message(e) + "\n");

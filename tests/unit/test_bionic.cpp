@@ -437,6 +437,16 @@ TEST(bionic_whole_threads) {
   }
 }
 
+// search.h, seeded random numbers, getopt.h, the environment, signal names... (ndk_misc.c).
+TEST(bionic_whole_misc) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_ndk_misctest.so");
+  for (const char* name : {"hash_tables", "binary_trees", "arrays_and_lists", "random_numbers", "program_options",
+                           "environment_table", "rarer_strings", "signal_names", "older_signals", "machine_and_process"}) {
+    CHECK_EQ(std::string(name) + " " + std::to_string(fn<int(AA_SYSV*)()>(lib, name)()), std::string(name) + " 0");
+  }
+}
+
 TEST(bionic_umask_and_exec) {
   Fixture f;
   elf::Library& lib = f.linker.load("libaa_regextest.so");

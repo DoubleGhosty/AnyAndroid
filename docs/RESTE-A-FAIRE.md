@@ -81,14 +81,13 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 
 **Bibliothèques NDK de la plateforme.**
 - *Mesure* : `tools/dev/ndk_coverage.py` compare les symboles des vraies bibliothèques de l'image aux
-  nôtres (une bibliothèque dont un symbole manque ne se charge pas). Le 25 décembre au soir : `libm` 286/286,
-  `libaaudio` 89/89, `libOpenSLES` 56/56, `libc` 851/1454, `liblog` 18/56, `libdl` 6/12, `libz` 60/99,
+  nôtres (une bibliothèque dont un symbole manque ne se charge pas). Le 26 décembre : `libm` 286/286,
+  `libaaudio` 89/89, `libOpenSLES` 56/56, `libc` 1055/1454, `liblog` 18/56, `libdl` 6/12, `libz` 60/99,
   `libandroid` 215/459, `libmediandk` 237/379, GLES 2/3 409/846 ; rien pour `libvulkan`, `libbinder_ndk`,
   `libcamera2ndk`, `libamidi` et `libsync`.
-- *Manque à `libc`*, par familles : aléatoire, recherche (`tsearch`, `hsearch`…), chaînes, `getopt`, fils C11,
-  barrières, verrous tournants et variantes `clock` de `pthread`, attributs de `posix_spawn`, utilisateurs et
-  groupes, `glob`, `fts`, `ftw`, `scandir`, `xattr`, fonctions `*at` et `preadv`, terminaux, signaux, minuteries,
-  `inotify`, IPC de System V, `netdb` et résolveur, compléments de `malloc`, `backtrace`, `getauxval`.
+- *Manque à `libc`*, par familles : attributs de `posix_spawn`, utilisateurs et groupes, `glob`, `fts`, `ftw`,
+  `scandir`, `xattr`, fonctions `*at` et `preadv`, terminaux, minuteries (`timer_create`, `alarm`), `inotify`, IPC de
+  System V, `netdb` et résolveur, `backtrace`.
 - *Manque au son natif* : enregistrement (`AudioRecord`, permission `RECORD_AUDIO`), sources URI, descripteur et
   `AndroidBufferQueue` d'OpenSL ES, effets, `AcquireJavaProxy`, vitesse sans changement de hauteur, liste des
   périphériques (`getDeviceIds`), rappels de déconnexion et de routage, essai d'un jeu réel sous Oboe ou FMOD.

@@ -115,6 +115,40 @@ char* AA_SYSV bi_stpcpy(char* dst, const char* src) {
   return dst + n;
 }
 
+char* AA_SYSV bi_stpncpy(char* dst, const char* src, size_t n) {
+  const size_t length = strnlen(src, n);
+  std::memcpy(dst, src, length);
+  std::memset(dst + length, 0, n - length);
+  return dst + length;
+}
+char* AA_SYSV bi_strchrnul(const char* s, int c) {
+  while (*s && *s != static_cast<char>(c)) ++s;
+  return const_cast<char*>(s);
+}
+// Copies up to and including the first `c`; past it, or null when it is not in the n bytes.
+void* AA_SYSV bi_memccpy(void* dst, const void* src, int c, size_t n) {
+  const void* found = std::memchr(src, c, n);
+  if (found) n = size_t(static_cast<const char*>(found) - static_cast<const char*>(src)) + 1;
+  std::memcpy(dst, src, n);
+  return found ? static_cast<char*>(dst) + n : nullptr;
+}
+void* AA_SYSV bi_memset_explicit(void* dst, int c, size_t n) {
+  std::memset(dst, c, n);
+  __asm__ volatile("" : : "r"(dst) : "memory");  // never removed
+  return dst;
+}
+void AA_SYSV bi_swab(const void* from, void* to, int64_t n) {
+  const char* s = static_cast<const char*>(from);
+  char* d = static_cast<char*>(to);
+  for (; n > 1; n -= 2, s += 2, d += 2) {
+    const char x = s[0], y = s[1];
+    d[0] = y;
+    d[1] = x;
+  }
+}
+int AA_SYSV bi_ffs(int v) { return __builtin_ffs(v); }
+int AA_SYSV bi_ffsl(int64_t v) { return __builtin_ffsll(v); }
+
 void* AA_SYSV bi_mempcpy(void* dst, const void* src, size_t n) {
   std::memcpy(dst, src, n);
   return static_cast<char*>(dst) + n;
@@ -225,6 +259,23 @@ char* AA_SYSV bi_strncpy_chk2(char* dst, const char* src, size_t n, size_t dst_l
   }
   return std::strncpy(dst, src, n);
 }
+void* AA_SYSV bi_mempcpy_chk(void* dst, const void* src, size_t n, size_t dst_len) {
+  if (n > size_t(INT64_MAX)) fortify_fatal("mempcpy: count " + std::to_string(n) + " > SSIZE_MAX");
+  check_access("mempcpy", "write into", n, dst_len);
+  return bi_mempcpy(dst, src, n);
+}
+char* AA_SYSV bi_stpncpy_chk(char* dst, const char* src, size_t n, size_t dst_len) {
+  check_access("stpncpy", "write into", n, dst_len);
+  return bi_stpncpy(dst, src, n);
+}
+// With the source's size known: the bytes read (its characters and the NUL, at most n) are within it.
+char* AA_SYSV bi_stpncpy_chk2(char* dst, const char* src, size_t n, size_t dst_len, size_t src_len) {
+  check_access("stpncpy", "write into", n, dst_len);
+  if (n > src_len && strnlen(src, src_len) >= src_len) {
+    fortify_fatal("stpncpy: detected read past end of " + std::to_string(src_len) + "-byte buffer");
+  }
+  return bi_stpncpy(dst, src, n);
+}
 char* AA_SYSV bi_strcat_chk(char* dst, const char* src, size_t dst_len) {
   size_t d = std::strlen(dst), s = std::strlen(src);
   if (d + s + 1 > dst_len) fortify_fatal("strcat: prevented write past end of " + std::to_string(dst_len) + "-byte buffer");
@@ -286,6 +337,10 @@ int AA_SYSV bi_isblank(int c) { return c == ' ' || c == '\t'; }
 int AA_SYSV bi_isascii(int c) { return c >= 0 && c < 0x80; }
 int AA_SYSV bi_toupper(int c) { return bi_islower(c) ? c - 32 : c; }
 int AA_SYSV bi_tolower(int c) { return bi_isupper(c) ? c + 32 : c; }
+int AA_SYSV bi_toascii(int c) { return c & 0x7f; }
+// _toupper, _tolower: for a lower-case, an upper-case letter only.
+int AA_SYSV bi_letter_upper(int c) { return c ^ 0x20; }
+int AA_SYSV bi_letter_lower(int c) { return c | 0x20; }
 
 // fnmatch (fnmatch.h; bionic's is OpenBSD's): shell patterns with *, ? and bracket expressions
 // ([a-z], [!x] or [^x], the classes [:alpha:]... of the C locale), backslash escapes unless
@@ -448,10 +503,46 @@ char* AA_SYSV bi_basename(const char* path) {
   return buffer;
 }
 
+// dirname (libgen.cpp): what precedes the last component, "." or "/" when nothing does, in a
+// buffer of the thread. __gnu_basename: what follows the last slash of the argument itself.
+char* AA_SYSV bi_dirname(const char* path) {
+  thread_local char buffer[4096];
+  size_t end = path ? std::strlen(path) : 0;
+  while (end > 1 && path[end - 1] == '/') --end;
+  while (end > 0 && path[end - 1] != '/') --end;  // the last component
+  const bool rooted = end > 0;
+  while (end > 1 && path[end - 1] == '/') --end;
+  if (end >= sizeof buffer) return set_errno(kENAMETOOLONG), nullptr;
+  if (rooted) {
+    std::memcpy(buffer, path, end);
+  } else {
+    buffer[0] = '.';
+    end = 1;
+  }
+  buffer[end] = 0;
+  return buffer;
+}
+const char* AA_SYSV bi_gnu_basename(const char* path) {
+  const char* slash = std::strrchr(path, '/');
+  return slash ? slash + 1 : path;
+}
+const char* AA_SYSV bi_strerrorname_np(int e) { return errno_name(e); }
+
 }  // namespace
 
 void add_string(Table& t) {
   t["basename"] = addr(&bi_basename);
+  t["dirname"] = addr(&bi_dirname);
+  t["__gnu_basename"] = addr(&bi_gnu_basename);
+  t["stpncpy"] = addr(&bi_stpncpy);
+  t["strchrnul"] = addr(&bi_strchrnul);
+  t["memccpy"] = addr(&bi_memccpy);
+  t["memset_explicit"] = addr(&bi_memset_explicit);
+  t["swab"] = addr(&bi_swab);
+  t["ffs"] = addr(&bi_ffs);
+  t["ffsl"] = addr(&bi_ffsl);
+  t["ffsll"] = addr(&bi_ffsl);
+  t["strerrorname_np"] = addr(&bi_strerrorname_np);
   t["fnmatch"] = addr(&bi_fnmatch);
   t["memcpy"] = WRAP(&std::memcpy);
   t["memmove"] = WRAP(&std::memmove);
@@ -501,6 +592,9 @@ void add_string(Table& t) {
   t["__stpcpy_chk"] = addr(&bi_stpcpy_chk);
   t["__strncpy_chk"] = addr(&bi_strncpy_chk);
   t["__strncpy_chk2"] = addr(&bi_strncpy_chk2);
+  t["__mempcpy_chk"] = addr(&bi_mempcpy_chk);
+  t["__stpncpy_chk"] = addr(&bi_stpncpy_chk);
+  t["__stpncpy_chk2"] = addr(&bi_stpncpy_chk2);
   t["__strcat_chk"] = addr(&bi_strcat_chk);
   t["__strncat_chk"] = addr(&bi_strncat_chk);
   t["__strchr_chk"] = addr(&bi_strchr_chk);
@@ -523,6 +617,9 @@ void add_string(Table& t) {
   t["isascii"] = addr(&bi_isascii);
   t["toupper"] = addr(&bi_toupper);
   t["tolower"] = addr(&bi_tolower);
+  t["_toupper"] = addr(&bi_letter_upper);
+  t["_tolower"] = addr(&bi_letter_lower);
+  t["toascii"] = addr(&bi_toascii);
 }
 
 }  // namespace aa::bionic

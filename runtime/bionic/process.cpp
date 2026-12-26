@@ -201,6 +201,11 @@ int AA_SYSV bi_getpriority(int which, unsigned who) {
   auto it = nice_values().find({which, int(who)});
   return it == nice_values().end() ? 0 : it->second;
 }
+// nice: the caller's value changed by `increment`, and the new one.
+int AA_SYSV bi_nice(int increment) {
+  bi_setpriority(0, 0, std::clamp(increment, -40, 40) + bi_getpriority(0, 0));
+  return bi_getpriority(0, 0);
+}
 
 // uname: the values the libcore's Os.uname gives (framework-bridge/libcore_natives.cpp); bionic's
 // struct utsname is six fields of 65 bytes. The domain name is the kernel's "(none)".
@@ -398,6 +403,7 @@ void set_program_name(std::string_view name) {
 }
 
 void exit_process(int status) { bi_exit(status); }
+void end_process(int status) { bi__exit(status); }
 const char* program_name() { return g_progname; }
 
 void add_process(Table& t) {
@@ -431,6 +437,7 @@ void add_process(Table& t) {
   t["vfork"] = addr(&bi_fork);
   t["waitpid"] = addr(&bi_waitpid);
   t["getpriority"] = addr(&bi_getpriority);
+  t["nice"] = addr(&bi_nice);
   t["_exit"] = addr(&bi__exit);
   t["_Exit"] = addr(&bi__exit);
   t["exit"] = addr(&bi_exit);

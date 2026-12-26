@@ -259,7 +259,7 @@ des preuves est dans [STATUS.md](STATUS.md), la liste longue de ce qui manque da
 [RESTE-A-FAIRE.md](RESTE-A-FAIRE.md). L'ancien relevé d'octobre suit au §8.6.
 
 **Pour reprendre**, dans cet ordre :
-1. **Finir `libc`** : 603 symboles absents, par familles dans RESTE-A-FAIRE §2.1 ; puis `libdl`, `liblog`, `libz`,
+1. **Finir `libc`** : 399 symboles absents, par familles dans RESTE-A-FAIRE §2.1 ; puis `libdl`, `liblog`, `libz`,
    `libjnigraphics`, `libandroid`. Modèles : `runtime/bionic/calendar.cpp` (code d'après la source de bionic) et
    `tests/native/elf/ndk_time.c` (test compilé pour les deux architectures). Mesure : `tools/dev/ndk_coverage.py`.
 2. **Fin des plantages** : dialogue d'une application qui plante sans cesse, processus « mauvais » (`AppErrors`).

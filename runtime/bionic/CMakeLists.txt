@@ -19,6 +19,7 @@ add_library(aa_bionic STATIC
   math.cpp
   math_long.cpp
   net.cpp
+  options.cpp
   process.cpp
   signals.cpp
   zlib.cpp
@@ -27,13 +28,16 @@ add_library(aa_bionic STATIC
   regex.cpp
   mman.cpp
   pthread.cpp
+  random.cpp
   scan.cpp
+  search.cpp
   sensor.cpp
   stdio.cpp
   stdio_memory.cpp
   stdio_print.cpp
   stdlib.cpp
   string.cpp
+  system.cpp
   threads.cpp
   time.cpp
   wide.cpp)

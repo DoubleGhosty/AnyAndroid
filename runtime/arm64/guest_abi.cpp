@@ -4,8 +4,6 @@
 
 #include <windows.h>
 
-#include <malloc.h>
-
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -196,45 +194,6 @@ int64_t AA_SYSV g_syscall(int64_t number, uint64_t a1, uint64_t a2, uint64_t a3,
   return r;
 }
 
-// --- mallinfo ------------------------------------------------------------------------------------
-
-// bionic's struct mallinfo (malloc.h; mallinfo2 is the same symbol): ten size_t, 80 bytes,
-// returned in memory.
-struct Mallinfo {
-  uint64_t arena, ordblks, smblks, hblks, hblkhd, usmblks, fsmblks, uordblks, fordblks, keepcost;
-};
-static_assert(sizeof(Mallinfo) == 80);
-
-// The shims' malloc is the C runtime's, on its heap: the committed bytes of its regions (arena),
-// the blocks in use (uordblks; those outside every region, allocated apart by the system, also in
-// hblkhd), the free blocks (fordblks, their count in ordblks). The unused fields stay 0.
-Mallinfo* AA_SYSV g_mallinfo(Mallinfo* out) {
-  Mallinfo m{};
-  HANDLE heap = reinterpret_cast<HANDLE>(_get_heap_handle());
-  if (HeapLock(heap)) {
-    PROCESS_HEAP_ENTRY e{};
-    uintptr_t first = 0, last = 0;  // the current region's blocks
-    while (HeapWalk(heap, &e)) {
-      const uintptr_t at = reinterpret_cast<uintptr_t>(e.lpData);
-      if (e.wFlags & PROCESS_HEAP_REGION) {
-        m.arena += e.Region.dwCommittedSize;
-        first = reinterpret_cast<uintptr_t>(e.Region.lpFirstBlock);
-        last = reinterpret_cast<uintptr_t>(e.Region.lpLastBlock);
-      } else if (e.wFlags & PROCESS_HEAP_ENTRY_BUSY) {
-        m.uordblks += e.cbData;
-        if (at < first || at >= last) m.hblkhd += e.cbData;
-      } else if (!(e.wFlags & PROCESS_HEAP_UNCOMMITTED_RANGE)) {
-        m.fordblks += e.cbData;
-        ++m.ordblks;
-      }
-    }
-    HeapUnlock(heap);
-  }
-  m.usmblks = m.arena + m.hblkhd;
-  std::memcpy(out, &m, sizeof m);
-  return out;
-}
-
 // --- Floating-point environment ------------------------------------------------------------------
 
 // bionic's libm/fenv-arm64.c reads and writes FPCR and FPSR: AArch64 code, so that the guest's own
@@ -417,7 +376,7 @@ uintptr_t guest_override(std::string_view name) {
         {"open64", f(&g_open)},         {"openat", f(&g_openat)},         {"openat64", f(&g_openat)},
         {"__open_2", f(&g_open_2)},     {"__openat_2", f(&g_openat_2)},   {"fcntl", f(&g_fcntl)},
         {"epoll_ctl", f(&g_epoll_ctl)}, {"epoll_wait", f(&g_epoll_wait)}, {"epoll_pwait", f(&g_epoll_pwait)},
-        {"syscall", f(&g_syscall)},     {"getauxval", f(&g_getauxval)},   {"mallinfo", f(&g_mallinfo)},
+        {"syscall", f(&g_syscall)},     {"getauxval", f(&g_getauxval)},
 #define X(name) {#name "f", f(&g_##name##f)}, {#name "l", f(&g_##name##l)},
         AA_COMPLEX_FUNCTIONS(X) AA_REAL_FUNCTIONS(X) X(cpow)
 #undef X

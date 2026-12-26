@@ -65,6 +65,10 @@ void flush_streams();  // stdio.cpp: fflush(NULL)
 void add_files(Table& t);
 void add_threads(Table& t);
 void add_barriers(Table& t);
+void add_search(Table& t);
+void add_random(Table& t);
+void add_options(Table& t);
+void add_system(Table& t);
 void add_time(Table& t);
 void add_calendar(Table& t);
 // bionic's struct tm on LP64, and strftime's text for it (calendar.cpp).
@@ -103,9 +107,14 @@ void* looper_for_thread();
 bool run_on_looper(void* looper, int64_t due, std::function<void()> work);
 // __cxa_finalize(nullptr): every exit handler, before exit() ends the process (stdlib.cpp).
 void run_exit_handlers();
-// process.cpp: exit(), and getprogname().
+// process.cpp: exit(), _exit(), and getprogname().
 [[noreturn]] void exit_process(int status);
+[[noreturn]] void end_process(int status);
 const char* program_name();
+// warnx (stdio_print.cpp): the program's name, then `message`, on standard error.
+void warn_line(const std::string& message);
+// Text on standard error as one write, standard output flushed first.
+void complain(const std::string& text);
 // An exit handler of the whole process (__cxa_atexit with no DSO), and environ as it is now.
 void add_exit_handler(void(AA_SYSV* fn)(void*), void* arg);
 char** current_environ();

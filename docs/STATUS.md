@@ -603,8 +603,8 @@ différence voulue : un lecteur OpenSL ES peut se détruire depuis son propre ra
 vérifiés** : l'écoute sur une vraie sortie (les échantillons seulement), un vrai jeu ou moteur (Oboe, FMOD), les
 coefficients de réduction de plus de deux canaux (valeurs usuelles, non comparées à `audio_utils`).
 
-**La libc, suite** (25 décembre). Une bibliothèque dont un seul symbole manque ne se charge pas ; `ndk_coverage.py`
-compte 603 symboles absents de `libc` sur 1454, contre 778 au début de la journée (`libm` : 0 sur 286).
+**La libc, suite** (25 et 26 décembre). Une bibliothèque dont un seul symbole manque ne se charge pas ; `ndk_coverage.py`
+compte 399 symboles absents de `libc` sur 1454, contre 778 le 25 décembre au matin (`libm` : 0 sur 286).
 - Caractères larges avec état, `iconv`, et `stdio` refait d'après bionic : tampons, `ungetc`, `freopen`, `funopen`,
   `fmemopen`, `open_memstream` ; `printf` et `scanf` d'un seul code pour `char` et `wchar_t`, `long double`
   en binaire128 (il était réduit à un `double`), `%a`, « `%n$` », `%w`. Quatre millions de formats au hasard
@@ -612,8 +612,13 @@ compte 603 symboles absents de `libc` sur 1454, contre 778 au début de la journ
 - Heure locale d'après le tzcode de bionic (elle était toujours UTC) : zones du tzdata de l'image ou écrites en
   toutes lettres, `mktime` aux changements d'heure, `strftime`, `strptime`. Les 597 zones comparées au module
   `zoneinfo` de Python à 238 800 dates au hasard : aucune différence, et autant d'allers et retours par `mktime_z`.
+- Fils (26 décembre) : attentes à durée limitée sur les deux horloges, barrières, verrous tournants, `threads.h`. Une
+  attente pouvait finir 1 ms trop tôt, et « les écrivains d'abord » d'un verrou de lecture était ignoré.
+- Recherche, hasard, `getopt_long`, environnement, noms et anciennes fonctions des signaux, `sysinfo`, identités
+  (26 décembre). `sigsuspend` ne revenait jamais quand le signal venait d'un autre fil ; `getenv` ne voyait pas un
+  `environ` remplacé. Non faits : les gestionnaires sur la pile de `sigaltstack`, les minuteries à signal (`alarm`).
 
-Preuves : tests `bionic_whole_libc`, `bionic_whole_stdio`, `bionic_whole_time`, `arm64_whole_*`, sur du C compilé pour
+Preuves : tests `bionic_whole_libc`, `_stdio`, `_time`, `_threads`, `_misc` et `arm64_whole_*`, sur du C compilé pour
 Android x86_64 et arm64. `popen` échoue avec ENOSYS (pas de shell).
 
 **Plantage d'une application** (25 décembre). Une exception que rien n'attrape ne terminait que son fil.
