@@ -18,7 +18,7 @@ import java.util.zip.CRC32;
 /**
  * Self-test of MediaCodec decoding (e2e host-media-codec): the real MediaCodec, MediaCodecList and
  * MediaCodecInfo of Android 17 over the bridge's codecs (Media Foundation's AAC and H.264
- * decoders; the MP3 one is Mp3Probe's), fed as an application fed by MediaExtractor would feed them. The samples are the
+ * decoders; the MP3 one is Mp3Probe's, the Vorbis one OggWavProbe's), fed as an application fed by MediaExtractor would feed them. The samples are the
  * bytes of tests/e2e/data/media (made by FFmpeg, see tests/unit/test_media_codec.cpp): an ADTS
  * stream (AAC LC, mono, 44.1 kHz, a 440 Hz tone, ten frames) and an Annex B H.264 stream (80x60,
  * five pictures, one access unit delimiter each). Without Media Foundation, says so on one line
@@ -354,7 +354,7 @@ public final class MediaCodecProbe {
     return out;
   }
 
-  /** Whether both Media Foundation decoders are there (MP3's always is). */
+  /** Whether both Media Foundation decoders are there (MP3's and Vorbis's always are). */
   static boolean aacAndAvc(MediaCodecList list) {
     return list.findDecoderForFormat(MediaFormat.createAudioFormat("audio/mp4a-latm", 44100, 1)) != null
         && list.findDecoderForFormat(MediaFormat.createVideoFormat("video/avc", 80, 60)) != null;
@@ -388,7 +388,8 @@ public final class MediaCodecProbe {
       return "AAC 44100 Hz mono → " + list.findDecoderForFormat(mono) + ", H.264 80x60 → "
           + list.findDecoderForFormat(MediaFormat.createVideoFormat("video/avc", 80, 60)) + ", H.264 8192x8192 → "
           + list.findDecoderForFormat(big) + ", AAC 44000 Hz → " + list.findDecoderForFormat(odd) + ", MP3 → "
-          + list.findDecoderForFormat(MediaFormat.createAudioFormat("audio/mpeg", 44100, 2));
+          + list.findDecoderForFormat(MediaFormat.createAudioFormat("audio/mpeg", 44100, 2)) + ", Vorbis → "
+          + list.findDecoderForFormat(MediaFormat.createAudioFormat("audio/vorbis", 48000, 2));
     });
     check("couleurs de c2.android.avc.decoder", () -> {
       MediaCodec codec = MediaCodec.createByCodecName("c2.android.avc.decoder");

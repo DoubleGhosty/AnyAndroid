@@ -1,4 +1,5 @@
-// Ogg and WAV for MediaExtractor and MediaCodec: OggExtractor (framework-bridge/media_ogg.h).
+// Ogg and WAV for MediaExtractor and MediaCodec: OggExtractor (framework-bridge/media_ogg.h)
+// and C2SoftVorbisDec (media_vorbis.h). Nothing here needs Media Foundation.
 //
 // Samples (tests/e2e/data/media), made once with FFmpeg 9.0.2, libvorbis and libopus, half a second
 // of a 440 Hz sine of amplitude 4096/32768 ($S is sine=frequency=440:sample_rate=44100:duration=0.5):
@@ -13,8 +14,10 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -24,12 +27,16 @@
 #include <utility>
 #include <vector>
 
+#include "framework-bridge/media_codec_mf.h"
 #include "framework-bridge/media_extractor.h"
 #include "framework-bridge/media_vorbis.h"
 #include "test.h"
 
 using namespace aa;
+using bridge::media::CodecConfig;
 using bridge::media::Container;
+using bridge::media::DecodedBuffer;
+using bridge::media::Decoder;
 using bridge::media::Extractor;
 using bridge::media::Format;
 using bridge::media::FormatValue;
@@ -217,6 +224,79 @@ constexpr int kVorbisTimes[] = {0,    0,    576,   1600,  2624,  3648,  4672,  5
                                 10816, 11840, 12864, 13888, 14912, 15936, 16960, 17984, 19008, 20032, 21056};
 constexpr int kStereoSizes[] = {31, 70, 49, 51, 48, 50, 49, 52, 50, 50, 52, 49, 50, 48, 52, 50, 50, 52, 49, 51, 48, 51, 81};
 constexpr int kOpusSizes[] = {115, 73, 73, 75, 81, 74, 77, 74, 72, 74, 75, 76, 73, 74, 74, 74, 70, 114, 97, 94, 95, 95, 94, 95, 95, 157};
+
+struct Decoded {
+  bool ok = true;
+  int formats = 0, buffers = 0, empty = 0;
+  int32_t rate = 0, channels = 0;
+  std::vector<int16_t> pcm;
+  std::vector<int64_t> times;
+  bool ended = false;
+};
+void take(std::deque<DecodedBuffer>& out, Decoded& d) {
+  for (const DecodedBuffer& b : out) {
+    if (b.format_change) {
+      d.formats++;
+      d.rate = b.format.sample_rate;
+      d.channels = b.format.channels;
+      continue;
+    }
+    d.buffers++;
+    if (b.data.empty()) d.empty++;
+    d.times.push_back(b.pts_us);
+    for (size_t i = 0; i + 1 < b.data.size(); i += 2) d.pcm.push_back(int16_t(b.data[i] | b.data[i + 1] << 8));
+    if (b.eos) d.ended = true;
+  }
+  out.clear();
+}
+CodecConfig config_of(const Format& f) {
+  CodecConfig c;
+  c.mime = text(f, "mime");
+  c.sample_rate = int32_t(number(f, "sample-rate"));
+  c.channels = int32_t(number(f, "channel-count"));
+  c.csd0 = buffer(f, "csd-0");
+  c.csd1 = buffer(f, "csd-1");
+  return c;
+}
+// The selected track from where it stands, to its end.
+Decoded play(Extractor& x, Decoder& decoder) {
+  Decoded d;
+  std::deque<DecodedBuffer> out;
+  std::string error;
+  const Sample* s = nullptr;
+  Bytes data;
+  while (d.ok && x.current(nullptr, &s) == Extractor::Status::kOk) {
+    d.ok = bridge::media::read_sample(x.source(), x.container().tracks[0], *s, data) && decoder.queue(data, s->time_us, 0, out, &error);
+    if (x.advance() != Extractor::Status::kOk) break;
+  }
+  d.ok = d.ok && decoder.queue({}, 0, bridge::media::kFlagEndOfStream, out, &error);
+  if (!d.ok) std::printf("  %s\n", error.c_str());
+  take(out, d);
+  return d;
+}
+
+// A channel against sin(2 pi 440 t): its amplitude, how many samples late it is, and what is left
+// once that sine is taken away (root mean square, over the amplitude).
+struct Fit {
+  double amplitude = 0, late = 0, residue = 0;
+};
+Fit fit_sine(const Decoded& d, int channel) {
+  const double w = 2 * 3.14159265358979323846 * 440 / d.rate;
+  // Away from both ends.
+  const int edge = 600, frames = int(d.pcm.size()) / d.channels;
+  double ss = 0, cc = 0, sc = 0, xs = 0, xc = 0, xx = 0;
+  for (int i = edge; i < frames - edge; ++i) {
+    const double x = d.pcm[size_t(i * d.channels + channel)], s = std::sin(w * i), c = std::cos(w * i);
+    ss += s * s, cc += c * c, sc += s * c, xs += x * s, xc += x * c, xx += x * x;
+  }
+  const double det = ss * cc - sc * sc, a = (xs * cc - xc * sc) / det, b = (xc * ss - xs * sc) / det;
+  Fit f;
+  f.amplitude = std::hypot(a, b);
+  f.late = -std::atan2(b, a) / w;
+  f.residue = std::sqrt(std::max(0.0, xx - a * xs - b * xc) / (frames - 2 * edge)) / f.amplitude;
+  return f;
+}
+
 
 int64_t us(int64_t samples, int64_t rate) { return samples * 1000000 / rate; }
 
@@ -667,5 +747,160 @@ TEST(media_ogg_hostile) {
   const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
   std::printf("  %d fichiers abîmés ouverts, %zu échantillons, %lld ms\n", opened, samples, static_cast<long long>(ms));
   CHECK(opened > 500);
+  CHECK(ms < 30000);
+}
+
+// c2.android.vorbis.decoder: as many samples as went in (FFmpeg's decoder gives the same numbers), and
+// the sine itself where it was.
+TEST(media_vorbis_decode) {
+  struct Case {
+    const char* file;
+    int32_t channels;
+    double amplitude;
+  };
+  for (const Case& c : {Case{"sine440-vorbis.ogg", 1, 4096}, Case{"sine440-vorbis-stereo.ogg", 2, 4096 * 0.70711}}) {
+    auto x = open(read_file(c.file));
+    CHECK(x->select_track(0));
+    auto decoder = Decoder::create(config_of(x->container().tracks[0].format), nullptr);
+    CHECK(decoder != nullptr);
+    CHECK_EQ(decoder->initial_format().channels, c.channels);
+    for (int turn = 0; turn < 2; ++turn) {  // again after a flush
+      Decoded d = play(*x, *decoder);
+      CHECK(d.ok);
+      CHECK(d.ended);
+      CHECK_EQ(d.formats, turn == 0 ? 1 : 0);
+      CHECK_EQ(d.pcm.size(), size_t(22050 * c.channels));
+      CHECK_EQ(d.buffers, 22 + 1);  // nothing comes of the first packet; the end is empty
+      CHECK_EQ(d.empty, 1);
+      CHECK_EQ(d.times[1], us(576, 44100));
+      if (turn == 0) {
+        CHECK_EQ(d.rate, 44100);
+        CHECK_EQ(d.channels, c.channels);
+      }
+      d.rate = 44100, d.channels = c.channels;
+      for (int channel = 0; channel < c.channels; ++channel) {
+        const Fit fit = fit_sine(d, channel);
+        if (turn == 0) std::printf("  %s, canal %d : amplitude %.0f, retard %.3f, reste %.4f\n", c.file, channel, fit.amplitude, fit.late, fit.residue);
+        CHECK(std::fabs(fit.amplitude / c.amplitude - 1) < 0.02);
+        CHECK(std::fabs(fit.late) < 0.1);
+        CHECK(fit.residue < 0.02);
+      }
+      decoder->flush();
+      x->seek_to(0, SeekMode::kClosestSync);
+    }
+    if (c.channels == 2) continue;
+    // From 250 ms: the page of the 9792th sample, to the end. Its first packet (1024 samples) only
+    // laps over the second, which has the same time, as there.
+    x->seek_to(250000, SeekMode::kClosestSync);
+    Decoded d = play(*x, *decoder);
+    CHECK_EQ(d.pcm.size(), size_t(22050 - 9792 - 1024));
+    CHECK_EQ(d.times[0], us(9792, 44100));
+    d.rate = 44100, d.channels = 1;
+    CHECK(std::fabs(std::remainder(fit_sine(d, 0).late + 9792 + 1024, 44100 / 440.0)) < 0.1);
+  }
+}
+
+TEST(media_vorbis_decoder_errors) {
+  auto x = open(read_file("sine440-vorbis.ogg"));
+  CHECK(x->select_track(0));
+  const Format& f = x->container().tracks[0].format;
+  const Bytes info = buffer(f, "csd-0"), books = buffer(f, "csd-1");
+  const auto sound = drain(*x);
+  CodecConfig bare;
+  bare.mime = "audio/vorbis";
+  std::deque<DecodedBuffer> out;
+  std::string error;
+  // The headers in buffers rather than in the format; the format is theirs.
+  auto decoder = Decoder::create(bare, nullptr);
+  CHECK_EQ(decoder->initial_format().sample_rate, 48000);
+  CHECK_EQ(decoder->initial_format().channels, 1);
+  CHECK(decoder->queue(info, 0, bridge::media::kFlagCodecConfig, out, &error));
+  CHECK(decoder->queue(books, 0, bridge::media::kFlagCodecConfig, out, &error));
+  CHECK(decoder->queue(sound[0].bytes, 0, 0, out, &error));
+  CHECK(out.empty());
+  CHECK(decoder->queue(sound[1].bytes, 7, 0, out, &error));
+  CHECK_EQ(out.size(), size_t(2));
+  CHECK(out[0].format_change);
+  CHECK_EQ(out[0].format.sample_rate, 44100);
+  CHECK_EQ(out[1].data.size(), size_t(576 * 2));
+  CHECK_EQ(out[1].pts_us, int64_t(7));
+  // A header again is a packet, that makes no sound; nor does an empty one.
+  CHECK(decoder->queue(info, 0, 0, out, &error));
+  CHECK(decoder->queue({}, 0, 0, out, &error));
+  CHECK_EQ(out.size(), size_t(2));
+  CHECK(!decoder->queue(Bytes(3), 0, 0, out, &error));
+  CHECK(!error.empty());
+  CHECK(!decoder->queue(sound[2].bytes, 0, 0, out, &error));  // for good
+
+  // No header, the second one first, the comments, a broken one, a rate and channels too many.
+  const auto refused = [&](const std::vector<Bytes>& buffers) {
+    auto d = Decoder::create(bare, nullptr);
+    for (size_t i = 0; i < buffers.size(); ++i) {
+      error.clear();
+      if (!d->queue(buffers[i], 0, 0, out, &error)) return i + 1 == buffers.size() && !error.empty();
+    }
+    return false;
+  };
+  const auto patched = [&](size_t at, const Bytes& with) {
+    Bytes b = info;
+    std::copy(with.begin(), with.end(), b.begin() + long(at));
+    return b;
+  };
+  CHECK(refused({sound[0].bytes}));
+  CHECK(refused({books}));
+  CHECK(refused({info, packets_of(pages_of(read_file("sine440-vorbis.ogg")))[1]}));
+  CHECK(refused({info, sound[0].bytes}));
+  CHECK(refused({info, Bytes(books.begin(), books.begin() + 1000)}));
+  CHECK(refused({patched(12, le(7999, 4))}));
+  CHECK(refused({patched(12, le(192001, 4))}));
+  CHECK(refused({patched(12, le(0xffffffff, 4))}));
+  CHECK(refused({patched(11, {9})}));
+  // The end alone, before any header; what follows it is ignored until a flush.
+  decoder = Decoder::create(bare, nullptr);
+  out.clear();
+  CHECK(decoder->queue({}, 77, bridge::media::kFlagEndOfStream, out, &error));
+  CHECK_EQ(out.size(), size_t(1));
+  CHECK(out[0].eos && out[0].data.empty() && !out[0].format_change);
+  CHECK(decoder->queue(sound[0].bytes, 0, 0, out, &error));
+  decoder->flush();
+  CHECK(!decoder->queue(sound[0].bytes, 0, 0, out, &error));
+  CHECK_EQ(bridge::media::input_buffer_size(bare, 0), 32768);
+  CHECK_EQ(bridge::media::input_buffer_size(bare, 40000), 40000);
+  bare.csd1.resize(50000);
+  CHECK_EQ(bridge::media::input_buffer_size(bare, 40000), 50000);
+}
+
+// Noise for packets, behind headers that are good or a little wrong.
+TEST(media_vorbis_hostile) {
+  const auto start = std::chrono::steady_clock::now();
+  std::mt19937 random(441);
+  int ready = 0;
+  size_t samples = 0;
+  for (int round = 0; round < 3000; ++round) {
+    auto x = open(read_file(round % 2 ? "sine440-vorbis.ogg" : "sine440-vorbis-stereo.ogg"));
+    CHECK(x->select_track(0));
+    CodecConfig config = config_of(x->container().tracks[0].format);
+    if (round % 3) config.csd1[7 + random() % (config.csd1.size() - 7)] ^= uint8_t(1 << random() % 8);
+    if (round % 5 == 0) config.csd0[28] = uint8_t(random());  // block sizes
+    auto decoder = Decoder::create(config, nullptr);
+    std::deque<DecodedBuffer> out;
+    bool ok = true;
+    const auto sound = drain(*x);
+    for (int i = 0; ok && i < 12; ++i) {
+      Bytes data = sound[size_t(i)].bytes;
+      if (i % 2) data = Bytes(4 + random() % 300);
+      for (size_t k = 0; k < data.size(); k += i % 2 ? 1 : 1 + random() % 40) data[k] = uint8_t(random());
+      data[0] &= 0xfe;  // sound
+      ok = decoder->queue(data, 0, 0, out, nullptr);
+    }
+    ready += ok;
+    for (const DecodedBuffer& b : out) {
+      CHECK(b.data.size() <= 8192u * 2 * 2);
+      samples += b.data.size() / 2;
+    }
+  }
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+  std::printf("  %d flux sur 3000 décodés, %zu échantillons, %lld ms\n", ready, samples, static_cast<long long>(ms));
+  CHECK(ready > 800);
   CHECK(ms < 30000);
 }

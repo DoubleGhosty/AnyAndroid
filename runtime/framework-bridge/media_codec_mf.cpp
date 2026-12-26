@@ -2,6 +2,7 @@
 #include "framework-bridge/media_codec_mf.h"
 
 #include "framework-bridge/media_mp3.h"
+#include "framework-bridge/media_vorbis.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -32,8 +33,17 @@ const std::vector<CodecDescription>& codec_descriptions() {
       {"c2.android.aac.decoder", "OMX.google.aac.decoder", "audio/mp4a-latm"},
       {"c2.android.avc.decoder", "OMX.google.h264.decoder", "video/avc"},
       {"c2.android.mp3.decoder", "OMX.google.mp3.decoder", "audio/mpeg"},
+      {"c2.android.vorbis.decoder", "OMX.google.vorbis.decoder", "audio/vorbis"},
   };
   return list;
+}
+
+int32_t input_buffer_size(const CodecConfig& config, int32_t asked) {
+  // C2SoftAacDec's and C2SoftMp3Dec's 8 KiB, C2SoftVorbisDec's 32; for C2SoftAvcDec, at least the
+  // 2 MiB of its kMinInputBufferSize.
+  size_t size = config.mime.rfind("video/", 0) == 0 ? 2 << 20 : config.mime == "audio/vorbis" ? 8192 * 2 * 2 : 8192;
+  size = std::max({size, config.csd0.size(), config.csd1.size()});
+  return int32_t(std::max<size_t>(std::min<size_t>(size, INT32_MAX), size_t(std::max(asked, 0))));
 }
 
 bool parse_audio_specific_config(std::span<const uint8_t> asc, int32_t& sample_rate, int32_t& channels) {
@@ -63,6 +73,14 @@ bool parse_audio_specific_config(std::span<const uint8_t> asc, int32_t& sample_r
 }
 
 namespace {
+
+// The decoders that are AOSP's own, or null.
+using CreateDecoder = std::unique_ptr<Decoder> (*)(const CodecConfig&);
+CreateDecoder own_decoder(const std::string& mime) {
+  if (mime == "audio/mpeg") return &create_mp3_decoder;
+  if (mime == "audio/vorbis") return &create_vorbis_decoder;
+  return nullptr;
+}
 
 // The bits of a parameter set, its emulation prevention bytes (00 00 03) taken out.
 class BitReader {
@@ -758,7 +776,7 @@ class MfDecoder final : public Decoder {
 }  // namespace
 
 bool decoder_available(const std::string& mime, std::string* why) {
-  if (mime == "audio/mpeg") return true;
+  if (own_decoder(mime)) return true;
   static std::mutex lock;
   static std::map<std::string, std::pair<bool, std::string>> cache;
   std::lock_guard<std::mutex> guard(lock);
@@ -774,7 +792,7 @@ bool decoder_available(const std::string& mime, std::string* why) {
 }
 
 std::unique_ptr<Decoder> Decoder::create(const CodecConfig& config, std::string* error) {
-  if (config.mime == "audio/mpeg") return create_mp3_decoder(config);
+  if (const auto create_own = own_decoder(config.mime)) return create_own(config);
   auto decoder = std::make_unique<MfDecoder>(config);
   if (!decoder->init(error)) return nullptr;
   return decoder;
@@ -783,13 +801,13 @@ std::unique_ptr<Decoder> Decoder::create(const CodecConfig& config, std::string*
 #else  // !_WIN32
 
 bool decoder_available(const std::string& mime, std::string* why) {
-  if (mime == "audio/mpeg") return true;
+  if (own_decoder(mime)) return true;
   if (why) *why = "pas de Media Foundation hors de Windows";
   return false;
 }
 
 std::unique_ptr<Decoder> Decoder::create(const CodecConfig& config, std::string* error) {
-  if (config.mime == "audio/mpeg") return create_mp3_decoder(config);
+  if (const auto create_own = own_decoder(config.mime)) return create_own(config);
   if (error) *error = "pas de Media Foundation hors de Windows";
   return nullptr;
 }

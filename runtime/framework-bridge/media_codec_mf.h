@@ -3,7 +3,8 @@
 // AOSP's codec list (media_codecs_google_c2_audio.xml and _video.xml). c2.android.aac.decoder
 // and c2.android.avc.decoder run here on the decoders Windows ships with Media Foundation
 // (synchronous MFTs found by MFTEnumEx: the Microsoft AAC and H.264 decoders);
-// c2.android.mp3.decoder is AOSP's own (media_mp3.h), there on any Windows.
+// c2.android.mp3.decoder and c2.android.vorbis.decoder are AOSP's own (media_mp3.h, media_vorbis.h),
+// there on any Windows.
 //
 // - AAC (audio/mp4a-latm): raw access units after the AudioSpecificConfig (csd-0, or a buffer
 //   flagged BUFFER_FLAG_CODEC_CONFIG), or ADTS frames with "is-adts" = 1, as C2SoftAacDec takes
@@ -57,8 +58,8 @@ struct CodecConfig {
   int32_t width = 0;          // video
   int32_t height = 0;
   int32_t color_format = 0;   // 0: not asked
-  std::vector<uint8_t> csd0;  // AudioSpecificConfig, or the SPS
-  std::vector<uint8_t> csd1;  // the PPS
+  std::vector<uint8_t> csd0;  // AudioSpecificConfig, the SPS, or Vorbis's identification header
+  std::vector<uint8_t> csd1;  // the PPS, or Vorbis's setup header
 };
 
 // The output format the codec reports (MediaCodec.getOutputFormat).
@@ -92,6 +93,10 @@ struct DecodedBuffer {
   int64_t pts_us = 0;
   bool eos = false;
 };
+
+// The size of the codec's input buffers, as CCodec sets it: the component's, a header's
+// when it is larger, or `asked` ("max-input-size") when that is.
+int32_t input_buffer_size(const CodecConfig& config, int32_t asked);
 
 class Decoder {
  public:

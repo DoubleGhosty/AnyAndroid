@@ -7,12 +7,16 @@
 //   entries, tens of megabytes each. Those of a real encoder have some thousands.
 // - parse_vorbis_comments and add_vorbis_comment: the comment header, and parseVorbisComment of
 //   media/module/metadatautils/MetaDataUtils.cpp (android-17.0.0_r1).
+// - The decoder is C2SoftVorbisDec (media/codec2/components/vorbis): it takes the headers and the
+//   packets with the four bytes NuMediaExtractor puts behind them. It does not need Media
+//   Foundation.
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <span>
 #include <string>
 
+#include "framework-bridge/media_codec_mf.h"
 #include "framework-bridge/media_extractor.h"
 
 struct vorbis_info;
@@ -54,5 +58,8 @@ bool parse_vorbis_comments(std::span<const uint8_t> body, bool framing, const st
 
 // The key of a file's metadata a comment gives, if any.
 void add_vorbis_comment(Format& metadata, const std::string& comment);
+
+// c2.android.vorbis.decoder.
+std::unique_ptr<Decoder> create_vorbis_decoder(const CodecConfig& config);
 
 }  // namespace aa::bridge::media

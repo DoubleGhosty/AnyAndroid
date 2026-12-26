@@ -190,13 +190,16 @@ TEST(media_audio_specific_config) {
 
 TEST(media_codec_list) {
   const auto& list = bridge::media::codec_descriptions();
-  CHECK_EQ(list.size(), size_t(3));
+  CHECK_EQ(list.size(), size_t(4));
   CHECK_EQ(std::string(list[0].name), std::string("c2.android.aac.decoder"));
   CHECK_EQ(std::string(list[1].alias), std::string("OMX.google.h264.decoder"));
   CHECK_EQ(std::string(list[2].name), std::string("c2.android.mp3.decoder"));
   CHECK_EQ(std::string(list[2].alias), std::string("OMX.google.mp3.decoder"));
+  CHECK_EQ(std::string(list[3].name), std::string("c2.android.vorbis.decoder"));
+  CHECK_EQ(std::string(list[3].alias), std::string("OMX.google.vorbis.decoder"));
   std::string why;
   CHECK(bridge::media::decoder_available("audio/mpeg", &why));  // with or without Media Foundation
+  CHECK(bridge::media::decoder_available("audio/vorbis", &why));
   CHECK(!bridge::media::decoder_available("audio/3gpp", &why));
   CHECK(!why.empty());
 }

@@ -3,7 +3,7 @@
 // what libstagefright's MediaCodec does with a software codec in ByteBuffer mode.
 //
 // - MediaCodecList lists c2.android.aac.decoder and c2.android.avc.decoder when Media Foundation
-//   has their decoders, and c2.android.mp3.decoder always, with the limits of
+//   has their decoders, c2.android.mp3.decoder and c2.android.vorbis.decoder always, with the limits of
 //   media_codecs_google_c2_*.xml (CodecCapsLegacyImpl built from them, as the JNI's
 //   getCodecCapabilities does): findDecoderForFormat finds them.
 // - MediaCodec: native_setup by type or by name (or the OMX alias), configure, start, stop, flush,
@@ -561,14 +561,15 @@ const media::CodecDescription& codec_at(Runtime& rt, int32_t index) {
 // (media_codecs_google_c2_audio.xml, media_codecs_google_c2_video.xml), read by
 // CodecCapsLegacyImpl, AudioCapabilities and VideoCapabilities.
 Handle capabilities(Runtime& rt, const media::CodecDescription& d) {
-  bool audio = std::strncmp(d.mime, "audio/", 6) == 0, mp3 = std::strcmp(d.mime, "audio/mpeg") == 0;
+  bool audio = std::strncmp(d.mime, "audio/", 6) == 0, mp3 = std::strcmp(d.mime, "audio/mpeg") == 0,
+       vorbis = std::strcmp(d.mime, "audio/vorbis") == 0;
   struct Level {
     int32_t profile, level;
   };
   // AACObjectLC, AACObjectHE, AACObjectHE_PS (what the Media Foundation decoder decodes); the
   // H.264 profiles of C2SoftAvcDec up to AVCLevel51, the Media Foundation decoder's limit.
-  // MP3 has none.
-  std::vector<Level> levels = mp3 ? std::vector<Level>{} : audio ? std::vector<Level>{{2, 0}, {5, 0}, {29, 0}}
+  // MP3 and Vorbis have none.
+  std::vector<Level> levels = mp3 || vorbis ? std::vector<Level>{} : audio ? std::vector<Level>{{2, 0}, {5, 0}, {29, 0}}
                                     : std::vector<Level>{{0x10000, 0x8000}, {1, 0x8000}, {2, 0x8000}, {0x80000, 0x8000}, {8, 0x8000}};
   const char* level_class = "Landroid/media/MediaCodecInfo$CodecProfileLevel;";
   Handle level_array = rt.new_array("[Landroid/media/MediaCodecInfo$CodecProfileLevel;", int32_t(levels.size()));
@@ -594,6 +595,10 @@ Handle capabilities(Runtime& rt, const media::CodecDescription& d) {
     put_string(rt, details, "max-channel-count", "2");
     put_string(rt, details, "sample-rate-ranges", "8000,11025,12000,16000,22050,24000,32000,44100,48000");
     put_string(rt, details, "bitrate-range", "8000-320000");
+  } else if (vorbis) {
+    put_string(rt, details, "max-channel-count", "8");
+    put_string(rt, details, "sample-rate-ranges", "8000-96000");
+    put_string(rt, details, "bitrate-range", "32000-500000");
   } else if (audio) {
     put_string(rt, details, "max-channel-count", "8");
     put_string(rt, details, "sample-rate-ranges", "7350,8000,11025,12000,16000,22050,24000,32000,44100,48000");
@@ -636,7 +641,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     int64_t old = swap_context(rt, a.h(0), codecs().add(std::move(c)));
     if (old != 0) codecs().remove(old);
     return 0;
-  }, rt::ApiStatus::kPartial, "décodeurs MP3, et AAC et H.264 sur Media Foundation ; pas d'encodeur");
+  }, rt::ApiStatus::kPartial, "décodeurs MP3 et Vorbis, et AAC et H.264 sur Media Foundation ; pas d'encodeur");
   r.bind(mc, "native_release", "()V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     release(rt, a.h(0));
     return 0;
@@ -672,10 +677,8 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     c->colors = format.output.colors;
     c->rotation = format.output.rotation;
     if (shown) c->config.color_format = media::kColorYUV420SemiPlanar;  // the decoder's own, for the Surface
-    // C2SoftAacDec's and C2SoftMp3Dec's 8 KiB input buffers; for C2SoftAvcDec, at least the 2 MiB
-    // of its kMinInputBufferSize. An application's max-input-size is honoured when larger.
     bool video = c->config.mime.rfind("video/", 0) == 0;
-    c->max_input_size = std::max(video ? int32_t(2 << 20) : int32_t(8192), format.max_input_size);
+    c->max_input_size = media::input_buffer_size(c->config, format.max_input_size);
     std::string error;
     c->decoder = media::Decoder::create(c->config, &error);
     if (!c->decoder) throw_codec_exception(rt, kUnknownError, error);
@@ -963,7 +966,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
   r.bind(list, "native_init", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(list, "native_getCodecCount", "()I", [](Runtime&, NativeArgs&) -> uint64_t {
     return rt::ret_int(int32_t(available_codecs().size()));
-  }, rt::ApiStatus::kPartial, "décodeurs MP3, et AAC et H.264 quand Media Foundation les a");
+  }, rt::ApiStatus::kPartial, "décodeurs MP3 et Vorbis, et AAC et H.264 quand Media Foundation les a");
   r.bind(list, "getCodecName", "(I)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     return rt::ret_obj(rt.new_string_utf8(codec_at(rt, a.i32(0)).name));
   });

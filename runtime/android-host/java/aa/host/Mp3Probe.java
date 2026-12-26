@@ -73,10 +73,10 @@ public final class Mp3Probe {
     }
   }
 
-  static String capabilities() {
+  static String capabilities(String type) {
     for (MediaCodecInfo info : new MediaCodecList(MediaExtractorProbe.ALL_CODECS).getCodecInfos()) {
-      if (!Arrays.asList(info.getSupportedTypes()).contains("audio/mpeg")) continue;
-      MediaCodecInfo.CodecCapabilities c = info.getCapabilitiesForType("audio/mpeg");
+      if (!Arrays.asList(info.getSupportedTypes()).contains(type)) continue;
+      MediaCodecInfo.CodecCapabilities c = info.getCapabilitiesForType(type);
       MediaCodecInfo.AudioCapabilities a = c.getAudioCapabilities();
       return info.getName() + ", encodeur " + info.isEncoder() + ", canaux " + a.getMaxInputChannelCount() + ", débits " + a.getBitrateRange()
           + ", fréquences " + Arrays.toString(a.getSupportedSampleRates()) + ", profils " + c.profileLevels.length;
@@ -150,7 +150,7 @@ public final class Mp3Probe {
       return refused(new byte[300000]) + ", " + refused(noise) + ", "
           + refused(Arrays.copyOf(MediaExtractorProbe.readAll(DIRECTORY + FILES[0]), 470));
     });
-    MediaCodecProbe.check("décodeur", Mp3Probe::capabilities);
+    MediaCodecProbe.check("décodeur", () -> capabilities("audio/mpeg"));
     for (String file : FILES) MediaCodecProbe.check(file + " → MediaCodec", () -> decode(file, null, 0));
     MediaCodecProbe.check(FILES[2] + " → OMX.google.mp3.decoder, dès 250 ms", () -> decode(FILES[2], "OMX.google.mp3.decoder", 250000));
   }

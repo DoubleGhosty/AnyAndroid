@@ -514,7 +514,6 @@ int32_t AA_SYSV codec_configure(Codec* c, const MediaFormat* format, void* windo
     log_error("NdkMediaCodec", "configure: " + error);
     return kErrorUnknown;
   }
-  // The input buffers of C2SoftAacDec and C2SoftAvcDec, larger when the format asks for it.
   std::shared_ptr<VideoOutput> output;
   if (shown) {
     const int64_t surface = native_window_surface(window);
@@ -528,7 +527,7 @@ int32_t AA_SYSV codec_configure(Codec* c, const MediaFormat* format, void* windo
   c->color_format = color_format;
   c->colors = options.colors;
   c->rotation = format->int32("rotation-degrees");
-  c->max_input_size = std::max(video ? int32_t(2 << 20) : int32_t(8192), format->int32("max-input-size"));
+  c->max_input_size = media::input_buffer_size(config, format->int32("max-input-size"));
   c->config = std::move(config);
   c->decoder = std::move(decoder);
   c->output_format = c->decoder->initial_format();

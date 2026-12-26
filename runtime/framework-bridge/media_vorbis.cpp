@@ -15,34 +15,11 @@
 #include <utility>
 #include <vector>
 
-extern "C" {
-#include <codec_internal.h>
-#include <ivorbiscodec.h>
-
-int _vorbis_unpack_books(vorbis_info* vi, oggpack_buffer* opb);
-int _vorbis_unpack_info(vorbis_info* vi, oggpack_buffer* opb);
-long vorbis_packet_blocksize(vorbis_info* vi, ogg_packet* op);
-}
+#include "framework-bridge/media_tremolo.h"
 
 namespace aa::bridge::media {
 
 namespace {
-
-// A packet as Tremolo reads it: one buffer that is nobody's.
-struct PacketReader {
-  explicit PacketReader(std::span<const uint8_t> bytes) {
-    buffer.data = const_cast<uint8_t*>(bytes.data());  // only read
-    buffer.size = long(bytes.size());
-    buffer.refcount = 1;
-    reference.buffer = &buffer;
-    reference.length = long(bytes.size());
-  }
-  PacketReader(const PacketReader&) = delete;
-  PacketReader& operator=(const PacketReader&) = delete;
-
-  ogg_buffer buffer{};
-  ogg_reference reference{};
-};
 
 int bits_of(uint32_t v) {
   int n = 0;
@@ -227,10 +204,7 @@ uint64_t VorbisInfo::approximate_bitrate() const {
 
 int32_t VorbisInfo::packet_block_size(std::span<const uint8_t> packet) const {
   PacketReader reader(packet);
-  ogg_packet op{};
-  op.packet = &reader.reference;
-  op.bytes = reader.reference.length;
-  return int32_t(vorbis_packet_blocksize(info_.get(), &op));
+  return int32_t(vorbis_packet_blocksize(info_.get(), &reader.packet));
 }
 
 bool is_vorbis_header(std::span<const uint8_t> packet, uint8_t type) {

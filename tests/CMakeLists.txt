@@ -661,8 +661,10 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${mp3_push} ${S}/hello-dex.apk aa.host.Mp3Probe)
       # Ogg (OggWavProbe): MediaExtractor on Vorbis and Opus files and on two sounds of the system
-      # image (formats, samples, seekTo in its three modes), then broken ones. The numbers are those
-      # of tests/unit/test_media_ogg_wav.cpp, the image's files' those of ffprobe.
+      # image (formats, samples, seekTo in its three modes), broken ones, then MediaCodec's
+      # c2.android.vorbis.decoder: 22050 samples of the 440 Hz sine, 4512 and 11053 of the image's
+      # files. The numbers are those of tests/unit/test_media_ogg_wav.cpp and of ffprobe. Media
+      # Foundation is not involved: never skipped.
       set(ogg_push)
       foreach(f sine440-vorbis.ogg sine440-vorbis-stereo.ogg sine440-opus.opus)
         list(APPEND ogg_push --push ${E}/data/media/${f}=/data/local/tmp/${f})
