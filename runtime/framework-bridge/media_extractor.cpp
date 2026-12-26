@@ -1,6 +1,7 @@
 // MPEG4Extractor, AACExtractor and NuMediaExtractor (media_extractor.h; MP3Extractor:
-// media_mp3_extractor.cpp; OggExtractor: media_ogg_extractor.cpp;
-// WAVExtractor: media_wav_extractor.cpp), after their sources at android-17.0.0_r1: media/module/extractors/mp4/MPEG4Extractor.cpp and SampleTable.cpp,
+// media_mp3_extractor.cpp; OggExtractor: media_ogg_extractor.cpp; WAVExtractor:
+// media_wav_extractor.cpp), after their sources at android-17.0.0_r1:
+// media/module/extractors/mp4/MPEG4Extractor.cpp and SampleTable.cpp,
 // media/module/extractors/aac/AACExtractor.cpp, media/libstagefright/NuMediaExtractor.cpp, and
 // the track formats as convertMetaDataToMessage (media/libstagefright/Utils.cpp) builds them
 // from the metadata convertMessageToMetaData makes of the extractor's AMediaFormat.

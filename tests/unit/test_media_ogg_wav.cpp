@@ -1,5 +1,6 @@
 // Ogg and WAV for MediaExtractor and MediaCodec: OggExtractor (framework-bridge/media_ogg.h),
-// WAVExtractor (media_wav.h), C2SoftVorbisDec (media_vorbis.h) and C2SoftRawDec. Nothing here needs Media Foundation.
+// WAVExtractor (media_wav.h), C2SoftVorbisDec (media_vorbis.h) and C2SoftRawDec, and the same by
+// libmediandk. Nothing here needs Media Foundation.
 //
 // Samples (tests/e2e/data/media), made once with FFmpeg 9.0.2, libvorbis and libopus, half a second
 // of a 440 Hz sine of amplitude 4096/32768 ($S is sine=frequency=440:sample_rate=44100:duration=0.5):
@@ -23,6 +24,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -33,11 +35,15 @@
 #include <utility>
 #include <vector>
 
+#include "bionic/bionic.h"
+#include "elf/elf_loader.h"
+#include "framework-bridge/bridge.h"
 #include "framework-bridge/media_codec_mf.h"
 #include "framework-bridge/media_extractor.h"
 #include "framework-bridge/media_vorbis.h"
 #include "framework-bridge/media_wav.h"
 #include "test.h"
+#include "vfs/vfs.h"
 
 using namespace aa;
 using bridge::media::CodecConfig;
@@ -1253,4 +1259,158 @@ TEST(media_raw_decoder) {
     CHECK_EQ(out.size(), size_t(4));
     CHECK_EQ(out[3].pts_us, int64_t(8));
   }
+}
+
+// --- libmediandk ----------------------------------------------------------------------------------
+
+namespace {
+
+// Calls a function of libmediandk as a library does: by its name, System V.
+template <typename R, typename... A>
+R ndk(const char* name, A... args) {
+  void* p = bridge::platform_symbol(name);
+  if (!p) throw test::Failure(std::string("symbole absent : ") + name);
+  return reinterpret_cast<R(AA_SYSV*)(A...)>(p)(args...);
+}
+
+// A process of the shims whose /data holds the samples.
+struct NdkProcess {
+  std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / ("aa-ogg-wav-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  vfs::Vfs vfs;
+
+  NdkProcess() {
+    std::filesystem::create_directories(dir);
+    write("mulaw.wav", wave(wave_format(7, 1, 8000, 8), Bytes(100)));
+    vfs.mount("/data", vfs::host_mount(dir, false));
+    bionic::Process p;
+    p.vfs = &vfs;
+    p.log = [](int, std::string_view, std::string_view) {};
+    bionic::attach(std::move(p));
+  }
+  ~NdkProcess() {
+    bionic::attach({});
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  }
+  void write(const std::string& name, const Bytes& bytes) {
+    std::ofstream(dir / name, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+  }
+};
+
+struct NdkBufferInfo {
+  int32_t offset, size;
+  int64_t time;
+  uint32_t flags;
+};
+
+int32_t ndk_int(void* format, const char* key) {
+  int32_t v = -12345;
+  ndk<bool>("AMediaFormat_getInt32", format, key, &v);
+  return v;
+}
+
+// The selected track through its decoder, by the synchronous calls.
+Decoded ndk_play(void* extractor, void* format, const char* mime) {
+  Decoded d;
+  void* codec = ndk<void*>("AMediaCodec_createDecoderByType", mime);
+  CHECK(codec != nullptr);
+  CHECK_EQ(ndk<int32_t>("AMediaCodec_configure", codec, format, static_cast<void*>(nullptr), static_cast<void*>(nullptr), uint32_t(0)), 0);
+  CHECK_EQ(ndk<int32_t>("AMediaCodec_start", codec), 0);
+  bool fed = false;
+  for (int round = 0; round < 1000 && !d.ended; ++round) {
+    const int64_t in = fed ? -1 : ndk<int64_t>("AMediaCodec_dequeueInputBuffer", codec, int64_t(0));
+    if (in >= 0) {
+      size_t capacity = 0;
+      uint8_t* buffer = ndk<uint8_t*>("AMediaCodec_getInputBuffer", codec, size_t(in), &capacity);
+      const int64_t size = ndk<int64_t>("AMediaExtractor_readSampleData", extractor, buffer, capacity);
+      const int64_t time = ndk<int64_t>("AMediaExtractor_getSampleTime", extractor);
+      fed = size < 0;
+      CHECK_EQ(ndk<int32_t>("AMediaCodec_queueInputBuffer", codec, size_t(in), int64_t(0), size_t(fed ? 0 : size), uint64_t(fed ? 0 : time),
+                            uint32_t(fed ? bridge::media::kFlagEndOfStream : 0)),
+               0);
+      ndk<bool>("AMediaExtractor_advance", extractor);
+    }
+    NdkBufferInfo info{};
+    const int64_t index = ndk<int64_t>("AMediaCodec_dequeueOutputBuffer", codec, &info, int64_t(0));
+    if (index == -2) {  // AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED
+      void* out = ndk<void*>("AMediaCodec_getOutputFormat", codec);
+      d.formats++;
+      d.rate = ndk_int(out, "sample-rate");
+      d.channels = ndk_int(out, "channel-count");
+      CHECK_EQ(ndk_int(out, "pcm-encoding"), ndk_int(format, "pcm-encoding") == 4 ? 4 : 2);
+      ndk<int32_t>("AMediaFormat_delete", out);
+    } else if (index >= 0) {
+      const uint8_t* data = ndk<uint8_t*>("AMediaCodec_getOutputBuffer", codec, size_t(index), static_cast<size_t*>(nullptr));
+      for (int32_t i = 0; i + 1 < info.size; i += 2) d.pcm.push_back(int16_t(data[info.offset + i] | data[info.offset + i + 1] << 8));
+      d.buffers++;
+      d.times.push_back(info.time);
+      d.ended = info.flags & bridge::media::kFlagEndOfStream;
+      CHECK_EQ(ndk<int32_t>("AMediaCodec_releaseOutputBuffer", codec, size_t(index), false), 0);
+    }
+  }
+  CHECK_EQ(ndk<int32_t>("AMediaCodec_stop", codec), 0);
+  CHECK_EQ(ndk<int32_t>("AMediaCodec_delete", codec), 0);
+  return d;
+}
+
+}  // namespace
+
+TEST(media_ogg_wav_ndk) {
+  NdkProcess process;
+  struct Case {
+    const char* file;
+    const char* format;  // without its csd
+    int64_t after_100_ms;
+    size_t samples;
+    double amplitude;
+  };
+  for (const Case& c : {
+           Case{"sine440-vorbis.ogg", "mime: string(audio/vorbis)", 0, 22050, 4096},
+           Case{"sine440-vorbis-stereo.ogg", "mime: string(audio/vorbis)", 0, 2 * 22050, 4096 * 0.70711},
+           Case{"sine440-s24.wav", "bits-per-sample: int32(24)", 100000, 2000, 4096},
+           Case{"sine440-f32.wav", "pcm-encoding: int32(2)", 100000, 2000, 4096},
+       }) {
+    process.write(c.file, read_file(c.file));
+    void* x = ndk<void*>("AMediaExtractor_new");
+    const std::string path = std::string("/data/") + c.file;
+    CHECK_EQ(ndk<int32_t>("AMediaExtractor_setDataSource", x, path.c_str()), 0);
+    CHECK_EQ(ndk<size_t>("AMediaExtractor_getTrackCount", x), size_t(1));
+    void* format = ndk<void*>("AMediaExtractor_getTrackFormat", x, size_t(0));
+    const std::string all = ndk<const char*>("AMediaFormat_toString", format);
+    CHECK(all.find(c.format) != std::string::npos);
+    const char* mime = nullptr;
+    CHECK(ndk<bool>("AMediaFormat_getString", format, "mime", &mime));
+    CHECK_EQ(ndk<int32_t>("AMediaExtractor_selectTrack", x, size_t(0)), 0);
+    for (int32_t mode : {0, 1, 2}) {
+      CHECK_EQ(ndk<int32_t>("AMediaExtractor_seekTo", x, int64_t(100000), mode), 0);
+      CHECK_EQ(ndk<int64_t>("AMediaExtractor_getSampleTime", x), c.after_100_ms);
+    }
+    CHECK_EQ(ndk<int32_t>("AMediaExtractor_seekTo", x, int64_t(0), int32_t(0)), 0);
+    const Decoded d = ndk_play(x, format, mime);
+    CHECK(d.ended);
+    CHECK_EQ(d.formats, 1);
+    CHECK_EQ(d.pcm.size(), c.samples);
+    const Fit fit = fit_sine(d, 0);
+    CHECK(std::fabs(fit.amplitude / c.amplitude - 1) < 0.02);
+    CHECK(std::fabs(fit.late) < 0.1);
+    // The raw codec takes the encoding of its format: a float one passes as it is.
+    if (std::string(mime) == "audio/raw") {
+      ndk<void>("AMediaFormat_setInt32", format, "pcm-encoding", int32_t(4));
+      CHECK_EQ(ndk<int32_t>("AMediaExtractor_seekTo", x, int64_t(0), int32_t(0)), 0);
+      CHECK_EQ(ndk_play(x, format, mime).pcm.size(), c.samples);
+    }
+    ndk<int32_t>("AMediaFormat_delete", format);
+    CHECK_EQ(ndk<int32_t>("AMediaExtractor_delete", x), 0);
+  }
+  // No decoder: mu-law is no source, Opus is one without codec.
+  void* x = ndk<void*>("AMediaExtractor_new");
+  CHECK(ndk<int32_t>("AMediaExtractor_setDataSource", x, "/data/mulaw.wav") != 0);
+  CHECK_EQ(ndk<int32_t>("AMediaExtractor_delete", x), 0);
+  x = ndk<void*>("AMediaExtractor_new");
+  process.write("sine440-opus.opus", read_file("sine440-opus.opus"));
+  CHECK_EQ(ndk<int32_t>("AMediaExtractor_setDataSource", x, "/data/sine440-opus.opus"), 0);
+  CHECK_EQ(ndk<size_t>("AMediaExtractor_getTrackCount", x), size_t(1));
+  CHECK(ndk<void*>("AMediaCodec_createDecoderByType", "audio/opus") == nullptr);
+  CHECK_EQ(ndk<int32_t>("AMediaExtractor_delete", x), 0);
 }

@@ -17,6 +17,8 @@
 //   until the codec is stopped. Stopping also forgets the callbacks (MediaCodec::setState; what each
 //   state allows is MediaCodec.cpp's, android-17.0.0_r1).
 // - AMediaExtractor: a descriptor's range, a path, or an AMediaDataSource (local ones).
+//   Its files and the decoders are those of the Java classes: Ogg, WAV, Vorbis and raw PCM included
+//   (tests/unit/test_media_ogg_wav.cpp).
 //
 // Not done: encoders (createEncoderByType answers NULL, as on a device without one) and therefore
 // AMediaMuxer (AMediaMuxer_new answers NULL: there is no MP4 writer), encrypted samples, http

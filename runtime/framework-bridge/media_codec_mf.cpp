@@ -41,11 +41,10 @@ const std::vector<CodecDescription>& codec_descriptions() {
 }
 
 int32_t input_buffer_size(const CodecConfig& config, int32_t asked) {
-  // C2SoftAacDec's and C2SoftMp3Dec's 8 KiB, C2SoftVorbisDec's 32, C2SoftRawDec's 64; for C2SoftAvcDec, at least the
-  // 2 MiB of its kMinInputBufferSize.
-  size_t size = config.mime.rfind("video/", 0) == 0 ? 2 << 20 : config.mime == "audio/raw" ? 64 * 1024
-              : config.mime == "audio/vorbis"      ? 8192 * 2 * 2
-                                                   : 8192;
+  size_t size = 8192;  // C2SoftAacDec, C2SoftMp3Dec
+  if (config.mime == "audio/vorbis") size = 8192 * 2 * 2;
+  if (config.mime == "audio/raw") size = 64 * 1024;
+  if (config.mime.rfind("video/", 0) == 0) size = 2 << 20;  // C2SoftAvcDec: at least its kMinInputBufferSize
   size = std::max({size, config.csd0.size(), config.csd1.size()});
   return int32_t(std::max<size_t>(std::min<size_t>(size, INT32_MAX), size_t(std::max(asked, 0))));
 }
