@@ -1,9 +1,8 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 25 décembre 2026.* `main` compte 185 suites (`ctest`, configuration complète) et 323
-tests unitaires. **Dernière campagne complète verte : 176 suites sur 176, avant les commits du 25 décembre au
-soir** ; celle des 185 reste à relire ou à relancer ([HANDOFF.md §8](HANDOFF.md)). Ce qui marche, ce
-qui n'est pas testé et les défauts connus : [HANDOFF.md §8](HANDOFF.md).
+*Mis à jour le 26 décembre 2026.* `main` compte 186 suites (`ctest`, configuration complète) et 324
+tests unitaires. **Dernière campagne complète verte : 186 suites sur 186**, le 26 décembre (1302 s). Ce qui
+marche, ce qui n'est pas testé et les défauts connus : [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
 
@@ -626,6 +625,12 @@ l'activité fautive et relance celle d'en dessous dans un nouveau processus, ave
 quand le plantage vide la pile. Preuves : e2e `process-crash`, `-single-process`, `-on-resume`,
 `-second-screen` et `-state`, trois passages chacun. Non faits : le dialogue d'une application qui plante sans cesse,
 les processus « mauvais » que les diffusions ne relancent plus.
+
+**Premier plan du Play Store et lignes de journal** (26 décembre). Le Play Store plantait en arrière-plan à côté de
+GmsCore : son service au premier plan de type `systemExempted` était refusé. La liste d'exemption d'énergie du système
+le permet maintenant, comme sur un téléphone (e2e `host-services` et `process-gmscore-settings`, qui échoue désormais si
+une application plante). Les lignes de journal de deux processus se mélangeaient sous charge : chacune est une seule
+écriture système (tests `bionic_log_lines_are_single_writes` et `standard-output`).
 
 **Langue et fuseau horaire** (25 décembre). Les applications étaient toujours en anglais et à l'heure GMT. Avec
 `--window`, l'appareil prend la langue d'affichage et le fuseau de Windows ; `--locale` et `--timezone` les

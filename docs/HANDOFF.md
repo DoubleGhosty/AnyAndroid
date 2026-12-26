@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j5                               # 185 suites, environ 25 min ; rien d'autre sur la machine
+ctest -j5                               # 186 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -252,30 +252,18 @@ Pièges connus :
   `platform/external/skia/+/refs/heads/main/src/core/...`. Range-les dans un dossier de travail
   hors du dépôt.
 
-## 8. Où en est le projet (25 décembre 2026)
+## 8. Où en est le projet (26 décembre 2026)
 
-Cette section dit l'état **vérifié** au soir du 25 décembre. Le détail
+Cette section dit l'état **vérifié** au 26 décembre. Le détail
 des preuves est dans [STATUS.md](STATUS.md), la liste longue de ce qui manque dans
 [RESTE-A-FAIRE.md](RESTE-A-FAIRE.md). L'ancien relevé d'octobre suit au §8.6.
 
-**Pour reprendre.** Le propriétaire a demandé une pause le 25 décembre au soir. Tout est commité dans la
-branche `main` **locale**, mais **rien de ce soir n'est poussé**, depuis « caractères larges, iconv… » jusqu'à cette note.
-Le deuxième agent est arrêté et ses deux commits sont relus et repris. À faire d'abord :
-- comprendre deux échecs de la campagne du 25 décembre au soir (`ctest -j5`, relevée avant sa fin, à 153 suites sur
-  185) : `process-media-player-video` et `process-native-media`. Cause **non établie**. Le second venait de réussir dans
-  un lot plus petit, sur la même construction ; le premier n'a pas été relancé. À voir : la charge, ou les
-  changements du mélangeur (`audio_flinger.cpp`) venus avec OpenSL ES et AAudio ;
-- campagne complète (`ctest -j5`, 185 suites), entièrement verte ;
-- `git fetch origin && git rebase origin/main`, push sur `main`, lecture de la CI Windows ;
-- remettre `dev-cli` (`C:\aa-cli`) sur `origin/main`.
-
-Ensuite, dans cet ordre :
+**Pour reprendre**, dans cet ordre :
 1. **Finir `libc`** : 603 symboles absents, par familles dans RESTE-A-FAIRE §2.1 ; puis `libdl`, `liblog`, `libz`,
    `libjnigraphics`, `libandroid`. Modèles : `runtime/bionic/calendar.cpp` (code d'après la source de bionic) et
    `tests/native/elf/ndk_time.c` (test compilé pour les deux architectures). Mesure : `tools/dev/ndk_coverage.py`.
-2. **Le Play Store plante de temps en temps en arrière-plan** (défaut 12 du §8.5).
-3. **Fin des plantages** : dialogue d'une application qui plante sans cesse, processus « mauvais » (`AppErrors`).
-4. Les points 6, 8, 9 et 10 du §9.
+2. **Fin des plantages** : dialogue d'une application qui plante sans cesse, processus « mauvais » (`AppErrors`).
+3. Les points 6, 8, 9 et 10 du §9.
 
 Pour un deuxième agent, des sujets indépendants : extracteur Ogg, délais de l'encodeur AAC, MP4 fragmenté,
 extracteurs Matroska et TS.
@@ -315,10 +303,10 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **185 suites** en configuration complète (180 e2e) et **323 tests unitaires**. La CI
+- `main` compte **186 suites** en configuration complète (180 e2e) et **324 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **Dernière campagne entièrement verte : 176 suites** (25 décembre, `ctest -j5`, 1263 s, aucune sautée), avant les
-  commits du soir. Les tests de chaque commit du soir ont été lancés à part ; la campagne des 185 n'a pas été relue.
+- **Dernière campagne entièrement verte : 186 suites** (26 décembre, `ctest -j5`, 1302 s, aucune sautée).
+- `process-gmscore-add-account-single-process` a échoué une fois le 25 décembre, cause inconnue ; vert depuis.
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
 - Ne lance pas `ctest` sous `timeout` : à l'échéance, `timeout` tue les programmes en cours et `ctest` les
@@ -466,12 +454,6 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 10. **Descripteurs surveillés** par sondage toutes les 10 ms, faute d'`epoll`.
 11. **Exécutables** : toute application peut lancer un ELF de ses données ; Android l'interdit depuis
     l'API 29 (W^X).
-12. **Le Play Store plante de temps en temps en arrière-plan** à côté de GmsCore (vu dans deux passages sur trois de
-    `process-gmscore-settings`, qui reste vert) : `VpaService` passe au premier plan avec le type `systemExempted`, et
-    `ActiveServices.validateForegroundServiceType` lui refuse les permissions `SCHEDULE_EXACT_ALARM`,
-    `USE_EXACT_ALARM` ou l'opération `activate_vpn`. Un téléphone les accorde sans doute à une application privilégiée ;
-    cause non cherchée (permission non accordée par `PackageService`, ou `appops`). On ne sait pas si le défaut existait
-    avant que les plantages soient journalisés.
 
 ### 8.6 Relevé antérieur (octobre à mi-décembre) et étiquettes
 
@@ -1155,3 +1137,9 @@ mal passé, pour que cela ne se reproduise pas (les règles correspondantes sont
 2. **CMake par le chemin sans accent.** `cmake build-aa` depuis la jonction retient le vrai chemin (`C:\Users\Léo\…`)
    et javac ne trouve plus les sources (« package android.app.appsearch.aidl does not exist »). Toujours
    `cmake -S C:/AnyAndroid -B C:/AnyAndroid/build-aa`.
+3. **Une ligne de journal, une écriture.** Les processus de l'appareil se partagent stdout et stderr. `std::fprintf(stderr)`
+   de MinGW fait une écriture par octet et `std::fwrite` deux pour une longueur impaire : des lignes se mélangeaient sous
+   charge, et un test échouait. Dans `runtime/` et `apps/`, seulement `aa::log::write_standard` et `print_error` (test
+   `standard-output`). La première mesure n'avait essayé que des longueurs paires et avait conclu trop vite.
+4. **Un plantage que le test ne regarde pas reste.** Le Play Store plantait en arrière-plan dans un e2e vert (type de service
+   `systemExempted`) ; `process-gmscore-settings` échoue maintenant si une application plante (option REJECT).
