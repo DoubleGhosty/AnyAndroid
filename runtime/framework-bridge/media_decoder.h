@@ -11,6 +11,7 @@
 // PCM, as they hand it to the audio sink. Not done: the encoder delay and padding of an MP3's LAME
 // tag (every decoded sample is played).
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -22,7 +23,7 @@ struct DecodedAudio {
   uint32_t channels = 0;
   std::vector<int16_t> pcm;  // interleaved, frames * channels samples
   std::string mime;          // "audio/raw" for WAV, "audio/vorbis", "audio/mp4a-latm"
-  int64_t duration_us = -1;  // what the file says of it (Container::duration_us), -1: not looked at
+  std::optional<int64_t> duration_us;  // Container::duration_us (-1: the file does not say); not looked at for all
   size_t frames() const { return channels ? pcm.size() / channels : 0; }
 };
 

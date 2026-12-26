@@ -455,9 +455,11 @@ int32_t prepare(Runtime& rt, const std::shared_ptr<Player>& p, bool sync) {
   return kOk;
 }
 
-// NuPlayerDriver::getDuration: what the file says, else what was decoded of it.
+// NuPlayerDriver::getDuration, MediaPlayer::getDuration_l: -1 when the file does not say (a fragmented MP4).
+int64_t to_duration_ms(int64_t us) { return us < 0 ? -1 : (us + 500) / 1000; }
+// What the file says, else what was decoded of it.
 int64_t duration_ms(const Player& p, const audio::Track& t) {
-  if (p.audio.duration_us >= 0) return (p.audio.duration_us + 500) / 1000;
+  if (p.audio.duration_us) return to_duration_ms(*p.audio.duration_us);
   return int64_t(t.params().frame_count) * 1000 / int64_t(t.params().sample_rate);
 }
 
@@ -774,6 +776,10 @@ void register_framework_media_player(rt::NativeRegistry& r) {
       if (p->has_player && (p->state & (kStarted | kPrepared | kPaused | kPlaybackComplete))) file = p->file;
       if (file) p->at_eos = false;
     }
+    if (file && file->duration_us() < 0) {
+      report(rt, *p, kUnknownError);  // "Stream has no duration and is therefore not seekable."
+      return 0;
+    }
     if (file) {  // MEDIA_SEEK_COMPLETE comes with the picture there
       notify(rt, *p, kMediaPaused, 0, 0);
       file->seek(std::clamp<int64_t>(msec, 0, (file->duration_us() + 500) / 1000) * 1000, a.i32(3), true);
@@ -783,10 +789,14 @@ void register_framework_media_player(rt::NativeRegistry& r) {
       std::lock_guard<std::mutex> guard(p->lock);
       if (p->has_player && p->track && (p->state & (kStarted | kPrepared | kPaused | kPlaybackComplete))) {
         int64_t duration = duration_ms(*p, *p->track);
-        msec = std::clamp<int64_t>(msec, 0, duration);
-        p->track->seek(uint32_t(msec * int64_t(p->track->params().sample_rate) / 1000));
-        p->at_eos = false;
-        seeked = true;
+        if (duration < 0) {
+          status = kUnknownError;  // likewise
+        } else {
+          msec = std::clamp<int64_t>(msec, 0, duration);
+          p->track->seek(uint32_t(msec * int64_t(p->track->params().sample_rate) / 1000));
+          p->at_eos = false;
+          seeked = true;
+        }
       } else {
         status = kInvalidOperation;
       }
@@ -825,7 +835,7 @@ void register_framework_media_player(rt::NativeRegistry& r) {
       if (!p->has_player || !valid) {
         status = kInvalidOperation;
       } else if (p->file) {
-        msec = int32_t((p->file->duration_us() + 500) / 1000);
+        msec = int32_t(to_duration_ms(p->file->duration_us()));
       } else if (p->track) {
         msec = int32_t(duration_ms(*p, *p->track));
       } else {

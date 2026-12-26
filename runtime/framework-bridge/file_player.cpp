@@ -155,7 +155,8 @@ struct FilePlayer::State {
   };
 
   // Set before the thread starts.
-  int64_t duration = 0;
+  int64_t duration = -1;  // unknown
+  int64_t last_us() const { return duration < 0 ? INT64_MAX : duration; }
   Listener listener;
 
   mutable std::mutex lock;
@@ -203,7 +204,7 @@ struct FilePlayer::State {
 
   void ask_seek(const Seek& s) {
     hold();
-    seek_position = std::clamp<int64_t>(s.time_us, 0, duration);
+    seek_position = std::clamp<int64_t>(s.time_us, 0, last_us());
     media_us = seek_position;
     (seek ? queued : seek) = s;
   }
@@ -531,7 +532,7 @@ FilePlayer::FilePlayer(std::shared_ptr<media::ByteSource> source, media::Contain
     : state_(std::make_shared<State>()) {
   State& s = *state_;
   s.listener = std::move(listener);
-  s.duration = std::max<int64_t>(0, container.duration_us());
+  s.duration = container.duration_us();
   for (media::Track& t : container.tracks) {
     if (!s.video.in && is_video(t)) s.video.in = alone(source, std::move(t));
     else if (!s.sound.in && t.audio) s.sound.in = alone(source, std::move(t));
@@ -598,7 +599,7 @@ void FilePlayer::seek(int64_t time_us, int32_t mode, bool notify) {
 int64_t FilePlayer::position_us() const {
   std::lock_guard<std::mutex> guard(state_->lock);
   if (state_->seek) return state_->seek_position;
-  return std::clamp<int64_t>(state_->now_us(), 0, state_->duration);
+  return std::clamp<int64_t>(state_->now_us(), 0, state_->last_us());
 }
 
 }  // namespace aa::bridge

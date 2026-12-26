@@ -49,7 +49,7 @@ class FilePlayer {
   FilePlayer(const FilePlayer&) = delete;
   FilePlayer& operator=(const FilePlayer&) = delete;
 
-  int64_t duration_us() const;  // the longest track's
+  int64_t duration_us() const;  // the longest track's, -1 when the file does not say
   // The size to show the video at (NuPlayer::updateVideoSize): pixel shape and rotation applied.
   void video_size(int32_t& width, int32_t& height) const;
   int32_t rotation() const;  // the file's, clockwise degrees

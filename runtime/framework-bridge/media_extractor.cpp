@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "framework-bridge/media_fragments.h"
 #include "framework-bridge/media_mp3.h"
 #include "framework-bridge/media_ogg.h"
 #include "framework-bridge/media_wav.h"
@@ -105,6 +106,12 @@ int64_t scale_signed(int64_t value, uint64_t scale, uint64_t origin) {
   if (value >= 0) return int64_t(scale_down(uint64_t(value), scale, origin));
   return -int64_t(scale_down(uint64_t(-(value + 1)) + 1, scale, origin));
 }
+
+}  // namespace
+
+int64_t ticks_to_us(int64_t ticks, uint32_t timescale) { return scale_signed(ticks, 1000000, timescale); }
+
+namespace {
 
 // --- Bit reader (ABitReader) -------------------------------------------------------------------
 
@@ -360,6 +367,8 @@ class Mp4Parser {
   Mp4Parser(Container& out, bool quicktime, uint64_t source_size)
       : out_(out), quicktime_(quicktime), source_size_(source_size) {}
   bool parse_moov(std::span<const uint8_t> moov, std::string* error);
+  // The first moof before any mdat: the tracks' samples are those of the fragments.
+  void set_fragments(uint64_t first_moof, const std::vector<Segment>& segments);
   bool has_video = false, has_audio = false;
 
  private:
@@ -368,6 +377,10 @@ class Mp4Parser {
   bool parse_sample_entry(uint32_t type, std::span<const uint8_t> body, int depth, std::vector<uint32_t>& path);
   bool update_from_esds(std::span<const uint8_t> esds);
   void finish_track();
+  const std::pair<uint32_t, uint32_t>* find_trex(int32_t track_id) const {
+    const auto it = std::find_if(trex_.begin(), trex_.end(), [&](const auto& t) { return t.first == uint32_t(track_id); });
+    return it == trex_.end() ? nullptr : &*it;
+  }
   void edit_list_gapless(const EditList& e, int64_t rate, Format& f) const;
   bool parse_comment(uint32_t type, std::span<const uint8_t> body);
 
@@ -377,6 +390,7 @@ class Mp4Parser {
   uint32_t header_timescale_ = 0;
   std::optional<TrakInfo> trak_;
   std::vector<EditList> edits_;  // of the tracks of out_
+  std::vector<std::pair<uint32_t, uint32_t>> trex_;  // the tracks and their default sample durations
   std::string comment_mean_, comment_name_, comment_data_;  // of a '----' box
 };
 
@@ -433,6 +447,21 @@ bool Mp4Parser::parse_box(uint32_t type, std::span<const uint8_t> b, int depth, 
     case fourcc("data"):
       if (path.size() != 6 || !under_ilst(path)) return true;
       return path[4] == fourcc("----") ? parse_comment(type, b) : b.empty() || b.size() >= 4;
+    case fourcc("mvex"):
+      return parse_children(b, depth + 1, path);
+    case fourcc("trex"):
+      if (b.size() < 24) return false;
+      trex_.emplace_back(be32(&b[4]), be32(&b[12]));
+      return true;
+    case fourcc("mehd"): {
+      if (b.size() < 8 || b[0] > 1 || (b[0] == 1 && b.size() < 12)) return false;
+      uint64_t duration = b[0] == 1 ? be64(&b[4]) : be32(&b[4]);
+      if (duration == (b[0] == 1 ? UINT64_MAX : uint64_t(UINT32_MAX))) duration = 0;
+      if (duration != 0 && header_timescale_ != 0) {
+        out_.metadata.set_int64("durationUs", int64_t(duration * 1000000 / header_timescale_));
+      }
+      return true;
+    }
     case fourcc("trak"): {
       if (depth != 1) return false;
       trak_.emplace();
@@ -977,6 +1006,10 @@ void Mp4Parser::finish_track() {
   if (video && count > 0 && t.duration_us && *t.duration_us > 0) {
     int32_t fps = int32_t((int64_t(count) * 1000000 + (*t.duration_us >> 1)) / *t.duration_us);
     if (fps > 0) f.set_int32("frame-rate", fps);
+  } else if (video && count == 0) {
+    if (const auto* trex = find_trex(*t.track_id); trex && trex->second > 0) {
+      f.set_int32("frame-rate", int32_t(t.timescale / trex->second));
+    }
   }
   if (!t.avcc.empty()) {
     std::vector<uint8_t> sps, pps;
@@ -1035,17 +1068,42 @@ bool is_mp4_box(uint32_t type) {
   }
 }
 
+void Mp4Parser::set_fragments(uint64_t first_moof, const std::vector<Segment>& segments) {
+  for (Track& t : out_.tracks) {
+    auto f = std::make_shared<FragmentStream>();
+    f->track_id = uint32_t(t.format.find("track-id")->number);
+    f->timescale = t.timescale;
+    f->nal_length_size = t.nal_length_size;
+    f->max_input_size = uint32_t(t.format.find("max-input-size")->number);
+    if (const auto* trex = find_trex(int32_t(f->track_id))) f->default_duration = trex->second;
+    f->first_moof = first_moof;
+    f->elst_shift_start_ticks = t.elst_shift_start_ticks;
+    f->elst_initial_empty_edit_ticks = t.elst_initial_empty_edit_ticks;
+    f->segments = segments;  // of the whole file: MPEG4Extractor does not look at whose they are
+    t.fragments = std::move(f);
+  }
+}
+
+// MPEG4Extractor::readMetaData: the boxes of the file until its moov and the first moof or mdat.
 bool open_mp4(ByteSource& source, Container& out, std::string* error) {
-  uint64_t size = source.size();
-  uint64_t at = 0;
-  std::vector<uint8_t> moov;
-  bool found = false;
-  while (at + 8 <= size) {
+  const uint64_t size = source.size();
+  uint64_t at = 0, first_moof = 0;
+  bool quicktime = false, has_moov = false, opened = false, mdat = false;
+  std::optional<Mp4Parser> parser;
+  std::vector<Segment> segments;
+  // A box of the file, whole in memory (parseChunk's kMaxAtomSize).
+  const auto body = [&](uint64_t offset, uint64_t length, std::vector<uint8_t>& bytes) {
+    if (length > (64u << 20) || length > size - offset) return false;
+    bytes.resize(size_t(length));
+    return source.read_at(offset, bytes) == bytes.size();
+  };
+  *error = "fichier MP4 sans boîte moov";
+  while (!(has_moov && opened && (mdat || first_moof != 0)) && size - at >= 8) {
     uint8_t h[16];
-    size_t n = source.read_at(at, std::span<uint8_t>(h, 16));
+    const size_t n = source.read_at(at, std::span<uint8_t>(h, 16));
     if (n < 8) break;
     uint64_t box = be32(h);
-    uint32_t type = be32(h + 4);
+    const uint32_t type = be32(h + 4);
     uint64_t header = 8;
     if (box == 1) {
       if (n < 16) break;
@@ -1055,39 +1113,41 @@ bool open_mp4(ByteSource& source, Container& out, std::string* error) {
       box = size - at;
     }
     if (box < header) break;
-    if (type == fourcc("moov")) {
-      if (box > size - at) {  // a box of it cannot be read: ERROR_IO
-        *error = "boîte moov tronquée";
-        return false;
+    std::vector<uint8_t> b;
+    if (type == fourcc("ftyp")) {
+      if (box < header + 8 || !body(at + header, box - header, b)) break;
+      // The major brand and the compatible ones: QuickTime files have their own sound descriptions,
+      // and are read to their end.
+      for (size_t i = 0; i + 4 <= b.size(); i += 4) quicktime = quicktime || (i != 4 && be32(&b[i]) == fourcc("qt  "));
+      has_moov = !quicktime;
+    } else if (type == fourcc("moov")) {
+      if (opened) break;  // a second one
+      if (!body(at + header, box - header, b)) {
+        *error = "boîte moov tronquée ou trop grande";
+        break;
       }
-      uint64_t body = box - header;
-      if (body > (64u << 20)) {
-        *error = "boîte moov trop grande";
-        return false;
-      }
-      moov.resize(size_t(body));
-      if (source.read_at(at + header, moov) != moov.size()) {
-        *error = "boîte moov tronquée";
-        return false;
-      }
-      found = true;
-      break;
+      parser.emplace(out, quicktime, size);
+      if (!parser->parse_moov(b, error)) break;
+      opened = true;
+    } else if (type == fourcc("sidx")) {
+      uint64_t duration = 0;
+      if (!body(at + header, box - header, b) || !parse_sidx(b, segments, &duration) || out.tracks.empty()) break;
+      // The last track's duration, when it says none.
+      Format& f = out.tracks.back().format;
+      const FormatValue* known = f.find("durationUs");
+      if (!known || known->number == 0) f.set_int64("durationUs", int64_t(duration));
+    } else if (type == fourcc("moof")) {
+      if (first_moof == 0) first_moof = at;
+    } else if (type == fourcc("mdat")) {
+      mdat = true;
     }
     if (box > size - at) break;
     at += box;
   }
-  if (!found) {
-    *error = "fichier MP4 sans boîte moov";
-    return false;
-  }
-  // The ftyp's major brand: QuickTime files have their own sound sample descriptions.
-  uint8_t ftyp[12];
-  bool quicktime = source.read_at(0, std::span<uint8_t>(ftyp, 12)) == 12 && be32(ftyp + 4) == fourcc("ftyp") &&
-                   be32(ftyp + 8) == fourcc("qt  ");
-  Mp4Parser parser(out, quicktime, size);
-  if (!parser.parse_moov(moov, error)) return false;
+  if (!opened) return false;  // what comes after the moov may be broken
+  if (first_moof != 0) parser->set_fragments(first_moof, segments);
   // getMetaData: the container's type.
-  out.format.set_string("mime", parser.has_video ? "video/mp4" : parser.has_audio ? "audio/mp4" : "application/octet-stream");
+  out.format.set_string("mime", parser->has_video ? "video/mp4" : parser->has_audio ? "audio/mp4" : "application/octet-stream");
   return true;
 }
 
@@ -1336,7 +1396,8 @@ bool Extractor::select_track(size_t index) {
   Selected s;
   s.track = index;
   if (const auto& mp3 = container_.tracks[index].mp3) s.cursor = mp3->start();
-  selected_.push_back(s);
+  if (const auto& fragments = container_.tracks[index].fragments; fragments && !fragments->start(*source_, s.fragment)) return false;
+  selected_.push_back(std::move(s));
   return true;
 }
 
@@ -1373,6 +1434,13 @@ void Extractor::fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode) {
     const WavStream::Status status = t.wav->read(*source_, s.wav_position, seek ? time_us : -1, s.frame);
     s.has_head = status == WavStream::Status::kOk;
     s.final = s.has_head ? Status::kOk : status == WavStream::Status::kError ? Status::kError : Status::kEndOfStream;
+    return;
+  }
+  if (t.fragments) {
+    if (!seek && (s.final != Status::kOk || s.has_head)) return;
+    const FragmentStream::Status status = t.fragments->read(*source_, s.fragment, seek ? time_us : -1, mode, s.frame);
+    s.has_head = status == FragmentStream::Status::kOk;
+    s.final = s.has_head ? Status::kOk : status == FragmentStream::Status::kError ? Status::kError : Status::kEndOfStream;
     return;
   }
   if (seek) {
@@ -1427,7 +1495,7 @@ void Extractor::fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode) {
 
 const Sample& Extractor::head(const Selected& s) const {
   const Track& t = container_.tracks[s.track];
-  return t.mp3 || t.ogg || t.wav ? s.frame : t.samples[s.head];
+  return t.mp3 || t.ogg || t.wav || t.fragments ? s.frame : t.samples[s.head];
 }
 
 int64_t Extractor::fetch_all(bool seek, int64_t time_us, SeekMode mode, Status* status) {

@@ -9,13 +9,15 @@ import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
  * Self-test of what MPEG4Extractor does beyond a plain file (e2e host-media-gapless,
  * process-media-player-mp4): the encoder's silence an edit list or iTunes' comment gives, taken off by
- * MediaCodec and MediaPlayer. The files are those of tests/e2e/data/media pushed to /data/local/tmp
- * (how they were made and what is known of them: tests/unit/test_media_gapless.cpp), and what this
+ * MediaCodec and MediaPlayer, and fragments (e2e host-media-fragments). The files are those of tests/e2e/data/media pushed to /data/local/tmp
+ * (how they were made and what is known of them: tests/unit/test_media_gapless.cpp and
+ * test_media_fragments.cpp), and what this
  * probe makes of them.
  */
 public final class Mp4Probe {
@@ -25,6 +27,10 @@ public final class Mp4Probe {
   /** The same with a mdhd that counts the encoder's last 478 samples, and with iTunSMPB instead of the elst. */
   static final String WHOLE = "sine440-whole.m4a";
   static final String ITUNES = "sine440-itunes.m4a";
+
+  static final String FRAGMENTS = "sine440-frag-sidx.m4a";
+  static final String CUT = "sine440-frag-cut.m4a";
+  static final String BOTH = "testsrc2-sine440-frag.mp4";
 
   static int find(byte[] file, String type) {
     byte[] t = type.getBytes(StandardCharsets.ISO_8859_1);
@@ -116,6 +122,58 @@ public final class Mp4Probe {
     MediaCodecProbe.check(DELAY + " → MediaCodec, dès 250 ms", () -> decode(DELAY, 250000));
   }
 
+  /** The file of fragments, and its first 3700 bytes in CUT: 16 frames of 23. */
+  static byte[] writeCut() throws Exception {
+    byte[] whole = MediaExtractorProbe.readAll(Mp3Probe.DIRECTORY + FRAGMENTS);
+    write(CUT, Arrays.copyOf(whole, 3700));
+    return whole;
+  }
+
+  /**
+   * Fragments (moof): a sound with a sidx, cut in the middle of its fourth fragment too, and pictures
+   * with a sound without one.
+   */
+  static void fragments() throws Exception {
+    byte[] whole = writeCut();
+    extract(FRAGMENTS, 250000, 300000, 0, 116099, 5000000);
+    MediaCodecProbe.check(BOTH, () -> {
+      MediaExtractor x = Mp3Probe.open(BOTH);
+      x.selectTrack(1);
+      String s = MediaExtractorProbe.describe(x.getTrackFormat(0)) + " | " + MediaExtractorProbe.describe(x.getTrackFormat(1)) + " ; "
+          + MediaExtractorProbe.samples(x, 2) + " ; seekTo " + seek(x, 250000);
+      x.release();
+      return s;
+    });
+    MediaCodecProbe.check(CUT, () -> {
+      MediaExtractor x = Mp3Probe.open(CUT);
+      int[] samples = {1};
+      String end = MediaCodecProbe.thrown(() -> {
+        while (x.advance()) samples[0]++;
+        return "fin";
+      });
+      return samples[0] + " échantillons, advance " + end + ", readSampleData "
+          + MediaCodecProbe.thrown(() -> x.readSampleData(ByteBuffer.allocate(1 << 16), 0));
+    });
+    MediaCodecProbe.check("sidx cassé, fragment cassé", () -> {
+      byte[] b = whole.clone();
+      ByteBuffer.wrap(b).putInt(find(b, "sidx") + 16, 0);
+      String s = Mp3Probe.refused(b);
+      MediaExtractor x = new MediaExtractor();
+      b = whole.clone();
+      b[find(b, "tfhd") + 8] = 1;
+      x.setDataSource(new MediaExtractorProbe.Bytes(b));
+      return s + ", " + MediaCodecProbe.thrown(() -> {
+        x.selectTrack(0);
+        return "choisie";
+      });
+    });
+    MediaCodecProbe.check(FRAGMENTS + " → MediaCodec", () -> decode(FRAGMENTS, 0));
+    MediaCodecProbe.check(FRAGMENTS + " → MediaCodec, dès 250 ms", () -> decode(FRAGMENTS, 250000));
+    for (int track : new int[] {0, 1}) {
+      MediaCodecProbe.check(BOTH + " piste " + track + " → MediaCodec", () -> MediaExtractorProbe.decodeTrack(Mp3Probe.DIRECTORY + BOTH, track));
+    }
+  }
+
   /** MediaPlayer to the end of a file: its duration, the position it stops at, and one it is sent to. */
   static void play(String file) {
     MediaExtractorProbe.play(Mp3Probe.DIRECTORY + file);
@@ -145,7 +203,9 @@ public final class Mp4Probe {
   public static Object run(Object application) throws Exception {
     if (skipped()) return null;
     writeGapless();
-    for (String file : new String[] {DELAY, WHOLE, ITUNES}) play(file);
+    writeCut();
+    for (String file : new String[] {DELAY, WHOLE, ITUNES, FRAGMENTS, CUT}) play(file);
+    MediaExtractorProbe.play(Mp3Probe.DIRECTORY + BOTH);
     return null;
   }
 
@@ -153,6 +213,7 @@ public final class Mp4Probe {
     // MediaCodec's constructor takes the thread's looper for its EventHandler.
     Looper.prepareMainLooper();
     if (skipped()) return;
-    gapless();
+    if (args.length > 0 && args[0].equals("fragments")) fragments();
+    else gapless();
   }
 }

@@ -213,7 +213,7 @@ TEST(media_gapless_aac) {
     std::string error;
     CHECK(bridge::media::decode(c.bytes, sound, &error));
     CHECK(sound.pcm == d.pcm);
-    CHECK_EQ(sound.duration_us, open(c.bytes)->container().duration_us());
+    CHECK(sound.duration_us == open(c.bytes)->container().duration_us());
   }
 
   // After a flush the delay is dropped again, wherever the sound goes on from, as on a phone.

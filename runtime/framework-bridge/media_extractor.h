@@ -10,13 +10,15 @@
 //   a start code; profile and level), hvc1/hev1 (csd-0 from the hvcC; profile and level), mp4a
 //   (AAC: the esds's AudioSpecificConfig as csd-0, its sample rate and channels; MP3 by its
 //   object type), durations in µs, the elst's start shift and initial empty edit, and for audio
-//   encoder-delay and encoder-padding (iTunes' iTunSMPB comment gives them too). H.264 and HEVC samples come out in Annex B (each
-//   length-prefixed NAL unit after 00 00 00 01), the others as stored; sync flags from stss.
-//   Seeking follows SampleTable::findSampleAtTime and findSyncSampleNear.
+//   encoder-delay and encoder-padding (iTunes' iTunSMPB comment gives them too). H.264 and HEVC
+//   samples come out in Annex B (each length-prefixed NAL unit after 00 00 00 01), the others as
+//   stored; sync flags from stss.
+//   Seeking follows SampleTable::findSampleAtTime and findSyncSampleNear. Fragmented files (moof,
+//   sidx): see media_fragments.h.
 // - ADTS: the frames without their header, 1024 samples each, as AACExtractor reads them.
 // - MP3: see media_mp3.h. Ogg (Vorbis, Opus): see media_ogg.h. WAV: see media_wav.h.
 //
-// Not done: fragmented MP4 (moof, sidx), encrypted tracks (encv, enca, CENC), Vorbis in MP4,
+// Not done: encrypted tracks (encv, enca, CENC), Vorbis in MP4,
 // the program_config_element of an AudioSpecificConfig without channel configuration, timed
 // text and metadata tracks' own keys, sample entries other than avc1, hvc1, hev1 and mp4a (mime
 // application/octet-stream, samples as stored, where MPEG4Extractor also knows mp4v, s263, samr,
@@ -26,6 +28,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -85,13 +88,14 @@ struct Sample {
   uint32_t size = 0;
   int64_t time_us = 0;  // presentation time (kKeyTime)
   bool sync = true;
-  // Its bytes, when they are not `size` ones in a row at `offset` (Ogg, WAV).
+  // Its bytes, when they are not `size` ones in a row at `offset` (Ogg, WAV, fragments).
   std::shared_ptr<const std::vector<uint8_t>> bytes;
 };
 
 class Mp3Stream;  // media_mp3.h
 class OggStream;  // media_ogg.h
 class WavStream;  // media_wav.h
+class FragmentStream;  // media_fragments.h
 
 // Where the reading of an MP3 track stands (MP3Source).
 struct Mp3Cursor {
@@ -125,11 +129,29 @@ struct OggCursor {
   int64_t start_granule = -1;
 };
 
+// Where the reading of a fragmented MP4's track stands (MPEG4Source's members).
+struct FragmentCursor {
+  struct Entry {
+    uint64_t offset;
+    uint32_t size, duration;
+    int32_t composition;
+  };
+  uint64_t moof = 0;  // the fragment's; its samples of the track, and the next one to read
+  std::optional<uint64_t> next_moof;
+  std::vector<Entry> samples;
+  size_t index = 0;
+  uint32_t time = 0;  // of that sample, in the media timescale
+  // The last tfhd: its track, and what it says when that is this one.
+  std::optional<uint32_t> parsed_track;
+  uint32_t tfhd_flags = 0, default_duration = 0, default_size = 0, default_flags = 0;
+  uint64_t base = 0, data = 0;  // of the offsets; where the last trun's samples end
+};
+
 struct Track {
   std::string mime;
   Format format;                 // getTrackFormat
   bool format_valid = true;      // false: convertMetaDataToMessage fails (getTrackFormat throws)
-  std::vector<Sample> samples;   // in decoding order; none for MP3, Ogg and WAV, read as they go
+  std::vector<Sample> samples;   // in decoding order; none for MP3, Ogg, WAV and fragments, read as they go
   uint32_t nal_length_size = 0;  // H.264, HEVC: length-prefixed NAL units to convert; 0: as stored
   // Seeking. MP4: the samples by composition time (SampleTable's mSampleTimeEntries), in the
   // media timescale, and the sync samples (none: every sample is one); the elst's shifts.
@@ -150,6 +172,7 @@ struct Track {
   std::shared_ptr<const Mp3Stream> mp3;  // MP3: finds the samples
   std::shared_ptr<const OggStream> ogg;  // Ogg: likewise
   std::shared_ptr<const WavStream> wav;  // WAV: likewise
+  std::shared_ptr<const FragmentStream> fragments;  // fragmented MP4: likewise
 };
 
 struct Container {
@@ -171,6 +194,9 @@ bool open_container(ByteSource& source, Container& out, std::string* error);
 // read error.
 bool read_sample(ByteSource& source, const Track& track, const Sample& sample, std::vector<uint8_t>& out);
 
+// ((long double)ticks * 1000000) / timescale, as an int64_t.
+int64_t ticks_to_us(int64_t ticks, uint32_t timescale);
+
 // MediaExtractor.SEEK_TO_*.
 enum class SeekMode { kPreviousSync = 0, kNextSync = 1, kClosestSync = 2 };
 
@@ -185,7 +211,8 @@ class Extractor {
   const Container& container() const { return container_; }
   ByteSource& source() { return *source_; }
   size_t track_count() const { return container_.tracks.size(); }
-  // False for an index out of range; a selected track starts again from its beginning.
+  // False for an index out of range, or a fragmented track whose first fragment cannot be read;
+  // a selected track starts again from its beginning.
   bool select_track(size_t index);
   bool unselect_track(size_t index);
   // Every selected track to the sample `mode` picks for `time_us`.
@@ -204,7 +231,8 @@ class Extractor {
     size_t head = 0;
     Mp3Cursor cursor;      // MP3: instead of the position
     int64_t wav_position = 0;  // WAV: likewise
-    Sample frame;          // MP3, Ogg, WAV: instead of the head
+    FragmentCursor fragment;   // fragmented MP4: likewise
+    Sample frame;          // MP3, Ogg, WAV, fragments: instead of the head
     Status final = Status::kOk;
   };
   void fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode);

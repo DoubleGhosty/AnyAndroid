@@ -25,6 +25,7 @@ add_executable(aa_unit_tests
   unit/test_shared_frames.cpp
   unit/test_media_extractor.cpp
   unit/test_media_gapless.cpp
+  unit/test_media_fragments.cpp
   unit/test_media_mp3.cpp
   unit/test_media_ogg_wav.cpp
   unit/test_mediandk.cpp
@@ -654,13 +655,25 @@ if(AA_LIBCORE_DIR)
       # from -23219 us, seekTo in its three modes) then MediaCodec: 22528 then 22050 samples of the
       # 440 Hz sine, as loud at both ends as in between. The numbers are those of
       # tests/unit/test_media_gapless.cpp. Skipped without Media Foundation.
-      set(mp4_push --push ${E}/data/media/sine440-delay.m4a=/data/local/tmp/sine440-delay.m4a)
+      set(mp4_push)
+      foreach(f sine440-delay.m4a sine440-frag-sidx.m4a testsrc2-sine440-frag.mp4)
+        list(APPEND mp4_push --push ${E}/data/media/${f}=/data/local/tmp/${f})
+      endforeach()
       aa_e2e(host-media-gapless CODE 0 GOLDEN host-media-gapless.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${mp4_push} ${S}/hello-dex.apk aa.host.Mp4Probe gapless)
       set_tests_properties(e2e-host-media-gapless PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
-      # MediaPlayer on the same files, from platform-demo in the foreground (Mp4Probe.run): 500 ms, played
-      # to the end, the position behind it.
+      # Fragmented MP4 (Mp4Probe fragments): a sound of five fragments with a sidx (seekTo goes to its
+      # segments), the same cut in its fourth one, and pictures with a sound without sidx (seekTo goes
+      # to the start), by MediaExtractor then MediaCodec: 23552 samples of the 440 Hz sine, 5 pictures
+      # whose first is the one of host-media-extractor-decode. The numbers are those of
+      # tests/unit/test_media_fragments.cpp. Skipped without Media Foundation.
+      aa_e2e(host-media-fragments CODE 0 GOLDEN host-media-fragments.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${mp4_push} ${S}/hello-dex.apk aa.host.Mp4Probe fragments)
+      set_tests_properties(e2e-host-media-fragments PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # MediaPlayer on the same files, from platform-demo in the foreground (Mp4Probe.run): their durations,
+      # played to the end, the position behind it.
       aa_e2e(process-media-player-mp4 CODE 0 GOLDEN process-media-player-mp4.txt
         UNORDERED "com[.]android[.]providers[.]media"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

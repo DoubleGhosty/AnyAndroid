@@ -46,6 +46,7 @@ add_library(aa_bridge STATIC
   video_output.cpp
   framework_media_extractor.cpp
   media_extractor.cpp
+  media_fragments.cpp
   media_mp3_extractor.cpp
   media_mp3_decoder.cpp
   media_ogg_extractor.cpp

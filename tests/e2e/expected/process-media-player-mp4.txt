@@ -14,4 +14,9 @@ MediaPlayer sine440-whole.m4a : durée 500 ms, pistes 2 und, en lecture après s
 MediaPlayer sine440-whole.m4a, position : 0 ms puis 500 ms sur 500
 MediaPlayer sine440-itunes.m4a : durée 500 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
 MediaPlayer sine440-itunes.m4a, position : 0 ms puis 500 ms sur 500
+MediaPlayer sine440-frag-sidx.m4a : durée 523 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-frag-sidx.m4a, position : 0 ms puis 534 ms sur 523
+MediaPlayer sine440-frag-cut.m4a : durée 523 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-frag-cut.m4a, position : 0 ms puis 371 ms sur 523
+MediaPlayer testsrc2-sine440-frag.mp4 : durée -1 ms, pistes 1 und, 2 und, en lecture après start true, lue jusqu'au bout true
 boucle principale quittée
