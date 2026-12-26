@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "framework-bridge/media_gapless.h"
 #include "framework-bridge/media_mp3.h"
 
 #include <pvmp3decoder_api.h>
@@ -18,57 +19,18 @@ namespace aa::bridge::media {
 
 namespace {
 
-// SkipCutBuffer (media/libstagefright/SkipCutBuffer.cpp): drops the first frames of a stream and
-// always keeps the last ones back.
-class SkipCut {
- public:
-  SkipCut(int32_t delay, int32_t padding, int32_t channels) {
-    const uint32_t frame = uint32_t(channels) * 2;
-    // Out of range (a negative number is, as a size_t): everything passes.
-    if (channels <= 0 || uint32_t(delay) > INT32_MAX / frame || uint32_t(padding) > INT32_MAX / frame ||
-        uint32_t(padding) * frame > INT32_MAX - 4096) {
-      return;
-    }
-    active_ = true;
-    front_ = skip_ = uint32_t(delay) * frame;
-    cut_ = uint32_t(padding) * frame;
-  }
-
-  void submit(std::vector<uint8_t>& data) {
-    if (!active_) return;
-    const size_t drop = std::min(front_, data.size());
-    front_ -= drop;
-    held_.insert(held_.end(), data.begin() + long(drop), data.end());
-    const auto ready = long(held_.size() > cut_ ? held_.size() - cut_ : 0);
-    data.assign(held_.begin(), held_.begin() + ready);
-    held_.erase(held_.begin(), held_.begin() + ready);
-  }
-
-  void clear() {
-    held_.clear();
-    front_ = skip_;
-  }
-
- private:
-  bool active_ = false;
-  size_t skip_ = 0, front_ = 0, cut_ = 0;  // bytes
-  std::deque<uint8_t> held_;
-};
-
 class Mp3Decoder final : public Decoder {
  public:
   explicit Mp3Decoder(const CodecConfig& config)
-      : memory_(pvmp3_decoderMemRequirements()), delay_(config.encoder_delay), padding_(config.encoder_padding) {
+      : memory_(pvmp3_decoderMemRequirements()) {
     // The component's parameters keep their default for a value they do not allow.
     static constexpr int32_t kRates[] = {8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000};
     const bool known = std::find(std::begin(kRates), std::end(kRates), config.sample_rate) != std::end(kRates);
     format_.sample_rate = known ? config.sample_rate : 44100;
     format_.channels = config.channels == 1 || config.channels == 2 ? config.channels : 2;
-    format_.encoder_delay = delay_;
-    format_.encoder_padding = padding_;
-    if (delay_.value_or(0) || padding_.value_or(0)) {
-      skip_cut_.emplace(delay_.value_or(0), padding_.value_or(0), format_.channels);
-    }
+    format_.encoder_delay = config.encoder_delay;
+    format_.encoder_padding = config.encoder_padding;
+    gapless_cut_.emplace(config.encoder_delay, config.encoder_padding, format_.sample_rate, format_.channels);
     external_.equalizerType = flat;
     external_.crcEnabled = false;
     pvmp3_InitDecoder(&external_, memory_.data());
@@ -162,7 +124,7 @@ class Mp3Decoder final : public Decoder {
       buffer.data.resize((done - skip) * 2);
       if (!buffer.data.empty()) std::memcpy(buffer.data.data(), pcm.data() + skip, buffer.data.size());
       // What the SkipCutBuffer empties still goes out, as on a phone.
-      if (skip_cut_) skip_cut_->submit(buffer.data);
+      gapless_cut_->submit(buffer.data);
     } else if (!eos) {
       return true;
     }
@@ -176,7 +138,7 @@ class Mp3Decoder final : public Decoder {
     ended_ = false;
     anchor_us_ = 0;
     processed_ = 0;
-    if (skip_cut_) skip_cut_->clear();
+    gapless_cut_->clear();
   }
 
  private:
@@ -189,11 +151,7 @@ class Mp3Decoder final : public Decoder {
 
   void report_format(int32_t rate, int32_t channels, std::deque<DecodedBuffer>& out) {
     if (reported_ && rate == format_.sample_rate && channels == format_.channels) return;
-    // OutputBuffers::updateSkipCutBuffer: a new one, for the stream's own rate.
-    if (skip_cut_ && (rate != format_.sample_rate || channels != format_.channels)) {
-      const auto scaled = [&](int32_t n) { return int32_t(int64_t(n) * rate / format_.sample_rate); };
-      skip_cut_.emplace(scaled(delay_.value_or(0)), scaled(padding_.value_or(0)), channels);
-    }
+    gapless_cut_->set_format(rate, channels);
     reported_ = true;
     format_.sample_rate = rate;
     format_.channels = channels;
@@ -205,8 +163,7 @@ class Mp3Decoder final : public Decoder {
 
   tPVMP3DecoderExternal external_{};
   std::vector<uint8_t> memory_;
-  std::optional<int32_t> delay_, padding_;  // the application's
-  std::optional<SkipCut> skip_cut_;
+  std::optional<Gapless> gapless_cut_;
   OutputFormat format_;
   bool reported_ = false;
   bool first_ = true;     // no buffer decoded since the start or a flush

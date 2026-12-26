@@ -6,9 +6,10 @@
 // C2SoftMp3Dec on PacketVideo's decoder, libstagefright_mp3dec: frames without their main data
 // play as silence, the decoder's 529 samples of delay trimmed at the start and added as silence
 // at the end) and AAC (in MP4/M4A or ADTS: the extractors of media_extractor.h, then MediaCodec's
-// AAC decoder on Media Foundation, media_codec_mf.h; an MP4's first audio track). The result is
-// interleaved 16-bit PCM, as they hand it to the audio sink. Not done: the encoder delay and
-// padding of a LAME tag or of an MP4's edit list (every decoded sample is played).
+// AAC decoder on Media Foundation, media_codec_mf.h; an MP4's first audio track, without the encoder's
+// delay and padding its edit list or its iTunSMPB comment gives). The result is interleaved 16-bit
+// PCM, as they hand it to the audio sink. Not done: the encoder delay and padding of an MP3's LAME
+// tag (every decoded sample is played).
 #include <cstdint>
 #include <span>
 #include <string>
@@ -21,6 +22,7 @@ struct DecodedAudio {
   uint32_t channels = 0;
   std::vector<int16_t> pcm;  // interleaved, frames * channels samples
   std::string mime;          // "audio/raw" for WAV, "audio/vorbis", "audio/mp4a-latm"
+  int64_t duration_us = -1;  // what the file says of it (Container::duration_us), -1: not looked at
   size_t frames() const { return channels ? pcm.size() / channels : 0; }
 };
 

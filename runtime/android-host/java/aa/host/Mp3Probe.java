@@ -84,8 +84,12 @@ public final class Mp3Probe {
     return "absent";
   }
 
-  /** `file` through MediaCodec from `from` µs, as an application plays it. */
   static String decode(String file, String codecName, long from) throws Exception {
+    return decode(file, codecName, from, new byte[1][]);
+  }
+
+  /** `file` through MediaCodec from `from` µs, as an application plays it; its first channel in `sound`. */
+  static String decode(String file, String codecName, long from, byte[][] sound) throws Exception {
     MediaExtractor x = open(file);
     if (from > 0) x.seekTo(from, MediaExtractorProbe.SEEK_TO_CLOSEST_SYNC);
     MediaFormat format = x.getTrackFormat(0);
@@ -136,6 +140,7 @@ public final class Mp3Probe {
       mono[i] = all[i * channels];
       mono[i + 1] = all[i * channels + 1];
     }
+    sound[0] = mono;
     return formats + ", " + times.size() + " tampons, pts " + times.get(0) + ", " + times.get(1) + "…, fin " + outputDone + ", " + mono.length / 2
         + " échantillons par canal, tonalité " + MediaCodecProbe.tone(Arrays.copyOf(mono, Math.min(mono.length, rate / 2)), rate) + " Hz";
   }

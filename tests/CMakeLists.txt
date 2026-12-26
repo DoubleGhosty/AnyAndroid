@@ -24,6 +24,7 @@ add_executable(aa_unit_tests
   unit/test_gl.cpp
   unit/test_shared_frames.cpp
   unit/test_media_extractor.cpp
+  unit/test_media_gapless.cpp
   unit/test_media_mp3.cpp
   unit/test_media_ogg_wav.cpp
   unit/test_mediandk.cpp
@@ -648,6 +649,24 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${media_push} ${S}/hello-dex.apk aa.host.MediaExtractorProbe decode)
       set_tests_properties(e2e-host-media-extractor-decode PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # The silence of AAC's encoder (Mp4Probe): an edit list, the same with a mdhd that counts the last
+      # samples, and iTunes' iTunSMPB comment, by MediaExtractor (encoder-delay, encoder-padding, times
+      # from -23219 us, seekTo in its three modes) then MediaCodec: 22528 then 22050 samples of the
+      # 440 Hz sine, as loud at both ends as in between. The numbers are those of
+      # tests/unit/test_media_gapless.cpp. Skipped without Media Foundation.
+      set(mp4_push --push ${E}/data/media/sine440-delay.m4a=/data/local/tmp/sine440-delay.m4a)
+      aa_e2e(host-media-gapless CODE 0 GOLDEN host-media-gapless.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${mp4_push} ${S}/hello-dex.apk aa.host.Mp4Probe gapless)
+      set_tests_properties(e2e-host-media-gapless PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # MediaPlayer on the same files, from platform-demo in the foreground (Mp4Probe.run): 500 ms, played
+      # to the end, the position behind it.
+      aa_e2e(process-media-player-mp4 CODE 0 GOLDEN process-media-player-mp4.txt
+        UNORDERED "com[.]android[.]providers[.]media"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${mp4_push} ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
+             --probe aa.host.Mp4Probe)
+      set_tests_properties(e2e-process-media-player-mp4 PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # MP3 (Mp3Probe): MediaExtractor on a constant bit rate, a Xing table and an ID3v2 tag with
       # LAME's Info frame (formats, samples, seekTo in its three modes), bytes that are no MP3, then
       # MediaCodec's c2.android.mp3.decoder: 22050 samples of the 440 Hz sine, encoder delay and
@@ -908,7 +927,7 @@ if(AA_LIBCORE_DIR)
       endif()
       foreach(apk ${media_abis})
         aa_e2e(process-${apk} CODE 0 MATCH "activité au premier plan.*pile d'activités vide"
-          ERROR_MATCH "I/native-media: piste 0 sur 2, plage de l'APK 1 : mime: string\\(video/avc\\), .*I/native-media: codec c2.android.avc.decoder, durée 500 ms, csd-0 de 28 octets, types respectés 1.*I/native-media: images : mime: string\\(video/raw\\), width: int32\\(80\\), height: int32\\(60\\), stride: int32\\(80\\), slice-height: int32\\(60\\), color-format: int32\\(19\\), crop: Rect\\(0, 0, 79, 59\\), rotation-degrees: int32\\(0\\)}.*I/native-media: 5 images, dernière à 400000 us, CRC-32 de la première 26f85dc8 . configure 0, start 0, stop 0.*I/native-media: piste 1 sur 2, plage de l'APK 1 : mime: string\\(audio/mp4a-latm\\), .*I/native-media: son : mime: string\\(audio/raw\\), sample-rate: int32\\(44100\\), channel-count: int32\\(1\\), pcm-encoding: int32\\(2\\)}.*I/native-media: 10 tampons, 10240 échantillons, 123 passages par zéro en 6144, erreurs 0, autre fil 1 . appel synchrone -10000, états 0 0 0 0.*I/native-media: source de l'application : 0, lue 1 . 5 images, 2230 octets . à la fin -1 et -1 . retour 0 : temps 0, clé 1.*I/native-media: encodeur 0, codec inconnu 0, multiplexeur 0.*I/native-media: fin"
+          ERROR_MATCH "I/native-media: piste 0 sur 2, plage de l'APK 1 : mime: string\\(video/avc\\), .*I/native-media: codec c2.android.avc.decoder, durée 500 ms, csd-0 de 28 octets, types respectés 1.*I/native-media: images : mime: string\\(video/raw\\), width: int32\\(80\\), height: int32\\(60\\), stride: int32\\(80\\), slice-height: int32\\(60\\), color-format: int32\\(19\\), crop: Rect\\(0, 0, 79, 59\\), rotation-degrees: int32\\(0\\)}.*I/native-media: 5 images, dernière à 400000 us, CRC-32 de la première 26f85dc8 . configure 0, start 0, stop 0.*I/native-media: piste 1 sur 2, plage de l'APK 1 : mime: string\\(audio/mp4a-latm\\), .*I/native-media: son : mime: string\\(audio/raw\\), sample-rate: int32\\(44100\\), channel-count: int32\\(1\\), pcm-encoding: int32\\(2\\), encoder-delay: int32\\(0\\), encoder-padding: int32\\(0\\)}.*I/native-media: 10 tampons, 10240 échantillons, 123 passages par zéro en 6144, erreurs 0, autre fil 1 . appel synchrone -10000, états 0 0 0 0.*I/native-media: source de l'application : 0, lue 1 . 5 images, 2230 octets . à la fin -1 et -1 . retour 0 : temps 0, clé 1.*I/native-media: encodeur 0, codec inconnu 0, multiplexeur 0.*I/native-media: fin"
           ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativemedia)
         set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")

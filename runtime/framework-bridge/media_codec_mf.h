@@ -8,7 +8,8 @@
 //
 // - AAC (audio/mp4a-latm): raw access units after the AudioSpecificConfig (csd-0, or a buffer
 //   flagged BUFFER_FLAG_CODEC_CONFIG), or ADTS frames with "is-adts" = 1, as C2SoftAacDec takes
-//   them; the output is interleaved 16-bit PCM (KEY_PCM_ENCODING 2).
+//   them; the output is interleaved 16-bit PCM (KEY_PCM_ENCODING 2), without the encoder's delay and
+//   padding when the format gives them (media_gapless.h).
 // - H.264 (video/avc): Annex B access units (start codes), the SPS and PPS given as csd-0 and
 //   csd-1 or in codec config buffers, as MPEG4Extractor and the other extractors hand them over;
 //   each picture is the visible (cropped) area, in YUV420Planar (I420) by default, or NV12 when
@@ -54,7 +55,7 @@ struct CodecConfig {
   int32_t channels = 0;
   int32_t pcm_encoding = 2;   // "pcm-encoding": raw only (what the others give is 16-bit)
   bool adts = false;          // "is-adts"
-  std::optional<int32_t> encoder_delay;  // "encoder-delay", "encoder-padding": MP3 only (AAC: not done)
+  std::optional<int32_t> encoder_delay;  // "encoder-delay", "encoder-padding": AAC, MP3 (media_gapless.h)
   std::optional<int32_t> encoder_padding;
   int32_t width = 0;          // video
   int32_t height = 0;
@@ -69,7 +70,7 @@ struct OutputFormat {
   int32_t sample_rate = 0;
   int32_t channels = 0;
   int32_t pcm_encoding = 2;  // AudioFormat.ENCODING_PCM_16BIT
-  std::optional<int32_t> encoder_delay;  // MP3: the configuration's, which CCodec reports
+  std::optional<int32_t> encoder_delay;  // AAC, MP3: the configuration's, which CCodec reports
   std::optional<int32_t> encoder_padding;
   int32_t width = 0;
   int32_t height = 0;

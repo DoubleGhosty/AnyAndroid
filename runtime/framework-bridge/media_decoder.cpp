@@ -6,7 +6,9 @@
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "framework-bridge/media_codec_mf.h"
@@ -248,70 +250,77 @@ bool decode_mp3(std::span<const uint8_t> f, DecodedAudio& out, std::string* erro
 }
 
 
-// --- AAC in MP4 (M4A) or ADTS: the extractor of media_extractor.h, then the AAC decoder of
-// MediaCodec (media_codec_mf.h), as NuPlayer's GenericSource and its decoder do ----------------
+// --- The other files: the extractors of media_extractor.h, then the decoders of MediaCodec
+// (media_codec_mf.h), as NuPlayer's GenericSource and its decoder do -------------------------------
 
-bool decode_aac(std::span<const uint8_t> f, DecodedAudio& out, std::string* error) {
-  MemorySource source(std::vector<uint8_t>(f.begin(), f.end()));
+bool decode_track(std::span<const uint8_t> f, DecodedAudio& out, std::string* error) {
+  auto source = std::make_shared<MemorySource>(std::vector<uint8_t>(f.begin(), f.end()));
   Container container;
-  if (!open_container(source, container, error)) return false;
+  if (!open_container(*source, container, error)) return false;
   // GenericSource: the first audio track; another kind of audio is not decoded here.
-  const Track* track = nullptr;
-  for (const Track& t : container.tracks) {
-    if (t.mime.rfind("audio/", 0) == 0) {
-      track = &t;
-      break;
-    }
-  }
-  if (!track) {
+  size_t index = 0;
+  while (index < container.tracks.size() && container.tracks[index].mime.rfind("audio/", 0) != 0) ++index;
+  if (index == container.tracks.size()) {
     *error = "aucune piste audio";
     return false;
   }
-  if (track->mime != "audio/mp4a-latm") {
-    *error = "piste audio " + track->mime + " non prise en charge";
+  out.duration_us = container.duration_us();
+  Extractor extractor(source, std::move(container));
+  const Track& track = extractor.container().tracks[index];
+  if (track.mime != "audio/mp4a-latm") {
+    *error = "piste audio " + track.mime + " non prise en charge";
     return false;
   }
+  const auto number = [&](const char* key) -> std::optional<int32_t> {
+    const FormatValue* v = track.format.find(key);
+    return v ? std::optional<int32_t>(int32_t(v->number)) : std::nullopt;
+  };
   CodecConfig config;
-  config.mime = track->mime;
-  const FormatValue* rate = track->format.find("sample-rate");
-  const FormatValue* channels = track->format.find("channel-count");
-  const FormatValue* csd = track->format.find("csd-0");
-  config.sample_rate = rate ? int32_t(rate->number) : 0;
-  config.channels = channels ? int32_t(channels->number) : 0;
-  if (csd) config.csd0 = csd->bytes;
+  config.mime = track.mime;
+  config.sample_rate = number("sample-rate").value_or(0);
+  config.channels = number("channel-count").value_or(0);
+  config.encoder_delay = number("encoder-delay");
+  config.encoder_padding = number("encoder-padding");
+  if (const FormatValue* csd = track.format.find("csd-0")) config.csd0 = csd->bytes;
   std::string why;
   auto decoder = Decoder::create(config, &why);
   if (!decoder) {
-    *error = "pas de décodeur AAC : " + why;
+    *error = "pas de décodeur " + track.mime + " : " + why;
     return false;
   }
-  std::deque<DecodedBuffer> decoded;
-  std::vector<uint8_t> bytes;
-  for (const Sample& s : track->samples) {
-    if (!read_sample(source, *track, s, bytes) || !decoder->queue(bytes, s.time_us, 0, decoded, &why)) {
-      *error = "AAC : " + (why.empty() ? std::string("lecture impossible") : why);
-      return false;
-    }
-  }
-  if (!decoder->queue({}, 0, kFlagEndOfStream, decoded, &why)) {
-    *error = "AAC : " + why;
+  if (!extractor.select_track(index)) {
+    *error = "piste audio illisible";
     return false;
   }
-  out.mime = track->mime;
+  out.mime = track.mime;
   out.sample_rate = uint32_t(config.sample_rate);
   out.channels = uint32_t(config.channels);
-  for (const DecodedBuffer& b : decoded) {
-    if (b.format_change) {
-      out.sample_rate = uint32_t(b.format.sample_rate);
-      out.channels = uint32_t(b.format.channels);
-    } else if (!b.eos) {
-      size_t at = out.pcm.size();
-      out.pcm.resize(at + b.data.size() / 2);
-      std::memcpy(out.pcm.data() + at, b.data.data(), b.data.size() / 2 * 2);
+  std::deque<DecodedBuffer> decoded;
+  std::vector<uint8_t> bytes;
+  for (bool ended = false; !ended;) {
+    const Sample* sample = nullptr;
+    // A track that cannot be read further plays to there: NuPlayerDecoder takes any error for its end.
+    ended = extractor.current(nullptr, &sample) != Extractor::Status::kOk || !read_sample(*source, track, *sample, bytes);
+    if (ended ? !decoder->queue({}, 0, kFlagEndOfStream, decoded, &why)
+              : !decoder->queue(bytes, sample->time_us, 0, decoded, &why)) {
+      *error = track.mime + " : " + why;
+      return false;
     }
+    for (const DecodedBuffer& b : decoded) {
+      if (b.format_change) {
+        out.sample_rate = uint32_t(b.format.sample_rate);
+        out.channels = uint32_t(b.format.channels);
+      } else if (b.data.size() >= 2) {
+        const size_t at = out.pcm.size();
+        out.pcm.resize(at + b.data.size() / 2);
+        std::memcpy(out.pcm.data() + at, b.data.data(), b.data.size() / 2 * 2);
+      }
+    }
+    decoded.clear();
+    extractor.advance();
   }
   if (out.channels == 0 || out.sample_rate == 0) {
-    *error = "AAC : format de sortie inconnu";
+    *error = track.mime + " : format de sortie inconnu";
     return false;
   }
   return true;
@@ -328,9 +337,9 @@ bool decode(std::span<const uint8_t> file, DecodedAudio& out, std::string* error
   // MP4 (M4A) by its first box, ADTS by its syncword (layer 0, which MP3 frames never have).
   static const char* const kBoxes[] = {"ftyp", "moov", "mdat", "free", "skip", "wide"};
   for (const char* box : kBoxes) {
-    if (file.size() >= 8 && std::memcmp(file.data() + 4, box, 4) == 0) return decode_aac(file, out, error);
+    if (file.size() >= 8 && std::memcmp(file.data() + 4, box, 4) == 0) return decode_track(file, out, error);
   }
-  if (file.size() >= 2 && file[0] == 0xFF && (file[1] & 0xF6) == 0xF0) return decode_aac(file, out, error);
+  if (file.size() >= 2 && file[0] == 0xFF && (file[1] & 0xF6) == 0xF0) return decode_track(file, out, error);
   if (file.size() >= 4 && (std::memcmp(file.data(), "ID3", 3) == 0 || (file[0] == 0xFF && (file[1] & 0xE0) == 0xE0))) {
     return decode_mp3(file, out, error);
   } else {

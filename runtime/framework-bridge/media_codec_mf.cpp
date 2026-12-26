@@ -1,6 +1,7 @@
 // Media Foundation decoders behind MediaCodec (media_codec_mf.h).
 #include "framework-bridge/media_codec_mf.h"
 
+#include "framework-bridge/media_gapless.h"
 #include "framework-bridge/media_mp3.h"
 #include "framework-bridge/media_vorbis.h"
 #include "framework-bridge/media_wav.h"
@@ -12,6 +13,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -390,6 +392,7 @@ class MfDecoder final : public Decoder {
         if (config_.sample_rate <= 0) config_.sample_rate = rate;
         if (config_.channels <= 0) config_.channels = channels;
       }
+      gapless_.emplace(config.encoder_delay, config.encoder_padding, config_.sample_rate, config_.channels);
     }
     format_ = initial_format();
   }
@@ -415,6 +418,8 @@ class MfDecoder final : public Decoder {
     } else {
       f.sample_rate = config_.sample_rate;
       f.channels = config_.channels;
+      f.encoder_delay = config_.encoder_delay;
+      f.encoder_padding = config_.encoder_padding;
     }
     return f;
   }
@@ -484,6 +489,7 @@ class MfDecoder final : public Decoder {
 
   void flush() override {
     if (streaming_) mft_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+    if (gapless_) gapless_->clear();
     send_csd_ = true;
     pending_csd_ = false;
   }
@@ -731,7 +737,12 @@ class MfDecoder final : public Decoder {
       change.format = format;
       out.push_back(std::move(change));
     }
-    if (!frame.data.empty()) out.push_back(std::move(frame));
+    if (frame.data.empty()) return true;
+    if (gapless_) {
+      gapless_->set_format(format.sample_rate, format.channels);
+      gapless_->submit(frame.data);  // what it empties still goes out, as on a phone
+    }
+    out.push_back(std::move(frame));
     return true;
   }
 
@@ -771,6 +782,7 @@ class MfDecoder final : public Decoder {
   OutputFormat format_;
   OutputFormat colors_;  // only its colours: those of the last sequence parameter set
   bool format_reported_ = false;
+  std::optional<Gapless> gapless_;  // audio
   int64_t last_pts_us_ = 0;
   int32_t out_rate_ = 0, out_channels_ = 0;
   int32_t frame_w_ = 0, frame_h_ = 0, pitch_ = 0;

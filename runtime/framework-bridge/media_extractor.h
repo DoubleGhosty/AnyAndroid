@@ -10,7 +10,7 @@
 //   a start code; profile and level), hvc1/hev1 (csd-0 from the hvcC; profile and level), mp4a
 //   (AAC: the esds's AudioSpecificConfig as csd-0, its sample rate and channels; MP3 by its
 //   object type), durations in µs, the elst's start shift and initial empty edit, and for audio
-//   encoder-delay and encoder-padding. H.264 and HEVC samples come out in Annex B (each
+//   encoder-delay and encoder-padding (iTunes' iTunSMPB comment gives them too). H.264 and HEVC samples come out in Annex B (each
 //   length-prefixed NAL unit after 00 00 00 01), the others as stored; sync flags from stss.
 //   Seeking follows SampleTable::findSampleAtTime and findSyncSampleNear.
 // - ADTS: the frames without their header, 1024 samples each, as AACExtractor reads them.
@@ -21,7 +21,7 @@
 // text and metadata tracks' own keys, sample entries other than avc1, hvc1, hev1 and mp4a (mime
 // application/octet-stream, samples as stored, where MPEG4Extractor also knows mp4v, s263, samr,
 // sawb, Opus, fLaC, av01, vp09...), the colr box's color keys, HEVC's HDR
-// keys and its range extensions profiles, iTunes metadata (udta/meta), and the other
+// keys and its range extensions profiles, iTunes metadata (udta/meta) but iTunSMPB, and the other
 // extractors (FLAC, Matroska, MPEG-2 TS).
 #include <array>
 #include <cstdint>
@@ -154,11 +154,13 @@ struct Track {
 
 struct Container {
   Format format;  // getFileFormat: its mime (video/mp4, audio/mp4, audio/aac-adts, audio/mpeg, audio/ogg, audio/x-wav)
-  // The rest of the file's metadata, Ogg's comments (title, artist, albumart, loop...):
+  // The rest of the file's metadata, Ogg's comments (title, artist, albumart, loop...), MP4's duration:
   // NuMediaExtractor::getFileFormat leaves it out, and so does MediaExtractor.
   Format metadata;
   std::string extractor;  // AOSP's name for the one that took the source
   std::vector<Track> tracks;
+  // GenericSource's mDurationUs: the longest of the file's and its tracks', -1 when none is known.
+  int64_t duration_us() const;
 };
 
 // Parses an MP4, ADTS, MP3, Ogg or WAV source. False with the reason (French) when no extractor takes it or

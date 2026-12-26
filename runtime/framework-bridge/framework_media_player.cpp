@@ -455,7 +455,9 @@ int32_t prepare(Runtime& rt, const std::shared_ptr<Player>& p, bool sync) {
   return kOk;
 }
 
+// NuPlayerDriver::getDuration: what the file says, else what was decoded of it.
 int64_t duration_ms(const Player& p, const audio::Track& t) {
+  if (p.audio.duration_us >= 0) return (p.audio.duration_us + 500) / 1000;
   return int64_t(t.params().frame_count) * 1000 / int64_t(t.params().sample_rate);
 }
 

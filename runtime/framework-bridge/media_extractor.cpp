@@ -8,7 +8,9 @@
 #include "framework-bridge/media_extractor.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -71,6 +73,15 @@ const FormatValue* Format::find(const std::string& key) const {
     if (e.key == key) return &e.value;
   }
   return nullptr;
+}
+
+int64_t Container::duration_us() const {
+  int64_t longest = -1;
+  if (const FormatValue* v = metadata.find("durationUs")) longest = v->number;
+  for (const Track& t : tracks) {
+    if (const FormatValue* v = t.format.find("durationUs")) longest = std::max(longest, v->number);
+  }
+  return longest;
 }
 
 namespace {
@@ -292,6 +303,15 @@ bool hvcc_csd(const std::vector<uint8_t>& hvcc, std::vector<uint8_t>& csd) {
 
 // --- MP4 ---------------------------------------------------------------------------------------
 
+// What gapless playback takes from a track's edit list.
+struct EditList {
+  bool needs_processing = false;
+  int64_t media_time = 0;
+  uint64_t segment_duration = 0;
+  uint32_t timescale = 0;  // the mdhd's, with its duration
+  int64_t mdhd_duration_us = 0;
+};
+
 // What parseChunk gathers about a track before it becomes a Track.
 struct TrakInfo {
   bool skip = false;
@@ -301,14 +321,11 @@ struct TrakInfo {
   int32_t display_width = 0, display_height = 0;
   bool has_tkhd = false;
   // elst
-  bool elst_needs_processing = false;
-  int64_t elst_media_time = 0;
-  uint64_t elst_segment_duration = 0;
+  EditList edits;
   int64_t elst_shift_start_ticks = 0;
   uint64_t elst_initial_empty_edit_ticks = 0;  // movie timescale
   // mdhd
   uint32_t timescale = 0;
-  int64_t mdhd_duration_us = 0;
   std::string language;
   bool has_mdhd = false;
   // stsd
@@ -340,7 +357,8 @@ struct TrakInfo {
 
 class Mp4Parser {
  public:
-  Mp4Parser(Container& out, bool quicktime) : out_(out), quicktime_(quicktime) {}
+  Mp4Parser(Container& out, bool quicktime, uint64_t source_size)
+      : out_(out), quicktime_(quicktime), source_size_(source_size) {}
   bool parse_moov(std::span<const uint8_t> moov, std::string* error);
   bool has_video = false, has_audio = false;
 
@@ -350,17 +368,31 @@ class Mp4Parser {
   bool parse_sample_entry(uint32_t type, std::span<const uint8_t> body, int depth, std::vector<uint32_t>& path);
   bool update_from_esds(std::span<const uint8_t> esds);
   void finish_track();
-  void edit_list_gapless(const TrakInfo& t, int64_t rate, Format& f) const;
+  void edit_list_gapless(const EditList& e, int64_t rate, Format& f) const;
+  bool parse_comment(uint32_t type, std::span<const uint8_t> body);
 
   Container& out_;
   bool quicktime_;  // mIsQT: the ftyp's major brand is "qt  "
+  uint64_t source_size_;
   uint32_t header_timescale_ = 0;
   std::optional<TrakInfo> trak_;
+  std::vector<EditList> edits_;  // of the tracks of out_
+  std::string comment_mean_, comment_name_, comment_data_;  // of a '----' box
 };
+
+// moov/udta/meta/ilst, where iTunes keeps its metadata (underMetaDataPath).
+bool under_ilst(const std::vector<uint32_t>& path) {
+  return path.size() >= 5 && path[0] == fourcc("moov") && path[1] == fourcc("udta") && path[2] == fourcc("meta") &&
+         path[3] == fourcc("ilst");
+}
 
 bool Mp4Parser::parse_children(std::span<const uint8_t> d, int depth, std::vector<uint32_t>& path) {
   size_t at = 0;
   while (at < d.size()) {
+    if (d.size() - at >= 4 && be32(&d[at]) == 0) {  // "not allowed for non-toplevel atoms, skip it"
+      at += 4;
+      continue;
+    }
     if (d.size() - at < 8) return false;
     uint64_t size = be32(&d[at]);
     uint32_t type = be32(&d[at + 4]);
@@ -369,8 +401,6 @@ bool Mp4Parser::parse_children(std::span<const uint8_t> d, int depth, std::vecto
       if (d.size() - at < 16) return false;
       size = be64(&d[at + 8]);
       header = 16;
-    } else if (size == 0) {
-      size = d.size() - at;
     }
     if (size < header || size > d.size() - at) return false;
     std::span<const uint8_t> body = d.subspan(at + header, size_t(size) - header);
@@ -384,7 +414,25 @@ bool Mp4Parser::parse_children(std::span<const uint8_t> d, int depth, std::vecto
 }
 
 bool Mp4Parser::parse_box(uint32_t type, std::span<const uint8_t> b, int depth, std::vector<uint32_t>& path) {
+  if (path.size() == 5 && under_ilst(path) && type != fourcc("cprt") && type != fourcc("covr")) {
+    return parse_children(b, depth + 1, path);
+  }
   switch (type) {
+    // The movie's own metadata only: what tracks have there is of no use here.
+    case fourcc("udta"):
+      return path.size() == 2 ? parse_children(b, depth + 1, path) : true;
+    case fourcc("meta"):
+      if (path.size() != 3 || path[1] != fourcc("udta")) return true;
+      if (b.size() < 4) return false;
+      if (be32(&b[0]) != 0) return true;  // not a meta box of MPEG-4: skipped
+      return parse_children(b.subspan(4), depth + 1, path);
+    case fourcc("ilst"):
+      return path.size() == 4 && path[2] == fourcc("meta") ? parse_children(b, depth + 1, path) : true;
+    case fourcc("mean"):
+    case fourcc("name"):
+    case fourcc("data"):
+      if (path.size() != 6 || !under_ilst(path)) return true;
+      return path[4] == fourcc("----") ? parse_comment(type, b) : b.empty() || b.size() >= 4;
     case fourcc("trak"): {
       if (depth != 1) return false;
       trak_.emplace();
@@ -404,11 +452,14 @@ bool Mp4Parser::parse_box(uint32_t type, std::span<const uint8_t> b, int depth, 
       trak_->has_stbl = true;
       return parse_children(b, depth + 1, path);
     case fourcc("mvhd"): {
-      if (b.size() < 4) return false;
-      uint8_t version = b[0];
-      size_t ts = version == 1 ? 20 : 12;
-      if (b.size() < ts + 4) return false;
-      header_timescale_ = be32(&b[ts]);
+      if (depth != 1 || b.size() < 32 || b[0] > 1) return false;
+      const bool wide = b[0] == 1;
+      header_timescale_ = be32(&b[wide ? 20 : 12]);
+      uint64_t duration = wide ? be64(&b[24]) : be32(&b[16]);
+      if (duration == (wide ? UINT64_MAX : uint64_t(UINT32_MAX))) duration = 0;
+      if (duration != 0 && header_timescale_ != 0 && duration < UINT64_MAX / 1000000) {
+        out_.metadata.set_int64("durationUs", int64_t(duration * 1000000 / header_timescale_));
+      }
       return true;
     }
     case fourcc("tkhd"): {
@@ -463,14 +514,14 @@ bool Mp4Parser::parse_box(uint32_t type, std::span<const uint8_t> b, int depth, 
           empty_edit = true;
           trak_->elst_initial_empty_edit_ticks = segment;
         } else if (media_time >= 0 && i == 0) {
-          trak_->elst_media_time = media_time;
-          trak_->elst_segment_duration = segment;
+          trak_->edits.media_time = media_time;
+          trak_->edits.segment_duration = segment;
           trak_->elst_shift_start_ticks = media_time;
         } else if (empty_edit && i == 1) {
           trak_->elst_shift_start_ticks = media_time;
         }
       }
-      trak_->elst_needs_processing = true;
+      trak_->edits.needs_processing = true;
       return true;
     }
     case fourcc("mdhd"): {
@@ -484,7 +535,7 @@ bool Mp4Parser::parse_box(uint32_t type, std::span<const uint8_t> b, int depth, 
       if (b.size() < lang + 2) return false;
       uint32_t timescale = be32(&b[ts]);
       if (timescale == 0) return false;
-      trak_->timescale = timescale;
+      trak_->timescale = trak_->edits.timescale = timescale;
       int64_t duration = 0;
       if (version == 1) {
         uint64_t d = be64(&b[ts + 4]);
@@ -495,7 +546,7 @@ bool Mp4Parser::parse_box(uint32_t type, std::span<const uint8_t> b, int depth, 
       }
       if (duration != 0) {
         if (duration < 0) return false;  // durationUs < 0: ERROR_MALFORMED
-        trak_->mdhd_duration_us = int64_t(scale_down(uint64_t(duration), 1000000, timescale));
+        trak_->edits.mdhd_duration_us = int64_t(scale_down(uint64_t(duration), 1000000, timescale));
       }
       char code[3] = {char(((b[lang] >> 2) & 0x1f) + 0x60), char((((b[lang] & 0x3) << 3) | (b[lang + 1] >> 5)) + 0x60),
                       char((b[lang + 1] & 0x1f) + 0x60)};
@@ -721,11 +772,11 @@ bool Mp4Parser::update_from_esds(std::span<const uint8_t> data) {
 
 // getTrackMetaData's edit list processing for an audio track: gapless playback's encoder-delay
 // and encoder-padding (each step's overflow ends it, as there).
-void Mp4Parser::edit_list_gapless(const TrakInfo& t, int64_t rate, Format& f) const {
-  int64_t duration = t.mdhd_duration_us, mht = header_timescale_, ts = t.timescale;
-  if (!t.elst_needs_processing || mht == 0 || duration == 0) return;
-  if (t.elst_segment_duration > uint64_t(INT64_MAX)) return;
-  int64_t segment_duration = int64_t(t.elst_segment_duration), media_time = t.elst_media_time;
+void Mp4Parser::edit_list_gapless(const EditList& e, int64_t rate, Format& f) const {
+  int64_t duration = e.mdhd_duration_us, mht = header_timescale_, ts = e.timescale;
+  if (!e.needs_processing || mht == 0 || duration == 0) return;
+  if (e.segment_duration > uint64_t(INT64_MAX)) return;
+  int64_t segment_duration = int64_t(e.segment_duration), media_time = e.media_time;
   int64_t half = ts / 2;
   int64_t delay = 0;
   if (media_time > 0) {  // gapless playback
@@ -763,6 +814,31 @@ void Mp4Parser::edit_list_gapless(const TrakInfo& t, int64_t rate, Format& f) co
   f.set_int32("encoder-padding", int32_t(padding_samples));
 }
 
+// parseITunesMetaData, for a '----' box: iTunSMPB, the samples iTunes' encoder added, goes to the last
+// track of the file so far. False for a box that is too short, or such a comment before any track.
+bool Mp4Parser::parse_comment(uint32_t type, std::span<const uint8_t> b) {
+  if (b.empty()) return true;
+  const size_t head = type == fourcc("data") ? 8 : 4;
+  if (b.size() < head) return false;
+  const uint8_t* const end = std::find(b.data() + head, b.data() + b.size(), uint8_t(0));
+  (type == fourcc("mean") ? comment_mean_ : type == fourcc("name") ? comment_name_ : comment_data_).assign(b.data() + head, end);
+  if (comment_mean_.empty() || comment_name_.empty() || comment_data_.empty()) return true;
+  unsigned delay = 0, padding = 0;
+  bool ok = true;
+  if (comment_mean_ == "com.apple.iTunes" && comment_name_ == "iTunSMPB" &&
+      std::sscanf(comment_data_.c_str(), " %*x %x %x %*x", &delay, &padding) == 2) {
+    ok = !out_.tracks.empty();
+    if (ok && out_.tracks.back().audio) {
+      out_.tracks.back().format.set_int32("encoder-delay", int32_t(delay));
+      out_.tracks.back().format.set_int32("encoder-padding", int32_t(padding));
+    }
+  }
+  comment_mean_.clear();
+  comment_name_.clear();
+  comment_data_.clear();
+  return ok;
+}
+
 // The end of a 'trak': verifyTrack, the sample table, the formats.
 void Mp4Parser::finish_track() {
   TrakInfo& t = *trak_;
@@ -781,6 +857,8 @@ void Mp4Parser::finish_track() {
 
   // Samples: chunks from stsc and stco, sizes from stsz, times from stts and ctts.
   uint32_t count = t.sample_count;
+  // Of one size for all, their number stands alone: no more than the file holds, and one that cannot be read.
+  if (t.constant_size) count = uint32_t(std::min<uint64_t>(count, source_size_ / t.constant_size + 1));
   track.samples.resize(count);
   std::vector<uint64_t> decode(count);
   uint64_t max_size = 0;
@@ -790,6 +868,7 @@ void Mp4Parser::finish_track() {
       uint32_t first = t.stsc[e].first_chunk;
       uint32_t last = e + 1 < t.stsc.size() ? t.stsc[e + 1].first_chunk : uint32_t(t.chunk_offsets.size() + 1);
       if (first == 0) break;
+      if (t.stsc[e].samples_per_chunk == 0) continue;
       for (uint32_t chunk = first; chunk < last && index < count; ++chunk) {
         if (chunk > t.chunk_offsets.size()) break;
         uint64_t at = t.chunk_offsets[chunk - 1];
@@ -880,7 +959,6 @@ void Mp4Parser::finish_track() {
     if (!t.channels || !t.sample_rate) track.format_valid = false;  // convertMetaDataToMessage: BAD_VALUE
     f.set_int32("channel-count", t.channels.value_or(0));
     f.set_int32("sample-rate", t.sample_rate.value_or(0));
-    if (t.sample_rate) edit_list_gapless(t, *t.sample_rate, f);
     if (t.aac_profile) f.set_int32("aac-profile", *t.aac_profile);
   }
   // stsz: the largest sample and 2 bytes for each of ten NAL units that get a start code.
@@ -929,6 +1007,7 @@ void Mp4Parser::finish_track() {
   if (video) has_video = true;
   if (track.audio) has_audio = true;
   out_.tracks.push_back(std::move(track));
+  edits_.push_back(t.edits);
 }
 
 bool Mp4Parser::parse_moov(std::span<const uint8_t> moov, std::string* error) {
@@ -936,6 +1015,12 @@ bool Mp4Parser::parse_moov(std::span<const uint8_t> moov, std::string* error) {
   if (!parse_children(moov, 1, path)) {
     *error = "boîte moov malformée";
     return false;
+  }
+  // getTrackMetaData comes after the whole moov: an edit list wins over iTunSMPB.
+  for (size_t i = 0; i < edits_.size(); ++i) {
+    Format& f = out_.tracks[i].format;
+    const FormatValue* rate = f.find("sample-rate");
+    if (rate && rate->number > 0) edit_list_gapless(edits_[i], rate->number, f);
   }
   return true;
 }
@@ -971,7 +1056,11 @@ bool open_mp4(ByteSource& source, Container& out, std::string* error) {
     }
     if (box < header) break;
     if (type == fourcc("moov")) {
-      uint64_t body = std::min(box, size - at) - header;
+      if (box > size - at) {  // a box of it cannot be read: ERROR_IO
+        *error = "boîte moov tronquée";
+        return false;
+      }
+      uint64_t body = box - header;
       if (body > (64u << 20)) {
         *error = "boîte moov trop grande";
         return false;
@@ -995,7 +1084,7 @@ bool open_mp4(ByteSource& source, Container& out, std::string* error) {
   uint8_t ftyp[12];
   bool quicktime = source.read_at(0, std::span<uint8_t>(ftyp, 12)) == 12 && be32(ftyp + 4) == fourcc("ftyp") &&
                    be32(ftyp + 8) == fourcc("qt  ");
-  Mp4Parser parser(out, quicktime);
+  Mp4Parser parser(out, quicktime, size);
   if (!parser.parse_moov(moov, error)) return false;
   // getMetaData: the container's type.
   out.format.set_string("mime", parser.has_video ? "video/mp4" : parser.has_audio ? "audio/mp4" : "application/octet-stream");
@@ -1107,6 +1196,12 @@ bool read_sample(ByteSource& source, const Track& track, const Sample& sample, s
     out = *sample.bytes;
     return true;
   }
+  // The size is the file's word: nothing is allocated for bytes that are not there.
+  const uint64_t end = source.size();
+  if (sample.size > 0 && (sample.offset > end || sample.size > end - sample.offset)) {
+    out.clear();
+    return false;
+  }
   out.resize(sample.size);
   if (sample.size > 0 && source.read_at(sample.offset, out) != sample.size) {
     out.clear();
@@ -1127,7 +1222,7 @@ bool read_sample(ByteSource& source, const Track& track, const Sample& sample, s
     if (src.size() - at < n) break;
     if (n == 0) continue;
     out.insert(out.end(), {0, 0, 0, 1});
-    out.insert(out.end(), src.begin() + long(at), src.begin() + long(at + n));
+    out.insert(out.end(), src.begin() + ptrdiff_t(at), src.begin() + ptrdiff_t(at + n));
     at += n;
   }
   return true;

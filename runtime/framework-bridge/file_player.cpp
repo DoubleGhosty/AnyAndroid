@@ -98,6 +98,8 @@ struct Stream {
     config.mime = in->container().tracks[0].mime;
     config.sample_rate = int_of(format(), "sample-rate");
     config.channels = int_of(format(), "channel-count");
+    if (const auto* delay = format().find("encoder-delay")) config.encoder_delay = int32_t(delay->number);
+    if (const auto* padding = format().find("encoder-padding")) config.encoder_padding = int32_t(padding->number);
     config.width = int_of(format(), "width");
     config.height = int_of(format(), "height");
     config.color_format = media::kColorYUV420SemiPlanar;
@@ -529,8 +531,8 @@ FilePlayer::FilePlayer(std::shared_ptr<media::ByteSource> source, media::Contain
     : state_(std::make_shared<State>()) {
   State& s = *state_;
   s.listener = std::move(listener);
+  s.duration = std::max<int64_t>(0, container.duration_us());
   for (media::Track& t : container.tracks) {
-    if (const media::FormatValue* v = t.format.find("durationUs")) s.duration = std::max(s.duration, v->number);
     if (!s.video.in && is_video(t)) s.video.in = alone(source, std::move(t));
     else if (!s.sound.in && t.audio) s.sound.in = alone(source, std::move(t));
   }
