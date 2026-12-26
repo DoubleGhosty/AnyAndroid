@@ -488,6 +488,17 @@ TEST(arm64_whole_files) {  // ndk_files.c
   });
 }
 
+TEST(arm64_whole_signals) {  // ndk_signals.c
+  with_library("libaa_arm64ndk_signals.so", "signals", [&](const elf::Library& lib) {
+    std::string failed;  // the functions, with the line of the check
+    for (const char* name : {"posix_timers", "timer_overruns", "timer_threads", "interval_timers", "interrupted_sleeps", "queued_signals",
+                             "signal_descriptors", "memory_calls", "calls_refused", "scheduling_attributes"}) {
+      if (const int32_t line = int32_t(call(lib, name))) failed += std::string(name) + " " + std::to_string(line) + " ";
+    }
+    CHECK_EQ(failed, std::string());
+  });
+}
+
 // The checks of test_bionic.cpp on libz, scanf and regex.h (compress.c, regex.c), built for arm64:
 // their variadic calls (fscanf, gzprintf), structures and callbacks through the translator.
 TEST(arm64_zlib_scanf_and_regex) {

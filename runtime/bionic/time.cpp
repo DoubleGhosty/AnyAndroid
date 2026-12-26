@@ -59,6 +59,16 @@ int64_t dynamic_cpu_nanos(int id) {
   return ours ? filetime_nanos(k, u) : -1;
 }
 
+// A wait of the clocks: what a signal handler left of it (EINTR), in `rem` too.
+int sleep_nanos(int64_t ns, Timespec* rem) {
+  const int64_t left = ns > 0 ? interruptible_sleep(ns) : 0;
+  if (rem) *rem = {left / 1000000000, left % 1000000000};
+  return left ? kEINTR : 0;
+}
+int64_t nanos_of(const Timespec& t) {  // a time too far to count: as late as can be
+  return t.tv_sec > INT64_MAX / 1000000000 - 1 ? INT64_MAX : t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
 int AA_SYSV bi_clock_gettime(int id, Timespec* ts) {
   int64_t ns;
   if (id < 0) {
@@ -105,16 +115,12 @@ int64_t AA_SYSV bi_time(int64_t* out) {
   return s;
 }
 
-void sleep_nanos(int64_t ns) {
-  if (ns <= 0) return;
-  if (!clock::precise_sleep(ns)) Sleep(DWORD((ns + 999999) / 1000000));
-}
-
 int AA_SYSV bi_nanosleep(const Timespec* req, Timespec* rem) {
   if (!req || req->tv_nsec < 0 || req->tv_nsec >= 1000000000 || req->tv_sec < 0) return fail(kEINVAL);
-  sleep_nanos(req->tv_sec * 1000000000 + req->tv_nsec);
-  if (rem) *rem = {0, 0};  // never interrupted: no signals here
-  return 0;
+  Timespec left;
+  if (!sleep_nanos(nanos_of(*req), &left)) return 0;
+  if (rem) *rem = left;
+  return fail(kEINTR);
 }
 // clock_nanosleep: the error is the result. With TIMER_ABSTIME (1) the time is the clock's own.
 int AA_SYSV bi_clock_nanosleep(int id, int flags, const Timespec* req, Timespec* rem) {
@@ -122,12 +128,13 @@ int AA_SYSV bi_clock_nanosleep(int id, int flags, const Timespec* req, Timespec*
   if (id == kProcessCpu || id == kRealtimeCoarse || id == kMonotonicCoarse) return 95;  // EOPNOTSUPP
   if (!req) return kEFAULT;
   if (req->tv_nsec < 0 || req->tv_nsec >= 1000000000 || req->tv_sec < 0) return kEINVAL;
-  int64_t ns = req->tv_sec * 1000000000 + req->tv_nsec;
+  int64_t ns = nanos_of(*req);
   const bool until = flags & 1;
   if (until) ns -= id == kRealtime ? clock::unix_millis() * 1000000 : clock::monotonic_nanos();
-  sleep_nanos(ns);
-  if (rem && !until) *rem = {0, 0};
-  return 0;
+  Timespec left;
+  if (!sleep_nanos(ns, &left)) return 0;
+  if (rem && !until) *rem = left;
+  return kEINTR;
 }
 int AA_SYSV bi_clock_getcpuclockid(int pid, int* clock) {
   const int id = int((~uint32_t(pid) << 3) | 2);
@@ -135,7 +142,9 @@ int AA_SYSV bi_clock_getcpuclockid(int pid, int* clock) {
   *clock = id;
   return 0;
 }
-int AA_SYSV bi_thrd_sleep(const Timespec* duration, Timespec* rem) { return bi_nanosleep(duration, rem) ? -2 : 0; }
+int AA_SYSV bi_thrd_sleep(const Timespec* duration, Timespec* rem) {  // threads.cpp: -1 for a signal
+  return bi_nanosleep(duration, rem) == 0 ? 0 : error_number() == kEINTR ? -1 : -2;
+}
 // Setting the clocks needs CAP_SYS_TIME, which no application has.
 int AA_SYSV bi_clock_settime(int id, const Timespec* ts) {
   if (id != kRealtime || !ts || ts->tv_nsec < 0 || ts->tv_nsec >= 1000000000) return fail(kEINVAL);
@@ -143,12 +152,14 @@ int AA_SYSV bi_clock_settime(int id, const Timespec* ts) {
 }
 int AA_SYSV bi_settimeofday(const Timeval*, const void*) { return fail(kEPERM); }
 int AA_SYSV bi_usleep(uint32_t us) {
-  sleep_nanos(int64_t(us) * 1000);
-  return 0;
+  return sleep_nanos(int64_t(us) * 1000, nullptr) ? fail(kEINTR) : 0;
 }
+// sleep.cpp: the whole seconds left.
 unsigned AA_SYSV bi_sleep(unsigned s) {
-  sleep_nanos(int64_t(s) * 1000000000);
-  return 0;
+  Timespec left;
+  if (!sleep_nanos(int64_t(s) * 1000000000, &left)) return 0;
+  set_errno(kEINTR);
+  return unsigned(left.tv_sec);
 }
 int64_t AA_SYSV bi_clock() { return process_cpu_nanos() / 1000; }  // CLOCKS_PER_SEC is 1000000
 
@@ -158,6 +169,10 @@ int AA_SYSV bi_timespec_get(Timespec* ts, int base) { return bi_clock_gettime(ba
 int AA_SYSV bi_timespec_getres(Timespec* ts, int base) { return bi_clock_getres(base - 1, ts) ? 0 : base; }
 
 }  // namespace
+
+int64_t cpu_clock_nanos(int id) {
+  return id < 0 ? dynamic_cpu_nanos(id) : id == kProcessCpu ? process_cpu_nanos() : id == kThreadCpu ? thread_cpu_nanos() : -1;
+}
 
 void add_time(Table& t) {
   t["clock_gettime"] = addr(&bi_clock_gettime);

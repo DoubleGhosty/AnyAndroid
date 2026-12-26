@@ -15,6 +15,7 @@ add_library(aa_bionic STATIC
   glob.cpp
   iconv.cpp
   jnigraphics.cpp
+  kernel.cpp
   setjmp.S
   locale.cpp
   log.cpp
@@ -45,6 +46,7 @@ add_library(aa_bionic STATIC
   terminals.cpp
   threads.cpp
   time.cpp
+  timers.cpp
   users.cpp
   wide.cpp)
 target_link_libraries(aa_bionic PUBLIC aa_elf aa_vfs aa_common)

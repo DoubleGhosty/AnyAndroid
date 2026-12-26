@@ -169,6 +169,51 @@ int AA_SYSV bi_sched_rr_get_interval(int tid, int64_t* interval) {  // a struct 
   interval[0] = 0, interval[1] = 4000000;  // a tick of 250 Hz
   return 0;
 }
+// sched_getattr and sched_setattr: the same with the nice value, kept as setpriority's.
+struct SchedAttr {
+  uint32_t size, sched_policy;
+  uint64_t sched_flags;
+  int32_t sched_nice;
+  uint32_t sched_priority;
+  uint64_t sched_runtime, sched_deadline, sched_period;
+  uint32_t sched_util_min, sched_util_max;
+};
+static_assert(sizeof(SchedAttr) == 56);
+constexpr uint32_t kSchedAttrFirst = 48, kPageSize = 4096;  // SCHED_ATTR_SIZE_VER0
+int AA_SYSV bi_getpriority(int which, unsigned who);
+int AA_SYSV bi_setpriority(int which, unsigned who, int prio);
+int AA_SYSV bi_sched_getattr(int tid, SchedAttr* out, unsigned size, unsigned flags) {
+  if (!out || tid < 0 || size > kPageSize || size < kSchedAttrFirst || flags) return fail(kEINVAL);
+  SchedAttr a{};
+  a.size = std::min<uint32_t>(size, sizeof a);
+  a.sched_nice = bi_getpriority(0, unsigned(tid));
+  a.sched_util_max = 1024;
+  std::memset(out, 0, size);
+  std::memcpy(out, &a, a.size);
+  return 0;
+}
+int AA_SYSV bi_sched_setattr(int tid, SchedAttr* in, unsigned flags) {
+  if (!in || tid < 0 || flags) return fail(kEINVAL);
+  const uint32_t size = in->size ? in->size : kSchedAttrFirst;
+  const auto* bytes = reinterpret_cast<const uint8_t*>(in);
+  if (size < kSchedAttrFirst || size > kPageSize ||
+      std::any_of(bytes + std::min<size_t>(size, sizeof *in), bytes + size, [](uint8_t b) { return b != 0; })) {
+    in->size = sizeof(SchedAttr);
+    return fail(7);  // E2BIG
+  }
+  SchedAttr a{};
+  std::memcpy(&a, in, std::min<size_t>(size, sizeof a));
+  constexpr uint64_t kKeepPolicy = 8, kKeepParams = 0x10, kClampMin = 0x20, kClampMax = 0x40, kAll = 0x7f;
+  if (a.sched_flags & ~kAll) return fail(kEINVAL);
+  if ((a.sched_flags & (kClampMin | kClampMax)) && size < sizeof a) return fail(kEINVAL);
+  if ((a.sched_flags & kClampMin && a.sched_util_min > 1024) || (a.sched_flags & kClampMax && a.sched_util_max > 1024)) {
+    return fail(kEINVAL);
+  }
+  if (a.sched_flags & kKeepPolicy) a.sched_policy = 0;
+  if (a.sched_policy == 6) return fail(kEPERM);  // SCHED_DEADLINE
+  if (const int e = scheduling_error(int(a.sched_policy), int(a.sched_priority))) return fail(e);
+  return a.sched_flags & kKeepParams ? 0 : bi_setpriority(0, unsigned(tid), a.sched_nice);
+}
 int AA_SYSV bi_sched_getcpu() { return int(GetCurrentProcessorNumber()); }
 int AA_SYSV bi_sched_get_priority_max(int policy) { return policy == 1 || policy == 2 ? 99 : 0; }
 int AA_SYSV bi_sched_get_priority_min(int policy) { return policy == 1 || policy == 2 ? 1 : 0; }
@@ -410,6 +455,8 @@ void add_process(Table& t) {
   t["__system_property_set"] = addr(&bi_system_property_set);
   t["__system_property_wait"] = addr(&bi_system_property_wait);
   t["setsid"] = addr(&bi_setsid);
+  t["sched_getattr"] = addr(&bi_sched_getattr);
+  t["sched_setattr"] = addr(&bi_sched_setattr);
   t["posix_spawn"] = addr(&bi_posix_spawn);
   t["posix_spawnp"] = addr(&bi_posix_spawn);
   t["system"] = addr(&bi_system);

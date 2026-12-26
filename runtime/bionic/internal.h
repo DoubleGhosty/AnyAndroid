@@ -3,16 +3,19 @@
 // Shared pieces of the bionic shims (bionic.h): the attached process, errno, the symbol table
 // builders, fatal errors and the System V va_list reader.
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <vector>
 
 #include "bionic/bionic.h"
 #include "elf/elf_loader.h"  // AA_SYSV
@@ -32,9 +35,20 @@ Process& process();
 
 inline void set_errno(int e) { error_number() = e; }
 
+// While one lives, a signal for this thread waits (signals.cpp): Linux too interrupts a system call only
+// where it waits, and a handler may call the functions whose lock the thread holds.
+class SignalsDeferred {
+ public:
+  SignalsDeferred();
+  ~SignalsDeferred();
+  SignalsDeferred(const SignalsDeferred&) = delete;
+  SignalsDeferred& operator=(const SignalsDeferred&) = delete;
+};
+
 // Runs `f` under the process's lock (Process::locked), returning its result.
 template <typename F>
 auto under_lock(F f) -> decltype(f()) {
+  SignalsDeferred deferred;
   if (!process().locked) return f();
   decltype(f()) result{};
   process().locked([&] { result = f(); });
@@ -72,6 +86,8 @@ void add_file_tree(Table& t);
 void add_glob(Table& t);
 void add_terminals(Table& t);
 void add_threads(Table& t);
+// pthread.cpp: a detached thread with `attributes` (a pthread_attr_t; null: none), or the error.
+int start_detached_thread(const void* attributes, void*(AA_SYSV* start)(void*), void* arg);
 void add_barriers(Table& t);
 void add_search(Table& t);
 void add_random(Table& t);
@@ -81,6 +97,10 @@ void add_options(Table& t);
 void add_system(Table& t);
 void add_users(Table& t);
 void add_time(Table& t);
+void add_timers(Table& t);
+void add_kernel(Table& t);
+// time.cpp: a CPU clock (its id) in nanoseconds, -1 for one that is not there.
+int64_t cpu_clock_nanos(int id);
 void add_calendar(Table& t);
 // bionic's struct tm on LP64, and strftime's text for it (calendar.cpp).
 struct Tm {
@@ -110,6 +130,33 @@ uint64_t handled_signals();
 // is): `wait` looks for up to the milliseconds it is given and returns its result, 0 for none yet;
 // EINTR once a handler has run. `timeout` in nanoseconds, below 0 for none.
 int wait_with_mask(const uint64_t* mask, int64_t timeout, const std::function<int(int)>& wait);
+// Sleeps `nanos`, or until a signal handler has run: what was left of it then, else 0.
+int64_t interruptible_sleep(int64_t nanos);
+// A timer whose signal is sent at most once at a time (timers.cpp): the expirations that find it still
+// pending are counted in `overrun`, which the signal taken reports and moves to `last_overrun`.
+struct TimerEvent {
+  int id = 0;
+  std::atomic<bool> queued{false};
+  std::atomic<int> overrun{0}, last_overrun{0};
+};
+// A signal of the kernel, for the thread `tid` or the process (0; `first` is asked first).
+int signal_from_timer(uint32_t tid, uint32_t first, int sig, int32_t code, uint64_t value,
+                      std::shared_ptr<TimerEvent> timer);
+// The threads that signals know, and the caller, which they know from then on.
+std::vector<uint32_t> signal_threads();
+uint32_t signal_self();
+// The caller's signal mask, which a thread it makes starts with.
+uint64_t signal_mask();
+void set_signal_mask(uint64_t mask);
+// signalfd (net.cpp): told, from any thread, that the pending signals may have changed; whether one of
+// `wanted` is pending; one taken for the caller, its siginfo_t (128 bytes) written, 0 without one.
+struct SignalWatcher {
+  virtual ~SignalWatcher() = default;
+  virtual void pending_signals_changed() = 0;
+};
+void watch_signals(const std::shared_ptr<SignalWatcher>& watcher);
+bool signal_pending(uint64_t wanted);
+int take_signal(uint64_t wanted, void* info);
 void add_zlib(Table& t);
 void add_gzfile(Table& t);
 void add_regex(Table& t);
@@ -173,6 +220,7 @@ R on_vfs(R failure, F f) {
   }
   R result = failure;
   int err = kEIO;  // until `work` finishes
+  SignalsDeferred deferred;
   auto work = [&] {
     err = 0;
     try {

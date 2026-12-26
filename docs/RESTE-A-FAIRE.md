@@ -48,9 +48,9 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 **Fautes et signaux de l'invité.**
 - *Manque* : une faute de l'invité dans un rappel termine le processus. Pas de gestionnaire de
   signal de l'invité, pas d'exception C++ qui traverse des cadres de l'hôte, pas de
-  `sigaltstack`. Côté x86_64 aussi : aucun signal né d'une faute du processeur (`SIGSEGV`,
-  `SIGBUS`, `SIGFPE`), d'une minuterie (`timer_create`, `alarm`) ou d'un autre processus
-  (ADR-009, « Écarts restants »).
+  `sigaltstack`, en x86_64 aussi. Les fautes des bibliothèques x86_64 sont faites depuis le 22 décembre, les
+  minuteries (`timer_create`, `alarm`) dans les deux architectures depuis le 26. Aucun signal ne vient d'un autre
+  processus (ADR-009, « Écarts restants »).
 - *Pourquoi* : les moteurs de jeu, Breakpad/Crashpad (rapports de plantage) et les machines
   virtuelles embarquées (JavaScriptCore, Hermes, mono) se servent de `SIGSEGV`. Sans lui, ces
   applications meurent.
@@ -82,11 +82,11 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 **Bibliothèques NDK de la plateforme.**
 - *Mesure* : `tools/dev/ndk_coverage.py` compare les symboles des vraies bibliothèques de l'image aux
   nôtres (une bibliothèque dont un symbole manque ne se charge pas). Le 26 décembre : `libm` 286/286,
-  `libaaudio` 89/89, `libOpenSLES` 56/56, `libc` 1186/1454, `liblog` 18/56, `libdl` 6/12, `libz` 60/99,
+  `libaaudio` 89/89, `libOpenSLES` 56/56, `libc` 1243/1454, `liblog` 18/56, `libdl` 6/12, `libz` 60/99,
   `libandroid` 215/459, `libmediandk` 237/379, GLES 2/3 409/846 ; rien pour `libvulkan`, `libbinder_ndk`,
   `libcamera2ndk`, `libamidi` et `libsync`.
-- *Manque à `libc`*, par familles : attributs de `posix_spawn`, minuteries (`timer_create`, `alarm`), `wait4` et
-  `waitid`, `signalfd`, `inotify`, IPC de System V, `netdb` et résolveur, `backtrace`. Des fichiers : dates d'accès et
+- *Manque à `libc`*, par familles : attributs de `posix_spawn`, `wait4` et `waitid`, `pidfd`, `inotify`,
+  `netdb` et résolveur, `backtrace`. Des fichiers : dates d'accès et
   fractions de seconde, droit d'exécution, vrais verrous `fcntl` et `FileChannel.lock`.
 - *Manque au son natif* : enregistrement (`AudioRecord`, permission `RECORD_AUDIO`), sources URI, descripteur et
   `AndroidBufferQueue` d'OpenSL ES, effets, `AcquireJavaProxy`, vitesse sans changement de hauteur, liste des
@@ -293,7 +293,7 @@ entières d'applications.
    `Bitmap.getColorSpace` et `compress`, `Surface.copyFrom(BLASTBufferQueue)` et les exécutables
    natifs lancés par `ProcessBuilder` (e2e `host-exec`, `host-exec-arm64`).
 6. **Signaux nés des fautes (x86_64 et invité ARM64), minuteries, gestionnaires de l'invité** (L).
-   Sans utilisateur. **Fait le 22 décembre** pour les fautes des bibliothèques x86_64.
+   Sans utilisateur. **Fait le 22 décembre** pour les fautes des bibliothèques x86_64, le 26 pour les minuteries.
 7. **Mémoire partagée** (`SharedMemory`, ashmem, `memfd`, blobs de `Parcel`) (L). Sans
    utilisateur. **Fait le 23 décembre**, blobs de `Parcel` compris.
 8. **Diffusions implicites exemptées vers tous les paquets ; MediaProvider démarré en

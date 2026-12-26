@@ -49,6 +49,7 @@ struct Thread {
   Attr attr{};
   std::atomic<int> state{0};  // 0 joinable, 1 detached, 2 joined (or being joined)
   bool foreign = false;
+  uint64_t signal_mask = 0;  // its creator's
 };
 
 std::mutex g_threads_lock;
@@ -81,6 +82,7 @@ void finish(Thread* t, void* result) {
 DWORD WINAPI thread_main(void* p) {
   auto* t = static_cast<Thread*>(p);
   t_self = t;
+  set_signal_mask(t->signal_mask);
   elf::attach_thread();
   void* result = t->start(t->arg);
   finish(t, result);
@@ -173,6 +175,7 @@ int AA_SYSV bi_create(Thread** out, const Attr* attr, StartFn start, void* arg) 
   else bi_attr_init(&t->attr);
   t->start = start;
   t->arg = arg;
+  t->signal_mask = signal_mask();
   if (t->attr.flags & kAttrDetached) t->state = 1;
   // The handle is kept open until the thread is joined, or until it ends if detached.
   t->handle = CreateThread(nullptr, t->attr.stack_size + t->attr.guard_size, thread_main, t,
@@ -317,6 +320,15 @@ int AA_SYSV bi_thrd_detach(Thread* t) { return thread_error(bi_detach(t)); }
 void AA_SYSV bi_thrd_yield() { SwitchToThread(); }
 
 }  // namespace
+
+int start_detached_thread(const void* attributes, StartFn start, void* arg) {
+  Attr attr;
+  if (attributes) attr = *static_cast<const Attr*>(attributes);
+  else bi_attr_init(&attr);
+  attr.flags |= kAttrDetached;
+  Thread* t;
+  return bi_create(&t, &attr, start, arg);
+}
 
 void add_pthread(Table& t) {
   t["pthread_create"] = addr(&bi_create);

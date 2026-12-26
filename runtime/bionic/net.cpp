@@ -1400,6 +1400,122 @@ int AA_SYSV bi_timerfd_gettime(int fd, Itimerspec* out) {
   return 0;
 }
 
+// --- signalfd (sys/signalfd.h) ---------------------------------------------------------------------
+// The signals of its mask pending for the reader or its process, which it blocks, read in place of
+// their handlers. As the counters above, a byte in a loopback pair while one of them is pending.
+class SignalFd final : public CounterFile, public SignalWatcher {
+ public:
+  SignalFd(SOCKET reader, SOCKET writer, uint64_t mask) : reader_(reader), writer_(writer), mask_(mask) {}
+  ~SignalFd() override {
+    closesocket(reader_);
+    closesocket(writer_);
+  }
+  vfs::VStat stat() override {
+    vfs::VStat st;
+    st.type = vfs::NodeType::kFile;
+    st.mode = 0100600;
+    return st;
+  }
+  // As many signalfd_siginfo (128 bytes) as `out` holds: the first waited for, the others taken.
+  size_t read(uint64_t, std::span<uint8_t> out) override {
+    if (out.size() < kInfoSize) throw vfs::VfsError{kEINVAL, "signalfd"};
+    size_t done = 0;
+    while (done + kInfoSize <= out.size()) {
+      LinuxSiginfo info;
+      if (take_signal(mask_, &info)) {
+        fill(out.data() + done, info);
+        done += kInfoSize;
+      } else if (done) {
+        break;
+      } else if (nonblocking) {
+        throw vfs::VfsError{kEAGAIN, "signalfd"};
+      } else if (wait_with_mask(nullptr, -1, [this](int milliseconds) { return wait(milliseconds); }) < 0) {
+        throw vfs::VfsError{kEINTR, "signalfd"};
+      }
+    }
+    return done;
+  }
+  size_t write(uint64_t, std::span<const uint8_t>) override { throw vfs::VfsError{kEINVAL, "signalfd"}; }
+  void truncate(uint64_t) override { throw vfs::VfsError{kEINVAL, "ftruncate"}; }
+  bool seekable() const override { return false; }
+  intptr_t host_socket() const override { return intptr_t(reader_); }
+
+  void set_mask(uint64_t mask) {
+    mask_ = mask;
+    pending_signals_changed();
+  }
+  void pending_signals_changed() override {
+    SignalsDeferred deferred;
+    std::lock_guard<std::mutex> guard(lock_);
+    const bool now = signal_pending(mask_);
+    if (now == shown_) return;
+    shown_ = now;
+    char byte = 1;
+    if (now) {
+      ::send(writer_, &byte, 1, 0);
+      return;
+    }
+    while (::recv(reader_, &byte, 1, 0) != 1) {
+      WSAPOLLFD p{reader_, POLLRDNORM, 0};
+      WSAPoll(&p, 1, -1);
+    }
+  }
+
+ private:
+  static constexpr size_t kInfoSize = 128;
+  struct LinuxSiginfo {  // siginfo_t (signals.cpp)
+    int32_t signo, error, code, pad, first;
+    uint32_t second;
+    uint64_t value;
+    uint8_t rest[96];
+  };
+  static_assert(sizeof(LinuxSiginfo) == 128);
+  // signalfd_copyinfo: a timer's id and overrun, or a process and its user.
+  static void fill(uint8_t* out, const LinuxSiginfo& i) {
+    std::memset(out, 0, kInfoSize);
+    const auto put = [&](size_t at, const auto& v) { std::memcpy(out + at, &v, sizeof v); };
+    put(0, i.signo), put(4, i.error), put(8, i.code);
+    const bool timer = i.code == -2, value = timer || i.code == -1;  // SI_TIMER, SI_QUEUE
+    put(timer ? 24 : 12, i.first);
+    put(timer ? 32 : 16, i.second);
+    if (value) put(44, int32_t(i.value)), put(48, i.value);
+  }
+  // Whether a signal may be there, within some milliseconds; one that is another thread's keeps the
+  // descriptor readable, hence the pause.
+  int wait(int milliseconds) {
+    WSAPOLLFD p{reader_, POLLRDNORM, 0};
+    if (WSAPoll(&p, 1, milliseconds) <= 0) return 0;
+    Sleep(1);
+    return 1;
+  }
+
+  std::mutex lock_;
+  bool shown_ = false;
+  SOCKET reader_, writer_;
+  std::atomic<uint64_t> mask_;
+};
+
+int AA_SYSV bi_signalfd(int fd, const uint64_t* mask, int flags) {
+  if (flags & ~(kEfdCloexec | kONonblock)) return fail(kEINVAL);
+  if (!mask) return fail(kEFAULT);
+  const uint64_t wanted = *mask & ~(uint64_t(1) << 8 | uint64_t(1) << 18);  // SIGKILL, SIGSTOP: never
+  if (fd != -1) {
+    const std::shared_ptr<vfs::OpenFile> file = open_file(fd);
+    if (!file) return -1;
+    auto* s = dynamic_cast<SignalFd*>(file.get());
+    if (!s) return fail(kEINVAL);
+    s->set_mask(wanted);
+    return fd;
+  }
+  SOCKET s[2];
+  if (!loopback_pair(lx::kSockStream, s)) return wsa_fail();
+  auto file = std::make_shared<SignalFd>(s[0], s[1], wanted);
+  file->nonblocking = (flags & kONonblock) != 0;
+  watch_signals(file);
+  file->pending_signals_changed();
+  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(file, vfs::kO_RDWR | (flags & (kONonblock | kEfdCloexec)), "anon_inode:[signalfd]"); });
+}
+
 // android_res_nquery, android_res_nsend, android_res_nresult, android_res_cancel (android/multinetwork.h,
 // API 29): DNS queries on a given network, through netd, which this process does not have; they fail
 // with -ENOSYS (the libraries that use them fall back to getaddrinfo).
@@ -1657,6 +1773,8 @@ void add_net(Table& t) {
   t["freeifaddrs"] = addr(&bi_freeifaddrs);
   t["if_nametoindex"] = addr(&bi_if_nametoindex);
   t["if_indextoname"] = addr(&bi_if_indextoname);
+  t["signalfd"] = addr(&bi_signalfd);
+  t["signalfd64"] = addr(&bi_signalfd);
   t["eventfd"] = addr(&bi_eventfd);
   t["eventfd_read"] = addr(&bi_eventfd_read);
   t["eventfd_write"] = addr(&bi_eventfd_write);

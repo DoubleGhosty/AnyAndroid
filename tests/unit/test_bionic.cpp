@@ -500,6 +500,18 @@ TEST(bionic_whole_files) {
   CHECK_EQ(opened, std::string("/data/fifo ") + std::to_string(vfs::kO_NONBLOCK));
 }
 
+// Timers, interrupted sleeps, signalfd, the kernel's calls (ndk_signals.c).
+TEST(bionic_whole_signals) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_ndk_signalstest.so");
+  std::string failed;  // the functions, with the line of the check
+  for (const char* name : {"posix_timers", "timer_overruns", "timer_threads", "interval_timers", "interrupted_sleeps", "queued_signals",
+                           "signal_descriptors", "memory_calls", "calls_refused", "scheduling_attributes"}) {
+    if (const int line = fn<int(AA_SYSV*)()>(lib, name)()) failed += std::string(name) + " " + std::to_string(line) + " ";
+  }
+  CHECK_EQ(failed, std::string());
+}
+
 TEST(bionic_umask_and_exec) {
   Fixture f;
   elf::Library& lib = f.linker.load("libaa_regextest.so");

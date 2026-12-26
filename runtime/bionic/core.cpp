@@ -46,6 +46,8 @@ const Table& table() {
     add_users(t);
     add_barriers(t);
     add_time(t);
+    add_timers(t);
+    add_kernel(t);
     add_calendar(t);
     add_log(t);
     add_dl(t);
