@@ -660,13 +660,15 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-media-mp3 CODE 0 GOLDEN host-media-mp3.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${mp3_push} ${S}/hello-dex.apk aa.host.Mp3Probe)
-      # Ogg (OggWavProbe): MediaExtractor on Vorbis and Opus files and on two sounds of the system
+      # Ogg and WAV (OggWavProbe): MediaExtractor on Vorbis and Opus files and on two sounds of the system
       # image (formats, samples, seekTo in its three modes), broken ones, then MediaCodec's
       # c2.android.vorbis.decoder: 22050 samples of the 440 Hz sine, 4512 and 11053 of the image's
-      # files. The numbers are those of tests/unit/test_media_ogg_wav.cpp and of ffprobe. Media
-      # Foundation is not involved: never skipped.
+      # files. Then the same on WAV files of five encodings, 2000 samples each, and on one written by
+      # the probe, through c2.android.raw.decoder. The numbers are those of
+      # tests/unit/test_media_ogg_wav.cpp and of ffprobe. Media Foundation is not involved: never skipped.
       set(ogg_push)
-      foreach(f sine440-vorbis.ogg sine440-vorbis-stereo.ogg sine440-opus.opus)
+      foreach(f sine440-vorbis.ogg sine440-vorbis-stereo.ogg sine440-opus.opus
+                sine440-u8.wav sine440-s16.wav sine440-s24.wav sine440-s32.wav sine440-f32.wav)
         list(APPEND ogg_push --push ${E}/data/media/${f}=/data/local/tmp/${f})
       endforeach()
       aa_e2e(host-media-ogg-wav CODE 0 GOLDEN host-media-ogg-wav.txt

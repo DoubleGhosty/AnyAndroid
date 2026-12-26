@@ -300,7 +300,7 @@ void register_framework_media_extractor(rt::NativeRegistry& r) {
     }
     attach(rt, *e, std::move(source));
     return 0;
-  }, rt::ApiStatus::kPartial, "MP4, ADTS, MP3 et Ogg ; pas de source http");
+  }, rt::ApiStatus::kPartial, "MP4, ADTS, MP3, Ogg et WAV ; pas de source http");
   r.bind(me, "setDataSource", "(Ljava/io/FileDescriptor;JJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto e = entry_of(rt, a.h(0));
     if (a.h(1) == kNull) illegal_argument(rt);
@@ -317,7 +317,7 @@ void register_framework_media_extractor(rt::NativeRegistry& r) {
     }
     attach(rt, *e, std::move(source));
     return 0;
-  }, rt::ApiStatus::kPartial, "MP4, ADTS, MP3 et Ogg");
+  }, rt::ApiStatus::kPartial, "MP4, ADTS, MP3, Ogg et WAV");
   // JMediaDataSource: the application's MediaDataSource, read through getSize and readAt.
   r.bind(me, "setDataSource", "(Landroid/media/MediaDataSource;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto e = entry_of(rt, a.h(0));

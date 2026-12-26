@@ -3,8 +3,8 @@
 // AOSP's codec list (media_codecs_google_c2_audio.xml and _video.xml). c2.android.aac.decoder
 // and c2.android.avc.decoder run here on the decoders Windows ships with Media Foundation
 // (synchronous MFTs found by MFTEnumEx: the Microsoft AAC and H.264 decoders);
-// c2.android.mp3.decoder and c2.android.vorbis.decoder are AOSP's own (media_mp3.h, media_vorbis.h),
-// there on any Windows.
+// c2.android.mp3.decoder, c2.android.raw.decoder and c2.android.vorbis.decoder are AOSP's own
+// (media_mp3.h, media_wav.h, media_vorbis.h), there on any Windows.
 //
 // - AAC (audio/mp4a-latm): raw access units after the AudioSpecificConfig (csd-0, or a buffer
 //   flagged BUFFER_FLAG_CODEC_CONFIG), or ADTS frames with "is-adts" = 1, as C2SoftAacDec takes
@@ -52,6 +52,7 @@ struct CodecConfig {
   std::string mime;
   int32_t sample_rate = 0;  // audio
   int32_t channels = 0;
+  int32_t pcm_encoding = 2;   // "pcm-encoding": raw only (what the others give is 16-bit)
   bool adts = false;          // "is-adts"
   std::optional<int32_t> encoder_delay;  // "encoder-delay", "encoder-padding": MP3 only (AAC: not done)
   std::optional<int32_t> encoder_padding;
@@ -67,6 +68,7 @@ struct OutputFormat {
   bool audio = true;
   int32_t sample_rate = 0;
   int32_t channels = 0;
+  int32_t pcm_encoding = 2;  // AudioFormat.ENCODING_PCM_16BIT
   std::optional<int32_t> encoder_delay;  // MP3: the configuration's, which CCodec reports
   std::optional<int32_t> encoder_padding;
   int32_t width = 0;

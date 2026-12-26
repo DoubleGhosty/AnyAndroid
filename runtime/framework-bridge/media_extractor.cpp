@@ -1,5 +1,6 @@
 // MPEG4Extractor, AACExtractor and NuMediaExtractor (media_extractor.h; MP3Extractor:
-// media_mp3_extractor.cpp; OggExtractor: media_ogg_extractor.cpp), after their sources at android-17.0.0_r1: media/module/extractors/mp4/MPEG4Extractor.cpp and SampleTable.cpp,
+// media_mp3_extractor.cpp; OggExtractor: media_ogg_extractor.cpp;
+// WAVExtractor: media_wav_extractor.cpp), after their sources at android-17.0.0_r1: media/module/extractors/mp4/MPEG4Extractor.cpp and SampleTable.cpp,
 // media/module/extractors/aac/AACExtractor.cpp, media/libstagefright/NuMediaExtractor.cpp, and
 // the track formats as convertMetaDataToMessage (media/libstagefright/Utils.cpp) builds them
 // from the metadata convertMessageToMetaData makes of the extractor's AMediaFormat.
@@ -17,6 +18,7 @@
 
 #include "framework-bridge/media_mp3.h"
 #include "framework-bridge/media_ogg.h"
+#include "framework-bridge/media_wav.h"
 
 namespace aa::bridge::media {
 
@@ -1078,6 +1080,10 @@ bool open_container(ByteSource& source, Container& out, std::string* error) {
     out.extractor = "OggExtractor";
     return open_ogg(source, out, error);
   }
+  if (n == sizeof head && is_wav(head)) {
+    out.extractor = "WAVExtractor";
+    return open_wav(source, out, error);
+  }
   // AACExtractor's Sniff: ID3v2 tags skipped, then an ADTS syncword.
   uint64_t pos = 0;
   for (;;) {
@@ -1266,6 +1272,13 @@ void Extractor::fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode) {
     s.final = s.has_head ? Status::kOk : status == OggStream::Status::kError ? Status::kError : Status::kEndOfStream;
     return;
   }
+  if (t.wav) {
+    if (!seek && (s.final != Status::kOk || s.has_head)) return;
+    const WavStream::Status status = t.wav->read(*source_, s.wav_position, seek ? time_us : -1, s.frame);
+    s.has_head = status == WavStream::Status::kOk;
+    s.final = s.has_head ? Status::kOk : status == WavStream::Status::kError ? Status::kError : Status::kEndOfStream;
+    return;
+  }
   if (seek) {
     s.final = Status::kOk;
     s.has_head = false;
@@ -1318,7 +1331,7 @@ void Extractor::fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode) {
 
 const Sample& Extractor::head(const Selected& s) const {
   const Track& t = container_.tracks[s.track];
-  return t.mp3 || t.ogg ? s.frame : t.samples[s.head];
+  return t.mp3 || t.ogg || t.wav ? s.frame : t.samples[s.head];
 }
 
 int64_t Extractor::fetch_all(bool seek, int64_t time_us, SeekMode mode, Status* status) {

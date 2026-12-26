@@ -18,7 +18,7 @@ import java.util.zip.CRC32;
 /**
  * Self-test of MediaCodec decoding (e2e host-media-codec): the real MediaCodec, MediaCodecList and
  * MediaCodecInfo of Android 17 over the bridge's codecs (Media Foundation's AAC and H.264
- * decoders; the MP3 one is Mp3Probe's, the Vorbis one OggWavProbe's), fed as an application fed by MediaExtractor would feed them. The samples are the
+ * decoders; the MP3 one is Mp3Probe's, the Vorbis and raw ones OggWavProbe's), fed as an application fed by MediaExtractor would feed them. The samples are the
  * bytes of tests/e2e/data/media (made by FFmpeg, see tests/unit/test_media_codec.cpp): an ADTS
  * stream (AAC LC, mono, 44.1 kHz, a 440 Hz tone, ten frames) and an Annex B H.264 stream (80x60,
  * five pictures, one access unit delimiter each). Without Media Foundation, says so on one line
@@ -270,14 +270,18 @@ public final class MediaCodecProbe {
     return String.format("%08x", crc.getValue());
   }
 
-  /** The tone's frequency (rising zero crossings of 16-bit PCM), to the nearest 10 Hz. */
+  /**
+   * The tone's frequency (rising zero crossings of 16-bit PCM), to the nearest 10 Hz, away from both
+   * ends: 2048 and 1024 samples, fewer below 44100 Hz.
+   */
   static long tone(byte[] pcm, int rate) {
     int samples = pcm.length / 2;
+    int start = 2048 * Math.min(rate, 44100) / 44100;
     int first = -1, last = -1, crossings = 0;
     short previous = 0;
-    for (int i = 2048; i < samples - 1024; i++) {
+    for (int i = start; i < samples - start / 2; i++) {
       short s = (short) ((pcm[2 * i] & 0xFF) | (pcm[2 * i + 1] << 8));
-      if (i > 2048 && previous < 0 && s >= 0) {
+      if (i > start && previous < 0 && s >= 0) {
         if (first < 0) first = i;
         last = i;
         crossings++;
@@ -354,7 +358,7 @@ public final class MediaCodecProbe {
     return out;
   }
 
-  /** Whether both Media Foundation decoders are there (MP3's and Vorbis's always are). */
+  /** Whether both Media Foundation decoders are there (MP3's, raw's and Vorbis's always are). */
   static boolean aacAndAvc(MediaCodecList list) {
     return list.findDecoderForFormat(MediaFormat.createAudioFormat("audio/mp4a-latm", 44100, 1)) != null
         && list.findDecoderForFormat(MediaFormat.createVideoFormat("video/avc", 80, 60)) != null;
@@ -389,7 +393,8 @@ public final class MediaCodecProbe {
           + list.findDecoderForFormat(MediaFormat.createVideoFormat("video/avc", 80, 60)) + ", H.264 8192x8192 → "
           + list.findDecoderForFormat(big) + ", AAC 44000 Hz → " + list.findDecoderForFormat(odd) + ", MP3 → "
           + list.findDecoderForFormat(MediaFormat.createAudioFormat("audio/mpeg", 44100, 2)) + ", Vorbis → "
-          + list.findDecoderForFormat(MediaFormat.createAudioFormat("audio/vorbis", 48000, 2));
+          + list.findDecoderForFormat(MediaFormat.createAudioFormat("audio/vorbis", 48000, 2)) + ", PCM → "
+          + list.findDecoderForFormat(MediaFormat.createAudioFormat("audio/raw", 8000, 1));
     });
     check("couleurs de c2.android.avc.decoder", () -> {
       MediaCodec codec = MediaCodec.createByCodecName("c2.android.avc.decoder");

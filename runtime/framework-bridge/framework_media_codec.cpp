@@ -3,9 +3,9 @@
 // what libstagefright's MediaCodec does with a software codec in ByteBuffer mode.
 //
 // - MediaCodecList lists c2.android.aac.decoder and c2.android.avc.decoder when Media Foundation
-//   has their decoders, c2.android.mp3.decoder and c2.android.vorbis.decoder always, with the limits of
-//   media_codecs_google_c2_*.xml (CodecCapsLegacyImpl built from them, as the JNI's
-//   getCodecCapabilities does): findDecoderForFormat finds them.
+//   has their decoders, c2.android.mp3.decoder, c2.android.raw.decoder and c2.android.vorbis.decoder
+//   always, with the limits of media_codecs_google_c2_*.xml (CodecCapsLegacyImpl built from them,
+//   as the JNI's getCodecCapabilities does): findDecoderForFormat finds them.
 // - MediaCodec: native_setup by type or by name (or the OMX alias), configure, start, stop, flush,
 //   reset, release; input and output buffers in native memory (direct ByteBuffers: getBuffer,
 //   getBuffers), dequeueInputBuffer, queueInputBuffer, dequeueOutputBuffer (with
@@ -174,7 +174,7 @@ void put_string(Runtime& rt, Handle map, const char* key, const std::string& v) 
 }
 
 // The keys CCodec reports for a decoder's output (KEY_MIME, sample rate and channels with
-// KEY_PCM_ENCODING ENCODING_PCM_16BIT; picture size, stride, slice height, color format, crop,
+// KEY_PCM_ENCODING; picture size, stride, slice height, color format, crop,
 // rotation, there whatever its value).
 Handle output_format_map(Runtime& rt, const media::OutputFormat& f) {
   Handle map = new_map(rt);
@@ -183,7 +183,7 @@ Handle output_format_map(Runtime& rt, const media::OutputFormat& f) {
     put_string(rt, map, "mime", "audio/raw");
     put_int(rt, map, "sample-rate", f.sample_rate);
     put_int(rt, map, "channel-count", f.channels);
-    put_int(rt, map, "pcm-encoding", 2);
+    put_int(rt, map, "pcm-encoding", f.pcm_encoding);
     if (f.encoder_delay) put_int(rt, map, "encoder-delay", *f.encoder_delay);
     if (f.encoder_padding) put_int(rt, map, "encoder-padding", *f.encoder_padding);
   } else {
@@ -503,6 +503,7 @@ Configuration read_format(Runtime& rt, Handle keys, Handle values, const char* m
     if (k == "encoder-padding" && type == 'I') c.config.encoder_padding = number;
     if (k == "sample-rate") c.config.sample_rate = number;
     else if (k == "channel-count") c.config.channels = number;
+    else if (k == "pcm-encoding") c.config.pcm_encoding = number;
     else if (k == "is-adts") c.config.adts = number != 0;
     else if (k == "width") c.config.width = number;
     else if (k == "height") c.config.height = number;
@@ -562,14 +563,14 @@ const media::CodecDescription& codec_at(Runtime& rt, int32_t index) {
 // CodecCapsLegacyImpl, AudioCapabilities and VideoCapabilities.
 Handle capabilities(Runtime& rt, const media::CodecDescription& d) {
   bool audio = std::strncmp(d.mime, "audio/", 6) == 0, mp3 = std::strcmp(d.mime, "audio/mpeg") == 0,
-       vorbis = std::strcmp(d.mime, "audio/vorbis") == 0;
+       raw = std::strcmp(d.mime, "audio/raw") == 0, vorbis = std::strcmp(d.mime, "audio/vorbis") == 0;
   struct Level {
     int32_t profile, level;
   };
   // AACObjectLC, AACObjectHE, AACObjectHE_PS (what the Media Foundation decoder decodes); the
   // H.264 profiles of C2SoftAvcDec up to AVCLevel51, the Media Foundation decoder's limit.
-  // MP3 and Vorbis have none.
-  std::vector<Level> levels = mp3 || vorbis ? std::vector<Level>{} : audio ? std::vector<Level>{{2, 0}, {5, 0}, {29, 0}}
+  // MP3, raw and Vorbis have none.
+  std::vector<Level> levels = mp3 || raw || vorbis ? std::vector<Level>{} : audio ? std::vector<Level>{{2, 0}, {5, 0}, {29, 0}}
                                     : std::vector<Level>{{0x10000, 0x8000}, {1, 0x8000}, {2, 0x8000}, {0x80000, 0x8000}, {8, 0x8000}};
   const char* level_class = "Landroid/media/MediaCodecInfo$CodecProfileLevel;";
   Handle level_array = rt.new_array("[Landroid/media/MediaCodecInfo$CodecProfileLevel;", int32_t(levels.size()));
@@ -595,6 +596,10 @@ Handle capabilities(Runtime& rt, const media::CodecDescription& d) {
     put_string(rt, details, "max-channel-count", "2");
     put_string(rt, details, "sample-rate-ranges", "8000,11025,12000,16000,22050,24000,32000,44100,48000");
     put_string(rt, details, "bitrate-range", "8000-320000");
+  } else if (raw) {
+    put_string(rt, details, "max-channel-count", "12");
+    put_string(rt, details, "sample-rate-ranges", "8000-192000");
+    put_string(rt, details, "bitrate-range", "1-10000000");
   } else if (vorbis) {
     put_string(rt, details, "max-channel-count", "8");
     put_string(rt, details, "sample-rate-ranges", "8000-96000");
@@ -641,7 +646,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     int64_t old = swap_context(rt, a.h(0), codecs().add(std::move(c)));
     if (old != 0) codecs().remove(old);
     return 0;
-  }, rt::ApiStatus::kPartial, "décodeurs MP3 et Vorbis, et AAC et H.264 sur Media Foundation ; pas d'encodeur");
+  }, rt::ApiStatus::kPartial, "décodeurs MP3, PCM et Vorbis, et AAC et H.264 sur Media Foundation ; pas d'encodeur");
   r.bind(mc, "native_release", "()V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     release(rt, a.h(0));
     return 0;
@@ -966,7 +971,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
   r.bind(list, "native_init", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(list, "native_getCodecCount", "()I", [](Runtime&, NativeArgs&) -> uint64_t {
     return rt::ret_int(int32_t(available_codecs().size()));
-  }, rt::ApiStatus::kPartial, "décodeurs MP3 et Vorbis, et AAC et H.264 quand Media Foundation les a");
+  }, rt::ApiStatus::kPartial, "décodeurs MP3, PCM et Vorbis, et AAC et H.264 quand Media Foundation les a");
   r.bind(list, "getCodecName", "(I)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     return rt::ret_obj(rt.new_string_utf8(codec_at(rt, a.i32(0)).name));
   });

@@ -2,22 +2,43 @@ package aa.host;
 
 import android.media.MediaExtractor;
 import android.os.Looper;
+import java.io.FileOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.Random;
 
 /**
- * Self-test of Ogg (e2e host-media-ogg-wav): the real MediaExtractor of Android 17 over the bridge's
- * OggExtractor, and its MediaCodec over C2SoftVorbisDec, on the files of tests/e2e/data/media pushed to /data/local/tmp (half a second of a
- * 440 Hz sine each; how they were made and what is known of them:
- * tests/unit/test_media_ogg_wav.cpp) and on two sounds of the system image: their formats, samples
- * and seeks, files that are broken, the codec's description, and the sound an application gets by the
- * two classes. Media Foundation has no part in it.
+ * Self-test of Ogg and WAV (e2e host-media-ogg-wav): the real MediaExtractor of Android 17 over the
+ * bridge's OggExtractor and WAVExtractor, and its MediaCodec over C2SoftVorbisDec and C2SoftRawDec, on
+ * the files of tests/e2e/data/media pushed to /data/local/tmp (a 440 Hz sine each; how they were made
+ * and what is known of them: tests/unit/test_media_ogg_wav.cpp), on two sounds of the system image
+ * and on a longer WAV made here: their formats, samples and seeks, files that are broken or not
+ * decoded, the codecs' descriptions, and the sound an application gets by the two classes. Media
+ * Foundation has no part in it.
  */
 public final class OggWavProbe {
   private OggWavProbe() {}
 
   static final String[] OGG = {"sine440-vorbis.ogg", "sine440-vorbis-stereo.ogg", "sine440-opus.opus",
       "/product/media/audio/ui/Effect_Tick.ogg", "/product/media/audio/alarms/Alarm_Beep_02.ogg"};
+
+  static final String[] WAV = {"sine440-u8.wav", "sine440-s16.wav", "sine440-s24.wav", "sine440-s32.wav", "sine440-f32.wav"};
+
+  /** A second of a stereo 440 Hz sine at 44100 Hz as a WAV file of that format and width. */
+  static byte[] wav(int format, int bits) {
+    int size = 44100 * 2 * bits / 8;
+    ByteBuffer b = ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN);
+    b.put("RIFF".getBytes()).putInt(36 + size).put("WAVEfmt ".getBytes()).putInt(16);
+    b.putShort((short) format).putShort((short) 2).putInt(44100).putInt(44100 * 2 * bits / 8).putShort((short) (bits / 4)).putShort((short) bits);
+    b.put("data".getBytes()).putInt(size);
+    for (int i = 0; i < 44100 * 2; i++) {
+      short v = (short) (4096 * Math.sin(2 * Math.PI * 440 * (i / 2) / 44100));
+      if (bits == 16) b.putShort(v);
+      else b.put((byte) (v >> 8));
+    }
+    return b.array();
+  }
 
   /** The number of tracks of bytes given to an extractor, or the exception. */
   static String tracks(byte[] bytes) throws Exception {
@@ -53,5 +74,19 @@ public final class OggWavProbe {
     }
     MediaCodecProbe.check(OGG[0] + " → OMX.google.vorbis.decoder, dès 250 ms", () -> Mp3Probe.decode(OGG[0], "OMX.google.vorbis.decoder", 250000));
     MediaCodecProbe.check(OGG[2] + " → MediaCodec (pas de décodeur Opus)", () -> Mp3Probe.decode(OGG[2], null, 0));
+
+    for (String file : WAV) Mp3Probe.extract(file);
+    try (FileOutputStream out = new FileOutputStream(Mp3Probe.DIRECTORY + "long.wav")) {
+      out.write(wav(1, 16));
+    }
+    Mp3Probe.extract("long.wav");
+    MediaCodecProbe.check("WAV : octets au hasard, coupé dans le format, coupé dans le son, A-law, µ-law, MS-GSM", () -> {
+      byte[] whole = wav(1, 16);
+      return tracks(noise("RIFF....WAVE")) + ", " + tracks(Arrays.copyOf(whole, 30)) + ", " + tracks(Arrays.copyOf(whole, 1000)) + ", "
+          + tracks(wav(6, 8)) + ", " + tracks(wav(7, 8)) + ", " + tracks(wav(0x31, 8));
+    });
+    MediaCodecProbe.check("décodeur PCM", () -> Mp3Probe.capabilities("audio/raw"));
+    for (String file : WAV) MediaCodecProbe.check(file + " → MediaCodec", () -> Mp3Probe.decode(file, null, 0));
+    MediaCodecProbe.check("long.wav → OMX.google.raw.decoder, dès 250 ms", () -> Mp3Probe.decode("long.wav", "OMX.google.raw.decoder", 250000));
   }
 }

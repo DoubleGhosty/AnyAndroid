@@ -3,6 +3,7 @@
 
 #include "framework-bridge/media_mp3.h"
 #include "framework-bridge/media_vorbis.h"
+#include "framework-bridge/media_wav.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -33,15 +34,18 @@ const std::vector<CodecDescription>& codec_descriptions() {
       {"c2.android.aac.decoder", "OMX.google.aac.decoder", "audio/mp4a-latm"},
       {"c2.android.avc.decoder", "OMX.google.h264.decoder", "video/avc"},
       {"c2.android.mp3.decoder", "OMX.google.mp3.decoder", "audio/mpeg"},
+      {"c2.android.raw.decoder", "OMX.google.raw.decoder", "audio/raw"},
       {"c2.android.vorbis.decoder", "OMX.google.vorbis.decoder", "audio/vorbis"},
   };
   return list;
 }
 
 int32_t input_buffer_size(const CodecConfig& config, int32_t asked) {
-  // C2SoftAacDec's and C2SoftMp3Dec's 8 KiB, C2SoftVorbisDec's 32; for C2SoftAvcDec, at least the
+  // C2SoftAacDec's and C2SoftMp3Dec's 8 KiB, C2SoftVorbisDec's 32, C2SoftRawDec's 64; for C2SoftAvcDec, at least the
   // 2 MiB of its kMinInputBufferSize.
-  size_t size = config.mime.rfind("video/", 0) == 0 ? 2 << 20 : config.mime == "audio/vorbis" ? 8192 * 2 * 2 : 8192;
+  size_t size = config.mime.rfind("video/", 0) == 0 ? 2 << 20 : config.mime == "audio/raw" ? 64 * 1024
+              : config.mime == "audio/vorbis"      ? 8192 * 2 * 2
+                                                   : 8192;
   size = std::max({size, config.csd0.size(), config.csd1.size()});
   return int32_t(std::max<size_t>(std::min<size_t>(size, INT32_MAX), size_t(std::max(asked, 0))));
 }
@@ -78,6 +82,7 @@ namespace {
 using CreateDecoder = std::unique_ptr<Decoder> (*)(const CodecConfig&);
 CreateDecoder own_decoder(const std::string& mime) {
   if (mime == "audio/mpeg") return &create_mp3_decoder;
+  if (mime == "audio/raw") return &create_raw_decoder;
   if (mime == "audio/vorbis") return &create_vorbis_decoder;
   return nullptr;
 }

@@ -297,7 +297,7 @@ MediaFormat* output_format(const media::OutputFormat& o) {
   if (o.audio) {
     f->set("sample-rate", o.sample_rate);
     f->set("channel-count", o.channels);
-    f->set("pcm-encoding", int32_t(2));  // 16-bit
+    f->set("pcm-encoding", o.pcm_encoding);
     if (o.encoder_delay) f->set("encoder-delay", *o.encoder_delay);
     if (o.encoder_padding) f->set("encoder-padding", *o.encoder_padding);
   } else {
@@ -491,6 +491,7 @@ int32_t AA_SYSV codec_configure(Codec* c, const MediaFormat* format, void* windo
   config.mime = c->description->mime;
   config.sample_rate = format->int32("sample-rate");
   config.channels = format->int32("channel-count");
+  if (const int32_t* encoding = format->get<int32_t>("pcm-encoding")) config.pcm_encoding = *encoding;
   config.adts = format->int32("is-adts") != 0;
   if (const int32_t* delay = format->get<int32_t>("encoder-delay")) config.encoder_delay = *delay;
   if (const int32_t* padding = format->get<int32_t>("encoder-padding")) config.encoder_padding = *padding;

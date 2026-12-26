@@ -1,5 +1,5 @@
-liste des codecs : c2.android.aac.decoder (audio/mp4a-latm, décodeur, logiciel), c2.android.avc.decoder (video/avc, décodeur, logiciel), c2.android.mp3.decoder (audio/mpeg, décodeur, logiciel), c2.android.vorbis.decoder (audio/vorbis, décodeur, logiciel)
-findDecoderForFormat : AAC 44100 Hz mono → c2.android.aac.decoder, H.264 80x60 → c2.android.avc.decoder, H.264 8192x8192 → null, AAC 44000 Hz → null, MP3 → c2.android.mp3.decoder, Vorbis → c2.android.vorbis.decoder
+liste des codecs : c2.android.aac.decoder (audio/mp4a-latm, décodeur, logiciel), c2.android.avc.decoder (video/avc, décodeur, logiciel), c2.android.mp3.decoder (audio/mpeg, décodeur, logiciel), c2.android.raw.decoder (audio/raw, décodeur, logiciel), c2.android.vorbis.decoder (audio/vorbis, décodeur, logiciel)
+findDecoderForFormat : AAC 44100 Hz mono → c2.android.aac.decoder, H.264 80x60 → c2.android.avc.decoder, H.264 8192x8192 → null, AAC 44000 Hz → null, MP3 → c2.android.mp3.decoder, Vorbis → c2.android.vorbis.decoder, PCM → c2.android.raw.decoder
 couleurs de c2.android.avc.decoder : 7f420888, 13, 15
 createByCodecName(OMX.google.aac.decoder) : nom OMX.google.aac.decoder, canonique c2.android.aac.decoder, info c2.android.aac.decoder
 createDecoderByType(audio/mpeg) : c2.android.mp3.decoder

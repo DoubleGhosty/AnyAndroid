@@ -1,7 +1,7 @@
 #pragma once
 // The containers behind android.media.MediaExtractor (framework_media_extractor.cpp) and the AAC
 // files of MediaPlayer: what libstagefright's MPEG4Extractor (MP4, M4A, 3GP, MOV), AACExtractor
-// (ADTS), MP3Extractor and OggExtractor give NuMediaExtractor at android-17.0.0_r1, and
+// (ADTS), MP3Extractor, OggExtractor and WAVExtractor give NuMediaExtractor at android-17.0.0_r1, and
 // NuMediaExtractor's choice of the next sample among the selected tracks.
 //
 // - MP4: the moov's tracks (tkhd, edts/elst, mdhd, stsd, stts, ctts, stsc, stsz/stz2, stco/co64,
@@ -14,7 +14,7 @@
 //   length-prefixed NAL unit after 00 00 00 01), the others as stored; sync flags from stss.
 //   Seeking follows SampleTable::findSampleAtTime and findSyncSampleNear.
 // - ADTS: the frames without their header, 1024 samples each, as AACExtractor reads them.
-// - MP3: see media_mp3.h. Ogg (Vorbis, Opus): see media_ogg.h.
+// - MP3: see media_mp3.h. Ogg (Vorbis, Opus): see media_ogg.h. WAV: see media_wav.h.
 //
 // Not done: fragmented MP4 (moof, sidx), encrypted tracks (encv, enca, CENC), Vorbis in MP4,
 // the program_config_element of an AudioSpecificConfig without channel configuration, timed
@@ -22,7 +22,7 @@
 // application/octet-stream, samples as stored, where MPEG4Extractor also knows mp4v, s263, samr,
 // sawb, Opus, fLaC, av01, vp09...), the colr box's color keys, HEVC's HDR
 // keys and its range extensions profiles, iTunes metadata (udta/meta), and the other
-// extractors (WAV, FLAC, Matroska, MPEG-2 TS).
+// extractors (FLAC, Matroska, MPEG-2 TS).
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -85,12 +85,13 @@ struct Sample {
   uint32_t size = 0;
   int64_t time_us = 0;  // presentation time (kKeyTime)
   bool sync = true;
-  // Its bytes, when they are not `size` ones in a row at `offset` (Ogg).
+  // Its bytes, when they are not `size` ones in a row at `offset` (Ogg, WAV).
   std::shared_ptr<const std::vector<uint8_t>> bytes;
 };
 
 class Mp3Stream;  // media_mp3.h
 class OggStream;  // media_ogg.h
+class WavStream;  // media_wav.h
 
 // Where the reading of an MP3 track stands (MP3Source).
 struct Mp3Cursor {
@@ -128,7 +129,7 @@ struct Track {
   std::string mime;
   Format format;                 // getTrackFormat
   bool format_valid = true;      // false: convertMetaDataToMessage fails (getTrackFormat throws)
-  std::vector<Sample> samples;   // in decoding order; none for MP3 and Ogg, read as they go
+  std::vector<Sample> samples;   // in decoding order; none for MP3, Ogg and WAV, read as they go
   uint32_t nal_length_size = 0;  // H.264, HEVC: length-prefixed NAL units to convert; 0: as stored
   // Seeking. MP4: the samples by composition time (SampleTable's mSampleTimeEntries), in the
   // media timescale, and the sync samples (none: every sample is one); the elst's shifts.
@@ -148,10 +149,11 @@ struct Track {
   bool audio = false;
   std::shared_ptr<const Mp3Stream> mp3;  // MP3: finds the samples
   std::shared_ptr<const OggStream> ogg;  // Ogg: likewise
+  std::shared_ptr<const WavStream> wav;  // WAV: likewise
 };
 
 struct Container {
-  Format format;  // getFileFormat: its mime (video/mp4, audio/mp4, audio/aac-adts, audio/mpeg, audio/ogg)
+  Format format;  // getFileFormat: its mime (video/mp4, audio/mp4, audio/aac-adts, audio/mpeg, audio/ogg, audio/x-wav)
   // The rest of the file's metadata, Ogg's comments (title, artist, albumart, loop...):
   // NuMediaExtractor::getFileFormat leaves it out, and so does MediaExtractor.
   Format metadata;
@@ -159,7 +161,7 @@ struct Container {
   std::vector<Track> tracks;
 };
 
-// Parses an MP4, ADTS, MP3 or Ogg source. False with the reason (French) when no extractor takes it or
+// Parses an MP4, ADTS, MP3, Ogg or WAV source. False with the reason (French) when no extractor takes it or
 // it is broken (MediaExtractorFactory finds none: "Failed to instantiate extractor.").
 bool open_container(ByteSource& source, Container& out, std::string* error);
 
@@ -199,7 +201,8 @@ class Extractor {
     bool has_head = false;
     size_t head = 0;
     Mp3Cursor cursor;      // MP3: instead of the position
-    Sample frame;          // MP3, Ogg: instead of the head
+    int64_t wav_position = 0;  // WAV: likewise
+    Sample frame;          // MP3, Ogg, WAV: instead of the head
     Status final = Status::kOk;
   };
   void fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode);

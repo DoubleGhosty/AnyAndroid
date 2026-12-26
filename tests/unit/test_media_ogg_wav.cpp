@@ -1,5 +1,5 @@
-// Ogg and WAV for MediaExtractor and MediaCodec: OggExtractor (framework-bridge/media_ogg.h)
-// and C2SoftVorbisDec (media_vorbis.h). Nothing here needs Media Foundation.
+// Ogg and WAV for MediaExtractor and MediaCodec: OggExtractor (framework-bridge/media_ogg.h),
+// WAVExtractor (media_wav.h), C2SoftVorbisDec (media_vorbis.h) and C2SoftRawDec. Nothing here needs Media Foundation.
 //
 // Samples (tests/e2e/data/media), made once with FFmpeg 9.0.2, libvorbis and libopus, half a second
 // of a 440 Hz sine of amplitude 4096/32768 ($S is sine=frequency=440:sample_rate=44100:duration=0.5):
@@ -8,11 +8,16 @@
 //   ffmpeg -f lavfi -i "$S" -ac 2 -c:a libvorbis -q:a 0 -bitexact sine440-vorbis-stereo.ogg
 //   ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=0.5" -ac 1 -c:a libopus
 //          -b:a 32k -page_duration 100000 -bitexact sine440-opus.opus
+// and a quarter of a second of it at 8 kHz, for ENCODING in u8, s16le, s24le, s32le and f32le (FFmpeg
+// writes those of 24 and 32 bits as WAVE_FORMAT_EXTENSIBLE):
+//   ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=0.25" -ac 1 -c:a pcm_ENCODING
+//          -bitexact sine440-ENCODING.wav                          (its name without "le")
 // The packets' sizes and positions are ffprobe's (-show_entries packet=pts,size); the pages' granules
 // are read from their bytes, and where a seek leads was worked out from them by AOSP's formulas,
 // apart from this code. The pages are taken apart and put together again by the test itself.
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -24,12 +29,14 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "framework-bridge/media_codec_mf.h"
 #include "framework-bridge/media_extractor.h"
 #include "framework-bridge/media_vorbis.h"
+#include "framework-bridge/media_wav.h"
 #include "test.h"
 
 using namespace aa;
@@ -111,7 +118,7 @@ std::vector<Got> drain(Extractor& x) {
   }
   return out;
 }
-// Where a seek leads, the same in the three modes: OggSource looks at none of them.
+// Where a seek leads, the same in the three modes: OggSource and WAVSource look at none of them.
 int64_t seek(Extractor& x, int64_t time_us) {
   int64_t first = 0;
   for (SeekMode mode : {SeekMode::kPreviousSync, SeekMode::kNextSync, SeekMode::kClosestSync}) {
@@ -254,6 +261,7 @@ CodecConfig config_of(const Format& f) {
   c.mime = text(f, "mime");
   c.sample_rate = int32_t(number(f, "sample-rate"));
   c.channels = int32_t(number(f, "channel-count"));
+  if (f.find("pcm-encoding")) c.pcm_encoding = int32_t(number(f, "pcm-encoding"));
   c.csd0 = buffer(f, "csd-0");
   c.csd1 = buffer(f, "csd-1");
   return c;
@@ -903,4 +911,346 @@ TEST(media_vorbis_hostile) {
   std::printf("  %d flux sur 3000 décodés, %zu échantillons, %lld ms\n", ready, samples, static_cast<long long>(ms));
   CHECK(ready > 800);
   CHECK(ms < 30000);
+}
+
+// --- WAV ------------------------------------------------------------------------------------------
+
+namespace {
+
+Bytes chunk(const char* id, const Bytes& body) { return ascii(id) + le(body.size(), 4) + body; }
+// The size RIFF announces leaves out the eight bytes in front of it.
+Bytes riff(const Bytes& chunks) { return ascii("RIFF") + le(chunks.size() + 4, 4) + ascii("WAVE") + chunks; }
+Bytes wave_format(int format, int channels, uint32_t rate, int bits) {
+  const int frame = channels * bits / 8;
+  return le(uint64_t(format), 2) + le(uint64_t(channels), 2) + le(rate, 4) + le(uint64_t(rate) * uint64_t(frame), 4) + le(uint64_t(frame), 2) +
+         le(uint64_t(bits), 2);
+}
+// WAVE_FORMAT_EXTENSIBLE: the format in the subformat's GUID (KSDATAFORMAT_SUBTYPE_PCM and others:
+// 0000xxxx-0000-0010-8000-00aa00389b71).
+Bytes extensible(int format, int channels, uint32_t rate, int bits, uint32_t mask, int valid_bits) {
+  return wave_format(0xfffe, channels, rate, bits) + le(22, 2) + le(uint64_t(valid_bits), 2) + le(mask, 4) + le(uint64_t(format), 2) +
+         Bytes{0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71};
+}
+Bytes wave(const Bytes& format, const Bytes& data) { return riff(chunk("fmt ", format) + chunk("data", data)); }
+Bytes counting(size_t n) {
+  Bytes b(n);
+  for (size_t i = 0; i < n; ++i) b[i] = uint8_t(i * 7 + (i >> 8));
+  return b;
+}
+std::vector<int16_t> shorts(const Bytes& b) {
+  std::vector<int16_t> out;
+  for (size_t i = 0; i + 1 < b.size(); i += 2) out.push_back(int16_t(b[i] | b[i + 1] << 8));
+  return out;
+}
+
+}  // namespace
+
+// FFmpeg's files: the same 2000 samples in five encodings, all handed over as 16-bit PCM.
+TEST(media_wav_formats) {
+  const Bytes s16 = read_file("sine440-s16.wav");
+  CHECK_EQ(s16.size(), size_t(4044));
+  const std::vector<int16_t> sine = shorts(Bytes(s16.begin() + 44, s16.end()));
+  struct Case {
+    const char* file;
+    int bits, mask;
+  };
+  for (const Case& c : {Case{"sine440-u8.wav", 8, 0}, Case{"sine440-s16.wav", 16, 0}, Case{"sine440-s24.wav", 24, 4}, Case{"sine440-s32.wav", 32, 4},
+                        Case{"sine440-f32.wav", 32, 0}}) {
+    auto x = open(read_file(c.file));
+    CHECK(x != nullptr);
+    CHECK_EQ(x->container().extractor, std::string("WAVExtractor"));
+    CHECK_EQ(text(x->container().format, "mime"), std::string("audio/x-wav"));
+    CHECK_EQ(x->track_count(), size_t(1));
+    const auto& track = x->container().tracks[0];
+    CHECK(track.format_valid);
+    CHECK_EQ(text(track.format, "mime"), std::string("audio/raw"));
+    CHECK_EQ(number(track.format, "sample-rate"), int64_t(8000));
+    CHECK_EQ(number(track.format, "channel-count"), int64_t(1));
+    CHECK_EQ(number(track.format, "bits-per-sample"), int64_t(c.bits));
+    CHECK_EQ(number(track.format, "channel-mask"), int64_t(c.mask));
+    CHECK_EQ(number(track.format, "durationUs"), int64_t(250000));
+    CHECK_EQ(number(track.format, "pcm-encoding"), int64_t(2));
+    CHECK(x->select_track(0));
+    const auto got = drain(*x);
+    CHECK_EQ(got.size(), size_t(1));
+    CHECK_EQ(got[0].time_us, int64_t(0));
+    const auto pcm = shorts(got[0].bytes);
+    CHECK_EQ(pcm.size(), size_t(2000));
+    for (size_t i = 0; i < pcm.size(); ++i) CHECK_EQ(int(pcm[i]), c.bits == 8 ? sine[i] >> 8 << 8 : int(sine[i]));
+
+    // To its end and back, through c2.android.raw.decoder.
+    CHECK_EQ(seek(*x, 0), int64_t(0));
+    auto decoder = Decoder::create(config_of(track.format), nullptr);
+    CHECK(decoder != nullptr);
+    Decoded d = play(*x, *decoder);
+    CHECK(d.ok && d.ended);
+    CHECK_EQ(d.formats, 1);
+    CHECK_EQ(d.buffers, 2);
+    CHECK_EQ(d.pcm.size(), size_t(2000));
+    const Fit fit = fit_sine(d, 0);
+    if (c.bits != 8) CHECK(std::fabs(fit.amplitude - 4096) < 4 && std::fabs(fit.late) < 0.01 && fit.residue < 0.001);
+  }
+}
+
+// The conversions, on values worked out by hand from audio_utils' memcpy_to_i16_from_*.
+TEST(media_wav_conversions) {
+  const auto first = [](const Bytes& file) {
+    auto x = open(file);
+    CHECK(x != nullptr);
+    CHECK(x->select_track(0));
+    const auto got = current(*x);
+    CHECK(got.has_value());
+    return shorts(got->bytes);
+  };
+  using Pcm = std::vector<int16_t>;
+  CHECK(first(wave(wave_format(1, 1, 8000, 8), {0, 1, 127, 128, 129, 255})) == (Pcm{-32768, -32512, -256, 0, 256, 32512}));
+  CHECK(first(wave(wave_format(1, 1, 8000, 24), {0xff, 0xff, 0x7f, 0, 0, 0x80, 0xff, 0x34, 0x12})) == (Pcm{32767, -32768, 0x1234}));
+  CHECK(first(wave(wave_format(1, 1, 8000, 32), le(0x7fffffff, 4) + le(0x80000000, 4) + le(0x1234ffff, 4) + le(0xffffffff, 4))) ==
+        (Pcm{32767, -32768, 0x1234, -1}));
+  Bytes floats;
+  // Halves away from zero; beyond the range, its ends; not a number, the largest.
+  for (float f : {0.0f, 0.5f, -0.5f, 1.0f, -1.0f, 7.0f, -7.0f, 1.5f / 32768, -1.5f / 32768, 1.25f / 32768, -0.25f / 32768}) {
+    floats = std::move(floats) + le(std::bit_cast<uint32_t>(f), 4);
+  }
+  floats = std::move(floats) + le(0x7fc00000, 4) + le(0x7f800000, 4) + le(0xff800000, 4);
+  CHECK(first(wave(wave_format(3, 1, 8000, 32), floats)) ==
+        (Pcm{0, 16384, -16384, 32767, -32768, 32767, -32768, 2, -2, 1, 0, 32767, 32767, -32768}));
+}
+
+// 32768 bytes of the file at a time (16384 of 8-bit), in whole frames; a seek goes to the frame.
+TEST(media_wav_samples) {
+  struct Case {
+    int channels, bits;
+    size_t in, out;  // the bytes of a full read, and of the sample it gives
+  };
+  for (const Case& c : {Case{2, 16, 32768, 32768}, Case{1, 8, 16384, 32768}, Case{3, 8, 16383, 32766}, Case{2, 24, 32766, 21844},
+                        Case{6, 16, 32760, 32760}, Case{12, 32, 32736, 16368}}) {
+    const size_t frame = size_t(c.channels * c.bits / 8), frames = 100000 / frame;
+    const Bytes data = counting(frames * frame);
+    auto x = open(wave(wave_format(1, c.channels, 11025, c.bits), data));
+    CHECK(x != nullptr);
+    CHECK_EQ(number(x->container().tracks[0].format, "durationUs"), us(int64_t(frames), 11025));
+    CHECK(x->select_track(0));
+    const auto got = drain(*x);
+    CHECK_EQ(got.size(), (data.size() + c.in - 1) / c.in);
+    size_t total = 0;
+    for (size_t i = 0; i < got.size(); ++i) {
+      CHECK_EQ(got[i].time_us, us(int64_t(i * c.in / frame), 11025));
+      if (i + 1 < got.size()) CHECK_EQ(got[i].bytes.size(), c.out);
+      total += got[i].bytes.size();
+    }
+    CHECK_EQ(total, frames * size_t(c.channels) * 2);
+    if (c.bits == 16) {
+      Bytes all;
+      for (const Got& g : got) all = std::move(all) + g.bytes;
+      CHECK(all == data);
+    }
+    // 100 ms: the 1102nd frame, whatever the mode; the last one; the end and beyond.
+    CHECK_EQ(seek(*x, 100000), us(1102, 11025));
+    if (c.bits == 16) {
+      const auto g = current(*x);
+      CHECK(std::equal(g->bytes.begin(), g->bytes.end(), data.begin() + long(1102 * frame)));
+    }
+    CHECK_EQ(seek(*x, us(int64_t(frames), 11025)), us(int64_t(frames) - 1, 11025));
+    CHECK_EQ(seek(*x, us(int64_t(frames), 11025) + 100), int64_t(-1));
+    CHECK_EQ(seek(*x, 3600000000), int64_t(-1));
+    CHECK_EQ(seek(*x, 0), int64_t(0));
+    // A time that overflows is an error, and leaves the track where it was.
+    const Sample* s = nullptr;
+    x->seek_to(INT64_MAX, SeekMode::kClosestSync);
+    CHECK(x->current(nullptr, &s) == Extractor::Status::kError);
+    CHECK_EQ(seek(*x, 0), int64_t(0));
+    // Selected again, it starts again.
+    x->seek_to(100000, SeekMode::kClosestSync);
+    CHECK(x->unselect_track(0));
+    CHECK(x->select_track(0));
+    CHECK_EQ(time_now(*x), int64_t(0));
+  }
+}
+
+TEST(media_wav_headers) {
+  const Bytes data = counting(64);
+  const auto taken = [&](const Bytes& format) { return open(wave(format, data)) != nullptr; };
+  CHECK(taken(wave_format(1, 1, 8000, 16)));
+  // Encodings and widths WAVExtractor does not take; no channel, or too many; no rate.
+  for (int format : {0, 2, 4, 0x11, 0x55, 0xffff}) CHECK(!taken(wave_format(format, 1, 8000, 16)));
+  for (int bits : {0, 1, 4, 12, 20, 40, 64}) CHECK(!taken(wave_format(1, 1, 8000, bits)));
+  CHECK(!taken(wave_format(3, 1, 8000, 16)));
+  CHECK(!taken(wave_format(3, 1, 8000, 64)));
+  CHECK(!taken(wave_format(1, 0, 8000, 16)));
+  CHECK(!taken(wave_format(1, 13, 8000, 16)));
+  CHECK(taken(wave_format(1, 12, 8000, 16)));
+  CHECK(!taken(wave_format(1, 1, 0, 16)));
+  // A rate that is negative once in the format: the track is there, its format is not.
+  auto x = open(wave(wave_format(1, 1, 0x80000000u, 16), data));
+  CHECK(x != nullptr);
+  CHECK(!x->container().tracks[0].format_valid);
+
+  // WAVE_FORMAT_EXTENSIBLE: the mask as it is written, its bits as many as the channels.
+  x = open(wave(extensible(1, 2, 48000, 16, 3, 16), data));
+  CHECK(x != nullptr);
+  CHECK_EQ(number(x->container().tracks[0].format, "channel-mask"), int64_t(3));
+  CHECK_EQ(number(x->container().tracks[0].format, "sample-rate"), int64_t(48000));
+  CHECK(taken(extensible(3, 6, 48000, 32, 0x3f, 32)));
+  CHECK(taken(extensible(1, 2, 48000, 16, 0, 0)));
+  CHECK(!taken(extensible(1, 2, 48000, 16, 1, 16)));
+  CHECK(!taken(extensible(1, 1, 48000, 16, 0x40000, 16)));
+  CHECK(!taken(extensible(1, 2, 48000, 24, 3, 20)));
+  CHECK(!taken(extensible(0xfffe, 2, 48000, 16, 3, 16)));
+  Bytes guid = extensible(1, 2, 48000, 16, 3, 16);
+  const Bytes ambisonic{0, 0, 0x21, 7, 0xd3, 0x11, 0x86, 0x44, 0xc8, 0xc1, 0xca, 0, 0, 0};
+  std::copy(ambisonic.begin(), ambisonic.end(), guid.begin() + 26);
+  CHECK(taken(guid));
+  guid[30] ^= 1;
+  CHECK(!taken(guid));
+
+  // No decoder for these: refused, and said so.
+  for (const auto& [format, bits, name] : {std::tuple{6, 8, "A-law"}, std::tuple{7, 8, "µ-law"}, std::tuple{0x31, 0, "MS-GSM"}}) {
+    for (const Bytes& f : {wave_format(format, 1, 8000, bits), extensible(format, 1, 8000, bits, 0, 0)}) {
+      MemorySource source(wave(f, data));
+      Container c;
+      std::string error;
+      CHECK(!bridge::media::open_container(source, c, &error));
+      CHECK(error.find(name) != std::string::npos);
+      CHECK(c.tracks.empty());
+    }
+  }
+}
+
+TEST(media_wav_chunks) {
+  const Bytes format = chunk("fmt ", wave_format(1, 1, 8000, 16)), data = counting(400);
+  // Others around, `data` before the format passed over, the last format before `data`.
+  auto x = open(riff(chunk("LIST", counting(26)) + chunk("data", counting(10)) + chunk("fmt ", wave_format(1, 2, 44100, 24)) + format +
+                     chunk("fact", le(200, 4)) + chunk("data", data) + chunk("data", counting(8))));
+  CHECK(x != nullptr);
+  CHECK_EQ(number(x->container().tracks[0].format, "sample-rate"), int64_t(8000));
+  CHECK(x->select_track(0));
+  auto got = drain(*x);
+  CHECK_EQ(got.size(), size_t(1));
+  CHECK(got[0].bytes == data);
+  // An odd chunk has no padding there: what follows the padding byte is not found.
+  CHECK(open(riff(chunk("junk", Bytes(3)) + format + chunk("data", data))) != nullptr);
+  CHECK(open(riff(chunk("junk", Bytes(3)) + Bytes(1) + format + chunk("data", data))) == nullptr);
+  // No format, no data, a short format.
+  CHECK(open(riff(chunk("data", data))) == nullptr);
+  CHECK(open(riff(format)) == nullptr);
+  CHECK(open(riff(chunk("fmt ", Bytes(15)) + chunk("data", data))) == nullptr);
+  CHECK(open(riff({})) == nullptr);
+  // No sound at all: a track that is at its end.
+  x = open(riff(format + chunk("data", {})));
+  CHECK(x != nullptr);
+  CHECK(x->select_track(0));
+  CHECK_EQ(time_now(*x), int64_t(-1));
+
+  // A chunk larger than what RIFF leaves refuses the file; one larger than the file only ends early.
+  const auto claims = [&](uint32_t whole, uint32_t sound) {
+    return open(ascii("RIFF") + le(whole, 4) + ascii("WAVE") + format + ascii("data") + le(sound, 4) + data);
+  };
+  CHECK(claims(500, 0x7fffffff) == nullptr);
+  CHECK(claims(500, 0xffffffff) == nullptr);
+  CHECK(claims(20, 400) == nullptr);
+  CHECK(claims(0, 400) == nullptr);
+  x = claims(0xffffffff, 0xffffff00);
+  CHECK(x != nullptr);
+  CHECK_EQ(number(x->container().tracks[0].format, "durationUs"), int64_t(0xffffff00u / 2) * 125);
+  CHECK(x->select_track(0));
+  CHECK_EQ(drain(*x).size(), size_t(1));
+  CHECK_EQ(seek(*x, 1000000000), int64_t(-1));
+  CHECK_EQ(seek(*x, 1000), int64_t(1000));
+
+  // Cut anywhere: refused in the headers, then what whole frames are left.
+  for (const Bytes& whole : {wave(wave_format(1, 2, 8000, 24), data), wave(wave_format(3, 2, 8000, 32), data), wave(wave_format(1, 2, 8000, 16), data)}) {
+    for (size_t n = 0; n < whole.size(); ++n) {
+      x = open(Bytes(whole.begin(), whole.begin() + long(n)));
+      CHECK_EQ(x != nullptr, n >= 44);
+      if (!x) continue;
+      CHECK(x->select_track(0));
+      size_t frames = 0;
+      const size_t width = whole[34] / 8u;
+      for (const Got& g : drain(*x)) frames += g.bytes.size() / 4;
+      CHECK_EQ(frames, (n - 44) / (2 * width));
+    }
+  }
+}
+
+// Bytes at random, a file of empty chunks, FFmpeg's files with bytes changed: everything ends, soon.
+TEST(media_wav_hostile) {
+  const auto start = std::chrono::steady_clock::now();
+  std::mt19937 random(442);
+  const Bytes head = ascii("RIFF") + le(0xffffffff, 4) + ascii("WAVE");
+  Bytes noise(1 << 20);
+  for (uint8_t& b : noise) b = uint8_t(random());
+  CHECK(open(head + noise) == nullptr);
+  CHECK(open(head + Bytes(64 << 20)) == nullptr);
+  CHECK(open(Bytes(1 << 20)) == nullptr);
+  int opened = 0;
+  size_t samples = 0;
+  const char* const names[] = {"sine440-u8.wav", "sine440-s16.wav", "sine440-s24.wav", "sine440-s32.wav", "sine440-f32.wav"};
+  for (int round = 0; round < 20000; ++round) {
+    Bytes file = read_file(names[round % 5]);
+    const size_t size = file.size();
+    for (int i = 0; i < 1 + round % 4; ++i) file[random() % 80] = uint8_t(random());
+    if (round % 7 == 0) file.resize(random() % file.size());
+    auto x = open(std::move(file));
+    if (!x) continue;
+    opened++;
+    CHECK(x->select_track(0));
+    for (int64_t time : {int64_t(123456), int64_t(random()), INT64_MAX, int64_t(0)}) {
+      x->seek_to(time, SeekMode::kClosestSync);
+      const Sample* s = nullptr;
+      x->current(nullptr, &s);
+    }
+    size_t total = 0;
+    for (const Got& g : drain(*x)) {
+      CHECK(g.bytes.size() <= 32768);
+      total += g.bytes.size();
+    }
+    CHECK(total <= 2 * size);
+    samples += total / 2;
+  }
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+  std::printf("  %d fichiers abîmés ouverts, %zu échantillons, %lld ms\n", opened, samples, static_cast<long long>(ms));
+  CHECK(opened > 2000);
+  CHECK(ms < 30000);
+}
+
+// c2.android.raw.decoder: every buffer as it came, in the encoding the format names.
+TEST(media_raw_decoder) {
+  CodecConfig config;
+  config.mime = "audio/raw";
+  CHECK_EQ(bridge::media::input_buffer_size(config, 0), 65536);
+  CHECK_EQ(bridge::media::input_buffer_size(config, 100000), 100000);
+  // What the component does not take leaves its defaults.
+  config.channels = 13, config.sample_rate = -1, config.pcm_encoding = 13;
+  auto format = Decoder::create(config, nullptr)->initial_format();
+  CHECK_EQ(format.channels, 2);
+  CHECK_EQ(format.sample_rate, 44100);
+  CHECK_EQ(format.pcm_encoding, 2);
+  // AudioFormat's ENCODING_PCM_16BIT, _8BIT, _FLOAT, _24BIT_PACKED and _32BIT.
+  for (int32_t encoding : {2, 3, 4, 21, 22}) {
+    config.channels = 12, config.sample_rate = 192000, config.pcm_encoding = encoding;
+    auto decoder = Decoder::create(config, nullptr);
+    CHECK_EQ(decoder->initial_format().pcm_encoding, encoding);
+    std::deque<DecodedBuffer> out;
+    const Bytes data = counting(1001);
+    CHECK(decoder->queue({}, 1, 0, out, nullptr));
+    CHECK(out.empty());
+    CHECK(decoder->queue(data, 5, 0, out, nullptr));
+    CHECK_EQ(out.size(), size_t(2));
+    CHECK(out[0].format_change);
+    CHECK_EQ(out[0].format.pcm_encoding, encoding);
+    CHECK_EQ(out[0].format.channels, 12);
+    CHECK_EQ(out[0].format.sample_rate, 192000);
+    CHECK(out[1].data == data && out[1].pts_us == 5 && !out[1].eos);
+    // The end with data; what follows it is ignored until a flush.
+    CHECK(decoder->queue(data, 6, bridge::media::kFlagEndOfStream, out, nullptr));
+    CHECK_EQ(out.size(), size_t(3));
+    CHECK(out[2].data == data && out[2].eos);
+    CHECK(decoder->queue(data, 7, 0, out, nullptr));
+    CHECK_EQ(out.size(), size_t(3));
+    decoder->flush();
+    CHECK(decoder->queue(data, 8, 0, out, nullptr));
+    CHECK_EQ(out.size(), size_t(4));
+    CHECK_EQ(out[3].pts_us, int64_t(8));
+  }
 }

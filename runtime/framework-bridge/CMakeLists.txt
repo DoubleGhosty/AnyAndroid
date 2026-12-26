@@ -51,6 +51,8 @@ add_library(aa_bridge STATIC
   media_ogg_extractor.cpp
   media_vorbis.cpp
   media_vorbis_decoder.cpp
+  media_wav_extractor.cpp
+  media_raw_decoder.cpp
   mediandk_native.cpp
   aaudio_native.cpp
   aaudio_stream.cpp
