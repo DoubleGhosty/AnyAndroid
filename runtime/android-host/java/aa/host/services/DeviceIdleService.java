@@ -15,7 +15,8 @@ import java.util.TreeSet;
  * &lt;allow-in-power-save-except-idle&gt; of the image's sysconfig and permissions files,
  * kept for the packages installed (the running application only here), as onStart does. The
  * user's list starts empty and changes need DEVICE_POWER, which only the system holds. The PC
- * never goes idle: no doze state, no temporary allowances.
+ * never goes idle: no doze state, no temporary allowances. The same files give
+ * AppRestrictionController its &lt;bg-restriction-exemption&gt; packages.
  */
 public final class DeviceIdleService extends android.os.IDeviceIdleController.Stub {
   private static final int END_DOCUMENT = 1;
@@ -27,6 +28,7 @@ public final class DeviceIdleService extends android.os.IDeviceIdleController.St
   private final PackageService packages;
   private TreeSet<String> powerSave;
   private TreeSet<String> powerSaveExceptIdle;
+  private final TreeSet<String> bgRestrictionExempted = new TreeSet<>();
   private final TreeSet<String> user = new TreeSet<>();
 
   public DeviceIdleService(PackageService packages) {
@@ -55,6 +57,7 @@ public final class DeviceIdleService extends android.os.IDeviceIdleController.St
             if (pkg == null) continue;
             if ("allow-in-power-save".equals(parser.getName())) all.add(pkg);
             if ("allow-in-power-save-except-idle".equals(parser.getName())) exceptIdle.add(pkg);
+            if ("bg-restriction-exemption".equals(parser.getName())) bgRestrictionExempted.add(pkg);
           }
         } catch (IOException | org.xmlpull.v1.XmlPullParserException e) {
           System.err.println("W/SystemConfig: Got exception parsing permissions. " + e);
@@ -69,6 +72,27 @@ public final class DeviceIdleService extends android.os.IDeviceIdleController.St
       powerSaveExceptIdle.add(p);
       powerSave.add(p);
     }
+  }
+
+  /** AppRestrictionController.isOnSystemDeviceIdleAllowlist: either system list, by app id. */
+  synchronized boolean isSystemAllowlisted(int uid) {
+    load();
+    return contains(appIds(array(powerSave, powerSaveExceptIdle)), uid);
+  }
+
+  /** AppRestrictionController.isOnDeviceIdleAllowlist, for what the user added. */
+  synchronized boolean isUserAllowlisted(int uid) {
+    return contains(getAppIdUserWhitelist(), uid);
+  }
+
+  /** AppRestrictionController.isExemptedFromSysConfig. */
+  synchronized boolean isBgRestrictionExempted(String pkg) {
+    load();
+    return bgRestrictionExempted.contains(pkg);
+  }
+
+  private static boolean contains(int[] sortedAppIds, int uid) {
+    return java.util.Arrays.binarySearch(sortedAppIds, uid % 100000) >= 0;
   }
 
   private static String[] array(TreeSet<String> a, TreeSet<String> b) {

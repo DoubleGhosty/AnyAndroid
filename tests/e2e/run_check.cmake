@@ -2,6 +2,7 @@
 #
 #   cmake -DCMD=<exe|arg|arg...> -DEXPECT_CODE=<n>
 #         [-DGOLDEN=<fichier> [-DUNORDERED=<regex>]] [-DMATCH=<regex>] [-DERROR_MATCH=<regex>]
+#         [-DREJECT=<regex>]
 #         [-DACTUAL=<fichier>]
 #         [-DFRESH_DIR=<dossier> [-DKEEP_DATA=1]] [-DFRAME=<fichier.png> -DFRAME_SIZE=<l>x<h>
 #         [-DFRAME_PROBES=<x>,<y>,#RRGGBB|... -DPROBE_CLI=<exe|arg...>]]
@@ -12,7 +13,8 @@
 # KEEP_DATA is set (a second run on what a previous test left). FRAME
 # (the --frame-out of the command) must be a PNG of FRAME_SIZE afterwards,
 # whose pixels have the colours of FRAME_PROBES (read by `image probe`).
-# ERROR_MATCH is looked for in the standard error, where the application's
+# REJECT must not be found in the standard output (an application that crashes in the background
+# of the one under test, for instance). ERROR_MATCH is looked for in the standard error, where the application's
 # log (logcat format) goes. The lines of GOLDEN that UNORDERED finds must be in the output, in
 # their order, but anywhere among the others: those of another process, whose moment is its own.
 
@@ -74,6 +76,10 @@ endif()
 
 if(DEFINED MATCH AND NOT "${out}" MATCHES "${MATCH}")
   message(FATAL_ERROR "la sortie ne contient pas « ${MATCH} »\n--- stdout ---\n${out}\n--- stderr ---\n${err}")
+endif()
+
+if(DEFINED REJECT AND "${out}" MATCHES "[^\n]*${REJECT}[^\n]*")
+  message(FATAL_ERROR "la sortie contient « ${CMAKE_MATCH_0} »\n--- stdout ---\n${out}\n--- stderr ---\n${err}")
 endif()
 
 if(DEFINED ERROR_MATCH AND NOT "${err}" MATCHES "${ERROR_MATCH}")

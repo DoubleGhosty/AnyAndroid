@@ -64,6 +64,7 @@ set(E ${CMAKE_CURRENT_SOURCE_DIR}/e2e)
 set(CLI ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:anyandroid>)
 
 # aa_e2e(<nom> CODE <n> [GOLDEN <fichier> [UNORDERED <regex>]] [MATCH <regex>]
+#        [REJECT <regex>]
 #        [FRAME <largeur>x<hauteur> [<x>,<y>,#RRGGBB...]] ARGS <arguments...>)
 # The `exec --bootclasspath` tests get their own data directory (--data-dir:
 # /data and /sdcard of the emulated process), emptied before each run, so that
@@ -76,7 +77,7 @@ set(CLI ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:anyandroid>)
 function(aa_e2e name)
   # DATA_OF <test>: runs on the data directory that test left (kept, not emptied): a second run
   # of the device after a restart. That test must be its fixture (FIXTURES_SETUP, _REQUIRED).
-  cmake_parse_arguments(T "OWN_APEX_CACHE" "CODE;GOLDEN;UNORDERED;MATCH;ERROR_MATCH;DATA_OF" "FRAME;ARGS" ${ARGN})
+  cmake_parse_arguments(T "OWN_APEX_CACHE" "CODE;GOLDEN;UNORDERED;MATCH;REJECT;ERROR_MATCH;DATA_OF" "FRAME;ARGS" ${ARGN})
   set(args ${T_ARGS})
   set(defs "")
   list(GET args 0 command)
@@ -116,6 +117,9 @@ function(aa_e2e name)
   endif()
   if(T_MATCH)
     list(APPEND defs "-DMATCH=${T_MATCH}")
+  endif()
+  if(T_REJECT)
+    list(APPEND defs "-DREJECT=${T_REJECT}")
   endif()
   if(T_ERROR_MATCH)
     list(APPEND defs "-DERROR_MATCH=${T_ERROR_MATCH}")
@@ -312,7 +316,10 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
   endif()
   # With a system_server of its own (ADR-012 M2e): GmsCore restarting itself ("Module config
   # changed, forcing restart") no longer ends the run.
+  # Meanwhile the Play Store's VpaService runs in the foreground (type systemExempted, allowed by
+  # Google's power-save list): no application may crash.
   aa_e2e(process-gmscore-settings CODE 0 MATCH "cycle : googlesettings.ui.GoogleSettingsActivity.onResume"
+    REJECT "plantage : "
     FRAME 1080x1920 "116,74,#5D5F68" "1006,74,#4C5E8B" "100,185,#4C5E8B" "900,185,#FAF8FE" "540,560,#FAF8FE"
           "97,390,#30323A" "540,1400,#EDEDF6"
     ARGS exec --system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

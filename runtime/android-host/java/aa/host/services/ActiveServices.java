@@ -152,6 +152,7 @@ final class ActiveServices {
   private static final int FGS_TYPE_POLICY_CHECK_PERMISSION_DENIED_ENFORCED = 5;
 
   private final PackageService packages;
+  private boolean systemExemptedReady;
   private final NotificationService notifications;
   private final Map<ComponentName, ServiceRecord> byName = new HashMap<>();
   /** mServiceConnections: the connections of each client's IServiceConnection binder. */
@@ -664,11 +665,18 @@ final class ActiveServices {
 
   /**
    * validateForegroundServiceType with the framework's ForegroundServiceTypePolicy (its
-   * permissions, its compatibility changes for the application's target SDK).
+   * permissions, its compatibility changes for the application's target SDK), with the exemptions
+   * that ActiveServices adds to it for the type systemExempted.
    */
   private void validateForegroundServiceType(ServiceRecord r, int type, int startType, int uid, int targetSdk) {
     android.content.Context context = android.app.ActivityThread.currentSystemContext();
     if (context == null) return;  // no ActivityThread (host self-tests): no policy to ask
+    synchronized (byName) {
+      if (!systemExemptedReady) {  // systemServicesReady
+        SystemExemptedFgsTypePermission.init(packages);
+        systemExemptedReady = true;
+      }
+    }
     Class<?> policyClass = Reflect.type("android.app.ForegroundServiceTypePolicy");
     Object policy = Reflect.callStatic(policyClass, "getDefaultPolicy");
     Object info = Reflect.call(policy, "getForegroundServiceTypePolicyInfo", type, 0);

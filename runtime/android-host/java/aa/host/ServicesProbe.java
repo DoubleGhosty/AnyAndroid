@@ -84,6 +84,24 @@ public final class ServicesProbe {
         + pm.queryContentProviders(ai.processName, ai.uid, 0x400 | 0x800 | 0x10000000L, null).getList().size()
         + ", d'un autre uid : " + pm.queryContentProviders(null, 1000, 0, null).getList().size());
     checkOverrides();
+    systemExemptedServices(pkg);  // last: it reads packages of the image
+  }
+
+  /**
+   * Foreground services of type systemExempted: the image's power-save list, an APEX module, the
+   * system's uid; not an ordinary application, nor a package of the image without an exemption.
+   */
+  static void systemExemptedServices(String pkg) {
+    aa.host.services.PackageService packages = (aa.host.services.PackageService) ServiceManager.getService("package");
+    aa.host.services.SystemExemptedFgsTypePermission exempted =
+        new aa.host.services.SystemExemptedFgsTypePermission(packages);
+    StringBuilder answers = new StringBuilder("services exemptés par le système :");
+    for (String name : new String[] {pkg, "com.android.providers.downloads", "com.android.providers.media.module",
+        "com.android.settings", "android"}) {
+      int uid = "android".equals(name) ? 1000 : packages.getPackageUid(name, 0, 0);
+      answers.append(' ').append(name).append(exempted.checkPermission(null, uid, 0, name, true) == 0 ? " oui," : " non,");
+    }
+    System.out.println(answers.substring(0, answers.length() - 1));
   }
 
   /**
