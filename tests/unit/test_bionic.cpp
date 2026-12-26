@@ -447,6 +447,15 @@ TEST(bionic_whole_misc) {
   }
 }
 
+// The users and groups of Android (ndk_users.c).
+TEST(bionic_whole_users) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_ndk_userstest.so");
+  for (const char* name : {"users", "users_in_buffers", "groups", "everybody"}) {
+    CHECK_EQ(std::string(name) + " " + std::to_string(fn<int(AA_SYSV*)()>(lib, name)()), std::string(name) + " 0");
+  }
+}
+
 TEST(bionic_umask_and_exec) {
   Fixture f;
   elf::Library& lib = f.linker.load("libaa_regextest.so");

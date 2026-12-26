@@ -38,6 +38,7 @@ const Table& table() {
     add_random(t);
     add_options(t);
     add_system(t);
+    add_users(t);
     add_barriers(t);
     add_time(t);
     add_calendar(t);

@@ -69,6 +69,7 @@ void add_search(Table& t);
 void add_random(Table& t);
 void add_options(Table& t);
 void add_system(Table& t);
+void add_users(Table& t);
 void add_time(Table& t);
 void add_calendar(Table& t);
 // bionic's struct tm on LP64, and strftime's text for it (calendar.cpp).

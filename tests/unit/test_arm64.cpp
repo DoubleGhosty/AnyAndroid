@@ -461,6 +461,14 @@ TEST(arm64_whole_misc) {  // ndk_misc.c
   });
 }
 
+TEST(arm64_whole_users) {  // ndk_users.c
+  with_library("libaa_arm64ndk_users.so", "users", [&](const elf::Library& lib) {
+    for (const char* name : {"users", "users_in_buffers", "groups", "everybody"}) {
+      CHECK_EQ(std::string(name) + " " + std::to_string(int32_t(call(lib, name))), std::string(name) + " 0");
+    }
+  });
+}
+
 // The checks of test_bionic.cpp on libz, scanf and regex.h (compress.c, regex.c), built for arm64:
 // their variadic calls (fscanf, gzprintf), structures and callbacks through the translator.
 TEST(arm64_zlib_scanf_and_regex) {

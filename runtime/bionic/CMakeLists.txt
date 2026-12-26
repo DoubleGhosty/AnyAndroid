@@ -40,6 +40,7 @@ add_library(aa_bionic STATIC
   system.cpp
   threads.cpp
   time.cpp
+  users.cpp
   wide.cpp)
 target_link_libraries(aa_bionic PUBLIC aa_elf aa_vfs aa_common)
 target_link_libraries(aa_bionic PRIVATE aa_miniz)

@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "bionic/users.h"
 #include "framework-bridge/handles.h"
 #include "framework-bridge/internal.h"
 #include "framework-bridge/native_memory.h"
@@ -453,21 +454,21 @@ void register_unix_native_dispatcher(rt::NativeRegistry& r) {
   });
   // Users and groups by bionic's databases.
   r.bind(und, "getpwuid", "(I)[B", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    auto name = android_user_name(uint32_t(a.i32(0)));
-    if (!name) throw_unix(rt, vfs::kENOENT);
-    return make_byte_array(rt, *name);
+    auto user = bionic::user_by_id(uint32_t(a.i32(0)));
+    if (!user) throw_unix(rt, vfs::kENOENT);
+    return make_byte_array(rt, user->name);
   });
   r.bind(und, "getgrgid", "(I)[B", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    auto name = android_group_name(uint32_t(a.i32(0)));
+    auto name = bionic::group_name(uint32_t(a.i32(0)));
     if (!name) throw_unix(rt, vfs::kENOENT);
     return make_byte_array(rt, *name);
   });
   r.bind(und, "getpwnam0", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    auto id = android_user_id(native_cstring(rt, a.i64(0)));
-    return rt::ret_int(id ? int32_t(*id) : -1);
+    auto user = bionic::user_by_name(native_cstring(rt, a.i64(0)));
+    return rt::ret_int(user ? int32_t(user->uid) : -1);
   });
   r.bind(und, "getgrnam0", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    auto id = android_group_id(native_cstring(rt, a.i64(0)));
+    auto id = bionic::group_id(native_cstring(rt, a.i64(0)));
     return rt::ret_int(id ? int32_t(*id) : -1);
   });
   // Read-only text streams (fopen, getline): a snapshot of the file's lines.
