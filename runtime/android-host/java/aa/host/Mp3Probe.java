@@ -28,7 +28,7 @@ public final class Mp3Probe {
   static final String[] FILES = {"sine440-cbr48.mp3", "sine440-vbr-xing.mp3", "sine440-info-id3.mp3"};
 
   static MediaExtractor open(String file) throws Exception {
-    MediaExtractor x = MediaExtractorProbe.open(DIRECTORY + file);
+    MediaExtractor x = MediaExtractorProbe.open(file.startsWith("/") ? file : DIRECTORY + file);
     x.selectTrack(0);
     return x;
   }

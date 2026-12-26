@@ -991,7 +991,7 @@ int32_t AA_SYSV ex_sample_format(NativeExtractor* e, MediaFormat* f) {
   f->entries.clear();
   f->set("track-index", int32_t(track));
   f->set("mime", e->extractor->container().tracks[track].mime);
-  f->set("sample-file-offset", int64_t(s->offset));
+  if (!s->bytes) f->set("sample-file-offset", int64_t(s->offset));
   return kOk;
 }
 int64_t AA_SYSV ex_cached_duration(NativeExtractor*) { return -1; }  // not a network source

@@ -436,7 +436,7 @@ bool open_mp3(ByteSource& source, Container& out, std::string* error) {
   int64_t position = 0, after_id3 = 0;
   uint32_t header = 0;
   if (is_another_container(head) || !resync(source, 0, position, &after_id3, &header)) {
-    *error = "conteneur non pris en charge (MP4, ADTS et MP3 seulement)";
+    *error = "conteneur non pris en charge (MP4, ADTS, MP3 et Ogg seulement)";
     return false;
   }
   if (stream->read_xing(source, position) || stream->read_vbri(source, after_id3)) {

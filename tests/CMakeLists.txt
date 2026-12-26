@@ -25,6 +25,7 @@ add_executable(aa_unit_tests
   unit/test_shared_frames.cpp
   unit/test_media_extractor.cpp
   unit/test_media_mp3.cpp
+  unit/test_media_ogg_wav.cpp
   unit/test_mediandk.cpp
   unit/test_native_audio.cpp
   unit/test_elf.cpp
@@ -659,6 +660,16 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-media-mp3 CODE 0 GOLDEN host-media-mp3.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${mp3_push} ${S}/hello-dex.apk aa.host.Mp3Probe)
+      # Ogg (OggWavProbe): MediaExtractor on Vorbis and Opus files and on two sounds of the system
+      # image (formats, samples, seekTo in its three modes), then broken ones. The numbers are those
+      # of tests/unit/test_media_ogg_wav.cpp, the image's files' those of ffprobe.
+      set(ogg_push)
+      foreach(f sine440-vorbis.ogg sine440-vorbis-stereo.ogg sine440-opus.opus)
+        list(APPEND ogg_push --push ${E}/data/media/${f}=/data/local/tmp/${f})
+      endforeach()
+      aa_e2e(host-media-ogg-wav CODE 0 GOLDEN host-media-ogg-wav.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${ogg_push} ${S}/hello-dex.apk aa.host.OggWavProbe)
       # MediaPlayer on AAC files (an M4A, an ADTS stream, an MP4 whose pictures have no surface and
       # last longer than its sound), from platform-demo in the foreground (MediaExtractorProbe.run):
       # prepared through the extractor and MediaCodec's AAC decoder, their duration, played to the end. Skipped without Media

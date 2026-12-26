@@ -1,5 +1,5 @@
 // MPEG4Extractor, AACExtractor and NuMediaExtractor (media_extractor.h; MP3Extractor:
-// media_mp3_extractor.cpp), after their sources at android-17.0.0_r1: media/module/extractors/mp4/MPEG4Extractor.cpp and SampleTable.cpp,
+// media_mp3_extractor.cpp; OggExtractor: media_ogg_extractor.cpp), after their sources at android-17.0.0_r1: media/module/extractors/mp4/MPEG4Extractor.cpp and SampleTable.cpp,
 // media/module/extractors/aac/AACExtractor.cpp, media/libstagefright/NuMediaExtractor.cpp, and
 // the track formats as convertMetaDataToMessage (media/libstagefright/Utils.cpp) builds them
 // from the metadata convertMessageToMetaData makes of the extractor's AMediaFormat.
@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "framework-bridge/media_mp3.h"
+#include "framework-bridge/media_ogg.h"
 
 namespace aa::bridge::media {
 
@@ -1069,7 +1070,14 @@ bool open_container(ByteSource& source, Container& out, std::string* error) {
   if (!error) error = &ignored;
   uint8_t head[12];
   size_t n = source.read_at(0, std::span<uint8_t>(head, sizeof head));
-  if (n >= 8 && is_mp4_box(be32(head + 4))) return open_mp4(source, out, error);
+  if (n >= 8 && is_mp4_box(be32(head + 4))) {
+    out.extractor = "MPEG4Extractor";
+    return open_mp4(source, out, error);
+  }
+  if (n >= 4 && std::memcmp(head, "OggS", 4) == 0) {
+    out.extractor = "OggExtractor";
+    return open_ogg(source, out, error);
+  }
   // AACExtractor's Sniff: ID3v2 tags skipped, then an ADTS syncword.
   uint64_t pos = 0;
   for (;;) {
@@ -1080,12 +1088,18 @@ bool open_container(ByteSource& source, Container& out, std::string* error) {
   }
   uint8_t sync[2];
   if (source.read_at(pos, std::span<uint8_t>(sync, 2)) == 2 && sync[0] == 0xff && (sync[1] & 0xf6) == 0xf0) {
+    out.extractor = "AACExtractor";
     return open_adts(source, pos, out, error);
   }
+  out.extractor = "MP3Extractor";
   return open_mp3(source, out, error);
 }
 
 bool read_sample(ByteSource& source, const Track& track, const Sample& sample, std::vector<uint8_t>& out) {
+  if (sample.bytes) {
+    out = *sample.bytes;
+    return true;
+  }
   out.resize(sample.size);
   if (sample.size > 0 && source.read_at(sample.offset, out) != sample.size) {
     out.clear();
@@ -1206,7 +1220,11 @@ int64_t rescale_us(uint64_t ticks, uint32_t timescale) {
 }  // namespace
 
 Extractor::Extractor(std::shared_ptr<ByteSource> source, Container container)
-    : source_(std::move(source)), container_(std::move(container)) {}
+    : source_(std::move(source)), container_(std::move(container)) {
+  for (const Track& t : container_.tracks) {
+    if (t.ogg) ogg_ = t.ogg->start();
+  }
+}
 
 bool Extractor::select_track(size_t index) {
   if (index >= container_.tracks.size()) return false;
@@ -1239,6 +1257,13 @@ void Extractor::fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode) {
     const Mp3Stream::Status status = t.mp3->read(*source_, s.cursor, seek ? time_us : -1, s.frame);
     s.has_head = status == Mp3Stream::Status::kOk;
     s.final = s.has_head ? Status::kOk : status == Mp3Stream::Status::kError ? Status::kError : Status::kEndOfStream;
+    return;
+  }
+  if (t.ogg) {
+    if (!seek && (s.final != Status::kOk || s.has_head)) return;
+    const OggStream::Status status = t.ogg->read(*source_, ogg_, seek ? time_us : -1, s.frame);
+    s.has_head = status == OggStream::Status::kOk;
+    s.final = s.has_head ? Status::kOk : status == OggStream::Status::kError ? Status::kError : Status::kEndOfStream;
     return;
   }
   if (seek) {
@@ -1293,7 +1318,7 @@ void Extractor::fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode) {
 
 const Sample& Extractor::head(const Selected& s) const {
   const Track& t = container_.tracks[s.track];
-  return t.mp3 ? s.frame : t.samples[s.head];
+  return t.mp3 || t.ogg ? s.frame : t.samples[s.head];
 }
 
 int64_t Extractor::fetch_all(bool seek, int64_t time_us, SeekMode mode, Status* status) {

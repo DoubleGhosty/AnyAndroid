@@ -1,0 +1,671 @@
+// Ogg and WAV for MediaExtractor and MediaCodec: OggExtractor (framework-bridge/media_ogg.h).
+//
+// Samples (tests/e2e/data/media), made once with FFmpeg 9.0.2, libvorbis and libopus, half a second
+// of a 440 Hz sine of amplitude 4096/32768 ($S is sine=frequency=440:sample_rate=44100:duration=0.5):
+//   ffmpeg -f lavfi -i "$S" -ac 1 -c:a libvorbis -q:a 2 -page_duration 100000 -metadata title=Sinus
+//          -metadata artist=ffmpeg -metadata ANDROID_LOOP=true -bitexact sine440-vorbis.ogg
+//   ffmpeg -f lavfi -i "$S" -ac 2 -c:a libvorbis -q:a 0 -bitexact sine440-vorbis-stereo.ogg
+//   ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=0.5" -ac 1 -c:a libopus
+//          -b:a 32k -page_duration 100000 -bitexact sine440-opus.opus
+// The packets' sizes and positions are ffprobe's (-show_entries packet=pts,size); the pages' granules
+// are read from their bytes, and where a seek leads was worked out from them by AOSP's formulas,
+// apart from this code. The pages are taken apart and put together again by the test itself.
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <random>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "framework-bridge/media_extractor.h"
+#include "framework-bridge/media_vorbis.h"
+#include "test.h"
+
+using namespace aa;
+using bridge::media::Container;
+using bridge::media::Extractor;
+using bridge::media::Format;
+using bridge::media::FormatValue;
+using bridge::media::MemorySource;
+using bridge::media::Sample;
+using bridge::media::SeekMode;
+
+namespace {
+
+using Bytes = std::vector<uint8_t>;
+
+Bytes read_file(const char* name) {
+  std::ifstream in(std::string(AA_MEDIA_TEST_DIR) + "/" + name, std::ios::binary);
+  return Bytes(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+std::unique_ptr<Extractor> open(Bytes bytes) {
+  auto source = std::make_shared<MemorySource>(std::move(bytes));
+  Container c;
+  std::string error;
+  if (!bridge::media::open_container(*source, c, &error)) return nullptr;
+  return std::make_unique<Extractor>(source, std::move(c));
+}
+
+int64_t number(const Format& f, const char* key) {
+  const FormatValue* v = f.find(key);
+  return v ? v->number : -12345;
+}
+std::string text(const Format& f, const char* key) {
+  const FormatValue* v = f.find(key);
+  return v ? v->text : "(absent)";
+}
+Bytes buffer(const Format& f, const char* key) {
+  const FormatValue* v = f.find(key);
+  return v ? v->bytes : Bytes();
+}
+
+Bytes operator+(Bytes a, const Bytes& b) {
+  a.insert(a.end(), b.begin(), b.end());
+  return a;
+}
+Bytes ascii(const std::string& s) { return Bytes(s.begin(), s.end()); }
+Bytes le(uint64_t v, int bytes) {
+  Bytes b;
+  for (int i = 0; i < bytes; ++i) b.push_back(uint8_t(v >> (8 * i)));
+  return b;
+}
+
+struct Got {
+  int64_t time_us = -1;
+  Bytes bytes;
+};
+std::optional<Got> current(Extractor& x) {
+  const Sample* s = nullptr;
+  if (x.current(nullptr, &s) != Extractor::Status::kOk) return std::nullopt;
+  Got g;
+  g.time_us = s->time_us;
+  CHECK(s->sync);
+  CHECK(bridge::media::read_sample(x.source(), x.container().tracks[0], *s, g.bytes));
+  CHECK_EQ(g.bytes.size(), size_t(s->size));
+  return g;
+}
+int64_t time_now(Extractor& x) {
+  const auto g = current(x);
+  return g ? g->time_us : -1;
+}
+std::vector<Got> drain(Extractor& x) {
+  std::vector<Got> out;
+  while (auto g = current(x)) {
+    out.push_back(std::move(*g));
+    if (x.advance() != Extractor::Status::kOk) break;
+  }
+  return out;
+}
+// Where a seek leads, the same in the three modes: OggSource looks at none of them.
+int64_t seek(Extractor& x, int64_t time_us) {
+  int64_t first = 0;
+  for (SeekMode mode : {SeekMode::kPreviousSync, SeekMode::kNextSync, SeekMode::kClosestSync}) {
+    x.seek_to(time_us, mode);
+    const int64_t t = time_now(x);
+    if (mode == SeekMode::kPreviousSync) first = t;
+    CHECK_EQ(t, first);
+  }
+  return first;
+}
+
+// --- Ogg's pages ----------------------------------------------------------------------------------
+
+struct Page {
+  uint8_t flags = 0;
+  uint64_t granule = 0;
+  uint32_t number = 0;
+  Bytes laces, body;
+};
+Bytes bytes_of(const Page& p, uint32_t checksum = 0) {
+  return ascii("OggS") + Bytes{0, p.flags} + le(p.granule, 8) + le(1, 4) + le(p.number, 4) + le(checksum, 4) + Bytes{uint8_t(p.laces.size())} +
+         p.laces + p.body;
+}
+std::vector<Page> pages_of(const Bytes& f) {
+  std::vector<Page> out;
+  for (size_t at = 0; at < f.size();) {
+    Page p;
+    p.flags = f[at + 5];
+    for (int i = 7; i >= 0; --i) p.granule = p.granule << 8 | f[at + 6 + size_t(i)];
+    p.number = uint32_t(out.size());
+    const auto laces = f.begin() + long(at + 27);
+    p.laces.assign(laces, laces + f[at + 26]);
+    size_t size = 0;
+    for (uint8_t l : p.laces) size += l;
+    p.body.assign(laces + f[at + 26], laces + f[at + 26] + long(size));
+    at += 27 + p.laces.size() + size;
+    out.push_back(std::move(p));
+  }
+  return out;
+}
+Bytes join(const std::vector<Page>& pages) {
+  Bytes f;
+  for (const Page& p : pages) f = std::move(f) + bytes_of(p);
+  return f;
+}
+std::vector<Bytes> packets_of(const std::vector<Page>& pages) {
+  std::vector<Bytes> out(1);
+  for (const Page& p : pages) {
+    size_t at = 0;
+    for (uint8_t l : p.laces) {
+      out.back().insert(out.back().end(), p.body.begin() + long(at), p.body.begin() + long(at + l));
+      at += l;
+      if (l < 255) out.emplace_back();
+    }
+  }
+  out.pop_back();
+  return out;
+}
+Page page_with(uint8_t flags, uint64_t granule, uint32_t number, const std::vector<Bytes>& packets) {
+  Page p;
+  p.flags = flags;
+  p.granule = granule;
+  p.number = number;
+  for (const Bytes& packet : packets) {
+    for (size_t left = packet.size();; left -= 255) {
+      p.laces.push_back(uint8_t(std::min<size_t>(left, 255)));
+      if (left < 255) break;
+    }
+    p.body = std::move(p.body) + packet;
+  }
+  return p;
+}
+// The same packets, `segments` to a page: most of the long ones span several. A page where no packet
+// ends has the granule -1, the others that of the page of `pages` the packet came from.
+std::vector<Page> paged_again(const std::vector<Page>& pages, size_t segments) {
+  std::vector<Page> out;
+  Page p;
+  bool open = false, ends = false;
+  const auto close = [&] {
+    if (!ends) p.granule = UINT64_MAX;
+    p.number = uint32_t(out.size());
+    out.push_back(std::move(p));
+    p = Page{};
+    p.flags = open ? 1 : 0;
+    ends = false;
+  };
+  for (const Page& from : pages) {
+    size_t at = 0;
+    for (uint8_t l : from.laces) {
+      p.laces.push_back(l);
+      p.body.insert(p.body.end(), from.body.begin() + long(at), from.body.begin() + long(at + l));
+      at += l;
+      open = l == 255;
+      if (!open) ends = true, p.granule = from.granule;
+      if (p.laces.size() == segments) close();
+    }
+    // The headers have their own pages, and the sound begins on a new one.
+    if (from.granule == 0 && !p.laces.empty()) close();
+  }
+  if (!p.laces.empty()) close();
+  out.front().flags = 2;
+  out.back().flags |= 4;
+  return out;
+}
+
+// ffprobe's: the sizes of the packets of sound, and their times in samples (a first packet gives none,
+// it is before zero).
+constexpr int kVorbisSizes[] = {30, 57, 37, 35, 35, 35, 35, 34, 34, 37, 37, 34, 35, 36, 39, 34, 34, 35, 34, 37, 34, 37, 117};
+constexpr int kVorbisTimes[] = {0,    0,    576,   1600,  2624,  3648,  4672,  5696,  6720,  7744,  8768, 9792,
+                                10816, 11840, 12864, 13888, 14912, 15936, 16960, 17984, 19008, 20032, 21056};
+constexpr int kStereoSizes[] = {31, 70, 49, 51, 48, 50, 49, 52, 50, 50, 52, 49, 50, 48, 52, 50, 50, 52, 49, 51, 48, 51, 81};
+constexpr int kOpusSizes[] = {115, 73, 73, 75, 81, 74, 77, 74, 72, 74, 75, 76, 73, 74, 74, 74, 70, 114, 97, 94, 95, 95, 94, 95, 95, 157};
+
+int64_t us(int64_t samples, int64_t rate) { return samples * 1000000 / rate; }
+
+}  // namespace
+
+TEST(media_ogg_vorbis) {
+  const Bytes file = read_file("sine440-vorbis.ogg");
+  auto x = open(file);
+  CHECK(x != nullptr);
+  CHECK_EQ(x->container().extractor, std::string("OggExtractor"));
+  CHECK_EQ(text(x->container().format, "mime"), std::string("audio/ogg"));
+  CHECK_EQ(x->container().format.entries().size(), size_t(1));  // getFileFormat: no comments
+  const Format& m = x->container().metadata;
+  CHECK_EQ(text(m, "title"), std::string("Sinus"));
+  CHECK_EQ(text(m, "artist"), std::string("ffmpeg"));
+  CHECK_EQ(number(m, "loop"), int64_t(1));
+  CHECK_EQ(x->container().tracks.size(), size_t(1));
+  CHECK(x->container().tracks[0].format_valid);
+  const Format& f = x->container().tracks[0].format;
+  const auto packets = packets_of(pages_of(file));
+  CHECK_EQ(packets.size(), size_t(3 + 23));
+  CHECK_EQ(text(f, "mime"), std::string("audio/vorbis"));
+  CHECK_EQ(number(f, "sample-rate"), int64_t(44100));
+  CHECK_EQ(number(f, "channel-count"), int64_t(1));
+  CHECK_EQ(number(f, "channel-mask"), int64_t(1));
+  CHECK_EQ(number(f, "bitrate"), int64_t(70000));  // ffprobe: 70000
+  CHECK_EQ(number(f, "durationUs"), int64_t(500000));
+  CHECK_EQ(buffer(f, "csd-0"), packets[0]);
+  CHECK_EQ(buffer(f, "csd-1"), packets[2]);
+  CHECK_EQ(buffer(f, "csd-0").size(), size_t(30));
+  CHECK_EQ(buffer(f, "csd-1").size(), size_t(3077));
+  CHECK_EQ(f.entries().size(), size_t(8));
+
+  CHECK(x->select_track(0));
+  const auto got = drain(*x);
+  CHECK_EQ(got.size(), std::size(kVorbisSizes));
+  for (size_t i = 0; i < got.size(); ++i) {
+    CHECK_EQ(got[i].bytes.size(), size_t(kVorbisSizes[i] + 4));
+    CHECK_EQ(got[i].time_us, us(kVorbisTimes[i], 44100));
+    // The samples of the page behind its first packet, -1 behind the others.
+    const int64_t valid = i == 0 ? 4672 : i == 6 || i == 11 || i == 16 ? 5120 : i == 21 ? 22050 - 20032 : -1;
+    CHECK_EQ(got[i].bytes, packets[i + 3] + le(uint64_t(valid), 4));
+  }
+  CHECK(!current(*x));
+
+  // The pages end at 105941, 222040, 338140, 454240 and 500000 µs: a seek takes the first one that
+  // does not end before, and starts where it starts.
+  CHECK_EQ(seek(*x, 0), int64_t(0));
+  CHECK_EQ(seek(*x, 105941), int64_t(0));
+  CHECK_EQ(seek(*x, 105942), us(4672, 44100));
+  CHECK_EQ(seek(*x, 222040), us(4672, 44100));
+  CHECK_EQ(seek(*x, 250000), us(9792, 44100));
+  const auto rest = drain(*x);
+  CHECK_EQ(rest.size(), size_t(23 - 11));
+  CHECK_EQ(rest[0].bytes, got[11].bytes);
+  CHECK_EQ(rest[1].time_us, rest[0].time_us);  // the first packet after a seek gives no sound
+  CHECK_EQ(rest[2].time_us, us(9792 + 1024, 44100));
+  CHECK_EQ(seek(*x, 5000000), us(20032, 44100));
+  CHECK_EQ(seek(*x, INT64_MAX), us(20032, 44100));
+  // The track selected again goes on where the file stands.
+  CHECK(x->unselect_track(0));
+  CHECK(x->select_track(0));
+  CHECK_EQ(current(*x)->bytes, got[22].bytes);
+
+  x = open(read_file("sine440-vorbis-stereo.ogg"));
+  CHECK(x != nullptr);
+  const Format& g = x->container().tracks[0].format;
+  CHECK_EQ(number(g, "channel-count"), int64_t(2));
+  CHECK_EQ(number(g, "channel-mask"), int64_t(3));
+  CHECK_EQ(number(g, "bitrate"), int64_t(64000));
+  CHECK_EQ(number(g, "durationUs"), int64_t(500000));
+  CHECK_EQ(x->container().metadata.entries().size(), size_t(1));
+  CHECK(x->select_track(0));
+  const auto stereo = drain(*x);
+  CHECK_EQ(stereo.size(), std::size(kStereoSizes));
+  for (size_t i = 0; i < stereo.size(); ++i) {
+    CHECK_EQ(stereo[i].bytes.size(), size_t(kStereoSizes[i] + 4));
+    CHECK_EQ(stereo[i].time_us, us(i < 2 ? 0 : 576 + 1024 * (int64_t(i) - 2), 44100));
+  }
+}
+
+TEST(media_ogg_opus) {
+  const Bytes file = read_file("sine440-opus.opus");
+  auto x = open(file);
+  CHECK(x != nullptr);
+  CHECK_EQ(text(x->container().format, "mime"), std::string("audio/ogg"));
+  const Format& f = x->container().tracks[0].format;
+  const auto packets = packets_of(pages_of(file));
+  CHECK_EQ(text(f, "mime"), std::string("audio/opus"));
+  CHECK_EQ(number(f, "sample-rate"), int64_t(48000));
+  CHECK_EQ(number(f, "channel-count"), int64_t(1));
+  CHECK_EQ(number(f, "channel-mask"), int64_t(1));
+  CHECK_EQ(number(f, "durationUs"), int64_t(500000));
+  CHECK_EQ(buffer(f, "csd-0"), packets[0]);
+  CHECK_EQ(buffer(f, "csd-1"), le(6500000, 8));   // 312 samples (ffprobe's initial_padding), in ns
+  CHECK_EQ(buffer(f, "csd-2"), le(80000000, 8));  // 80 ms
+  CHECK(f.find("bitrate") == nullptr);
+
+  CHECK(x->select_track(0));
+  const auto got = drain(*x);
+  CHECK_EQ(got.size(), std::size(kOpusSizes));
+  for (size_t i = 0; i < got.size(); ++i) {
+    CHECK_EQ(got[i].bytes.size(), size_t(kOpusSizes[i]));  // nothing behind an Opus packet
+    CHECK_EQ(got[i].bytes, packets[i + 2]);
+    CHECK_EQ(got[i].time_us, us(std::max<int64_t>(0, 960 * int64_t(i) - 312), 48000));
+  }
+  // The pages end at 93500, 193500... 493500 and 500000 µs; a seek starts 80 ms early.
+  CHECK_EQ(seek(*x, 0), int64_t(0));
+  CHECK_EQ(seek(*x, 100000), int64_t(0));
+  CHECK_EQ(seek(*x, 250000), int64_t(93500));
+  CHECK(x->advance() == Extractor::Status::kOk);
+  CHECK_EQ(time_now(*x), int64_t(113500));
+  CHECK_EQ(seek(*x, 5000000), int64_t(493500));
+
+  // A stream cut out of a longer one: its first page ends 4800 samples after 100000, what comes
+  // before is taken off the first page alone.
+  auto pages = pages_of(file);
+  for (size_t i = 2; i < pages.size(); ++i) pages[i].granule += 100000;
+  x = open(join(pages));
+  CHECK(x != nullptr);
+  CHECK(x->select_track(0));
+  CHECK_EQ(time_now(*x), us(100000 - 312, 48000));
+  // Every packet comes, once.
+  CHECK_EQ(drain(*x).size(), std::size(kOpusSizes));
+
+  // Durations by the first byte: CELT 2.5 ms, SILK 60 ms, hybrid 20 ms, two frames, three frames.
+  std::vector<Bytes> sound = {{16 << 3, 0}, {3 << 3, 0}, {13 << 3, 0}, {19 << 3 | 1, 0}, {17 << 3 | 3, 3, 3}, {31 << 3, 0}};
+  x = open(bytes_of(page_with(2, 0, 0, {packets[0]})) + bytes_of(page_with(0, 0, 1, {packets[1]})) + bytes_of(page_with(4, 7200, 2, sound)));
+  CHECK(x != nullptr);
+  CHECK(x->select_track(0));
+  const int64_t at[] = {0, 120, 3000, 3960, 5880, 6600};
+  const auto timed = drain(*x);
+  CHECK_EQ(timed.size(), std::size(at));
+  for (size_t i = 0; i < timed.size(); ++i) {
+    // 7560 samples in a page that ends at 7200: the page's own, 7200, give the start.
+    CHECK_EQ(timed[i].time_us, us(std::max<int64_t>(0, at[i] - 312), 48000));
+  }
+}
+
+// Packets on several pages, pages that lie, pages that are missing.
+TEST(media_ogg_pages) {
+  const Bytes file = read_file("sine440-vorbis.ogg");
+  const auto pages = pages_of(file);
+  CHECK_EQ(join(pages).size(), file.size());
+  auto x = open(file);
+  CHECK(x->select_track(0));
+  const auto whole = drain(*x);
+
+  // Checksums are not looked at (here all zero), nor are serial numbers.
+  x = open(join(pages));
+  CHECK(x != nullptr);
+  CHECK(x->select_track(0));
+  auto got = drain(*x);
+  CHECK_EQ(got.size(), whole.size());
+  for (size_t i = 0; i < got.size(); ++i) CHECK_EQ(got[i].bytes, whole[i].bytes);
+
+  // One, two, three segments to a page: the setup header alone is on thirteen pages of one.
+  const auto packets = packets_of(pages);
+  for (size_t segments : {size_t(1), size_t(2), size_t(3), size_t(255)}) {
+    x = open(join(paged_again(pages, segments)));
+    CHECK(x != nullptr);
+    CHECK_EQ(buffer(x->container().tracks[0].format, "csd-1"), packets[2]);
+    CHECK_EQ(number(x->container().tracks[0].format, "durationUs"), int64_t(500000));
+    CHECK(x->select_track(0));
+    got = drain(*x);
+    CHECK_EQ(got.size(), whole.size());
+    for (size_t i = 0; i < got.size(); ++i) CHECK_EQ(Bytes(got[i].bytes.begin(), got[i].bytes.end() - 4), packets[i + 3]);
+  }
+
+  // A packet of sound over three pages, then the rest.
+  const Bytes large(600, 0x55 & 0xfe);
+  Page first = page_with(0, UINT64_MAX, 2, {}), second = first, third = page_with(5, 22050, 4, {});
+  first.laces = {255}, first.body = Bytes(large.begin(), large.begin() + 255);
+  second.flags = 1, second.laces = {255}, second.body = Bytes(large.begin() + 255, large.begin() + 510);
+  third.laces = {90, 30}, third.body = Bytes(large.begin() + 510, large.end()) + packets[3];
+  const Bytes headers = bytes_of(pages[0]) + bytes_of(pages[1]);
+  x = open(headers + bytes_of(first) + bytes_of(second) + bytes_of(third));
+  CHECK(x != nullptr);
+  CHECK(x->select_track(0));
+  got = drain(*x);
+  CHECK_EQ(got.size(), size_t(2));
+  CHECK_EQ(Bytes(got[0].bytes.begin(), got[0].bytes.end() - 4), large);
+  // The second page is lost: the packet is stuck together without it.
+  x = open(headers + bytes_of(first) + bytes_of(third));
+  CHECK(x->select_track(0));
+  got = drain(*x);
+  CHECK_EQ(got.size(), size_t(2));
+  CHECK_EQ(got[0].bytes.size(), size_t(255 + 90 + 4));
+  // The pages behind the first are lost and the next one starts a packet: what there is has no time,
+  // an error (ERROR_MALFORMED), until a seek.
+  x = open(headers + bytes_of(first) + bytes_of(page_with(4, 22050, 9, {packets[3], packets[4]})));
+  CHECK(x->select_track(0));
+  const Sample* s = nullptr;
+  CHECK(x->current(nullptr, &s) == Extractor::Status::kError);
+  CHECK(x->current(nullptr, &s) == Extractor::Status::kError);
+  x->seek_to(100000000, SeekMode::kClosestSync);
+  CHECK(x->current(nullptr, &s) == Extractor::Status::kOk);
+
+  // A page missing between two packets: nobody notices but the times.
+  auto holed = pages;
+  holed.erase(holed.begin() + 3);
+  x = open(join(holed));
+  CHECK(x->select_track(0));
+  CHECK_EQ(drain(*x).size(), whole.size() - 5);
+
+  // The end: without its flag, the file's; with it, what follows is not read.
+  auto endless = pages;
+  endless.back().flags = 0;
+  x = open(join(endless));
+  CHECK(x != nullptr);
+  CHECK_EQ(number(x->container().tracks[0].format, "durationUs"), int64_t(500000));
+  CHECK(x->select_track(0));
+  CHECK_EQ(drain(*x).size(), whole.size());
+  // Without it and with other bytes behind, no last page is found: no table, and the bit rate gives
+  // the duration and the place of a seek (400 ms: 3500 bytes in, the page at 3539).
+  x = open(join(endless) + Bytes(100, 'O'));
+  CHECK_EQ(number(x->container().tracks[0].format, "durationUs"), int64_t((file.size() + 100) * 8000000 / 70000));
+  CHECK(x->select_track(0));
+  CHECK_EQ(seek(*x, 250000), int64_t(0));
+  CHECK_EQ(seek(*x, 400000), us(4672, 44100));
+  CHECK_EQ(seek(*x, 5000000), int64_t(-1));
+  x = open(file + Bytes(5000, 'O'));
+  CHECK_EQ(number(x->container().tracks[0].format, "durationUs"), int64_t(500000));
+  CHECK(x->select_track(0));
+  CHECK_EQ(drain(*x).size(), whole.size());
+  // Bytes before the first page after the sound's headers, a seek finds the page.
+  x = open(headers + Bytes(3000, 'O') + bytes_of(pages[2]));
+  CHECK(x->select_track(0));
+  CHECK(x->current(nullptr, &s) == Extractor::Status::kError);
+  x->seek_to(0, SeekMode::kPreviousSync);
+  CHECK(x->current(nullptr, &s) == Extractor::Status::kOk);
+
+  // Cut in the last page, whose laces promise more: its packets until there, then an error.
+  x = open(Bytes(file.begin(), file.end() - 10));
+  CHECK(x != nullptr);
+  CHECK(x->select_track(0));
+  CHECK_EQ(drain(*x).size(), whole.size() - 1);
+  CHECK(x->current(nullptr, &s) == Extractor::Status::kError);
+  // Cut in the headers, or without sound.
+  for (size_t size : {size_t(20), size_t(58), size_t(200), size_t(3270)}) {
+    x = open(Bytes(file.begin(), file.begin() + long(size)));
+    CHECK(x != nullptr);
+    CHECK_EQ(x->track_count(), size_t(0));
+    CHECK(x->container().format.find("mime") == nullptr);
+  }
+  x = open(headers);
+  CHECK_EQ(x->track_count(), size_t(1));
+  CHECK(x->select_track(0));
+  CHECK_EQ(drain(*x).size(), size_t(0));
+  CHECK(open(ascii("Ogg")) == nullptr);
+  // Neither Vorbis nor Opus (here FLAC's first packet): OggExtractor stands, without a track.
+  x = open(bytes_of(page_with(2, 0, 0, {Bytes{0x7f} + ascii("FLAC") + Bytes(46)})));
+  CHECK(x != nullptr);
+  CHECK_EQ(x->track_count(), size_t(0));
+}
+
+// 600 pages: the table keeps 512 of them, evenly.
+TEST(media_ogg_table) {
+  const auto pages = pages_of(read_file("sine440-vorbis.ogg"));
+  const auto packets = packets_of(pages);
+  Bytes file = bytes_of(pages[0]) + bytes_of(pages[1]);
+  for (uint32_t i = 0; i < 600; ++i) file = std::move(file) + bytes_of(page_with(i == 599 ? 4 : 0, 44100 * uint64_t(i + 1), i + 2, {packets[3]}));
+  auto x = open(file);
+  CHECK(x != nullptr);
+  CHECK_EQ(number(x->container().tracks[0].format, "durationUs"), int64_t(600000000));
+  CHECK(x->select_track(0));
+  // Of n pages, the i-th goes when the sum of i times 88 wraps past 600: the 7th is the first. The
+  // page that ends at 7 s is not in the table, the next one is.
+  CHECK_EQ(seek(*x, 6000000), int64_t(5000000));
+  CHECK_EQ(seek(*x, 7000000), int64_t(7000000));
+  CHECK_EQ(seek(*x, 8000000), int64_t(7000000));
+}
+
+TEST(media_ogg_comments) {
+  const auto parse_vorbis_comments = [](const Bytes& body, bool framing, std::vector<std::string>& found) {
+    found.clear();
+    return bridge::media::parse_vorbis_comments(body, framing, [&](const std::string& c) { found.push_back(c); });
+  };
+  const auto block = [](const std::vector<std::string>& comments) {
+    Bytes b = le(3, 4) + ascii("moi") + le(comments.size(), 4);
+    for (const std::string& c : comments) b = std::move(b) + le(c.size(), 4) + ascii(c);
+    return b;
+  };
+  std::vector<std::string> out;
+  const Bytes good = block({"TITLE=un", "", "x"});
+  CHECK(parse_vorbis_comments(good, false, out));
+  CHECK_EQ(out.size(), size_t(3));
+  CHECK(!parse_vorbis_comments(good, true, out));  // no framing bit
+  CHECK(!parse_vorbis_comments(good + Bytes{2}, true, out));
+  CHECK(parse_vorbis_comments(good + Bytes{1}, true, out));
+  for (size_t n = 0; n < good.size(); ++n) CHECK(!parse_vorbis_comments(Bytes(good.begin(), good.begin() + long(n)), false, out));
+  // Sizes that lie: the vendor's, the number of comments, a comment's.
+  for (uint32_t size : {100u, 0x7fffffffu, 0x80000000u, 0xffffffffu}) {
+    CHECK(!parse_vorbis_comments(le(size, 4) + Bytes(20, 1), true, out));
+    CHECK(!parse_vorbis_comments(le(0, 4) + le(size, 4) + Bytes(20, 1), true, out));
+    CHECK(!parse_vorbis_comments(le(0, 4) + le(1, 4) + le(size, 4) + Bytes(20, 1), true, out));
+  }
+
+  Format m;
+  const std::string zero("GENRE=a\0b", 9);
+  for (const std::string& c : {std::string("title=Été"), std::string("Album Artist=B"), std::string("ALBUM=C"), std::string("TRACKNUMBER=4/9"),
+                               std::string("ANDROID_LOOP=false"), std::string("ANDROID_HAPTIC=1"), std::string("UNKNOWN=1"), std::string("ARTIST"),
+                               zero, std::string("DATE=")}) {
+    bridge::media::add_vorbis_comment(m, c);
+  }
+  CHECK_EQ(text(m, "title"), std::string("Été"));
+  CHECK_EQ(text(m, "albumartist"), std::string("B"));
+  CHECK_EQ(text(m, "album"), std::string("C"));
+  CHECK_EQ(text(m, "cdtracknum"), std::string("4/9"));
+  CHECK_EQ(text(m, "genre"), std::string("a"));
+  CHECK_EQ(text(m, "date"), std::string(""));
+  CHECK_EQ(number(m, "haptic-channel-count"), int64_t(1));
+  CHECK(m.find("loop") == nullptr);
+  CHECK(m.find("artist") == nullptr);
+  CHECK_EQ(m.entries().size(), size_t(7));
+  // A FLAC picture block, type 3 (front cover), "image/png", no description, five bytes: base64 by
+  // Python. Then the same as a back cover, and with a size that lies.
+  const std::string picture = "METADATA_BLOCK_PICTURE=";
+  bridge::media::add_vorbis_comment(m, picture + "AAAAAwAAAAlpbWFnZS9wbmcAAAAAAAAAAQAAAAEAAAAYAAAAAAAAAAVoZWxsbw==");
+  CHECK_EQ(buffer(m, "albumart"), ascii("hello"));
+  Format none;
+  for (const char* bad : {"AAAABAAAAAlpbWFnZS9wbmcAAAAAAAAAAQAAAAEAAAAYAAAAAAAAAAVoZWxsbw==",
+                          "AAAAAwAAAAlpbWFnZS9wbmcAAAAAAAAAAQAAAAEAAAAYAAAAAAAAAAZoZWxsbw==",
+                          "AAAAA/////9pbWFnZS9wbmcAAAAAAAAAAQAAAAEAAAAYAAAAAAAAAAVoZWxsbw==", "AAAA", "A", "====", "!!!!", ""}) {
+    bridge::media::add_vorbis_comment(none, picture + bad);
+  }
+  CHECK(none.entries().empty());
+
+  // In a file: the haptic channel leaves the mask of the others, or no mask at all.
+  const auto pages = pages_of(read_file("sine440-vorbis-stereo.ogg"));
+  const auto packets = packets_of(pages);
+  const auto with_haptic = [&](const char* count) {
+    const Bytes comments = Bytes{3} + ascii("vorbis") + block({std::string("ANDROID_HAPTIC=") + count}) + Bytes{1};
+    return open(bytes_of(pages[0]) + bytes_of(page_with(0, 0, 1, {comments, packets[2]})) + bytes_of(pages[2]));
+  };
+  auto x = with_haptic("1");
+  CHECK(x != nullptr);
+  CHECK_EQ(number(x->container().tracks[0].format, "channel-mask"), int64_t(0x20000001));
+  CHECK_EQ(number(x->container().tracks[0].format, "haptic-channel-count"), int64_t(1));
+  x = with_haptic("2");  // no channel left for the sound
+  CHECK(x->container().tracks[0].format.find("channel-mask") == nullptr);
+  CHECK_EQ(number(with_haptic("0")->container().tracks[0].format, "channel-mask"), int64_t(3));
+}
+
+// Headers that lie.
+TEST(media_ogg_headers) {
+  const auto pages = pages_of(read_file("sine440-vorbis.ogg"));
+  const auto packets = packets_of(pages);
+  const auto file = [&](const Bytes& info, const Bytes& books) {
+    return open(bytes_of(page_with(2, 0, 0, {info})) + bytes_of(page_with(0, 0, 1, {packets[1], books})) + bytes_of(pages[2]));
+  };
+  const auto patched = [](Bytes b, size_t at, const Bytes& with) {
+    std::copy(with.begin(), with.end(), b.begin() + long(at));
+    return b;
+  };
+  CHECK_EQ(file(packets[0], packets[2])->track_count(), size_t(1));
+  // Version, no channel, no rate, block sizes, framing.
+  CHECK_EQ(file(patched(packets[0], 7, le(1, 4)), packets[2])->track_count(), size_t(0));
+  CHECK_EQ(file(patched(packets[0], 11, {0}), packets[2])->track_count(), size_t(0));
+  CHECK_EQ(file(patched(packets[0], 12, le(0, 4)), packets[2])->track_count(), size_t(0));
+  CHECK_EQ(file(patched(packets[0], 28, {0x11}), packets[2])->track_count(), size_t(0));
+  CHECK_EQ(file(patched(packets[0], 29, {0}), packets[2])->track_count(), size_t(0));
+  // No nominal rate: none in the format; the limits' middle then guesses the length.
+  auto x = file(patched(packets[0], 16, le(80000, 4) + le(0, 4) + le(40000, 4)), packets[2]);
+  CHECK_EQ(x->track_count(), size_t(1));
+  CHECK(x->container().tracks[0].format.find("bitrate") == nullptr);
+  // -1 says "not set" to libvorbis; Android takes it for 4294967295.
+  x = file(patched(packets[0], 16, Bytes(12, 0xff)), packets[2]);
+  CHECK_EQ(x->track_count(), size_t(1));
+  CHECK(x->container().tracks[0].format.find("bitrate") == nullptr);
+
+  // Codebooks of eight million entries in ten bytes each, ordered, of one length: 256 of them would
+  // take sixteen gigabytes.
+  Bytes books = Bytes{5} + ascii("vorbis") + Bytes{0xff};
+  std::vector<bool> bits;
+  const auto put = [&](uint32_t v, int n) {
+    for (int i = 0; i < n; ++i) bits.push_back(v >> i & 1);
+  };
+  for (int i = 0; i < 256; ++i) put(0x564342, 24), put(1, 16), put(1 << 22, 24), put(1, 1), put(21, 5), put(1 << 22, 23), put(0, 4);
+  for (size_t i = 0; i < bits.size(); i += 8) {
+    uint8_t b = 0;
+    for (size_t k = 0; k < 8 && i + k < bits.size(); ++k) b = uint8_t(b | int(bits[i + k]) << k);
+    books.push_back(b);
+  }
+  const auto start = std::chrono::steady_clock::now();
+  CHECK_EQ(file(packets[0], books)->track_count(), size_t(0));
+  CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
+}
+
+// Bytes at random, and the samples with bytes changed at random: everything ends, soon.
+TEST(media_ogg_hostile) {
+  const auto start = std::chrono::steady_clock::now();
+  std::mt19937 random(440);
+  Bytes noise(1 << 20);
+  for (uint8_t& b : noise) b = uint8_t(random());
+  std::copy_n("OggS", 4, noise.begin());
+  CHECK_EQ(open(noise)->track_count(), size_t(0));
+  Bytes zeros(1 << 20);
+  std::copy_n("OggS", 4, zeros.begin());
+  CHECK_EQ(open(zeros)->track_count(), size_t(0));
+  // Pages without a segment, then packets that never end.
+  const auto pages = pages_of(read_file("sine440-vorbis.ogg"));
+  const Bytes headers = bytes_of(pages[0]) + bytes_of(pages[1]);
+  Bytes many = headers;
+  for (int i = 0; i < 40000; ++i) many = std::move(many) + bytes_of(Page{});
+  auto x = open(many);
+  CHECK(x->select_track(0));
+  CHECK_EQ(drain(*x).size(), size_t(0));
+  many = headers;
+  for (int i = 0; i < 70000; ++i) many = std::move(many) + bytes_of(Page{1, 0, 0, {255}, Bytes(255)});
+  x = open(many);
+  CHECK(x->select_track(0));
+  const Sample* s = nullptr;
+  CHECK(x->current(nullptr, &s) == Extractor::Status::kError);  // past 16 MiB
+
+  const Bytes opus = read_file("sine440-opus.opus");
+  // An Opus granule out of all proportion: AOSP starts over for ever.
+  auto far = pages_of(opus);
+  for (Page& p : far) p.granule = p.granule ? UINT64_MAX - 5 : 0;
+  x = open(join(far));
+  CHECK(x->select_track(0));
+  CHECK_EQ(drain(*x).size(), std::size(kOpusSizes));
+
+  const Bytes files[] = {join(pages), read_file("sine440-vorbis-stereo.ogg"), opus, join(paged_again(pages, 2))};
+  int opened = 0;
+  size_t samples = 0;
+  for (int round = 0; round < 2000; ++round) {
+    Bytes file = files[size_t(round) % std::size(files)];
+    const size_t from = round % 3 == 0 ? 0 : file.size() / 3 * 2, span = file.size() - from;  // the headers too, or the sound
+    for (int i = 0; i < 1 + round % 13; ++i) file[from + random() % span] = uint8_t(round % 5 ? random() : 0xff);
+    if (round % 7 == 0) file.resize(random() % file.size());
+    const size_t size = file.size();
+    x = open(std::move(file));
+    if (!x || x->track_count() == 0) continue;
+    opened++;
+    CHECK(x->select_track(0));
+    for (int64_t time : {int64_t(0), int64_t(123456), int64_t(random()), INT64_MAX}) {
+      x->seek_to(time, SeekMode::kClosestSync);
+      current(*x);
+    }
+    x->seek_to(0, SeekMode::kClosestSync);
+    const auto got = drain(*x);
+    size_t total = 0;
+    for (const Got& g : got) total += g.bytes.size();
+    CHECK(total <= size + 4 * got.size());
+    samples += got.size();
+  }
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+  std::printf("  %d fichiers abîmés ouverts, %zu échantillons, %lld ms\n", opened, samples, static_cast<long long>(ms));
+  CHECK(opened > 500);
+  CHECK(ms < 30000);
+}

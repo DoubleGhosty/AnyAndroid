@@ -48,6 +48,8 @@ add_library(aa_bridge STATIC
   media_extractor.cpp
   media_mp3_extractor.cpp
   media_mp3_decoder.cpp
+  media_ogg_extractor.cpp
+  media_vorbis.cpp
   mediandk_native.cpp
   aaudio_native.cpp
   aaudio_stream.cpp

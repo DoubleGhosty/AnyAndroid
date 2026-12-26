@@ -91,8 +91,14 @@ public final class MediaExtractorProbe {
     }
   }
 
+  /** In hexadecimal, or for more than 64 bytes (Vorbis's codebooks) their number and CRC-32. */
   static String hex(ByteBuffer b) {
     ByteBuffer d = b.duplicate();
+    if (d.remaining() > 64) {
+      byte[] all = new byte[d.remaining()];
+      d.get(all);
+      return "(" + all.length + " octets, CRC-32 " + crc(all, all.length) + ")";
+    }
     StringBuilder s = new StringBuilder();
     while (d.hasRemaining()) s.append(String.format("%02x", d.get() & 0xFF));
     return s.toString();
