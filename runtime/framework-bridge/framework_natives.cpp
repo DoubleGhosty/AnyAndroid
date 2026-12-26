@@ -71,8 +71,7 @@ void register_log_clock_trace(rt::NativeRegistry& r) {
     std::string tag = a.h(2) ? rt.string_utf8(a.h(2)) : "";
     std::string msg = a.h(3) ? rt.string_utf8(a.h(3)) : "";
     std::string line = std::string(1, level) + "/" + tag + ": " + msg + "\n";
-    std::fwrite(line.data(), 1, line.size(), stderr);
-    std::fflush(stderr);
+    aa::log::write_standard(2, line);
     return rt::ret_int(int32_t(line.size()));
   }, S::kPartial, "journal écrit sur la sortie d'erreur (format logcat)");
   // __android_log_is_loggable (liblog/properties.cpp): log.tag.<TAG>, then persist.log.tag.<TAG>, then
@@ -352,7 +351,7 @@ bool dispatch_fd_events(Runtime& rt, int64_t ptr, Handle message_queue) {
   for (size_t i = 0; i < watched.size(); ++i) {
     int32_t fd = watched[i].first, re = revents[i];
     if (re < 0) {
-      std::fprintf(stderr, "E/MessageQueue: Error adding epoll events for fd %d: Operation not permitted\n", fd);
+      aa::log::print_error("E/MessageQueue: Error adding epoll events for fd %d: Operation not permitted\n", fd);
       NativeQueue& q = queue(rt, ptr);
       std::lock_guard<std::mutex> guard(q.lock);
       q.fd_events.erase(fd);
@@ -958,8 +957,8 @@ void register_process_binder(rt::NativeRegistry& r) {
       {
         std::lock_guard<std::mutex> guard(lock);
         if (told.insert(key).second) {
-          std::fprintf(stderr, "W/AnyAndroid: %s par le code de l'uid %d ignoré (réglage de sécurité de son propre processus)\n",
-                       api.c_str(), int(uid));
+          aa::log::print_error("W/AnyAndroid: %s par le code de l'uid %d ignoré (réglage de sécurité de son propre processus)\n",
+                               api.c_str(), int(uid));
         }
       }
       // The package's own code sees its provider where it asked for it (Photos refuses to

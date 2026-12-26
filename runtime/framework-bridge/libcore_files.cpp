@@ -20,6 +20,7 @@
 #endif
 
 #include "common/clock.h"
+#include "common/log.h"
 #include "framework-bridge/internal.h"
 #include "framework-bridge/native_memory.h"
 #include "vfs/vfs.h"
@@ -107,11 +108,7 @@ size_t read_fd(int32_t fd, std::span<uint8_t> out) {
 }
 
 size_t write_fd(int32_t fd, std::span<const uint8_t> data) {
-  if (FILE* out = std_stream(fd)) {
-    size_t n = std::fwrite(data.data(), 1, data.size(), out);
-    std::fflush(out);
-    return n;
-  }
+  if (std_stream(fd)) return aa::log::write_standard(fd, {reinterpret_cast<const char*>(data.data()), data.size()});
   if (fd == 0) throw vfs::VfsError{vfs::kEBADF, "write"};
   return libcore_vfs().write(fd, data);
 }

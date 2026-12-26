@@ -5,13 +5,17 @@
 // arguments on the stack), the heap, strings, libm, files on the VFS (shared descriptors, Linux
 // errno), mutexes and condition variables across threads, clocks, libdl and liblog. FORTIFY and
 // abort end in the fatal handler: those calls run on a thread of their own that the handler ends.
+#include <fcntl.h>
+#include <io.h>
 #include <windows.h>
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <optional>
 #include <string>
@@ -21,6 +25,7 @@
 #include "bionic/bionic.h"
 #include "bionic/internal.h"
 #include "common/clock.h"
+#include "common/log.h"
 #include "elf/elf_loader.h"
 #include "test.h"
 #include "tzdata.h"
@@ -218,6 +223,52 @@ TEST(bionic_threads_and_clocks) {
   CHECK(host >= b && host - b < 1000);
   long long wall = fn<long long(AA_SYSV*)()>(lib, "wall_seconds")();
   CHECK(wall - clock::unix_millis() / 1000 <= 1 && clock::unix_millis() / 1000 - wall <= 1);
+}
+
+// What `write` puts on stderr: one entry per system write (a pipe of messages in its place). Another
+// process of the device writes on the same stderr: a line written in pieces may be cut by its own.
+std::vector<std::string> stderr_writes(const std::function<void()>& write) {
+  const std::string name = "\\\\.\\pipe\\aa-stderr-" + std::to_string(GetCurrentProcessId());
+  HANDLE in = CreateNamedPipeA(name.c_str(), PIPE_ACCESS_INBOUND, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 1, 0, 1 << 20, 0,
+                               nullptr);
+  HANDLE out = CreateFileA(name.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+  CHECK(in != INVALID_HANDLE_VALUE && out != INVALID_HANDLE_VALUE);
+  std::fflush(stderr);
+  const int fd = _open_osfhandle(intptr_t(out), _O_BINARY), saved = _dup(2);
+  _dup2(fd, 2);
+  _close(fd);
+  write();
+  std::fflush(stderr);
+  _dup2(saved, 2);
+  _close(saved);
+  std::vector<std::string> writes;
+  std::string message(1 << 16, '\0');
+  DWORD n = 0;
+  while (ReadFile(in, message.data(), DWORD(message.size()), &n, nullptr)) writes.push_back(message.substr(0, n));
+  CloseHandle(in);
+  return writes;
+}
+
+TEST(bionic_log_lines_are_single_writes) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_bionictest.so");
+  bionic::process().log = nullptr;  // liblog's own output
+  std::vector<std::string> writes = stderr_writes([&] { fn<int(AA_SYSV*)()>(lib, "log_messages")(); });
+  CHECK_EQ(writes.size(), size_t(2));
+  for (const std::string& line : writes) CHECK(line.size() > 10 && line.back() == '\n');
+  // Around the buffer print_error has on the stack and the C runtime's (4096 bytes), odd and even;
+  // then write(2), as a library or Java's FileOutputStream uses it.
+  for (size_t size : {size_t(1), size_t(80), size_t(81), size_t(1023), size_t(1024), size_t(4097), size_t(9000)}) {
+    const std::string text(size, 'x');
+    writes = stderr_writes([&] { log::print_error("%s:%d\n", text.c_str(), 7); });
+    CHECK_EQ(writes.size(), size_t(1));
+    CHECK(writes[0] == text + ":7\n");
+    int64_t written = 0;
+    writes = stderr_writes([&] { written = shim<int64_t(AA_SYSV*)(int, const void*, size_t)>("write")(2, text.data(), text.size()); });
+    CHECK_EQ(written, int64_t(size));
+    CHECK_EQ(writes.size(), size_t(1));
+    CHECK(writes[0] == text);
+  }
 }
 
 TEST(bionic_dl_log_and_exit_handlers) {

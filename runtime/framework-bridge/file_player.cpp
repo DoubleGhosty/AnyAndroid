@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "common/clock.h"
+#include "common/log.h"
 #include "framework-bridge/audio_flinger.h"
 #include "framework-bridge/media_codec_mf.h"
 
@@ -33,8 +34,7 @@ constexpr int32_t kMediaErrorUnknown = 1, kInfoPlayAudioError = 804, kInfoPlayVi
 constexpr int32_t kUnknownError = std::numeric_limits<int32_t>::min();
 
 void log_line(const std::string& line) {
-  std::fwrite(line.data(), 1, line.size(), stderr);
-  std::fflush(stderr);
+  aa::log::write_standard(2, line);
 }
 
 int32_t int_of(const media::Format& f, const char* key, int32_t otherwise = 0) {

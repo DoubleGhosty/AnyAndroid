@@ -257,7 +257,7 @@ void register_system(rt::NativeRegistry& r) {
   r.bind(sys, "log", "(CLjava/lang/String;Ljava/lang/Throwable;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::string line = std::string("System.") + char(a.raw(0)) + ": " + (a.h(1) ? rt.string_utf8(a.h(1)) : "null") + "\n";
     if (a.h(2)) line += rt.describe_throwable(a.h(2));
-    std::fwrite(line.data(), 1, line.size(), stderr);
+    aa::log::write_standard(2, line);
     return 0;
   });
   r.bind(sys, "mapLibraryName", "(Ljava/lang/String;)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -950,8 +950,7 @@ void register_vm(rt::NativeRegistry& r) {
       Handle text = Handle(rt.call_virtual(a.h(2), "toString", "()Ljava/lang/String;"));
       if (text != kNull) line += std::string(1, prio >= 0 && prio < 8 ? levels[prio] : '?') + "/Log: " + rt.string_utf8(text) + "\n";
     }
-    std::fwrite(line.data(), 1, line.size(), stderr);
-    std::fflush(stderr);
+    aa::log::write_standard(2, line);
     return 0;
   }, S::kPartial, "journal sur la sortie d'erreur ; l'exception sur une ligne");
 

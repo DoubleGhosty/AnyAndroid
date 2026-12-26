@@ -29,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/log.h"
 #include "common/text.h"
 #include "framework-bridge/handles.h"
 #include "framework-bridge/internal.h"
@@ -144,8 +145,7 @@ std::shared_ptr<Entry> entry_of(Runtime& rt, Handle thiz) {
 }
 
 void log_line(const std::string& line) {
-  std::fwrite(line.data(), 1, line.size(), stderr);
-  std::fflush(stderr);
+  aa::log::write_standard(2, line);
 }
 
 // initMediaExtractor: the extractor for the source; false when MediaExtractorFactory finds none.

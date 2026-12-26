@@ -12,6 +12,7 @@
 // unused; the handle is kind-tagged and bounded (handles.h). DEX files are
 // read through the process VFS, never from a host path, and the bytes kept
 // alive for opened files are capped.
+#include "common/log.h"
 #include "framework-bridge/internal.h"
 
 #include <cstdio>
@@ -255,7 +256,7 @@ Handle open_dex_file(Runtime& rt, NativeArgs& a) {
   } catch (const vfs::VfsError&) {
   }
   if (writable) {
-    std::fprintf(stderr, "E/DexFile: Attempt to load writable dex file: %s\n", path.c_str());
+    aa::log::print_error("E/DexFile: Attempt to load writable dex file: %s\n", path.c_str());
     constexpr uint64_t kEnforceReadOnlyJavaDcl = 218865702;
     if (rt.call_static("Landroid/compat/Compatibility;", "isChangeEnabled", "(J)Z",
                        {uint32_t(kEnforceReadOnlyJavaDcl), uint32_t(kEnforceReadOnlyJavaDcl >> 32)})) {

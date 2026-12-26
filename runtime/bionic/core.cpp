@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "bionic/internal.h"
+#include "common/log.h"
 
 namespace aa::bionic {
 
@@ -98,8 +99,7 @@ int& error_number() {
 
 void fatal(const std::string& message) {
   if (state().fatal) state().fatal(message);
-  std::fprintf(stderr, "F/libc: %s\n", message.c_str());
-  std::fflush(stderr);
+  aa::log::print_error("F/libc: %s\n", message.c_str());
   std::abort();
 }
 

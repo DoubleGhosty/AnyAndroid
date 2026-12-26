@@ -1,6 +1,14 @@
 #include "common/log.h"
 
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
+#include <algorithm>
 #include <chrono>
+#include <cstdarg>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
@@ -99,7 +107,7 @@ void write(Level l, std::string_view component, std::string_view message, std::s
   line += message;
   if (!api.empty()) line += " {" + std::string(api) + "}";
   line.push_back('\n');
-  std::fwrite(line.data(), 1, line.size(), stderr);
+  write_standard(2, line);
 
   if (s.jsonl.is_open()) {
     JsonWriter w(false);
@@ -115,6 +123,45 @@ void write(Level l, std::string_view component, std::string_view message, std::s
     s.jsonl << w.str() << '\n';
     s.jsonl.flush();
   }
+}
+
+size_t write_standard(int fd, std::string_view bytes) {
+  FILE* stream = fd == 1 ? stdout : stderr;
+  std::fflush(stream);
+#ifdef _WIN32
+  const int host = _fileno(stream);  // negative in a process without this output
+#else
+  const int host = fileno(stream);
+#endif
+  size_t done = 0;
+  while (host >= 0 && done < bytes.size()) {
+    const size_t left = std::min<size_t>(bytes.size() - done, 1u << 30);
+#ifdef _WIN32
+    const int n = _write(host, bytes.data() + done, static_cast<unsigned>(left));
+#else
+    const ssize_t n = ::write(host, bytes.data() + done, left);
+#endif
+    if (n <= 0) break;
+    done += size_t(n);
+  }
+  return done;
+}
+
+void print_error(const char* format, ...) {
+  char small[1024];  // no allocation for the usual line: some callers are out of memory or handle a fault
+  va_list ap, again;
+  va_start(ap, format);
+  va_copy(again, ap);
+  const int n = std::vsnprintf(small, sizeof small, format, ap);
+  va_end(ap);
+  if (n >= int(sizeof small)) {
+    std::string text(size_t(n) + 1, '\0');
+    std::vsnprintf(text.data(), text.size(), format, again);
+    write_standard(2, {text.data(), size_t(n)});
+  } else if (n > 0) {
+    write_standard(2, {small, size_t(n)});
+  }
+  va_end(again);
 }
 
 }  // namespace aa::log

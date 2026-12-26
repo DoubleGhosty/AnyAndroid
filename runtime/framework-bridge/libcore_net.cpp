@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "bionic/bionic.h"
+#include "common/log.h"
 #include "dex-engine/jni.h"
 #include "common/linux_net.h"
 #include "common/text.h"
@@ -3627,7 +3628,7 @@ void register_file_observer(rt::NativeRegistry& r) {
           rt.call_virtual(self, "onEvent", "(IILjava/lang/String;)V", {uint32_t(wd), mask, path});
         } catch (const rt::JavaThrow& t) {
           // ExceptionDescribe then ExceptionClear, as the C code does.
-          std::fprintf(stderr, "%s\n", rt.describe_throwable(t.exception).c_str());
+          aa::log::print_error("%s\n", rt.describe_throwable(t.exception).c_str());
         }
         at += 16 + len;
       }

@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/log.h"
 #include "framework-bridge/gl_host.h"
 #include "framework-bridge/gles_host.h"
 #include "framework-bridge/internal.h"
@@ -37,7 +38,7 @@ using gl::GlProc;  // the ES function of a name (gles_host.h)
 uint64_t no_context(const char* name) {
   static std::atomic<bool> logged{false};
   if (!logged.exchange(true)) {
-    std::fprintf(stderr, "E/libEGL: call to OpenGL ES API with no current context (logged once) (%s)\n", name);
+    aa::log::print_error("E/libEGL: call to OpenGL ES API with no current context (logged once) (%s)\n", name);
   }
   return 0;
 }

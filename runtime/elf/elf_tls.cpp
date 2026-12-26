@@ -13,6 +13,8 @@
 #include <set>
 #include <vector>
 
+#include "common/log.h"
+
 namespace aa::elf {
 
 namespace {
@@ -118,9 +120,9 @@ LONG CALLBACK on_fault(EXCEPTION_POINTERS* e) {
     if (patch(rip, *a)) return EXCEPTION_CONTINUE_EXECUTION;
   }
   if (a && reported_sites().insert(rip).second) {
-    std::fprintf(stderr, "[AnyAndroid] accès %%fs non pris en charge dans %s (+0x%llx, adresse 0x%llx)\n",
-                 range->second.library.c_str(), static_cast<unsigned long long>(rip - range->first),
-                 static_cast<unsigned long long>(fault));
+    aa::log::print_error("[AnyAndroid] accès %%fs non pris en charge dans %s (+0x%llx, adresse 0x%llx)\n",
+                         range->second.library.c_str(), static_cast<unsigned long long>(rip - range->first),
+                         static_cast<unsigned long long>(fault));
   }
   return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -284,13 +286,13 @@ AA_SYSV void* tls_get_addr(const TlsIndex* index) {
     if (id && id <= modules().size()) m = modules()[id - 1];
   }
   if (!m.alive) {
-    std::fprintf(stderr, "[AnyAndroid] __tls_get_addr : module TLS %zu inconnu ou déchargé\n", id);
+    aa::log::print_error("[AnyAndroid] __tls_get_addr : module TLS %zu inconnu ou déchargé\n", id);
     std::abort();
   }
   size_t align = std::max<size_t>(m.align, alignof(std::max_align_t));
   void* block = _aligned_malloc(std::max<size_t>(m.mem_size, 1), align);
   if (!block) {
-    std::fprintf(stderr, "[AnyAndroid] __tls_get_addr : mémoire insuffisante (%zu octets)\n", m.mem_size);
+    aa::log::print_error("[AnyAndroid] __tls_get_addr : mémoire insuffisante (%zu octets)\n", m.mem_size);
     std::abort();
   }
   std::memcpy(block, m.image, m.file_size);

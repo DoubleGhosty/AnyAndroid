@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "bionic/bionic.h"
+#include "common/log.h"
 #include "dex-engine/jni.h"
 #include "elf/elf_loader.h"  // AA_SYSV
 #include "framework-bridge/internal.h"
@@ -733,14 +734,14 @@ jlong AA_SYSV na_load(JNIEnv* env, jobject thiz, jstring path, jstring function,
   const std::string library = j.utf8(path), name = j.utf8(function);
   with_runtime([&] { create = native_library_symbol(*g_runtime.load(), library, name, g_error); });
   if (!create) {
-    std::fprintf(stderr, "W/NativeActivity: %s\n", g_error.c_str());
+    aa::log::print_error("W/NativeActivity: %s\n", g_error.c_str());
     return 0;
   }
   auto code = std::make_unique<NativeCode>();
   code->main_queue = message_queue_of(j, message_queue);
   if (code->main_queue == 0) {
     g_error = "Unable to retrieve native MessageQueue";
-    std::fprintf(stderr, "W/NativeActivity: %s\n", g_error.c_str());
+    aa::log::print_error("W/NativeActivity: %s\n", g_error.c_str());
     return 0;
   }
   code->callbacks = &code->table;

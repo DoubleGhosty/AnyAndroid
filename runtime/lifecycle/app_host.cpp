@@ -395,8 +395,7 @@ void ConsoleHost::start_activity(Handle, Handle) {
 
 void ConsoleHost::console(bool is_err, const std::string& utf8) {
   std::string line = utf8 + "\n";
-  std::fwrite(line.data(), 1, line.size(), is_err ? stderr : stdout);
-  std::fflush(is_err ? stderr : stdout);
+  log::write_standard(is_err ? 2 : 1, line);
 }
 
 void ConsoleHost::logcat(char level, const std::string& tag, const std::string& message) {

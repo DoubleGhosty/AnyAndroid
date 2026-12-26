@@ -44,6 +44,8 @@ add_test(NAME unit COMMAND aa_unit_tests)
 # Every HandleTable has its own kind tag (framework-bridge/handles.h).
 add_test(NAME handle-kinds COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
   -P ${CMAKE_CURRENT_SOURCE_DIR}/check_handle_kinds.cmake)
+add_test(NAME standard-output COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/check_standard_output.cmake)
 
 add_executable(aa_fuzz fuzz/fuzz_apk.cpp)
 target_link_libraries(aa_fuzz PRIVATE aa_apk aa_dex)
@@ -583,7 +585,10 @@ if(AA_LIBCORE_DIR)
       set_tests_properties(e2e-process-video-view PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # MediaPlayer on a SurfaceTexture that the probe reads (MediaPlayerProbe): size, tracks, the ways to
       # seek, pause, the end, looping, no surface, stop and prepare, reset. Skipped without an OpenGL driver.
+      # setDataSource starts MediaProvider in its own process (as process-sound): what it prints comes
+      # when it is ready, before or after the first answers of the player.
       aa_e2e(process-media-player-video CODE 0 GOLDEN process-media-player-video.txt
+        UNORDERED "com[.]android[.]providers[.]media"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX} ${video_push}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.MediaPlayerProbe)
       set_tests_properties(e2e-process-media-player-video PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")

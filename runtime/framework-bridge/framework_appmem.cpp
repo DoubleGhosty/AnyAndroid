@@ -13,6 +13,7 @@
 // mapping's name (process_ipc.cpp).
 #include <windows.h>
 
+#include "common/log.h"
 #include "framework-bridge/internal.h"
 
 #include <algorithm>
@@ -219,13 +220,13 @@ void register_appmem_natives(rt::NativeRegistry& r) {
            const std::string path = rt.string_utf8(a.h(0));
            const int64_t project = a.i64(1);
            if (project > int64_t(UINT32_MAX)) {
-             std::fprintf(stderr, "E/StorageManager: Invalid project id: %lld\n", static_cast<long long>(project));
+             aa::log::print_error("E/StorageManager: Invalid project id: %lld\n", static_cast<long long>(project));
              return rt::ret_bool(false);
            }
            try {
              libcore_vfs().stat(path);
            } catch (const vfs::VfsError&) {
-             std::fprintf(stderr, "E/StorageManager: Failed to open %s to set project id.\n", path.c_str());
+             aa::log::print_error("E/StorageManager: Failed to open %s to set project id.\n", path.c_str());
              return rt::ret_bool(false);
            }
            return rt::ret_bool(true);

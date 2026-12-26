@@ -30,6 +30,7 @@
 #include <thread>
 
 #include "aa_webview2_uuids.h"
+#include "common/log.h"
 #endif
 
 namespace aa::webview {
@@ -290,7 +291,7 @@ void pump_until(const char* what, const std::function<bool()>& done) {
   while (!done()) {
     if (!reported && GetTickCount64() - start > 5000) {
       reported = true;
-      std::fprintf(stderr, "[AnyAndroid] WebView2 : %s synchrone de la page en attente de Java depuis 5 s\n", what);
+      aa::log::print_error("[AnyAndroid] WebView2 : %s synchrone de la page en attente de Java depuis 5 s\n", what);
     }
     MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
     MSG m;
@@ -323,7 +324,7 @@ void with_env(std::function<void()> fn) {
       handler<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, HRESULT, ICoreWebView2Environment*>(
           [fail](HRESULT r, ICoreWebView2Environment* env) -> HRESULT {
             if (FAILED(r) || !env) {
-              std::fprintf(stderr, "[AnyAndroid] WebView2 : environnement refusé (0x%08lx)\n", r);
+              aa::log::print_error("[AnyAndroid] WebView2 : environnement refusé (0x%08lx)\n", r);
               fail();
               return S_OK;
             }

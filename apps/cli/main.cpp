@@ -76,13 +76,12 @@ constexpr int kRefused = 4;      // incompatible APK, launch refused
 constexpr int kDeclined = 5;     // the user did not confirm the launch
 
 void out(const std::string& s) {
-  std::fwrite(s.data(), 1, s.size(), stdout);
-  std::fflush(stdout);
+  aa::log::write_standard(1, s);
 }
 
 void err(const std::string& s) {
   std::string line = "anyandroid : " + s + "\n";
-  std::fwrite(line.data(), 1, line.size(), stderr);
+  aa::log::write_standard(2, line);
 }
 
 void usage() {
@@ -1136,7 +1135,7 @@ int cmd_exec(const Args& a) {
   // Java SE semantics for console programs: report and let the thread die.
   runtime.on_uncaught_exception = [&](rt::VmThread* t, rt::Handle exception) {
     std::string d = "Exception in thread \"" + t->name + "\" " + runtime.describe_throwable(exception);
-    std::fwrite(d.data(), 1, d.size(), stderr);
+    aa::log::write_standard(2, d);
     code = kAppError;
   };
   int exit_code = -1;
@@ -1929,7 +1928,7 @@ int cmd_elf_exec(const Args& a) {
   try {
     exe = v->read_file(path, 512u << 20);
   } catch (const std::exception& e) {
-    std::fprintf(stderr, "CANNOT LINK EXECUTABLE \"%s\": %s\n", argv[0].c_str(), e.what());
+    aa::log::print_error("CANNOT LINK EXECUTABLE \"%s\": %s\n", argv[0].c_str(), e.what());
     return 1;
   }
 #ifdef AA_HAVE_ARM64
@@ -1967,8 +1966,7 @@ int cmd_elf_exec(const Args& a) {
   }
   // abort(), FORTIFY: the message, then the end a SIGABRT gives (wait status 0x80 + 6 for Java).
   p.fatal = [](const std::string& message) {
-    std::fprintf(stderr, "F/libc: %s\n", message.c_str());
-    std::fflush(stderr);
+    aa::log::print_error("F/libc: %s\n", message.c_str());
     TerminateProcess(GetCurrentProcess(), 0x80 + 6);
     for (;;) {
     }
@@ -2005,8 +2003,7 @@ int cmd_elf_exec(const Args& a) {
       std::memcpy(&e_entry, s.exe->data() + 24, 8);
       entry = lib.base() + uintptr_t(e_entry);
     } catch (const std::exception& e) {
-      std::fprintf(stderr, "CANNOT LINK EXECUTABLE \"%s\": %s\n", s.path->c_str(), e.what());
-      std::fflush(stderr);
+      aa::log::print_error("CANNOT LINK EXECUTABLE \"%s\": %s\n", s.path->c_str(), e.what());
       return 1;
     }
     reinterpret_cast<void(AA_SYSV*)()>(entry)();  // crtbegin's _start: never returns (exit)

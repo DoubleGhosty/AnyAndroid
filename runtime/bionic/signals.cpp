@@ -35,6 +35,7 @@
 #include <memory>
 #include <mutex>
 
+#include "common/log.h"
 #include "elf/elf_tls.h"
 #include "internal.h"
 
@@ -149,9 +150,8 @@ bool ignored_by_default(int sig) {
   return sig == 17 || sig == 18 || sig == 23 || sig == 28 || (sig >= 19 && sig <= 22);
 }
 [[noreturn]] void terminate_by(int sig, int code) {
-  std::fprintf(stderr, "F/libc: Fatal signal %d (%s), code %d in tid %lu\n", sig, name_of(sig), code,
-               GetCurrentThreadId());
-  std::fflush(stderr);
+  aa::log::print_error("F/libc: Fatal signal %d (%s), code %d in tid %lu\n", sig, name_of(sig), code,
+                       GetCurrentThreadId());
   TerminateProcess(GetCurrentProcess(), UINT(128 + sig));
   for (;;) {
   }

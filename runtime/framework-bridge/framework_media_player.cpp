@@ -42,6 +42,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/log.h"
 #include "common/text.h"
 #include "framework-bridge/audio_flinger.h"
 #include "framework-bridge/file_player.h"
@@ -142,8 +143,7 @@ std::shared_ptr<Player> player(Runtime& rt, Handle thiz) {
 }
 
 void log_line(const std::string& line) {
-  std::fwrite(line.data(), 1, line.size(), stderr);
-  std::fflush(stderr);
+  aa::log::write_standard(2, line);
 }
 
 void post_to_java(Runtime& rt, Handle weak, int32_t msg, int32_t ext1, int32_t ext2) {

@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "bionic/internal.h"
+#include "common/log.h"
 
 namespace aa::bionic {
 
@@ -32,8 +33,7 @@ void sink(int priority, const char* tag, std::string message) {
   }
   static const char levels[] = "??VDIWEFS";
   char level = priority >= 0 && priority < 9 ? levels[priority] : '?';
-  std::fprintf(stderr, "%c/%.*s: %s\n", level, int(t.size()), t.data(), message.c_str());
-  std::fflush(stderr);
+  aa::log::print_error("%c/%.*s: %s\n", level, int(t.size()), t.data(), message.c_str());
 }
 
 constexpr int kLogVerbose = 2;
@@ -79,8 +79,7 @@ int AA_SYSV bi_log_buf_print(int log_id, int priority, const char* tag, const ch
     text = "Unspecified assertion failed";
   }
   if (text.size() >= kLogBufSize) text.resize(kLogBufSize - 1);
-  std::fprintf(stderr, "%s\n", text.c_str());
-  std::fflush(stderr);
+  aa::log::print_error("%s\n", text.c_str());
   sink(kLogFatal, tag, text);
   fatal(text);
 }
@@ -113,7 +112,7 @@ void AA_SYSV bi_vsyslog(int priority, const char* fmt, SysvVaList* ap) {
   sink(android, tag, line);
   if (g_syslog_options & kLogPerror) {
     bool newline = !line.empty() && line.back() == '\n';
-    std::fprintf(stderr, "%s: %s%s", tag, line.c_str(), newline ? "" : "\n");
+    aa::log::print_error("%s: %s%s", tag, line.c_str(), newline ? "" : "\n");
   }
 }
 void AA_SYSV bi_syslog(int priority, const char* fmt, ...) {

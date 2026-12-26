@@ -26,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/log.h"
 #include "dex-engine/jni.h"
 #include "elf/elf_loader.h"  // AA_SYSV
 #include "framework-bridge/egl_core.h"
@@ -52,11 +53,11 @@ void no_context(const char* name) {
   thread_local bool logged = false;
   if (logged) return;
   logged = true;
-  std::fprintf(stderr, "E/libEGL: call to OpenGL ES API with no current context (logged once per thread) (%s)\n", name);
+  aa::log::print_error("E/libEGL: call to OpenGL ES API with no current context (logged once per thread) (%s)\n", name);
 }
 
 void no_function(const char* name) {
-  std::fprintf(stderr, "E/libEGL: called unimplemented OpenGL ES API (%s)\n", name);
+  aa::log::print_error("E/libEGL: called unimplemented OpenGL ES API (%s)\n", name);
 }
 
 template <typename R>

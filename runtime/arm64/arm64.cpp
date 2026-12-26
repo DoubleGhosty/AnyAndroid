@@ -1,6 +1,7 @@
 // See arm64.h.
 #include "arm64/arm64.h"
 
+#include "common/log.h"
 #include "elf/elf_loader.h"
 #include "elf/elf_tls.h"
 #include "arm64/guest_abi.h"
@@ -973,8 +974,7 @@ extern "C" __attribute__((sysv_abi)) void aa_arm64_guest_call(HostCall* c) {
   try {
     thread().enter(uintptr_t(c->fn), r);
   } catch (const std::exception& e) {
-    std::fprintf(stderr, "[AnyAndroid] code AArch64 appelé par l'hôte : %s\n", e.what());
-    std::fflush(stderr);
+    aa::log::print_error("[AnyAndroid] code AArch64 appelé par l'hôte : %s\n", e.what());
     std::abort();
   }
   c->rax = r.x0;

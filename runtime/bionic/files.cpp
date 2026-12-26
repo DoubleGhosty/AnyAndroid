@@ -19,6 +19,7 @@
 #include <vector>
 #include "common/clock.h"
 #include "bionic/internal.h"
+#include "common/log.h"
 #include "vfs/vfs.h"
 
 namespace aa::bionic {
@@ -389,11 +390,7 @@ int64_t fd_read(int fd, void* buf, size_t n) {
 
 int64_t fd_write(int fd, const void* buf, size_t n) {
   if (int64_t r = socket_write(fd, buf, n); r != -2) return r;
-  if (FILE* out = std_stream(fd)) {
-    size_t done = std::fwrite(buf, 1, n, out);
-    std::fflush(out);
-    return int64_t(done);
-  }
+  if (std_stream(fd)) return int64_t(aa::log::write_standard(fd, {static_cast<const char*>(buf), n}));
   if (fd == 0) return fail(kEBADF);
   return on_vfs<int64_t>(-1, [&](vfs::Vfs& v) { return int64_t(v.write(fd, {static_cast<const uint8_t*>(buf), n})); });
 }
