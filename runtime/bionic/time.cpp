@@ -43,9 +43,28 @@ int64_t thread_cpu_nanos() {
   FILETIME c, e, k, u;
   return GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u) ? filetime_nanos(k, u) : 0;
 }
+// The clocks of pthread_getcpuclockid and clock_getcpuclockid: the id of a thread or process of ours
+// (0: the caller), negated, above three bits: 4 for a thread, then 2 (CPUCLOCK_SCHED; 0 and 1, the
+// kernel's profiling clocks, count the same time here). -1 when it is gone.
+int64_t dynamic_cpu_nanos(int id) {
+  const DWORD who = DWORD(~(id >> 3));
+  if ((id & 3) == 3) return -1;
+  if (!(id & 4)) return who == 0 || who == GetCurrentProcessId() ? process_cpu_nanos() : -1;
+  if (who == 0) return thread_cpu_nanos();
+  const HANDLE thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, who);
+  if (!thread) return -1;
+  FILETIME c, e, k, u;
+  const bool ours = GetProcessIdOfThread(thread) == GetCurrentProcessId() && GetThreadTimes(thread, &c, &e, &k, &u);
+  CloseHandle(thread);
+  return ours ? filetime_nanos(k, u) : -1;
+}
 
 int AA_SYSV bi_clock_gettime(int id, Timespec* ts) {
   int64_t ns;
+  if (id < 0) {
+    ns = dynamic_cpu_nanos(id);
+    if (ns < 0) return fail(kEINVAL);
+  } else
   switch (id) {
     case kRealtime:
     case kRealtimeCoarse: ns = clock::unix_millis() * 1000000; break;
@@ -63,7 +82,7 @@ int AA_SYSV bi_clock_gettime(int id, Timespec* ts) {
 }
 
 int AA_SYSV bi_clock_getres(int id, Timespec* ts) {
-  if (id < kRealtime || id > kBoottime) return fail(kEINVAL);
+  if (id > kBoottime || (id < 0 && dynamic_cpu_nanos(id) < 0)) return fail(kEINVAL);
   if (ts) {
     ts->tv_sec = 0;
     ts->tv_nsec = (id == kRealtime || id == kRealtimeCoarse) ? 1000000 : 100;  // wall clock: ms
@@ -97,6 +116,32 @@ int AA_SYSV bi_nanosleep(const Timespec* req, Timespec* rem) {
   if (rem) *rem = {0, 0};  // never interrupted: no signals here
   return 0;
 }
+// clock_nanosleep: the error is the result. With TIMER_ABSTIME (1) the time is the clock's own.
+int AA_SYSV bi_clock_nanosleep(int id, int flags, const Timespec* req, Timespec* rem) {
+  if (id == kThreadCpu || id < 0 || id > kBoottime) return kEINVAL;
+  if (id == kProcessCpu || id == kRealtimeCoarse || id == kMonotonicCoarse) return 95;  // EOPNOTSUPP
+  if (!req) return kEFAULT;
+  if (req->tv_nsec < 0 || req->tv_nsec >= 1000000000 || req->tv_sec < 0) return kEINVAL;
+  int64_t ns = req->tv_sec * 1000000000 + req->tv_nsec;
+  const bool until = flags & 1;
+  if (until) ns -= id == kRealtime ? clock::unix_millis() * 1000000 : clock::monotonic_nanos();
+  sleep_nanos(ns);
+  if (rem && !until) *rem = {0, 0};
+  return 0;
+}
+int AA_SYSV bi_clock_getcpuclockid(int pid, int* clock) {
+  const int id = int((~uint32_t(pid) << 3) | 2);
+  if (dynamic_cpu_nanos(id) < 0) return kESRCH;
+  *clock = id;
+  return 0;
+}
+int AA_SYSV bi_thrd_sleep(const Timespec* duration, Timespec* rem) { return bi_nanosleep(duration, rem) ? -2 : 0; }
+// Setting the clocks needs CAP_SYS_TIME, which no application has.
+int AA_SYSV bi_clock_settime(int id, const Timespec* ts) {
+  if (id != kRealtime || !ts || ts->tv_nsec < 0 || ts->tv_nsec >= 1000000000) return fail(kEINVAL);
+  return fail(kEPERM);
+}
+int AA_SYSV bi_settimeofday(const Timeval*, const void*) { return fail(kEPERM); }
 int AA_SYSV bi_usleep(uint32_t us) {
   sleep_nanos(int64_t(us) * 1000);
   return 0;
@@ -120,6 +165,11 @@ void add_time(Table& t) {
   t["gettimeofday"] = addr(&bi_gettimeofday);
   t["time"] = addr(&bi_time);
   t["nanosleep"] = addr(&bi_nanosleep);
+  t["clock_nanosleep"] = addr(&bi_clock_nanosleep);
+  t["clock_getcpuclockid"] = addr(&bi_clock_getcpuclockid);
+  t["clock_settime"] = addr(&bi_clock_settime);
+  t["settimeofday"] = addr(&bi_settimeofday);
+  t["thrd_sleep"] = addr(&bi_thrd_sleep);
   t["usleep"] = addr(&bi_usleep);
   t["sleep"] = addr(&bi_sleep);
   t["clock"] = addr(&bi_clock);

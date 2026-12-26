@@ -2,6 +2,7 @@
 # objects loaded by runtime/elf.
 enable_language(ASM)  # setjmp.S
 add_library(aa_bionic STATIC
+  barriers.cpp
   calendar.cpp
   choreographer.cpp
   core.cpp

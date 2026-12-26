@@ -3,23 +3,59 @@
 // bionic's sizes and initializers (pthread.h at android-17.0.0_r1: pthread_mutex_t is 40 bytes,
 // PTHREAD_MUTEX_INITIALIZER and its recursive and error-checking variants put the type in bits
 // 14-15 of the first word), so statically initialized objects work without a call.
-// The waits are WaitOnAddress/WakeByAddress on those words.
-// Not here yet: pthread_create and pthread_join (G4-J6 runs native code on the runtime's
-// threads), key destructors at thread exit, timed waits, process-shared objects, rwlocks.
+// The waits are WaitOnAddress/WakeByAddress on those words; read-write locks and semaphores too, and
+// threads.h's mtx_t, cnd_t, tss_t and once_flag, which are those of pthread.h under other names.
+// Threads themselves: pthread.cpp. Barriers and spin locks: barriers.cpp. Not here: objects shared
+// between processes (the attribute is kept, the waits stay in the process).
 
 #include <windows.h>
 #include <bcrypt.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <vector>
 
 #include "common/clock.h"
 #include "bionic/internal.h"
+#include "bionic/waits.h"
 #include "elf/elf_tls.h"
 
 namespace aa::bionic {
+
+int check_timespec(const Timespec* at) {
+  if (!at) return 0;
+  if (at->tv_nsec < 0 || at->tv_nsec >= 1000000000) return kEINVAL;
+  return at->tv_sec < 0 ? kETIMEDOUT : 0;
+}
+
+bool wait_until(std::atomic<uint32_t>& word, uint32_t value, const Timespec* at, bool realtime) {
+  auto* address = reinterpret_cast<volatile void*>(&word);
+  if (!at) {
+    WaitOnAddress(address, &value, sizeof(value), INFINITE);
+    return true;
+  }
+  constexpr int64_t kSecond = 1000000000, kEver = std::numeric_limits<int64_t>::max();
+  const int64_t due = at->tv_sec >= kEver / kSecond ? kEver : at->tv_sec * kSecond + at->tv_nsec;
+  for (;;) {
+    const int64_t left = due - (realtime ? clock::unix_millis() * 1000000 : clock::monotonic_nanos());
+    if (left <= 0) return false;
+    const auto ms = DWORD(std::min<int64_t>((left - 1) / 1000000 + 1, 0x7fffffff));
+    if (WaitOnAddress(address, &value, sizeof(value), ms) || GetLastError() != ERROR_TIMEOUT) return true;
+  }
+}
+
+int thread_error(int error) {
+  switch (error) {
+    case 0: return 0;           // thrd_success
+    case kENOMEM: return 3;     // thrd_nomem
+    case kETIMEDOUT: return 4;  // thrd_timedout
+    case kEBUSY: return 1;      // thrd_busy
+    default: return 2;          // thrd_error
+  }
+}
 
 namespace {
 
@@ -37,12 +73,6 @@ static_assert(sizeof(Mutex) == 40);
 constexpr uint32_t kTypeShift = 14, kTypeMask = 3u << kTypeShift, kLockMask = 3;
 
 int type_of(const Mutex* m) { return int((m->state.load(std::memory_order_relaxed) & kTypeMask) >> kTypeShift); }
-
-void wait_on(std::atomic<uint32_t>& word, uint32_t value) {
-  WaitOnAddress(reinterpret_cast<volatile void*>(&word), &value, sizeof(value), INFINITE);
-}
-void wake_one(std::atomic<uint32_t>& word) { WakeByAddressSingle(reinterpret_cast<void*>(&word)); }
-void wake_all(std::atomic<uint32_t>& word) { WakeByAddressAll(reinterpret_cast<void*>(&word)); }
 
 int AA_SYSV bi_mutex_init(Mutex* m, const int64_t* attr) {
   int type = attr ? int(*attr & 0xf) : kNormal;
@@ -66,33 +96,38 @@ bool try_take(Mutex* m) {
   return m->state.compare_exchange_strong(expected, type_bits | 1, std::memory_order_acquire);
 }
 
-void take(Mutex* m) {
-  if (try_take(m)) return;
-  uint32_t type_bits = m->state.load(std::memory_order_relaxed) & kTypeMask;
-  for (;;) {
-    uint32_t s = m->state.exchange(type_bits | 2, std::memory_order_acquire);
-    if ((s & kLockMask) == 0) return;  // was free: ours, marked contended
-    wait_on(m->state, type_bits | 2);
-  }
-}
-
 void give(Mutex* m) {
   uint32_t type_bits = m->state.load(std::memory_order_relaxed) & kTypeMask;
   uint32_t s = m->state.exchange(type_bits, std::memory_order_release);
   if ((s & kLockMask) == 2) wake_one(m->state);
 }
 
-int AA_SYSV bi_mutex_lock(Mutex* m) {
-  uint32_t self = GetCurrentThreadId();
-  int type = type_of(m);
+// Takes `m`, waiting until `at` on its clock (null: as long as it takes).
+int lock_until(Mutex* m, const Timespec* at, bool realtime) {
+  const uint32_t self = GetCurrentThreadId();
+  const int type = type_of(m);
   if (type != kNormal && m->owner.load(std::memory_order_relaxed) == self) {
     if (type == kErrorCheck) return kEDEADLK;
     ++m->count;
     return 0;
   }
-  take(m);  // a normal mutex locked again by its owner waits forever, as in bionic
+  // A normal mutex locked again by its owner waits, as in bionic.
+  if (!try_take(m)) {
+    if (int e = check_timespec(at)) return e;
+    const uint32_t contended = (m->state.load(std::memory_order_relaxed) & kTypeMask) | 2;
+    while (m->state.exchange(contended, std::memory_order_acquire) & kLockMask) {
+      if (!wait_until(m->state, contended, at, realtime)) return kETIMEDOUT;
+    }
+  }
   m->owner.store(self, std::memory_order_relaxed);
   return 0;
+}
+
+int AA_SYSV bi_mutex_lock(Mutex* m) { return lock_until(m, nullptr, false); }
+int AA_SYSV bi_mutex_timedlock(Mutex* m, const Timespec* at) { return lock_until(m, at, true); }
+int AA_SYSV bi_mutex_timedlock_monotonic(Mutex* m, const Timespec* at) { return lock_until(m, at, false); }
+int AA_SYSV bi_mutex_clocklock(Mutex* m, int clock, const Timespec* at) {
+  return clock == kClockRealtime || clock == kClockMonotonic ? lock_until(m, at, clock == kClockRealtime) : kEINVAL;
 }
 
 int AA_SYSV bi_mutex_trylock(Mutex* m) {
@@ -150,6 +185,15 @@ int AA_SYSV bi_mutexattr_getprotocol(const int64_t* attr, int* protocol) {
 }
 int AA_SYSV bi_mutexattr_gettype(const int64_t* attr, int* type) {
   *type = int(*attr & 0xf);
+  return 0;
+}
+int AA_SYSV bi_mutexattr_setpshared(int64_t* attr, int shared) {  // bit 4
+  if (shared != 0 && shared != 1) return kEINVAL;
+  *attr = (*attr & ~int64_t(0x10)) | (int64_t(shared) << 4);
+  return 0;
+}
+int AA_SYSV bi_mutexattr_getpshared(const int64_t* attr, int* shared) {
+  *shared = int((*attr >> 4) & 1);
   return 0;
 }
 
@@ -212,81 +256,89 @@ int AA_SYSV bi_cond_broadcast(Cond* c) {
   wake_all(c->sequence);
   return 0;
 }
-int AA_SYSV bi_cond_wait(Cond* c, Mutex* m) {
-  uint32_t seen = c->sequence.load(std::memory_order_acquire);
-  uint32_t depth = m->count;  // a recursive mutex is released and retaken as a whole
+// Waits for a signal until `at` on its clock (null: as long as it takes): ETIMEDOUT once it has
+// passed. A recursive mutex is released and retaken as a whole.
+int cond_wait_until(Cond* c, Mutex* m, const Timespec* at, bool realtime) {
+  if (int e = check_timespec(at)) return e;
+  const uint32_t seen = c->sequence.load(std::memory_order_acquire);
+  const uint32_t depth = m->count;
   m->count = 0;
-  int r = bi_mutex_unlock(m);
-  if (r) {
+  if (int e = bi_mutex_unlock(m)) {
     m->count = depth;
-    return r;
+    return e;
   }
-  wait_on(c->sequence, seen);  // returns at once if a signal came after `seen`
-  bi_mutex_lock(m);
-  m->count = depth;
-  return 0;
-}
-
-// pthread_cond_timedwait: `abstime` on the condition variable's clock (CLOCK_REALTIME by
-// default, CLOCK_MONOTONIC by pthread_condattr_setclock), ETIMEDOUT once it has passed.
-struct Timespec {
-  int64_t tv_sec, tv_nsec;
-};
-constexpr int kETIMEDOUT = 110;
-int AA_SYSV bi_cond_timedwait(Cond* c, Mutex* m, const Timespec* abstime) {
-  if (abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000) return kEINVAL;
-  uint32_t seen = c->sequence.load(std::memory_order_acquire);
-  uint32_t depth = m->count;
-  m->count = 0;
-  int r = bi_mutex_unlock(m);
-  if (r) {
-    m->count = depth;
-    return r;
-  }
-  int64_t deadline_ms = abstime->tv_sec * 1000 + abstime->tv_nsec / 1000000;
-  int64_t now_ms = (c->flags & kCondClockMask) ? clock::monotonic_nanos() / 1000000 : clock::unix_millis();
-  int64_t left = deadline_ms - now_ms;
-  bool timed_out = false;
-  if (left <= 0) {
-    timed_out = c->sequence.load(std::memory_order_acquire) == seen;
-  } else if (!WaitOnAddress(reinterpret_cast<volatile void*>(&c->sequence), &seen, sizeof(seen), DWORD(left)) &&
-             GetLastError() == ERROR_TIMEOUT) {
-    timed_out = c->sequence.load(std::memory_order_acquire) == seen;
-  }
+  // Returns at once if a signal came after `seen`.
+  const bool woken = wait_until(c->sequence, seen, at, realtime);
+  const bool timed_out = !woken && c->sequence.load(std::memory_order_acquire) == seen;
   bi_mutex_lock(m);
   m->count = depth;
   return timed_out ? kETIMEDOUT : 0;
 }
 
-// pthread_rwlock_t (56 bytes on LP64, PTHREAD_RWLOCK_INITIALIZER all zeros): the number of
-// readers, or kWriter while a writer holds it; waiters sleep on the word.
+int AA_SYSV bi_cond_wait(Cond* c, Mutex* m) { return cond_wait_until(c, m, nullptr, false); }
+// On the condition variable's clock: CLOCK_REALTIME, or CLOCK_MONOTONIC by pthread_condattr_setclock.
+int AA_SYSV bi_cond_timedwait(Cond* c, Mutex* m, const Timespec* at) {
+  return cond_wait_until(c, m, at, !(c->flags & kCondClockMask));
+}
+int AA_SYSV bi_cond_timedwait_monotonic(Cond* c, Mutex* m, const Timespec* at) { return cond_wait_until(c, m, at, false); }
+int AA_SYSV bi_cond_clockwait(Cond* c, Mutex* m, int clock, const Timespec* at) {
+  return clock == kClockRealtime || clock == kClockMonotonic ? cond_wait_until(c, m, at, clock == kClockRealtime) : kEINVAL;
+}
+
+// pthread_rwlockattr_t is a long: process-shared in bit 0, the kind in bit 1
+// (PTHREAD_RWLOCK_PREFER_READER_NP, or PREFER_WRITER_NONRECURSIVE_NP: a new reader lets a waiting
+// writer go first).
+int AA_SYSV bi_rwlockattr_init(int64_t* attr) {
+  *attr = 0;
+  return 0;
+}
+int AA_SYSV bi_rwlockattr_destroy(int64_t* attr) {
+  *attr = -1;
+  return 0;
+}
+template <int Bit>
+int AA_SYSV bi_rwlockattr_set(int64_t* attr, int value) {
+  if (value != 0 && value != 1) return kEINVAL;
+  *attr = (*attr & ~(int64_t(1) << Bit)) | (int64_t(value) << Bit);
+  return 0;
+}
+template <int Bit>
+int AA_SYSV bi_rwlockattr_get(const int64_t* attr, int* value) {
+  *value = int((*attr >> Bit) & 1);
+  return 0;
+}
+
+// pthread_rwlock_t (56 bytes on LP64, PTHREAD_RWLOCK_INITIALIZER all zeros): the number of readers,
+// or kWriter while a writer holds it. `serial` changes each time a waiter may go on; who waits reads
+// it before looking at the lock, so a change in between is not lost.
 struct RwLock {
   std::atomic<uint32_t> state;
   std::atomic<uint32_t> writer;  // Windows thread id of the writer
-  uint32_t reserved[12];
+  std::atomic<uint32_t> serial;
+  std::atomic<uint32_t> waiting_writers;
+  uint32_t prefer_writers;
+  uint32_t reserved[9];
 };
 static_assert(sizeof(RwLock) == 56);
 constexpr uint32_t kWriter = 0xffffffffu;
-int AA_SYSV bi_rwlock_init(RwLock* l, const void*) {
-  l->state.store(0);
-  l->writer.store(0);
+
+void let_waiters_look(RwLock* l) {
+  l->serial.fetch_add(1);
+  wake_all(l->serial);
+}
+int AA_SYSV bi_rwlock_init(RwLock* l, const int64_t* attr) {
+  std::memset(static_cast<void*>(l), 0, sizeof(*l));
+  l->prefer_writers = attr ? uint32_t((*attr >> 1) & 1) : 0;
   return 0;
 }
 int AA_SYSV bi_rwlock_destroy(RwLock* l) { return l->state.load() ? kEBUSY : 0; }
 int AA_SYSV bi_rwlock_tryrdlock(RwLock* l) {
-  uint32_t s = l->state.load(std::memory_order_relaxed);
-  while (s != kWriter && s < kWriter - 1) {
+  if (l->prefer_writers && l->waiting_writers.load()) return kEBUSY;
+  uint32_t s = l->state.load();
+  while (s < kWriter - 1) {
     if (l->state.compare_exchange_weak(s, s + 1, std::memory_order_acquire)) return 0;
   }
-  return kEBUSY;
-}
-int AA_SYSV bi_rwlock_rdlock(RwLock* l) {
-  if (l->writer.load(std::memory_order_relaxed) == GetCurrentThreadId()) return kEDEADLK;
-  for (;;) {
-    if (bi_rwlock_tryrdlock(l) == 0) return 0;
-    uint32_t s = l->state.load(std::memory_order_relaxed);
-    if (s == kWriter) wait_on(l->state, kWriter);
-  }
+  return s == kWriter ? kEBUSY : kEAGAIN;  // held by a writer; as many readers as can be counted
 }
 int AA_SYSV bi_rwlock_trywrlock(RwLock* l) {
   uint32_t zero = 0;
@@ -294,28 +346,48 @@ int AA_SYSV bi_rwlock_trywrlock(RwLock* l) {
   l->writer.store(GetCurrentThreadId(), std::memory_order_relaxed);
   return 0;
 }
-int AA_SYSV bi_rwlock_wrlock(RwLock* l) {
+// The lock by `attempt`, tried again at each change until `at` on its clock (null: no limit).
+int rwlock_until(RwLock* l, int(AA_SYSV* attempt)(RwLock*), const Timespec* at, bool realtime) {
   if (l->writer.load(std::memory_order_relaxed) == GetCurrentThreadId()) return kEDEADLK;
   for (;;) {
-    if (bi_rwlock_trywrlock(l) == 0) return 0;
-    uint32_t s = l->state.load(std::memory_order_relaxed);
-    if (s) wait_on(l->state, s);
+    const uint32_t serial = l->serial.load();
+    if (int e = attempt(l); e != kEBUSY) return e;
+    if (int e = check_timespec(at)) return e;
+    if (!wait_until(l->serial, serial, at, realtime)) return kETIMEDOUT;
   }
+}
+int read_until(RwLock* l, const Timespec* at, bool realtime) { return rwlock_until(l, bi_rwlock_tryrdlock, at, realtime); }
+int write_until(RwLock* l, const Timespec* at, bool realtime) {
+  if (bi_rwlock_trywrlock(l) == 0) return 0;
+  l->waiting_writers.fetch_add(1);
+  const int e = rwlock_until(l, bi_rwlock_trywrlock, at, realtime);
+  l->waiting_writers.fetch_sub(1);
+  if (e && l->prefer_writers) let_waiters_look(l);  // the readers that let this one go first
+  return e;
+}
+int AA_SYSV bi_rwlock_rdlock(RwLock* l) { return read_until(l, nullptr, false); }
+int AA_SYSV bi_rwlock_wrlock(RwLock* l) { return write_until(l, nullptr, false); }
+template <auto Until, bool Realtime>
+int AA_SYSV bi_rwlock_timed(RwLock* l, const Timespec* at) {
+  return Until(l, at, Realtime);
+}
+template <auto Until>
+int AA_SYSV bi_rwlock_clock(RwLock* l, int clock, const Timespec* at) {
+  return clock == kClockRealtime || clock == kClockMonotonic ? Until(l, at, clock == kClockRealtime) : kEINVAL;
 }
 int AA_SYSV bi_rwlock_unlock(RwLock* l) {
   uint32_t s = l->state.load(std::memory_order_relaxed);
+  if (s == 0) return kEPERM;
   if (s == kWriter) {
     if (l->writer.load(std::memory_order_relaxed) != GetCurrentThreadId()) return kEPERM;
     l->writer.store(0, std::memory_order_relaxed);
-    l->state.store(0, std::memory_order_release);
-    wake_all(l->state);
-    return 0;
+    l->state.store(0);
+    let_waiters_look(l);
+  } else if (l->state.fetch_sub(1) == 1) {
+    let_waiters_look(l);
   }
-  if (s == 0) return kEPERM;
-  if (l->state.fetch_sub(1, std::memory_order_release) == 1) wake_all(l->state);
   return 0;
 }
-
 
 // syscall(2) for the calls code issues directly: futex (FUTEX_WAIT and FUTEX_WAKE, private or
 // not, with a relative timeout; libc++'s atomic wait; FUTEX_WAIT_BITSET and FUTEX_WAKE_BITSET
@@ -336,20 +408,18 @@ int64_t AA_SYSV bi_syscall(int64_t number, ...) {
     if (op == 0 || op == 9) {  // FUTEX_WAIT, FUTEX_WAIT_BITSET
       if (*word != value) {
         result = fail(kEAGAIN);
+      } else if (check_timespec(timeout)) {
+        result = fail(kEINVAL);
       } else {
-        DWORD ms = INFINITE;
-        if (timeout && op == 0) {
-          ms = DWORD(timeout->tv_sec * 1000 + timeout->tv_nsec / 1000000);
-        } else if (timeout) {  // absolute deadline
-          int64_t deadline_ms = int64_t(timeout->tv_sec) * 1000 + int64_t(timeout->tv_nsec) / 1000000;
-          int64_t now_ms = (raw_op & 256) ? clock::unix_millis() : clock::monotonic_nanos() / 1000000;
-          ms = deadline_ms > now_ms ? DWORD(deadline_ms - now_ms) : 0;
+        Timespec due{};
+        if (timeout && op == 0) {  // a duration
+          const int64_t now = clock::monotonic_nanos();
+          due = {now / 1000000000 + timeout->tv_sec, now % 1000000000 + timeout->tv_nsec};
+          timeout = &due;
         }
-        if (!WaitOnAddress(word, &value, sizeof(value), ms) && GetLastError() == ERROR_TIMEOUT) {
-          result = fail(kETIMEDOUT);
-        } else {
-          result = 0;
-        }
+        const bool realtime = op == 9 && (raw_op & 256);
+        auto& futex = *reinterpret_cast<std::atomic<uint32_t>*>(const_cast<uint32_t*>(word));
+        result = wait_until(futex, value, timeout, realtime) ? 0 : fail(kETIMEDOUT);
       }
     } else if (op == 1 || op == 10) {  // FUTEX_WAKE, FUTEX_WAKE_BITSET: the count of woken waiters is
                                        // not known; report the request
@@ -444,40 +514,59 @@ int AA_SYSV bi_sched_yield() {
 
 // sem_t (semaphore.h): 16 bytes on LP64, opaque to its users; here its first word is the count,
 // waited on as the futex words above. pshared is accepted, the semaphore staying local to the
-// process (no memory shared with another one holds it here).
+// process (no memory shared with another one holds it here). Named semaphores do not exist on Android.
+constexpr unsigned kSemValueMax = 0x3fffffff;
 std::atomic<uint32_t>& sem_count(void* sem) { return *reinterpret_cast<std::atomic<uint32_t>*>(sem); }
 
 int AA_SYSV bi_sem_init(void* sem, int, unsigned value) {
-  if (value > 0x7fffffff) return fail(kEINVAL);  // SEM_VALUE_MAX
+  if (value > kSemValueMax) return fail(kEINVAL);
   std::memset(sem, 0, 16);
   sem_count(sem).store(value);
   return 0;
 }
 int AA_SYSV bi_sem_destroy(void*) { return 0; }
 int AA_SYSV bi_sem_post(void* sem) {
-  sem_count(sem).fetch_add(1);
-  wake_one(sem_count(sem));
+  auto& count = sem_count(sem);
+  uint32_t c = count.load();
+  do {
+    if (c == kSemValueMax) return fail(kEOVERFLOW);
+  } while (!count.compare_exchange_weak(c, c + 1));
+  wake_one(count);
   return 0;
 }
-int AA_SYSV bi_sem_wait(void* sem) {
-  auto& count = sem_count(sem);
-  for (;;) {
-    uint32_t c = count.load();
-    if (c > 0) {
-      if (count.compare_exchange_weak(c, c - 1)) return 0;
-      continue;
-    }
-    wait_on(count, 0);
-  }
-}
-int AA_SYSV bi_sem_trywait(void* sem) {
+bool try_decrement(void* sem) {
   auto& count = sem_count(sem);
   uint32_t c = count.load();
   while (c > 0) {
-    if (count.compare_exchange_weak(c, c - 1)) return 0;
+    if (count.compare_exchange_weak(c, c - 1)) return true;
   }
-  return fail(kEAGAIN);
+  return false;
 }
+int AA_SYSV bi_sem_trywait(void* sem) { return try_decrement(sem) ? 0 : fail(kEAGAIN); }
+int AA_SYSV bi_sem_wait(void* sem) {
+  while (!try_decrement(sem)) wait_on(sem_count(sem), 0);
+  return 0;
+}
+int sem_wait_until(void* sem, const Timespec* at, bool realtime) {
+  if (try_decrement(sem)) return 0;
+  if (int e = at ? check_timespec(at) : kEINVAL) return fail(e);
+  do {
+    if (!wait_until(sem_count(sem), 0, at, realtime)) return fail(kETIMEDOUT);
+  } while (!try_decrement(sem));
+  return 0;
+}
+int AA_SYSV bi_sem_timedwait(void* sem, const Timespec* at) { return sem_wait_until(sem, at, true); }
+int AA_SYSV bi_sem_timedwait_monotonic(void* sem, const Timespec* at) { return sem_wait_until(sem, at, false); }
+int AA_SYSV bi_sem_clockwait(void* sem, int clock, const Timespec* at) {
+  // An unknown clock is the result itself, not errno, as in bionic.
+  return clock == kClockRealtime || clock == kClockMonotonic ? sem_wait_until(sem, at, clock == kClockRealtime) : kEINVAL;
+}
+void* AA_SYSV bi_sem_open(const char*, int, ...) {
+  set_errno(kENOSYS);
+  return nullptr;  // SEM_FAILED
+}
+int AA_SYSV bi_sem_close(void*) { return fail(kENOSYS); }
+int AA_SYSV bi_sem_unlink(const char*) { return fail(kENOSYS); }
 int AA_SYSV bi_sem_getvalue(void* sem, int* value) {
   *value = int(sem_count(sem).load());
   return 0;
@@ -510,13 +599,51 @@ void run_thread_at_exit() {
   }
 }
 
+// pthread_cleanup_push and _pop: a list on the callers' stacks (__pthread_cleanup_t: the previous one,
+// the routine, its argument), run by pthread_exit after the thread_local destructors.
+struct Cleanup {
+  Cleanup* previous;
+  void(AA_SYSV* routine)(void*);
+  void* arg;
+};
+thread_local Cleanup* t_cleanups = nullptr;
+void AA_SYSV bi_cleanup_push(Cleanup* c, void(AA_SYSV* routine)(void*), void* arg) {
+  *c = {t_cleanups, routine, arg};
+  t_cleanups = c;
+}
+void AA_SYSV bi_cleanup_pop(Cleanup* c, int execute) {
+  t_cleanups = c->previous;
+  if (execute) c->routine(c->arg);
+}
+
+// C11's threads.h (bits/threads_inlines.h; its thrd_ functions: pthread.cpp).
+template <auto F, class... A>
+int AA_SYSV c11(A... args) {
+  return thread_error(F(args...));
+}
+int AA_SYSV bi_mtx_init(Mutex* m, int type) {  // mtx_plain 1, mtx_recursive 2, mtx_timed 4
+  const int64_t attr = type & 2 ? kRecursive : kNormal;
+  type &= ~2;
+  if (type != 1 && type != 4) return thread_error(kEINVAL);
+  return thread_error(bi_mutex_init(m, &attr));
+}
+void AA_SYSV bi_mtx_destroy(Mutex* m) { bi_mutex_destroy(m); }
+int AA_SYSV bi_cnd_init(Cond* c) { return thread_error(bi_cond_init(c, nullptr)); }
+void AA_SYSV bi_cnd_destroy(Cond* c) { bi_cond_destroy(c); }
+void AA_SYSV bi_tss_delete(uint32_t key) { bi_key_delete(key); }
+void AA_SYSV bi_call_once(std::atomic<uint32_t>* once, void(AA_SYSV* routine)()) { bi_once(once, routine); }
+
 }  // namespace
 
 // bionic's pthread_key_clean_all: up to PTHREAD_DESTRUCTOR_ITERATIONS (4) passes over the
 // calling thread's non-null values of keys with a destructor, each value cleared before its
 // destructor runs.
 void run_key_destructors() {
-  run_thread_at_exit();  // pthread_exit: __cxa_thread_finalize, then the keys
+  run_thread_at_exit();  // pthread_exit: __cxa_thread_finalize, the cleanup handlers, then the keys
+  while (Cleanup* c = t_cleanups) {
+    t_cleanups = c->previous;
+    c->routine(c->arg);
+  }
   for (int pass = 0; pass < 4; ++pass) {
     bool called = false;
     for (uint32_t i = 0; i < kKeysMax; ++i) {
@@ -581,6 +708,50 @@ void add_threads(Table& t) {
   t["pthread_rwlock_wrlock"] = addr(&bi_rwlock_wrlock);
   t["pthread_rwlock_trywrlock"] = addr(&bi_rwlock_trywrlock);
   t["pthread_rwlock_unlock"] = addr(&bi_rwlock_unlock);
+  t["pthread_mutex_timedlock"] = addr(&bi_mutex_timedlock);
+  t["pthread_mutex_timedlock_monotonic_np"] = addr(&bi_mutex_timedlock_monotonic);
+  t["pthread_mutex_clocklock"] = addr(&bi_mutex_clocklock);
+  t["pthread_mutexattr_setpshared"] = addr(&bi_mutexattr_setpshared);
+  t["pthread_mutexattr_getpshared"] = addr(&bi_mutexattr_getpshared);
+  t["pthread_cond_timedwait_monotonic_np"] = addr(&bi_cond_timedwait_monotonic);
+  t["pthread_cond_clockwait"] = addr(&bi_cond_clockwait);
+  t["pthread_rwlockattr_init"] = addr(&bi_rwlockattr_init);
+  t["pthread_rwlockattr_destroy"] = addr(&bi_rwlockattr_destroy);
+  t["pthread_rwlockattr_setpshared"] = addr(&bi_rwlockattr_set<0>);
+  t["pthread_rwlockattr_getpshared"] = addr(&bi_rwlockattr_get<0>);
+  t["pthread_rwlockattr_setkind_np"] = addr(&bi_rwlockattr_set<1>);
+  t["pthread_rwlockattr_getkind_np"] = addr(&bi_rwlockattr_get<1>);
+  t["pthread_rwlock_timedrdlock"] = addr(&bi_rwlock_timed<read_until, true>);
+  t["pthread_rwlock_timedrdlock_monotonic_np"] = addr(&bi_rwlock_timed<read_until, false>);
+  t["pthread_rwlock_clockrdlock"] = addr(&bi_rwlock_clock<read_until>);
+  t["pthread_rwlock_timedwrlock"] = addr(&bi_rwlock_timed<write_until, true>);
+  t["pthread_rwlock_timedwrlock_monotonic_np"] = addr(&bi_rwlock_timed<write_until, false>);
+  t["pthread_rwlock_clockwrlock"] = addr(&bi_rwlock_clock<write_until>);
+  t["sem_timedwait"] = addr(&bi_sem_timedwait);
+  t["sem_timedwait_monotonic_np"] = addr(&bi_sem_timedwait_monotonic);
+  t["sem_clockwait"] = addr(&bi_sem_clockwait);
+  t["sem_open"] = addr(&bi_sem_open);
+  t["sem_close"] = addr(&bi_sem_close);
+  t["sem_unlink"] = addr(&bi_sem_unlink);
+  t["__pthread_cleanup_push"] = addr(&bi_cleanup_push);
+  t["__pthread_cleanup_pop"] = addr(&bi_cleanup_pop);
+  t["mtx_init"] = addr(&bi_mtx_init);
+  t["mtx_destroy"] = addr(&bi_mtx_destroy);
+  t["mtx_lock"] = addr(&c11<bi_mutex_lock, Mutex*>);
+  t["mtx_trylock"] = addr(&c11<bi_mutex_trylock, Mutex*>);
+  t["mtx_timedlock"] = addr(&c11<bi_mutex_timedlock, Mutex*, const Timespec*>);
+  t["mtx_unlock"] = addr(&c11<bi_mutex_unlock, Mutex*>);
+  t["cnd_init"] = addr(&bi_cnd_init);
+  t["cnd_destroy"] = addr(&bi_cnd_destroy);
+  t["cnd_signal"] = addr(&c11<bi_cond_signal, Cond*>);
+  t["cnd_broadcast"] = addr(&c11<bi_cond_broadcast, Cond*>);
+  t["cnd_wait"] = addr(&c11<bi_cond_wait, Cond*, Mutex*>);
+  t["cnd_timedwait"] = addr(&c11<bi_cond_timedwait, Cond*, Mutex*, const Timespec*>);
+  t["tss_create"] = addr(&c11<bi_key_create, uint32_t*, void(AA_SYSV*)(void*)>);
+  t["tss_delete"] = addr(&bi_tss_delete);
+  t["tss_get"] = addr(&bi_getspecific);
+  t["tss_set"] = addr(&c11<bi_setspecific, uint32_t, const void*>);
+  t["call_once"] = addr(&bi_call_once);
   t["syscall"] = addr(&bi_syscall);
   // ELF TLS of the general-dynamic model (bionic's libc exports it): runtime/elf/elf_tls.h.
   t["__tls_get_addr"] = addr(&elf::tls_get_addr);

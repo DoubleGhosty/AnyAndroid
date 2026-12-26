@@ -427,6 +427,16 @@ TEST(bionic_whole_time) {
   CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "device_zone")(), 0);
 }
 
+// Timed waits, read-write locks, barriers, spin locks, C11's threads, scheduling (ndk_threads.c).
+TEST(bionic_whole_threads) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_ndk_threadstest.so");
+  for (const char* name : {"timed_mutexes", "timed_conditions", "read_write_locks", "semaphores", "barriers_and_spin_locks",
+                           "cleanup_handlers", "c11_threads", "processor_time", "scheduling"}) {
+    CHECK_EQ(std::string(name) + " " + std::to_string(fn<int(AA_SYSV*)()>(lib, name)()), std::string(name) + " 0");
+  }
+}
+
 TEST(bionic_umask_and_exec) {
   Fixture f;
   elf::Library& lib = f.linker.load("libaa_regextest.so");

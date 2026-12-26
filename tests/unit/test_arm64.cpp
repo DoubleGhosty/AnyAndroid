@@ -443,6 +443,15 @@ TEST(arm64_whole_time) {  // ndk_time.c
   });
 }
 
+TEST(arm64_whole_threads) {  // ndk_threads.c
+  with_library("libaa_arm64ndk_threads.so", "threads", [&](const elf::Library& lib) {
+    for (const char* name : {"timed_mutexes", "timed_conditions", "read_write_locks", "semaphores", "barriers_and_spin_locks",
+                             "cleanup_handlers", "c11_threads", "processor_time", "scheduling"}) {
+      CHECK_EQ(std::string(name) + " " + std::to_string(int32_t(call(lib, name))), std::string(name) + " 0");
+    }
+  });
+}
+
 // The checks of test_bionic.cpp on libz, scanf and regex.h (compress.c, regex.c), built for arm64:
 // their variadic calls (fscanf, gzprintf), structures and callbacks through the translator.
 TEST(arm64_zlib_scanf_and_regex) {

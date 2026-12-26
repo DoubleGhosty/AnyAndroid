@@ -14,6 +14,7 @@
 #include <string>
 
 #include "bionic/internal.h"
+#include "bionic/waits.h"
 #include "elf/elf_tls.h"
 
 namespace aa::bionic {
@@ -21,7 +22,7 @@ namespace aa::bionic {
 namespace {
 
 constexpr int kESRCH = 3, kERANGE_ = 34;
-constexpr uint32_t kAttrDetached = 1;
+constexpr uint32_t kAttrDetached = 1, kAttrInherit = 4, kAttrExplicit = 8;
 constexpr size_t kDefaultStack = 1024 * 1024 - 2 * 4096;  // bionic: 1 MiB less its guard and thread area
 constexpr size_t kGuard = 4096;
 
@@ -150,6 +151,16 @@ int AA_SYSV bi_attr_getschedparam(const Attr* a, int* param) {
   *param = a->sched_priority;
   return 0;
 }
+int AA_SYSV bi_attr_setinheritsched(Attr* a, int inherit) {  // PTHREAD_EXPLICIT_SCHED 0, INHERIT_SCHED 1
+  if (inherit != 0 && inherit != 1) return kEINVAL;
+  a->flags = (a->flags & ~(kAttrInherit | kAttrExplicit)) | (inherit ? kAttrInherit : kAttrExplicit);
+  return 0;
+}
+int AA_SYSV bi_attr_getinheritsched(const Attr* a, int* inherit) {
+  if (a->flags & (kAttrInherit | kAttrExplicit)) *inherit = (a->flags & kAttrInherit) != 0;
+  else *inherit = a->sched_policy == 0;  // as before the attribute existed
+  return 0;
+}
 int AA_SYSV bi_attr_setscope(Attr*, int scope) { return scope == 0 ? 0 : scope == 1 ? 95 /* EOPNOTSUPP */ : kEINVAL; }
 int AA_SYSV bi_attr_getscope(const Attr*, int* scope) {
   *scope = 0;  // PTHREAD_SCOPE_SYSTEM
@@ -265,7 +276,45 @@ int AA_SYSV bi_kill(Thread* t, int sig) {
   if (!t) return kESRCH;
   return signal_thread(t->tid, sig);  // signals.cpp
 }
+int AA_SYSV bi_sigqueue(Thread* t, int sig, uint64_t value) {
+  if (!t) return kESRCH;
+  return signal_thread(t->tid, sig, value);
+}
 int AA_SYSV bi_gettid_np(Thread* t) { return int(t->tid); }
+
+// The clock of a thread's processor time, as the kernel numbers it: the thread's id negated above
+// three bits, 6 in them (time.cpp reads it).
+int AA_SYSV bi_getcpuclockid(Thread* t, int* clock) {
+  if (!t) return kESRCH;
+  *clock = int((~t->tid << 3) | 6);
+  return 0;
+}
+
+// C11's thrd_t is pthread_t; a thread's int result travels in pthread_join's pointer.
+struct C11Start {
+  int(AA_SYSV* run)(void*);
+  void* arg;
+};
+void* AA_SYSV c11_main(void* p) {
+  const C11Start start = *static_cast<C11Start*>(p);
+  delete static_cast<C11Start*>(p);
+  return reinterpret_cast<void*>(uintptr_t(start.run(start.arg)));
+}
+int AA_SYSV bi_thrd_create(Thread** out, int(AA_SYSV* run)(void*), void* arg) {
+  auto* start = new C11Start{run, arg};
+  const int e = bi_create(out, nullptr, c11_main, start);
+  if (e) delete start;
+  return thread_error(e);
+}
+int AA_SYSV bi_thrd_join(Thread* t, int* result) {
+  void* value = nullptr;
+  if (bi_join(t, &value)) return thread_error(kEINVAL);
+  if (result) *result = int(reinterpret_cast<intptr_t>(value));
+  return 0;
+}
+int AA_SYSV bi_thrd_detach(Thread* t) { return thread_error(bi_detach(t)); }
+[[noreturn]] void AA_SYSV bi_thrd_exit(int result) { bi_exit(reinterpret_cast<void*>(uintptr_t(result))); }
+void AA_SYSV bi_thrd_yield() { SwitchToThread(); }
 
 }  // namespace
 
@@ -280,7 +329,18 @@ void add_pthread(Table& t) {
   t["pthread_setname_np"] = addr(&bi_setname_np);
   t["pthread_getname_np"] = addr(&bi_getname_np);
   t["pthread_kill"] = addr(&bi_kill);
+  t["pthread_sigqueue"] = addr(&bi_sigqueue);
   t["pthread_gettid_np"] = addr(&bi_gettid_np);
+  t["pthread_getcpuclockid"] = addr(&bi_getcpuclockid);
+  t["thrd_create"] = addr(&bi_thrd_create);
+  t["thrd_join"] = addr(&bi_thrd_join);
+  t["thrd_detach"] = addr(&bi_thrd_detach);
+  t["thrd_exit"] = addr(&bi_thrd_exit);
+  t["thrd_yield"] = addr(&bi_thrd_yield);
+  t["thrd_current"] = addr(&bi_self);
+  t["thrd_equal"] = addr(&bi_equal);
+  t["pthread_attr_setinheritsched"] = addr(&bi_attr_setinheritsched);
+  t["pthread_attr_getinheritsched"] = addr(&bi_attr_getinheritsched);
   t["pthread_attr_init"] = addr(&bi_attr_init);
   t["pthread_attr_destroy"] = addr(&bi_attr_destroy);
   t["pthread_attr_setdetachstate"] = addr(&bi_attr_setdetachstate);

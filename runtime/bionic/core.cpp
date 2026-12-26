@@ -33,6 +33,7 @@ const Table& table() {
     add_memory_streams(t);
     add_files(t);
     add_threads(t);
+    add_barriers(t);
     add_time(t);
     add_calendar(t);
     add_log(t);

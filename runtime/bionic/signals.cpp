@@ -631,6 +631,7 @@ int AA_SYSV bi_sigsuspend(const SigSet* during) {
 
 // pthread_kill (pthread.cpp): a signal for the thread `tid`; the error returned.
 int signal_thread(uint32_t tid, int sig) { return send(DWORD(tid), sig, kSiTkill, 0); }
+int signal_thread(uint32_t tid, int sig, uint64_t value) { return send(DWORD(tid), sig, kSiQueue, value); }
 
 // abort (core.cpp): SIGABRT's handler runs first, if one is installed and the thread does not
 // block it, as bionic's abort raises it before ending the process.

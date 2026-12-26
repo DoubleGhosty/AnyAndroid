@@ -62,7 +62,7 @@ aa_elf_test_lib(libaa_compresstest.so SOURCES compress.c DEPENDS ${system_libs}
 aa_elf_test_lib(libaa_regextest.so SOURCES regex.c DEPENDS ${system_libs}
   OPTIONS -fstack-protector-strong -Wl,--no-as-needed ${system_libs})
 # The rest of libm: long double, complex numbers, fenv.h.
-foreach(lib libc stdio time)
+foreach(lib libc stdio time threads)
   aa_elf_test_lib(libaa_ndk_${lib}test.so SOURCES ndk_${lib}.c DEPENDS ${system_libs}
     OPTIONS -fno-builtin -Wl,--no-as-needed ${system_libs})
 endforeach()
@@ -145,11 +145,11 @@ add_custom_command(OUTPUT ${arm_abi}
   VERBATIM)
 # The checks of libz, scanf, regex.h and libm again, called through the translator.
 set(arm_libc)
-foreach(lib compress regex ndk_math ndk_libc ndk_stdio ndk_time)
+foreach(lib compress regex ndk_math ndk_libc ndk_stdio ndk_time ndk_threads)
   set(out ${CMAKE_CURRENT_BINARY_DIR}/libaa_arm64${lib}.so)
   add_custom_command(OUTPUT ${out}
     COMMAND ${AA_CLANG} --target=aarch64-linux-android29 -fPIC -O2 -nostdlib -shared -fuse-ld=lld
-            -fno-builtin -Wno-format -Wl,-soname,libaa_arm64${lib}.so ${CMAKE_CURRENT_SOURCE_DIR}/${lib}.c -o ${out}
+            -fno-builtin -mno-outline-atomics -Wno-format -Wl,-soname,libaa_arm64${lib}.so ${CMAKE_CURRENT_SOURCE_DIR}/${lib}.c -o ${out}
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${lib}.c
     COMMENT "clang : libaa_arm64${lib}.so"
     VERBATIM)

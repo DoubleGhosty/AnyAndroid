@@ -64,6 +64,7 @@ void add_memory_streams(Table& t);
 void flush_streams();  // stdio.cpp: fflush(NULL)
 void add_files(Table& t);
 void add_threads(Table& t);
+void add_barriers(Table& t);
 void add_time(Table& t);
 void add_calendar(Table& t);
 // bionic's struct tm on LP64, and strftime's text for it (calendar.cpp).
@@ -83,9 +84,10 @@ void add_mman(Table& t);
 void add_net(Table& t);
 void add_process(Table& t);
 void add_signals(Table& t);
-// signals.cpp: a signal for the thread `tid` (pthread_kill; the error returned), and SIGABRT's
-// handler before abort ends the process.
+// signals.cpp: a signal for the thread `tid` (pthread_kill, pthread_sigqueue with its value; the error
+// returned), and SIGABRT's handler before abort ends the process.
 int signal_thread(uint32_t tid, int sig);
+int signal_thread(uint32_t tid, int sig, uint64_t value);
 void raise_abort();
 void add_zlib(Table& t);
 void add_gzfile(Table& t);

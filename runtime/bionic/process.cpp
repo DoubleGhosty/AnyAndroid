@@ -5,8 +5,10 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -81,6 +83,7 @@ void AA_SYSV bi_libc_fini(void* array) {
 }
 
 int AA_SYSV bi_register_atfork(void(AA_SYSV*)(), void(AA_SYSV*)(), void(AA_SYSV*)(), void*) { return 0; }
+int AA_SYSV bi_pthread_atfork(void(AA_SYSV*)(), void(AA_SYSV*)(), void(AA_SYSV*)()) { return 0; }
 
 // prctl (linux/prctl.h): the thread's name (PR_SET_NAME, PR_GET_NAME, 16 bytes with the NUL),
 // options that only report or restrict and change nothing here; others EINVAL.
@@ -139,6 +142,34 @@ int AA_SYSV bi_pthread_setschedparam(void*, int policy, const SchedParam* param)
   if (policy != 0 && policy != 3 && policy != 5) return kEPERM;  // SCHED_OTHER, BATCH, IDLE
   return param && param->sched_priority != 0 ? kEINVAL : 0;
 }
+int AA_SYSV bi_pthread_setschedprio(void*, int priority) { return priority == 0 ? 0 : kEINVAL; }
+// The same for sched_setscheduler and its kin, by thread id (0: the caller), as the kernel checks them.
+int scheduling_error(int policy, int priority) {
+  const bool real_time = policy == 1 || policy == 2;  // SCHED_FIFO, SCHED_RR
+  if (!real_time && policy != 0 && policy != 3 && policy != 5) return kEINVAL;
+  if (real_time ? priority < 1 || priority > 99 : priority != 0) return kEINVAL;
+  return real_time ? kEPERM : 0;
+}
+int AA_SYSV bi_sched_setscheduler(int tid, int policy, const SchedParam* param) {
+  if (tid < 0 || !param) return fail(kEINVAL);
+  const int e = scheduling_error(policy & ~0x40000000 /* SCHED_RESET_ON_FORK */, param->sched_priority);
+  return e ? fail(e) : 0;
+}
+int AA_SYSV bi_sched_getscheduler(int tid) { return tid < 0 ? fail(kEINVAL) : 0; }
+int AA_SYSV bi_sched_setparam(int tid, const SchedParam* param) {
+  return tid < 0 || !param || param->sched_priority != 0 ? fail(kEINVAL) : 0;
+}
+int AA_SYSV bi_sched_getparam(int tid, SchedParam* param) {
+  if (tid < 0 || !param) return fail(kEINVAL);
+  param->sched_priority = 0;
+  return 0;
+}
+int AA_SYSV bi_sched_rr_get_interval(int tid, int64_t* interval) {  // a struct timespec
+  if (tid < 0) return fail(kEINVAL);
+  interval[0] = 0, interval[1] = 4000000;  // a tick of 250 Hz
+  return 0;
+}
+int AA_SYSV bi_sched_getcpu() { return int(GetCurrentProcessorNumber()); }
 int AA_SYSV bi_sched_get_priority_max(int policy) { return policy == 1 || policy == 2 ? 99 : 0; }
 int AA_SYSV bi_sched_get_priority_min(int policy) { return policy == 1 || policy == 2 ? 1 : 0; }
 // sched_getaffinity: every processor of the host (bit per CPU), as many as the mask holds.
@@ -192,6 +223,25 @@ int AA_SYSV bi_sched_setaffinity(int, size_t size, const uint8_t* mask) {
     if (mask[i / 8] & (1u << (i % 8))) return 0;
   }
   return fail(kEINVAL);
+}
+
+int AA_SYSV bi_pthread_getaffinity_np(void* thread, size_t size, uint8_t* mask) {
+  if (!thread) return kESRCH;
+  if (!mask) return kEFAULT;
+  return bi_sched_getaffinity(0, size, mask);
+}
+int AA_SYSV bi_pthread_setaffinity_np(void* thread, size_t size, const uint8_t* mask) {
+  if (!thread) return kESRCH;
+  if (!mask) return kEFAULT;
+  return bi_sched_setaffinity(0, size, mask) ? kEINVAL : 0;
+}
+// CPU_ALLOC, CPU_FREE and CPU_COUNT: sets of 64-bit words.
+void* AA_SYSV bi_sched_cpualloc(size_t count) { return allocate((count + 63) / 64 * 8); }
+void AA_SYSV bi_sched_cpufree(void* set) { std::free(set); }
+int AA_SYSV bi_sched_cpucount(size_t size, const uint64_t* set) {
+  int count = 0;
+  for (size_t i = 0; i < size / sizeof(*set); ++i) count += std::popcount(set[i]);
+  return count;
 }
 
 // fork does not exist in an AnyAndroid process (one Windows process, ADR-003): ENOSYS. waitpid
@@ -386,9 +436,22 @@ void add_process(Table& t) {
   t["exit"] = addr(&bi_exit);
   t["__libc_init"] = addr(&bi_libc_init);
   t["__register_atfork"] = addr(&bi_register_atfork);
+  t["pthread_atfork"] = addr(&bi_pthread_atfork);
   t["prctl"] = addr(&bi_prctl);
   t["pthread_getschedparam"] = addr(&bi_pthread_getschedparam);
   t["pthread_setschedparam"] = addr(&bi_pthread_setschedparam);
+  t["pthread_setschedprio"] = addr(&bi_pthread_setschedprio);
+  t["pthread_getaffinity_np"] = addr(&bi_pthread_getaffinity_np);
+  t["pthread_setaffinity_np"] = addr(&bi_pthread_setaffinity_np);
+  t["sched_setscheduler"] = addr(&bi_sched_setscheduler);
+  t["sched_getscheduler"] = addr(&bi_sched_getscheduler);
+  t["sched_setparam"] = addr(&bi_sched_setparam);
+  t["sched_getparam"] = addr(&bi_sched_getparam);
+  t["sched_rr_get_interval"] = addr(&bi_sched_rr_get_interval);
+  t["sched_getcpu"] = addr(&bi_sched_getcpu);
+  t["__sched_cpualloc"] = addr(&bi_sched_cpualloc);
+  t["__sched_cpufree"] = addr(&bi_sched_cpufree);
+  t["__sched_cpucount"] = addr(&bi_sched_cpucount);
   t["sched_get_priority_max"] = addr(&bi_sched_get_priority_max);
   t["sched_get_priority_min"] = addr(&bi_sched_get_priority_min);
   t["sched_getaffinity"] = addr(&bi_sched_getaffinity);
