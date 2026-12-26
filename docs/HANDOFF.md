@@ -259,7 +259,7 @@ des preuves est dans [STATUS.md](STATUS.md), la liste longue de ce qui manque da
 [RESTE-A-FAIRE.md](RESTE-A-FAIRE.md). L'ancien relevé d'octobre suit au §8.6.
 
 **Pour reprendre**, dans cet ordre :
-1. **Finir `libc`** : 399 symboles absents, par familles dans RESTE-A-FAIRE §2.1 ; puis `libdl`, `liblog`, `libz`,
+1. **Finir `libc`** : 268 symboles absents, par familles dans RESTE-A-FAIRE §2.1 ; puis `libdl`, `liblog`, `libz`,
    `libjnigraphics`, `libandroid`. Modèles : `runtime/bionic/calendar.cpp` (code d'après la source de bionic) et
    `tests/native/elf/ndk_time.c` (test compilé pour les deux architectures). Mesure : `tools/dev/ndk_coverage.py`.
 2. **Fin des plantages** : dialogue d'une application qui plante sans cesse, processus « mauvais » (`AppErrors`).
@@ -576,7 +576,7 @@ recevoir un message FCM (critère de sortie de G5) ; Gmail.
 **Décisions du propriétaire** : licence du projet, lanceur et installateur, isolation par AppContainer,
 rendu matériel des vues (`TextureView`), ARM 32 bits, téléchargement d'ANGLE.
 
-Pourcentages : G0 à G3 100 %, G4 92 %, G5 52 %, total ≈ 88 %. OpenGL, le média et la vitesse ne comptent dans
+Pourcentages : G0 à G3 100 %, G4 93 %, G5 52 %, total ≈ 88 %. OpenGL, le média et la vitesse ne comptent dans
 aucune étape.
 
 ### 9.1 Historique détaillé des étapes (jusqu'au 23 décembre)

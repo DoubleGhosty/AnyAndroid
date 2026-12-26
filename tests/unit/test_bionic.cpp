@@ -310,6 +310,23 @@ TEST(bionic_fortify_and_abort_end_the_process) {
            std::string("a.c:12: f: assertion \"x > 0\" failed"));
   CHECK_EQ(f.fatal_message([&] { shim<int(AA_SYSV*)(const char*, int)>("__open_2")("/data/x", 0100); }),
            std::string("FORTIFY: open: called with O_CREAT/O_TMPFILE but no mode"));
+  // Each names itself, with bionic's words.
+  uint64_t bits[16] = {};
+  for (const auto& [name, message] : {std::pair<const char*, const char*>{"__pwrite64_chk", "pwrite64: prevented 9-byte read from 4-byte buffer"},
+                                      {"__pread_chk", "pread: prevented 9-byte write into 4-byte buffer"}}) {
+    CHECK_EQ(f.fatal_message([&, name = name] { shim<int64_t(AA_SYSV*)(int, void*, size_t, int64_t, size_t)>(name)(3, small, 9, 0, 4); }),
+             std::string("FORTIFY: ") + message);
+  }
+  using SetBit = void(AA_SYSV*)(int, uint64_t*, size_t);
+  CHECK_EQ(f.fatal_message([&] { shim<SetBit>("__FD_CLR_chk")(-3, bits, sizeof bits); }), std::string("FORTIFY: FD_CLR: file descriptor -3 < 0"));
+  CHECK_EQ(f.fatal_message([&] { shim<SetBit>("__FD_SET_chk")(1024, bits, sizeof bits); }),
+           std::string("FORTIFY: FD_SET: file descriptor 1024 >= FD_SETSIZE 1024"));
+  CHECK_EQ(f.fatal_message([&] { shim<SetBit>("__FD_ISSET_chk")(1, bits, 8); }),
+           std::string("FORTIFY: FD_ISSET: set size 8 is too small to be an fd_set"));
+  CHECK_EQ(f.fatal_message([&] { shim<int(AA_SYSV*)(void*, uint64_t, int, size_t)>("__poll_chk")(bits, 3, 0, 20); }),
+           std::string("FORTIFY: poll: 2-element pollfd array too small for 3 fds"));
+  CHECK_EQ(f.fatal_message([&] { shim<int64_t(AA_SYSV*)(int, void*, size_t, size_t, int, void*, void*)>("__recvfrom_chk")(3, small, 9, 4, 0, nullptr, nullptr); }),
+           std::string("FORTIFY: recvfrom: prevented 9-byte write into 4-byte buffer"));
   // Within bounds, the checked functions do their work.
   char ok[8] = {};
   CHECK_EQ(f.fatal_message([&] { shim<char*(AA_SYSV*)(char*, const char*, size_t)>("__strcpy_chk")(ok, "fits", 8); }),
@@ -454,6 +471,33 @@ TEST(bionic_whole_users) {
   for (const char* name : {"users", "users_in_buffers", "groups", "everybody"}) {
     CHECK_EQ(std::string(name) + " " + std::to_string(fn<int(AA_SYSV*)()>(lib, name)()), std::string(name) + " 0");
   }
+}
+
+// Files and directories (ndk_files.c); then a FIFO, opened by whom the process gives for it.
+TEST(bionic_whole_files) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_ndk_filestest.so");
+  f.vfs.mount("/", vfs::host_mount(f.dir / "root", true));
+  std::string failed;  // the functions, with the line of the check
+  for (const char* name : {"from_a_directory", "renames", "attributes", "extended_attributes", "fifo_nodes", "descriptors", "vectors", "locks",
+                           "streams", "trees", "walks", "patterns", "waits", "terminals"}) {
+    if (const int line = fn<int(AA_SYSV*)()>(lib, name)()) failed += std::string(name) + " " + std::to_string(line) + " ";
+  }
+  CHECK_EQ(failed, std::string());
+  const auto open_fifo = fn<int(AA_SYSV*)()>(lib, "open_fifo");
+  CHECK_EQ(open_fifo(), -1);
+  CHECK_EQ(bionic::error_number(), int(vfs::kENXIO));
+  std::string opened;
+  bionic::Process p;
+  p.vfs = &f.vfs;
+  p.linker = &f.linker;
+  p.open_fifo = [&](const std::string& path, int flags) {
+    opened = path + " " + std::to_string(flags);
+    return opened.size() > 100 ? -1 : 77;
+  };
+  bionic::attach(std::move(p));
+  CHECK_EQ(open_fifo(), 77);
+  CHECK_EQ(opened, std::string("/data/fifo ") + std::to_string(vfs::kO_NONBLOCK));
 }
 
 TEST(bionic_umask_and_exec) {
@@ -717,7 +761,7 @@ namespace {
 int g_nftw_files = 0, g_nftw_dirs = 0;
 int AA_SYSV count_nftw(const char*, const void*, int type, void*) {
   if (type == 0) ++g_nftw_files;   // FTW_F
-  if (type == 5) ++g_nftw_dirs;    // FTW_DP (FTW_DEPTH)
+  if (type == 3) ++g_nftw_dirs;    // FTW_DP (FTW_DEPTH)
   return 0;
 }
 }  // namespace

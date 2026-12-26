@@ -148,6 +148,17 @@ elf::Linker& linker(rt::Runtime& rt) {
     };
     p.vsync_period = kVsyncPeriod;
     p.unix_sockets = unix_socket_hooks(rt);  // AF_UNIX: the libcore's sockets (libcore_net.cpp)
+    p.new_fifo = &new_fifo_identity;
+    p.open_fifo = [&rt](const std::string& path, int flags) {
+      try {
+        rt::NativeAccess access(rt);
+        return int(open_path(rt, path, flags, 0));
+      } catch (const vfs::VfsError& e) {
+        return -int(e.err);
+      } catch (...) {  // the runtime is shutting down (Process::locked, below)
+        return -int(vfs::kEIO);
+      }
+    };
     std::tie(p.bitmap, p.unlock_bitmap) = bitmap_hooks(rt);  // libjnigraphics (framework_images.cpp)
     // libEGL, libGLESv2, ANativeWindow (gles_native.cpp); the rest of libandroid
     // (framework_native_activity.cpp).

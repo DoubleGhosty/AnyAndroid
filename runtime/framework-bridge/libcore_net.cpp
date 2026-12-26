@@ -3875,7 +3875,7 @@ int32_t open_fifo(Runtime& rt, const std::string& path, const std::string& key, 
   else file = std::make_shared<FifoBothEnds>(r, w);
   if (access != vfs::kO_WRONLY) r->nonblocking = nonblocking;
   if (access != vfs::kO_RDONLY) w->nonblocking = nonblocking;
-  return libcore_vfs().install(std::move(file), flags & (vfs::kO_ACCMODE | vfs::kO_NONBLOCK | vfs::kO_APPEND), path);
+  return libcore_vfs().install(std::move(file), flags & (vfs::kO_ACCMODE | vfs::kO_NONBLOCK | vfs::kO_APPEND | vfs::kO_CLOEXEC), path);
 }
 
 }  // namespace

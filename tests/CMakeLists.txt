@@ -822,14 +822,14 @@ if(AA_LIBCORE_DIR)
         # The same application with only lib/arm64-v8a (ADR-013, A4): JNI_OnLoad, RegisterNatives,
         # Java_ methods, direct buffers, AF_UNIX, files and __thread in AArch64 code, translated.
         aa_e2e(process-native-lib-arm64 CODE 0 MATCH "activité au premier plan"
-          ERROR_MATCH "I/native-lib: JNI_OnLoad : 1 méthode enregistrée.*I/native-lib: tampon direct : même adresse 1, capacité 16, getInt\\(0\\) 0x12345678.*I/native-lib: JNI variadique : 0x12345678, va_list : 0x12345678 \\(arm64-v8a\\).*I/native-lib: AF_UNIX : 0.*I/native-lib: fichier : 24 octets relus \\(Bonjour du code natif : \\), appel 1 de ce fil"
+          ERROR_MATCH "I/native-lib: JNI_OnLoad : 1 méthode enregistrée.*I/native-lib: tampon direct : même adresse 1, capacité 16, getInt\\(0\\) 0x12345678.*I/native-lib: JNI variadique : 0x12345678, va_list : 0x12345678 \\(arm64-v8a\\).*I/native-lib: AF_UNIX : 0.*I/native-lib: fichiers et répertoires : 0.*I/native-lib: fichier : 24 octets relus \\(Bonjour du code natif : \\), appel 1 de ce fil"
           # The label ends with "(arm64-v8a)", beyond the x86_64 one's end: 612,175 is in its "8".
           FRAME 1080x1920 "540,70,#1A1B20" "390,165,#787A84" "414,170,#787A84" "612,175,#787A84" "1000,175,#EDEDF6" "540,500,#EDEDF6"
           ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/native-lib-arm64.apk aa.host.ProcessLauncher com.anyandroid.samples.nativelib --until-resumed)
       endif()
       aa_e2e(process-native-lib CODE 0 MATCH "activité au premier plan"
-        ERROR_MATCH "I/native-lib: JNI_OnLoad : 1 méthode enregistrée.*I/native-lib: tampon direct : même adresse 1, capacité 16, getInt\\(0\\) 0x12345678.*I/native-lib: AF_UNIX : 0.*I/native-lib: fichier : 24 octets relus \\(Bonjour du code natif : \\), appel 1 de ce fil"
+        ERROR_MATCH "I/native-lib: JNI_OnLoad : 1 méthode enregistrée.*I/native-lib: tampon direct : même adresse 1, capacité 16, getInt\\(0\\) 0x12345678.*I/native-lib: AF_UNIX : 0.*I/native-lib: fichiers et répertoires : 0.*I/native-lib: fichier : 24 octets relus \\(Bonjour du code natif : \\), appel 1 de ce fil"
         FRAME 1080x1920 "540,70,#1A1B20" "390,165,#787A84" "414,170,#787A84" "1000,175,#EDEDF6" "540,500,#EDEDF6"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/native-lib.apk aa.host.ProcessLauncher com.anyandroid.samples.nativelib --until-resumed)

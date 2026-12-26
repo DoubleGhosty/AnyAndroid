@@ -345,6 +345,7 @@ void with_library(const char* file_name, const char* tag, Body body) {
       std::filesystem::temp_directory_path() / ("aa-arm64-" + std::string(tag) + std::to_string(GetCurrentProcessId()));
   std::filesystem::remove_all(dir);
   vfs::Vfs fs;
+  fs.mount("/", vfs::host_mount(dir / "root", true));
   fs.mount("/data", vfs::host_mount(dir, false));
   fs.mount("/dev", vfs::dev_mount());
   fs.mount("/system", vfs::host_mount(dir / "system", false));
@@ -473,6 +474,17 @@ TEST(arm64_whole_users) {  // ndk_users.c
     for (const char* name : {"users", "users_in_buffers", "groups", "everybody"}) {
       CHECK_EQ(std::string(name) + " " + std::to_string(int32_t(call(lib, name))), std::string(name) + " 0");
     }
+  });
+}
+
+TEST(arm64_whole_files) {  // ndk_files.c
+  with_library("libaa_arm64ndk_files.so", "files", [&](const elf::Library& lib) {
+    std::string failed;  // the functions, with the line of the check
+    for (const char* name : {"from_a_directory", "renames", "attributes", "extended_attributes", "fifo_nodes", "descriptors", "vectors", "locks",
+                           "streams", "trees", "walks", "patterns", "waits", "terminals"}) {
+      if (const int32_t line = int32_t(call(lib, name))) failed += std::string(name) + " " + std::to_string(line) + " ";
+    }
+    CHECK_EQ(failed, std::string());
   });
 }
 

@@ -33,6 +33,11 @@ const Table& table() {
     add_print(t);
     add_memory_streams(t);
     add_files(t);
+    add_paths(t);
+    add_directories(t);
+    add_file_tree(t);
+    add_glob(t);
+    add_terminals(t);
     add_threads(t);
     add_search(t);
     add_random(t);
@@ -111,6 +116,14 @@ void fatal(const std::string& message) {
 }
 
 void fortify_fatal(const std::string& message) { fatal("FORTIFY: " + message); }
+void check_count(const char* function, const char* what, size_t n) {
+  if (n > size_t(INT64_MAX)) fortify_fatal(std::string(function) + ": " + what + " " + std::to_string(n) + " > SSIZE_MAX");
+}
+void check_access(const char* function, const char* access, size_t n, size_t buffer) {
+  if (n <= buffer) return;
+  fortify_fatal(std::string(function) + ": prevented " + std::to_string(n) + "-byte " + access + " " + std::to_string(buffer) +
+                "-byte buffer");
+}
 
 // --- the heap -----------------------------------------------------------------------------------
 // malloc is the host's (16-byte aligned on x86_64, as bionic's). A larger alignment is

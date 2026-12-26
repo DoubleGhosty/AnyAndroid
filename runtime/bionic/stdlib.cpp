@@ -160,6 +160,7 @@ char* AA_SYSV bi_getenv(const char* name) {
   return find_variable(name, length, &offset);
 }
 }  // namespace
+void sort_items(void* items, size_t count, size_t size, Compare compare) { sort(items, count, size, compare); }
 std::optional<std::string> environment_value(const char* name) {
   const int saved = error_number();
   const char* v = bi_getenv(name);

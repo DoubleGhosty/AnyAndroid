@@ -299,13 +299,13 @@ int AA_SYSV bi_getpagesize() { return int(kPage); }
 // descriptor.
 int AA_SYSV bi_memfd_create(const char* name, unsigned flags) {
   (void)name;
-  (void)flags;  // MFD_CLOEXEC, MFD_ALLOW_SEALING: no exec and no seals here
-  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(vfs::shared_memory(0), vfs::kO_RDWR, "/memfd:"); });
+  const int close_on_exec = flags & 1 ? vfs::kO_CLOEXEC : 0;  // MFD_CLOEXEC; MFD_ALLOW_SEALING: no seals here
+  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(vfs::shared_memory(0), vfs::kO_RDWR | close_on_exec, "/memfd:"); });
 }
 int AA_SYSV bi_ashared_create(const char* name, size_t size) {
   (void)name;
   if (size == 0) return set_errno(kEINVAL), -1;
-  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(vfs::shared_memory(size), vfs::kO_RDWR, "/dev/ashmem"); });
+  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(vfs::shared_memory(size), vfs::kO_RDWR | vfs::kO_CLOEXEC, "/dev/ashmem"); });
 }
 size_t AA_SYSV bi_ashared_get_size(int fd) {
   return on_vfs(size_t(0), [&](vfs::Vfs& v) {

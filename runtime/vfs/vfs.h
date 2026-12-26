@@ -1,13 +1,15 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
-#include <span>
+#include <set>
 #include <shared_mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -60,7 +62,7 @@ constexpr size_t kMaxOpenFiles = 32768;
 // Linux open(2) flags (x86_64 values, as published by OsConstants).
 constexpr int32_t kO_ACCMODE = 03, kO_RDONLY = 0, kO_WRONLY = 01, kO_RDWR = 02, kO_CREAT = 0100, kO_EXCL = 0200,
                   kO_TRUNC = 01000, kO_APPEND = 02000, kO_NONBLOCK = 04000, kO_DIRECTORY = 0200000,
-                  kO_NOFOLLOW = 0400000;
+                  kO_NOFOLLOW = 0400000, kO_CLOEXEC = 02000000;
 
 struct VStat {
   NodeType type = NodeType::kFile;
@@ -98,6 +100,8 @@ class OpenFile {
   virtual void* host_section() const { return nullptr; }
   virtual int32_t prot_mask() const { return 7; }
   virtual bool set_prot_mask(int32_t mask) { return false; }
+  // flock(2)'s lock of this open file: 0, LOCK_SH (1) or LOCK_EX (2) (bionic/files.cpp).
+  std::atomic<int32_t> flock_kind{0};
 };
 
 // An open file for a Windows file handle this process owns (received from another process).
@@ -203,7 +207,7 @@ class Vfs {
   // link(2): the checks of Linux, then EACCES, as Android's SELinux policy
   // grants applications no `link` permission on their files.
   void link(std::string_view from, std::string_view to);
-  void set_mtime(std::string_view path, int64_t seconds);
+  void set_mtime(std::string_view path, int64_t seconds, bool follow = true);
   // Extended attributes of `path` (links followed): those of the writable areas are kept (an
   // application's user.* attributes, as ext4 keeps them).
   std::vector<uint8_t> getxattr(std::string_view path, const std::string& name);
@@ -226,10 +230,17 @@ class Vfs {
   // the lowest free one, EMFILE beyond the limit.
   int32_t install(std::shared_ptr<OpenFile> file, int32_t flags, std::string path);
   int32_t dup(int32_t fd);
+  // fcntl(F_DUPFD, F_DUPFD_CLOEXEC): the lowest free descriptor from `first` on.
+  int32_t dup_from(int32_t fd, int32_t first, bool close_on_exec);
   // newfd (3 and above) refers to fd's open file description, closed first if open.
   void dup2(int32_t fd, int32_t newfd);
   void close(int32_t fd);
   bool is_open(int32_t fd) const { return fds_.count(fd) != 0; }
+  // The open descriptors from `first` to `last`, in order (close_range).
+  std::vector<int32_t> open_descriptors(int32_t first, int32_t last) const;
+  // FD_CLOEXEC, a flag of the descriptor itself (not shared by dup): O_CLOEXEC sets it.
+  bool close_on_exec(int32_t fd);
+  void set_close_on_exec(int32_t fd, bool on);
   size_t read(int32_t fd, std::span<uint8_t> out);
   size_t write(int32_t fd, std::span<const uint8_t> data);
   size_t pread(int32_t fd, std::span<uint8_t> out, uint64_t offset);
@@ -293,6 +304,7 @@ class Vfs {
   std::filesystem::path packages_root_;  // host directory of other packages' data (make_android_vfs)
   friend void mount_application(Vfs& vfs, const struct LayoutOptions& options);
   std::map<int32_t, std::shared_ptr<Fd>> fds_;
+  std::set<int32_t> close_on_exec_;
   std::vector<std::weak_ptr<InotifyFile>> inotify_;
   uint32_t next_cookie_ = 0;
 };

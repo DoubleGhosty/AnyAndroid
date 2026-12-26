@@ -9,7 +9,7 @@
 // JNI_OnLoad also makes a direct ByteBuffer over a static array (NewDirectByteBuffer 229,
 // GetDirectBufferAddress 230, GetDirectBufferCapacity 231) and reads it from Java (FindClass,
 // GetMethodID 33, CallIntMethodA 51: ByteBuffer.getInt, big-endian). It then checks AF_UNIX from
-// native code (unix_check, logged: 0 when every check passed).
+// native code (unix_check, logged: 0 when every check passed), and files (files_check, likewise).
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -128,6 +128,64 @@ jstring Java_com_anyandroid_samples_nativelib_MainActivity_stringFromJNI(JNIEnv*
   jstring s = ((NewStringUTFFn)(*env)[167])(env, text);
   free(text);
   return s;
+}
+
+// Files from native code: 0, or the number of the first check that failed. A FIFO of the data
+// directory between two threads (each open waits for the other), the system image through glob and
+// nftw, the data directory through scandir.
+typedef struct { size_t pathc, matchc, offs; int flags; char** pathv; void* functions[6]; } glob_t;
+struct FTW { int base, level; };
+struct dirent { uint64_t ino; int64_t off; unsigned short reclen; unsigned char type; char name[256]; };
+struct pollfd { int fd; short events, revents; };
+extern int mkfifo(const char*, unsigned);
+extern int poll(struct pollfd*, unsigned long, int);
+extern int pthread_create(long*, const void*, void* (*)(void*), void*);
+extern int pthread_join(long, void**);
+extern int glob(const char*, int, int (*)(const char*, int), glob_t*);
+extern void globfree(glob_t*);
+extern int nftw(const char*, int (*)(const char*, const void*, int, struct FTW*), int, int);
+extern int scandir(const char*, struct dirent***, int (*)(const struct dirent*), int (*)(const struct dirent**, const struct dirent**));
+extern int alphasort(const struct dirent**, const struct dirent**);
+extern char* strstr(const char*, const char*);
+static const char kFifo[] = "/data/data/com.anyandroid.samples.nativelib/fifo";
+static void* write_fifo(void* unused) {
+  int fd = open(kFifo, 1 /* O_WRONLY */);
+  long n = fd < 0 ? -1 : write(fd, "salut", 5);
+  if (fd >= 0) close(fd);
+  return (void*)n;
+}
+static int fonts, deepest;
+static int count_font(const char* path, const void* stat, int type, struct FTW* at) {
+  if (type == 0 && strstr(path + at->base, "Roboto")) ++fonts;
+  if (at->level > deepest) deepest = at->level;
+  return 0;
+}
+static int named_fifo(const struct dirent* e) { return strstr(e->name, "fifo") != NULL; }
+static int files_check(void) {
+  char buf[16] = {0};
+  long thread;
+  void* written = NULL;
+  unlink(kFifo);
+  if (mkfifo(kFifo, 0600) != 0) return 1;
+  if (pthread_create(&thread, NULL, write_fifo, NULL) != 0) return 2;
+  int fd = open(kFifo, 0 /* O_RDONLY */);
+  struct pollfd p = {fd, 1 /* POLLIN */, 0};
+  if (fd < 0 || poll(&p, 1, 10000) != 1) return 3;
+  if (read(fd, buf, sizeof buf) != 5 || memcmp(buf, "salut", 5) != 0) return 4;
+  if (pthread_join(thread, &written) != 0 || (long)written != 5) return 5;
+  if (read(fd, buf, sizeof buf) != 0 || close(fd) != 0) return 6;  // no writer is left
+  struct dirent** list;
+  int n = scandir("/data/data/com.anyandroid.samples.nativelib", &list, named_fifo, alphasort);
+  if (n != 1 || list[0]->type != 1 /* DT_FIFO */) return 7;
+  free(list[0]);
+  free(list);
+  unlink(kFifo);
+  glob_t g;
+  if (glob("/system/f?nts/Roboto*.tt[fc]", 0, NULL, &g) != 0 || g.pathc == 0) return 8;
+  size_t found = g.pathc;
+  globfree(&g);
+  if (nftw("/system/fonts", count_font, 8, 1 /* FTW_PHYS */) != 0 || (size_t)fonts < found || deepest != 1) return 9;
+  return 0;
 }
 
 // AF_UNIX from native code: 0, or the number of the first check that failed. A connected pair,
@@ -250,5 +308,6 @@ jint JNI_OnLoad(JavaVM* vm, void* reserved) {
                         (unsigned)by_va_list, kAbi);
   }
   __android_log_print(ANDROID_LOG_INFO, "native-lib", "AF_UNIX : %d", unix_check());
+  __android_log_print(ANDROID_LOG_INFO, "native-lib", "fichiers et répertoires : %d", files_check());
   return JNI_VERSION_1_6;
 }

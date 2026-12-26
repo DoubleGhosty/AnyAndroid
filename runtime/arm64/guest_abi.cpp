@@ -13,8 +13,7 @@
 #include <vector>
 
 #include "bionic/bionic.h"
-
-#define AA_SYSV __attribute__((sysv_abi))
+#include "bionic/files.h"
 
 namespace aa::arm64 {
 
@@ -28,49 +27,9 @@ F shim(const char* name) {
 
 // --- struct stat ---------------------------------------------------------------------------------
 
-// x86_64 (asm-x86/asm/stat.h): 144 bytes.
-struct X86Stat {
-  uint64_t dev, ino, nlink;
-  uint32_t mode, uid, gid, pad0;
-  uint64_t rdev;
-  int64_t size, blksize, blocks;
-  int64_t atime, atime_nsec, mtime, mtime_nsec, ctime, ctime_nsec;
-  int64_t unused[3];
-};
-static_assert(sizeof(X86Stat) == 144);
-// arm64 (asm-generic/stat.h): 128 bytes.
-struct Arm64Stat {
-  uint64_t dev, ino;
-  uint32_t mode, nlink, uid, gid;
-  uint64_t rdev, pad1;
-  int64_t size;
-  int32_t blksize, pad2;
-  int64_t blocks;
-  int64_t atime, atime_nsec, mtime, mtime_nsec, ctime, ctime_nsec;
-  uint32_t unused[2];
-};
-static_assert(sizeof(Arm64Stat) == 128);
-
-void to_arm64(const X86Stat& x, void* out) {
-  Arm64Stat a{};
-  a.dev = x.dev;
-  a.ino = x.ino;
-  a.mode = x.mode;
-  a.nlink = uint32_t(x.nlink);
-  a.uid = x.uid;
-  a.gid = x.gid;
-  a.rdev = x.rdev;
-  a.size = x.size;
-  a.blksize = int32_t(x.blksize);
-  a.blocks = x.blocks;
-  a.atime = x.atime;
-  a.atime_nsec = x.atime_nsec;
-  a.mtime = x.mtime;
-  a.mtime_nsec = x.mtime_nsec;
-  a.ctime = x.ctime;
-  a.ctime_nsec = x.ctime_nsec;
-  std::memcpy(out, &a, sizeof a);
-}
+// The shims fill x86_64's (144 bytes), arm64's has 128 (bionic/files.h).
+using X86Stat = bionic::LinuxStat;
+void to_arm64(const X86Stat& x, void* out) { bionic::copy_stat(out, x, bionic::StatLayout::kArm64); }
 
 int AA_SYSV g_stat(const char* path, void* out) {
   X86Stat x;
@@ -95,6 +54,12 @@ int AA_SYSV g_fstatat(int dirfd, const char* path, void* out, int flags) {
   int r = shim<int(AA_SYSV*)(int, const char*, X86Stat*, int)>("fstatat")(dirfd, path, &x, flags);
   if (r == 0) to_arm64(x, out);
   return r;
+}
+
+// Walks and glob give the library's own functions a struct stat.
+uintptr_t file_tree_function(std::string_view name) {
+  if (void* f = bionic::arm64_file_tree_function(name)) return reinterpret_cast<uintptr_t>(f);
+  return reinterpret_cast<uintptr_t>(bionic::arm64_glob_function(name));
 }
 
 // --- open flags ----------------------------------------------------------------------------------
@@ -177,6 +142,11 @@ int AA_SYSV g_epoll_wait(int epfd, Arm64Epoll* events, int max, int timeout) {
 int AA_SYSV g_epoll_pwait(int epfd, Arm64Epoll* events, int max, int timeout, const void* sigmask) {
   std::vector<X86Epoll> x(size_t(max > 0 ? max : 1));
   int n = shim<int(AA_SYSV*)(int, X86Epoll*, int, int, const void*)>("epoll_pwait")(epfd, x.data(), max, timeout, sigmask);
+  return n > 0 ? expand(n, x, events) : n;
+}
+int AA_SYSV g_epoll_pwait2(int epfd, Arm64Epoll* events, int max, const void* timeout, const void* sigmask) {
+  std::vector<X86Epoll> x(size_t(max > 0 ? max : 1));
+  int n = shim<int(AA_SYSV*)(int, X86Epoll*, int, const void*, const void*)>("epoll_pwait2")(epfd, x.data(), max, timeout, sigmask);
   return n > 0 ? expand(n, x, events) : n;
 }
 
@@ -376,6 +346,7 @@ uintptr_t guest_override(std::string_view name) {
         {"open64", f(&g_open)},         {"openat", f(&g_openat)},         {"openat64", f(&g_openat)},
         {"__open_2", f(&g_open_2)},     {"__openat_2", f(&g_openat_2)},   {"fcntl", f(&g_fcntl)},
         {"epoll_ctl", f(&g_epoll_ctl)}, {"epoll_wait", f(&g_epoll_wait)}, {"epoll_pwait", f(&g_epoll_pwait)},
+        {"epoll_pwait64", f(&g_epoll_pwait)}, {"epoll_pwait2", f(&g_epoll_pwait2)}, {"epoll_pwait2_64", f(&g_epoll_pwait2)},
         {"syscall", f(&g_syscall)},     {"getauxval", f(&g_getauxval)},
 #define X(name) {#name "f", f(&g_##name##f)}, {#name "l", f(&g_##name##l)},
         AA_COMPLEX_FUNCTIONS(X) AA_REAL_FUNCTIONS(X) X(cpow)
@@ -384,6 +355,7 @@ uintptr_t guest_override(std::string_view name) {
   }();
   auto it = kOverrides.find(std::string(name));
   if (it != kOverrides.end()) return it->second;
+  if (const uintptr_t f = file_tree_function(name)) return f;
   // AArch64 code (the translator runs it like the library's own).
   if (name == "setjmp" || name == "_setjmp") return stand_in_code() + kSetjmp;
   if (name == "sigsetjmp") return stand_in_code() + kSigsetjmp;

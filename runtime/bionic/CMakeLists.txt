@@ -6,10 +6,13 @@ add_library(aa_bionic STATIC
   calendar.cpp
   choreographer.cpp
   core.cpp
+  directories.cpp
   dl.cpp
   error_text.cpp
+  file_tree.cpp
   files.cpp
   format.cpp
+  glob.cpp
   iconv.cpp
   jnigraphics.cpp
   setjmp.S
@@ -20,6 +23,7 @@ add_library(aa_bionic STATIC
   math_long.cpp
   net.cpp
   options.cpp
+  paths.cpp
   process.cpp
   signals.cpp
   zlib.cpp
@@ -38,6 +42,7 @@ add_library(aa_bionic STATIC
   stdlib.cpp
   string.cpp
   system.cpp
+  terminals.cpp
   threads.cpp
   time.cpp
   users.cpp

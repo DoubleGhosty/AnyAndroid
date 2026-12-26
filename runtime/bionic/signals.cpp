@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -685,6 +686,42 @@ int AA_SYSV bi_sigsuspend(const SigSet* during) {
   t.mask.store(saved);
   return fail(kEINTR);
 }
+
+// The wait of poll, select and epoll_wait and their forms with a mask (internal.h): short looks,
+// since what they wait for is no wait of this file. What is ready comes before a pending signal,
+// which then stays so (do_poll, restore_saved_sigmask_unless).
+int masked_wait(const SigSet* during, int64_t timeout, const std::function<int(int)>& wait) {
+  if (const int ready = wait(0); ready || timeout == 0) return ready;
+  ThreadSignals& t = self();
+  const SigSet saved = t.mask.load();
+  const uint64_t before = t.handled;
+  if (during) {
+    t.mask.store(*during & ~kUnblockable);
+    deliver_pending(t);
+  }
+  const auto start = SignalClock::now();
+  int result = 0;
+  while (!result) {
+    if (t.handled != before) {
+      result = fail(kEINTR);
+      break;
+    }
+    int slice = during ? 10 : 100;  // milliseconds; a mask is there to be interrupted
+    if (timeout > 0) {
+      const int64_t left = timeout - std::chrono::nanoseconds(SignalClock::now() - start).count();
+      if (left <= 0) break;
+      slice = int(std::min<int64_t>(slice, (left + 999999) / 1000000));
+    }
+    result = wait(slice);
+  }
+  if (during) {
+    const int error = error_number();
+    t.mask.store(saved);
+    deliver_pending(t);
+    set_errno(error);
+  }
+  return result;
+}
 int AA_SYSV bi_pause() {
   const SigSet mask = self().mask.load();
   return bi_sigsuspend(&mask);
@@ -865,6 +902,11 @@ extern "C" void aa_bionic_setjmp();
 extern "C" void aa_bionic__setjmp();
 extern "C" void aa_bionic_sigsetjmp();
 extern "C" void aa_bionic_longjmp();
+
+uint64_t handled_signals() { return self().handled; }
+int wait_with_mask(const uint64_t* mask, int64_t timeout, const std::function<int(int)>& wait) {
+  return masked_wait(mask, timeout, wait);
+}
 
 void add_signals(Table& t) {
   t["setjmp"] = reinterpret_cast<void*>(&aa_bionic_setjmp);

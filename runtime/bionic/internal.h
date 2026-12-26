@@ -50,6 +50,9 @@ inline int fail(int e) {
 [[noreturn]] void fatal(const std::string& message);
 // bionic's __fortify_fatal: "FORTIFY: " then the message.
 [[noreturn]] void fortify_fatal(const std::string& message);
+// bionic's __check_count and __check_buffer_access: `access` is "write into" or "read from".
+void check_count(const char* function, const char* what, size_t n);
+void check_access(const char* function, const char* access, size_t n, size_t buffer);
 
 // One symbol table per family (string.cpp, stdio.cpp...), merged by lookup().
 using Table = std::unordered_map<std::string_view, void*>;
@@ -63,10 +66,17 @@ void add_print(Table& t);
 void add_memory_streams(Table& t);
 void flush_streams();  // stdio.cpp: fflush(NULL)
 void add_files(Table& t);
+void add_paths(Table& t);
+void add_directories(Table& t);
+void add_file_tree(Table& t);
+void add_glob(Table& t);
+void add_terminals(Table& t);
 void add_threads(Table& t);
 void add_barriers(Table& t);
 void add_search(Table& t);
 void add_random(Table& t);
+// qsort (stdlib.cpp), whose comparator is the .so's.
+void sort_items(void* items, size_t count, size_t size, int(AA_SYSV* compare)(const void*, const void*));
 void add_options(Table& t);
 void add_system(Table& t);
 void add_users(Table& t);
@@ -94,6 +104,12 @@ void add_signals(Table& t);
 int signal_thread(uint32_t tid, int sig);
 int signal_thread(uint32_t tid, int sig, uint64_t value);
 void raise_abort();
+// How many signal handlers have run on the calling thread: a wait that sees it change returns EINTR.
+uint64_t handled_signals();
+// Waits with the thread's signal mask replaced by `mask` (ppoll, pselect, epoll_pwait; null: as it
+// is): `wait` looks for up to the milliseconds it is given and returns its result, 0 for none yet;
+// EINTR once a handler has run. `timeout` in nanoseconds, below 0 for none.
+int wait_with_mask(const uint64_t* mask, int64_t timeout, const std::function<int(int)>& wait);
 void add_zlib(Table& t);
 void add_gzfile(Table& t);
 void add_regex(Table& t);

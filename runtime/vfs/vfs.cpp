@@ -1575,8 +1575,8 @@ void Vfs::link(std::string_view from, std::string_view to) {
   throw VfsError{kEACCES, b};  // SELinux: no `link` on app_data_file (create_file_perms)
 }
 
-void Vfs::set_mtime(std::string_view path, int64_t seconds) {
-  std::string p = resolve(path);
+void Vfs::set_mtime(std::string_view path, int64_t seconds, bool follow) {
+  std::string p = resolve(path, follow);
   Located l = locate(p);
   l.mount->set_mtime(l.rel, seconds);
   notify(p, kInAttrib, is_directory(p));
@@ -1640,11 +1640,21 @@ int32_t Vfs::open(std::string_view path, int32_t flags, uint32_t mode) {
   bool watching = !inotify_.empty() && !watchers().empty();
   bool existed = watching && (flags & kO_CREAT) && l.mount->lstat(l.rel).has_value();
   auto entry = std::make_shared<Fd>();
-  entry->file = std::shared_ptr<OpenFile>(l.mount->open(l.rel, flags, mode));
-  entry->flags = flags;
+  try {
+    entry->file = std::shared_ptr<OpenFile>(l.mount->open(l.rel, flags, mode));
+  } catch (const VfsError& e) {
+    // A directory that exists as the parent of a mount point only (stat), as any other directory.
+    if (e.err != kENOENT || (flags & kO_CREAT) || !mount_ancestor(p)) throw;
+    if ((flags & kO_ACCMODE) != kO_RDONLY) throw VfsError{kEISDIR, p};
+    entry->file = std::make_shared<ImageFile>(std::make_shared<const std::vector<uint8_t>>(), stat(p, false));
+  }
+  // What F_GETFL reports: the flags of the opening itself are not kept (do_dentry_open).
+  constexpr int32_t kNoctty = 0400;
+  entry->flags = flags & ~(kO_CREAT | kO_EXCL | kO_TRUNC | kO_CLOEXEC | kNoctty);
   entry->path = p;
   int32_t fd = lowest_free_fd();
   fds_[fd] = std::move(entry);
+  if (flags & kO_CLOEXEC) close_on_exec_.insert(fd);
   if (watching) {
     if ((flags & kO_CREAT) && !existed) {
       notify(p, kInCreate, false);
@@ -1659,11 +1669,27 @@ int32_t Vfs::install(std::shared_ptr<OpenFile> file, int32_t flags, std::string 
   if (fds_.size() >= kMaxOpenFiles) throw VfsError{kEMFILE, path};
   auto entry = std::make_shared<Fd>();
   entry->file = std::move(file);
-  entry->flags = flags;
+  entry->flags = flags & ~kO_CLOEXEC;
   entry->path = std::move(path);
   int32_t fd = lowest_free_fd();
   fds_[fd] = std::move(entry);
+  if (flags & kO_CLOEXEC) close_on_exec_.insert(fd);
   return fd;
+}
+
+std::vector<int32_t> Vfs::open_descriptors(int32_t first, int32_t last) const {
+  std::vector<int32_t> found;
+  for (auto it = fds_.lower_bound(first); it != fds_.end() && it->first <= last; ++it) found.push_back(it->first);
+  return found;
+}
+bool Vfs::close_on_exec(int32_t fd) {
+  fd_entry(fd);
+  return close_on_exec_.count(fd) != 0;
+}
+void Vfs::set_close_on_exec(int32_t fd, bool on) {
+  fd_entry(fd);
+  if (on) close_on_exec_.insert(fd);
+  else close_on_exec_.erase(fd);
 }
 
 int32_t Vfs::lowest_free_fd() const {
@@ -1681,12 +1707,24 @@ int32_t Vfs::dup(int32_t fd) {
   return copy;
 }
 
+int32_t Vfs::dup_from(int32_t fd, int32_t first, bool close_on_exec) {
+  fd_entry(fd);
+  if (fds_.size() >= kMaxOpenFiles) throw VfsError{kEMFILE, "fcntl"};
+  int32_t copy = std::max(first, 3);
+  while (fds_.count(copy)) ++copy;
+  if (copy >= int32_t(kMaxOpenFiles)) throw VfsError{kEMFILE, "fcntl"};
+  fds_[copy] = fds_.at(fd);
+  if (close_on_exec) close_on_exec_.insert(copy);
+  return copy;
+}
+
 void Vfs::dup2(int32_t fd, int32_t newfd) {
   auto it = fds_.find(fd);
   if (it == fds_.end() || newfd < 3) throw VfsError{kEBADF, "fd " + std::to_string(fd)};
   if (newfd == fd) return;
   if (!fds_.count(newfd) && fds_.size() >= kMaxOpenFiles) throw VfsError{kEMFILE, it->second->path};
   fds_[newfd] = it->second;  // the previous file of newfd is closed with its last descriptor
+  close_on_exec_.erase(newfd);
 }
 
 Vfs::Fd& Vfs::fd_entry(int32_t fd) {
@@ -1697,6 +1735,7 @@ Vfs::Fd& Vfs::fd_entry(int32_t fd) {
 
 void Vfs::close(int32_t fd) {
   if (!fds_.erase(fd)) throw VfsError{kEBADF, "fd " + std::to_string(fd)};
+  close_on_exec_.erase(fd);
 }
 
 size_t Vfs::read(int32_t fd, std::span<uint8_t> out) {

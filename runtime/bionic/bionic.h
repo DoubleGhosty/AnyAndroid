@@ -118,6 +118,11 @@ struct Process {
   // AF_UNIX (socket(AF_UNIX), socketpair, SCM_RIGHTS): the libcore's. Default: none
   // (EAFNOSUPPORT, socketpair as a pair of plain loopback sockets).
   UnixSockets unix_sockets;
+  // FIFOs (mkfifo): what the VFS keeps of a new one, and its opening (open's flags), which waits for
+  // the other end: a descriptor, or -errno. The libcore's, so that a FIFO joins Java and native code.
+  // Default: none (a FIFO can be made, not opened: ENXIO).
+  std::function<std::string()> new_fifo;
+  std::function<int(const std::string& path, int flags)> open_fifo;
   // libjnigraphics (AndroidBitmap_*): the pixels of an android.graphics.Bitmap given by JNI.
   // `get` fills `out` (false: not a Bitmap of a format given to native code) and, with `lock`,
   // keeps its pixels where they are until `unlock`, which tells the Bitmap they changed.

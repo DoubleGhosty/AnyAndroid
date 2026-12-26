@@ -27,6 +27,7 @@
 #include <string>
 #include <vector>
 
+#include "bionic/files.h"
 #include "bionic/internal.h"
 #include "common/clock.h"
 #include "common/linux_net.h"
@@ -101,7 +102,7 @@ int install(std::shared_ptr<Socket> sock, int flags) {
     ioctlsocket(SOCKET(sock->host_socket()), FIONBIO, &on);
     sock->nonblocking = true;
   }
-  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(sock, vfs::kO_RDWR | (flags & kONonblock), "socket:"); });
+  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(sock, vfs::kO_RDWR | (flags & (kONonblock | vfs::kO_CLOEXEC)), "socket:"); });
 }
 
 // sockaddr between bionic and Winsock: same layouts, the family numbers differ (AF_INET6).
@@ -153,12 +154,18 @@ void write_sun(const std::string& name, void* addr, uint32_t* len) {
 
 // --- Sockets -------------------------------------------------------------------------------------
 
+// A descriptor the libcore's functions made, marked as SOCK_CLOEXEC (O_CLOEXEC) asks.
+int close_on_exec(int fd, int flags) {
+  if (fd >= 0 && (flags & vfs::kO_CLOEXEC)) done([&](vfs::Vfs& v) { v.set_close_on_exec(fd, true); });
+  return fd;
+}
+
 int AA_SYSV bi_socket(int domain, int type, int protocol) {
   int flags = type & (kONonblock | 02000000);
   type &= ~(kONonblock | 02000000);
   if (domain == lx::kAfUnix && ux().socket) {  // no INTERNET permission needed
     if (protocol != 0 && protocol != lx::kAfUnix) return fail(lx::kEPROTONOSUPPORT);
-    return int(unix_result(ux().socket(type, flags)));
+    return close_on_exec(int(unix_result(ux().socket(type, flags & kONonblock))), flags);
   }
   if (domain != lx::kAfInet && domain != lx::kAfInet6) return fail(lx::kEAFNOSUPPORT);
   if (!process().internet) return fail(kEACCES);
@@ -203,7 +210,7 @@ int AA_SYSV bi_listen(int fd, int backlog) {
 int AA_SYSV bi_accept4(int fd, void* addr, uint32_t* len, int flags) {
   if (is_unix_fd(fd)) {
     std::string peer;
-    int r = int(unix_result(ux().accept(fd, flags, &peer)));
+    int r = close_on_exec(int(unix_result(ux().accept(fd, flags & kONonblock, &peer))), flags);
     if (r >= 0) write_sun(peer, addr, len);
     return r;
   }
@@ -283,6 +290,14 @@ int64_t AA_SYSV bi_recvfrom(int fd, void* buf, size_t n, int flags, void* addr, 
   if (addr) to_linux(reinterpret_cast<sockaddr*>(&ss), sl, addr, len);
   return r;
 }
+int64_t AA_SYSV bi_recvfrom_chk(int fd, void* buf, size_t n, size_t size, int flags, void* addr, uint32_t* len) {
+  check_access("recvfrom", "write into", n, size);
+  return bi_recvfrom(fd, buf, n, flags, addr, len);
+}
+int64_t AA_SYSV bi_sendto_chk(int fd, const void* buf, size_t n, size_t size, int flags, const void* addr, uint32_t len) {
+  check_access("sendto", "read from", n, size);
+  return bi_sendto(fd, buf, n, flags, addr, len);
+}
 int64_t AA_SYSV bi_recv(int fd, void* buf, size_t n, int flags) { return bi_recvfrom(fd, buf, n, flags, nullptr, nullptr); }
 
 // bionic's struct msghdr and iovec on LP64; for AF_UNIX, SCM_RIGHTS in the control data (struct
@@ -361,6 +376,10 @@ int64_t AA_SYSV bi_recvmsg(int fd, Msghdr* m, int flags) {
     // closed, as Linux does).
     size_t fit = 0;
     if (!fds.empty() && m->control && m->controllen >= kCmsgHeader) fit = std::min(fds.size(), (m->controllen - kCmsgHeader) / 4);
+    constexpr int kMsgCmsgCloexec = 0x40000000;
+    if (flags & kMsgCmsgCloexec) {
+      for (size_t k = 0; k < fit; ++k) close_on_exec(fds[k], vfs::kO_CLOEXEC);
+    }
     for (size_t k = fit; k < fds.size(); ++k) on_vfs(0, [&](vfs::Vfs& v) { v.close(fds[k]); return 0; });
     if (fit < fds.size()) m->flags |= 8;  // MSG_CTRUNC
     if (fit > 0) {
@@ -649,8 +668,10 @@ int make_pair(int type, int flags, int fds[2], bool pipe, int family) {
 int AA_SYSV bi_socketpair(int domain, int type, int protocol, int fds[2]) {
   if (domain == lx::kAfUnix && ux().socketpair) {
     if (protocol != 0 && protocol != lx::kAfUnix) return fail(lx::kEPROTONOSUPPORT);
-    int flags = type & kONonblock;
-    return int(unix_result(ux().socketpair(type & ~(kONonblock | 02000000), flags, fds)));
+    const int flags = type & (kONonblock | 02000000);
+    const int r = int(unix_result(ux().socketpair(type & ~flags, flags & kONonblock, fds)));
+    if (r == 0) close_on_exec(fds[0], flags), close_on_exec(fds[1], flags);
+    return r;
   }
   int flags = type & (kONonblock | 02000000);
   type &= ~(kONonblock | 02000000);
@@ -667,7 +688,7 @@ struct Pollfd {
   int fd;
   int16_t events, revents;
 };
-int AA_SYSV bi_poll(Pollfd* fds, uint64_t nfds, int timeout) {
+int poll_descriptors(Pollfd* fds, uint64_t nfds, int64_t timeout, const uint64_t* mask) {
   std::vector<Held> held(nfds);
   std::vector<WSAPOLLFD> w;
   std::vector<size_t> which;
@@ -693,58 +714,122 @@ int AA_SYSV bi_poll(Pollfd* fds, uint64_t nfds, int timeout) {
     if (fds[i].revents) ++ready;
   }
   error_number() = saved;
-  if (w.empty()) {
-    if (!ready && timeout != 0) Sleep(timeout < 0 ? INFINITE : DWORD(timeout));
-    return ready;
+  const int sockets = wait_with_mask(mask, ready ? 0 : timeout, [&](int milliseconds) {
+    if (w.empty()) {
+      if (milliseconds) Sleep(DWORD(milliseconds));
+      return 0;
+    }
+    if (WSAPoll(w.data(), ULONG(w.size()), milliseconds) == SOCKET_ERROR) return wsa_fail();
+    int count = 0;
+    for (size_t k = 0; k < w.size(); ++k) {
+      Pollfd& p = fds[which[k]];
+      p.revents = ::aa::linuxnet::from_wsa_events(w[k].revents, p.events);
+      if (p.revents) ++count;
+    }
+    return count;
+  });
+  return sockets < 0 ? -1 : ready + sockets;
+}
+int AA_SYSV bi_poll(Pollfd* fds, uint64_t nfds, int timeout) {
+  return poll_descriptors(fds, nfds, timeout < 0 ? -1 : int64_t(timeout) * 1000000, nullptr);
+}
+// A struct timespec as nanoseconds, -1 for none (null, or beyond centuries); false when invalid.
+bool wait_time(const int64_t* t, int64_t* out) {
+  *out = -1;
+  if (!t) return true;
+  if (t[0] < 0 || t[1] < 0 || t[1] >= 1000000000) return false;
+  if (t[0] < INT64_MAX / 1000000000) *out = t[0] * 1000000000 + t[1];
+  return true;
+}
+int AA_SYSV bi_ppoll(Pollfd* fds, uint64_t nfds, const int64_t* timeout, const uint64_t* mask) {
+  int64_t wait;
+  if (!wait_time(timeout, &wait)) return fail(kEINVAL);
+  return poll_descriptors(fds, nfds, wait, mask);
+}
+void check_poll(const char* function, uint64_t nfds, size_t size) {
+  if (size / sizeof(Pollfd) < nfds) {
+    fortify_fatal(std::string(function) + ": " + std::to_string(size / sizeof(Pollfd)) + "-element pollfd array too small for " +
+                  std::to_string(uint32_t(nfds)) + " fds");
   }
-  int rc = WSAPoll(w.data(), ULONG(w.size()), ready ? 0 : timeout);
-  if (rc == SOCKET_ERROR) return wsa_fail();
-  for (size_t k = 0; k < w.size(); ++k) {
-    Pollfd& p = fds[which[k]];
-    p.revents = ::aa::linuxnet::from_wsa_events(w[k].revents, p.events);
-    if (p.revents) ++ready;
-  }
-  return ready;
+}
+int AA_SYSV bi_poll_chk(Pollfd* fds, uint64_t nfds, int timeout, size_t size) {
+  check_poll("poll", nfds, size);
+  return bi_poll(fds, nfds, timeout);
+}
+int AA_SYSV bi_ppoll_chk(Pollfd* fds, uint64_t nfds, const int64_t* timeout, const uint64_t* mask, size_t size) {
+  check_poll("ppoll", nfds, size);
+  return bi_ppoll(fds, nfds, timeout, mask);
+}
+int AA_SYSV bi_ppoll64_chk(Pollfd* fds, uint64_t nfds, const int64_t* timeout, const uint64_t* mask, size_t size) {
+  check_poll("ppoll64", nfds, size);
+  return bi_ppoll(fds, nfds, timeout, mask);
 }
 
 // select on Linux's fd_set (1024 bits), through poll.
-int AA_SYSV bi_select(int nfds, uint64_t* readfds, uint64_t* writefds, uint64_t* exceptfds, int64_t* timeout) {
+int select_descriptors(int nfds, uint64_t* readfds, uint64_t* writefds, uint64_t* exceptfds, int64_t timeout, const uint64_t* mask) {
+  if (nfds < 0) return fail(kEINVAL);
   std::vector<Pollfd> p;
   auto in = [](uint64_t* set, int fd) { return set && (set[fd / 64] >> (fd % 64)) & 1; };
   for (int fd = 0; fd < nfds && fd < 1024; ++fd) {
     int16_t ev = int16_t((in(readfds, fd) ? lx::kPollIn : 0) | (in(writefds, fd) ? lx::kPollOut : 0));
     if (ev || in(exceptfds, fd)) p.push_back(Pollfd{fd, ev, 0});
   }
-  int ms = timeout ? int(timeout[0] * 1000 + timeout[1] / 1000) : -1;
-  int r = bi_poll(p.data(), p.size(), ms);
-  if (r < 0) return r;
+  int r = poll_descriptors(p.data(), p.size(), timeout, mask);
+  if (r < 0) return r;  // the sets are left as they were
   for (uint64_t* set : {readfds, writefds, exceptfds}) {
-    if (set) std::memset(set, 0, 128);
+    if (set) std::memset(set, 0, size_t(nfds + 63) / 64 * 8);
   }
   int count = 0;
   for (const Pollfd& e : p) {
     if (e.revents & lx::kPollNval) return fail(kEBADF);
-    if (readfds && (e.revents & (lx::kPollIn | lx::kPollHup | lx::kPollErr))) readfds[e.fd / 64] |= 1ull << (e.fd % 64), ++count;
-    if (writefds && (e.revents & (lx::kPollOut | lx::kPollErr))) writefds[e.fd / 64] |= 1ull << (e.fd % 64), ++count;
+    if (readfds && (e.events & lx::kPollIn) && (e.revents & (lx::kPollIn | lx::kPollHup | lx::kPollErr))) {
+      readfds[e.fd / 64] |= 1ull << (e.fd % 64), ++count;
+    }
+    if (writefds && (e.events & lx::kPollOut) && (e.revents & (lx::kPollOut | lx::kPollErr))) {
+      writefds[e.fd / 64] |= 1ull << (e.fd % 64), ++count;
+    }
   }
-  if (timeout) timeout[0] = timeout[1] = 0;
   return count;
 }
-// FORTIFY's fd_set helpers (bionic's __FD_SET_chk...): the bit, after checking fd < 1024.
-void check_fd(int fd, size_t set_size) {
-  if (fd < 0 || fd >= 1024) fortify_fatal("FD_SET: file descriptor " + std::to_string(fd) + " >= FD_SETSIZE 1024");
-  if (set_size < 128) fortify_fatal("FD_SET: set is too small: " + std::to_string(set_size) + " < 128");
+int AA_SYSV bi_select(int nfds, uint64_t* readfds, uint64_t* writefds, uint64_t* exceptfds, int64_t* timeout) {
+  int64_t wait = -1;
+  if (timeout) {
+    if (timeout[0] < 0 || timeout[1] < 0) return fail(kEINVAL);
+    const int64_t seconds = timeout[0] + timeout[1] / 1000000;
+    if (seconds < INT64_MAX / 1000000000) wait = seconds * 1000000000 + timeout[1] % 1000000 * 1000;
+  }
+  const int64_t start = clock::monotonic_nanos();
+  const int r = select_descriptors(nfds, readfds, writefds, exceptfds, wait, nullptr);
+  if (wait >= 0) {  // what is left of it, as Linux leaves
+    const int64_t left = std::max<int64_t>(0, wait - (clock::monotonic_nanos() - start)) / 1000;
+    timeout[0] = left / 1000000;
+    timeout[1] = left % 1000000;
+  }
+  return r;
+}
+int AA_SYSV bi_pselect(int nfds, uint64_t* readfds, uint64_t* writefds, uint64_t* exceptfds, const int64_t* timeout,
+                       const uint64_t* mask) {
+  int64_t wait;
+  if (!wait_time(timeout, &wait)) return fail(kEINVAL);
+  return select_descriptors(nfds, readfds, writefds, exceptfds, wait, mask);
+}
+// FORTIFY's fd_set helpers (bionic's __FD_SET_chk...): the bit, after __check_fd_set.
+void check_fd_set(const char* function, int fd, size_t set_size) {
+  const std::string name = function;
+  if (fd < 0) fortify_fatal(name + ": file descriptor " + std::to_string(fd) + " < 0");
+  if (fd >= 1024) fortify_fatal(name + ": file descriptor " + std::to_string(fd) + " >= FD_SETSIZE 1024");
+  if (set_size < 128) fortify_fatal(name + ": set size " + std::to_string(set_size) + " is too small to be an fd_set");
 }
 void AA_SYSV bi_fd_set_chk(int fd, uint64_t* set, size_t size) {
-  check_fd(fd, size);
+  check_fd_set("FD_SET", fd, size);
   set[fd / 64] |= 1ull << (fd % 64);
 }
 void AA_SYSV bi_fd_clr_chk(int fd, uint64_t* set, size_t size) {
-  check_fd(fd, size);
+  check_fd_set("FD_CLR", fd, size);
   set[fd / 64] &= ~(1ull << (fd % 64));
 }
 int AA_SYSV bi_fd_isset_chk(int fd, const uint64_t* set, size_t size) {
-  check_fd(fd, size);
+  check_fd_set("FD_ISSET", fd, size);
   return (set[fd / 64] >> (fd % 64)) & 1;
 }
 
@@ -1123,7 +1208,7 @@ int AA_SYSV bi_eventfd(unsigned initval, int flags) {
   auto e = std::make_shared<EventFd>(s[0], s[1], (flags & kEfdSemaphore) != 0);
   e->nonblocking = (flags & kONonblock) != 0;
   if (initval) e->add(initval);
-  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(e, vfs::kO_RDWR | (flags & kONonblock), "anon_inode:[eventfd]"); });
+  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(e, vfs::kO_RDWR | (flags & (kONonblock | kEfdCloexec)), "anon_inode:[eventfd]"); });
 }
 int AA_SYSV bi_eventfd_read(int fd, uint64_t* value) { return fd_read(fd, value, 8) == 8 ? 0 : -1; }
 int AA_SYSV bi_eventfd_write(int fd, uint64_t value) { return fd_write(fd, &value, 8) == 8 ? 0 : -1; }
@@ -1282,7 +1367,7 @@ int AA_SYSV bi_timerfd_create(int clock, int flags) {
   auto t = std::make_shared<TimerFd>(s[0], s[1], clock == kClockRealtime ? kClockRealtime : kClockMonotonic);
   if (!t->ok()) return fail(kENOMEM);
   t->nonblocking = (flags & kONonblock) != 0;
-  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(t, vfs::kO_RDWR | (flags & kONonblock), "anon_inode:[timerfd]"); });
+  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(t, vfs::kO_RDWR | (flags & (kONonblock | kEfdCloexec)), "anon_inode:[timerfd]"); });
 }
 
 TimerFd* timer_of(int fd, std::shared_ptr<vfs::OpenFile>& file) {
@@ -1340,8 +1425,8 @@ void* AA_SYSV bi_cmsg_nxthdr(void* msg, void* cmsg) {
 
 // --- epoll (sys/epoll.h) --------------------------------------------------------------------------
 // An interest list of descriptors that poll can wait on (sockets, pipes, eventfds); epoll_wait polls
-// them in slices of at most 100 ms, so that a change another thread makes to the list is seen in
-// that time. EPOLLONESHOT disables an entry once reported, until EPOLL_CTL_MOD. An entry whose
+// them in slices of at most 100 ms (wait_with_mask), so that a change another thread makes to the
+// list is seen in that time. EPOLLONESHOT disables an entry once reported, until EPOLL_CTL_MOD. An entry whose
 // descriptor was closed (or reused for another file) leaves the list, as closing the last
 // reference does on Linux. Not done: EPOLLET is level-triggered here, EPOLLEXCLUSIVE and
 // EPOLLWAKEUP are ignored, and an epoll descriptor cannot be watched (EPERM) nor polled.
@@ -1382,7 +1467,7 @@ class Epoll final : public vfs::OpenFile {
 
 int create_epoll(int flags) {
   auto e = std::make_shared<Epoll>();
-  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(e, vfs::kO_RDWR, "anon_inode:[eventpoll]"); });
+  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(e, vfs::kO_RDWR | flags, "anon_inode:[eventpoll]"); });
 }
 int AA_SYSV bi_epoll_create(int size) { return size <= 0 ? fail(kEINVAL) : create_epoll(0); }
 int AA_SYSV bi_epoll_create1(int flags) { return (flags & ~kEfdCloexec) ? fail(kEINVAL) : create_epoll(flags); }
@@ -1423,59 +1508,67 @@ int AA_SYSV bi_epoll_ctl(int epfd, int op, int fd, const EpollEvent* event) {
   }
 }
 
-int AA_SYSV bi_epoll_wait(int epfd, EpollEvent* events, int maxevents, int timeout) {
+// One look at the list, for up to `milliseconds`: how many are ready, 0 for none yet.
+int look_at(Epoll& ep, EpollEvent* events, int maxevents, int milliseconds) {
+  std::vector<Pollfd> fds;
+  std::vector<std::pair<int, std::shared_ptr<vfs::OpenFile>>> watched;
+  {
+    std::lock_guard<std::mutex> guard(ep.lock);
+    for (auto it = ep.interest.begin(); it != ep.interest.end();) {
+      auto f = it->second.file.lock();
+      int saved = error_number();
+      auto current = on_vfs<std::shared_ptr<vfs::OpenFile>>(nullptr, [&](vfs::Vfs& v) { return v.open_file(it->first); });
+      error_number() = saved;
+      if (!f || current != f) {
+        it = ep.interest.erase(it);
+        continue;
+      }
+      if (!it->second.disabled) {
+        // EPOLLIN, EPOLLPRI, EPOLLOUT and the *NORM, *BAND bits are poll's (EPOLLRDHUP too).
+        fds.push_back(Pollfd{it->first, int16_t(it->second.events & 0x23ff), 0});
+        watched.emplace_back(it->first, f);
+      }
+      ++it;
+    }
+  }
+  if (fds.empty()) {
+    if (milliseconds) Sleep(DWORD(milliseconds));
+    return 0;
+  }
+  const int ready = bi_poll(fds.data(), fds.size(), milliseconds);
+  if (ready < 0) return -1;
+  int count = 0;
+  std::lock_guard<std::mutex> guard(ep.lock);
+  for (size_t i = 0; i < fds.size() && count < maxevents; ++i) {
+    if (!fds[i].revents || (fds[i].revents & lx::kPollNval)) continue;
+    auto it = ep.interest.find(fds[i].fd);
+    if (it == ep.interest.end() || it->second.disabled || it->second.file.lock() != watched[i].second) continue;
+    events[count].events = uint32_t(uint16_t(fds[i].revents));
+    events[count].data = it->second.data;
+    if (it->second.events & kEpollOneshot) it->second.disabled = true;
+    ++count;
+  }
+  return count;
+}
+int wait_events(int epfd, EpollEvent* events, int maxevents, int64_t timeout, const uint64_t* mask) {
   if (maxevents <= 0) return fail(kEINVAL);
   if (!events) return fail(kEFAULT);
   auto file = open_file(epfd);
   if (!file) return -1;
   auto* ep = dynamic_cast<Epoll*>(file.get());
   if (!ep) return fail(kEINVAL);
-  const int64_t deadline = timeout < 0 ? INT64_MAX : clock::monotonic_nanos() / 1000000 + timeout;
-  for (;;) {
-    std::vector<Pollfd> fds;
-    std::vector<std::pair<int, std::shared_ptr<vfs::OpenFile>>> watched;
-    {
-      std::lock_guard<std::mutex> guard(ep->lock);
-      for (auto it = ep->interest.begin(); it != ep->interest.end();) {
-        auto f = it->second.file.lock();
-        int saved = error_number();
-        auto current = on_vfs<std::shared_ptr<vfs::OpenFile>>(nullptr, [&](vfs::Vfs& v) { return v.open_file(it->first); });
-        error_number() = saved;
-        if (!f || current != f) {
-          it = ep->interest.erase(it);
-          continue;
-        }
-        if (!it->second.disabled) {
-          // EPOLLIN, EPOLLPRI, EPOLLOUT and the *NORM, *BAND bits are poll's (EPOLLRDHUP too).
-          fds.push_back(Pollfd{it->first, int16_t(it->second.events & 0x23ff), 0});
-          watched.emplace_back(it->first, f);
-        }
-        ++it;
-      }
-    }
-    int64_t now = clock::monotonic_nanos() / 1000000;
-    int slice = timeout == 0 ? 0 : int(std::min<int64_t>(100, std::max<int64_t>(0, deadline - now)));
-    int ready = fds.empty() ? (slice ? (Sleep(DWORD(slice)), 0) : 0) : bi_poll(fds.data(), fds.size(), slice);
-    if (ready < 0) return -1;
-    int count = 0;
-    if (ready > 0) {
-      std::lock_guard<std::mutex> guard(ep->lock);
-      for (size_t i = 0; i < fds.size() && count < maxevents; ++i) {
-        if (!fds[i].revents || (fds[i].revents & lx::kPollNval)) continue;
-        auto it = ep->interest.find(fds[i].fd);
-        if (it == ep->interest.end() || it->second.disabled || it->second.file.lock() != watched[i].second) continue;
-        events[count].events = uint32_t(uint16_t(fds[i].revents));
-        events[count].data = it->second.data;
-        if (it->second.events & kEpollOneshot) it->second.disabled = true;
-        ++count;
-      }
-    }
-    if (count > 0) return count;
-    if (timeout == 0 || clock::monotonic_nanos() / 1000000 >= deadline) return 0;
-  }
+  return wait_with_mask(mask, timeout, [&](int milliseconds) { return look_at(*ep, events, maxevents, milliseconds); });
 }
-int AA_SYSV bi_epoll_pwait(int epfd, EpollEvent* events, int maxevents, int timeout, const void*) {
-  return bi_epoll_wait(epfd, events, maxevents, timeout);  // no signal is delivered: the mask changes nothing
+int AA_SYSV bi_epoll_pwait(int epfd, EpollEvent* events, int maxevents, int timeout, const uint64_t* mask) {
+  return wait_events(epfd, events, maxevents, timeout < 0 ? -1 : int64_t(timeout) * 1000000, mask);
+}
+int AA_SYSV bi_epoll_wait(int epfd, EpollEvent* events, int maxevents, int timeout) {
+  return bi_epoll_pwait(epfd, events, maxevents, timeout, nullptr);
+}
+int AA_SYSV bi_epoll_pwait2(int epfd, EpollEvent* events, int maxevents, const int64_t* timeout, const uint64_t* mask) {
+  int64_t wait;
+  if (!wait_time(timeout, &wait)) return fail(kEINVAL);
+  return wait_events(epfd, events, maxevents, wait, mask);
 }
 
 }  // namespace
@@ -1579,7 +1672,8 @@ void add_net(Table& t) {
   t["epoll_create1"] = addr(&bi_epoll_create1);
   t["epoll_ctl"] = addr(&bi_epoll_ctl);
   t["epoll_wait"] = addr(&bi_epoll_wait);
-  t["epoll_pwait"] = addr(&bi_epoll_pwait);
+  t["epoll_pwait"] = t["epoll_pwait64"] = addr(&bi_epoll_pwait);
+  t["epoll_pwait2"] = t["epoll_pwait2_64"] = addr(&bi_epoll_pwait2);
   t["socket"] = addr(&bi_socket);
   t["bind"] = addr(&bi_bind);
   t["connect"] = addr(&bi_connect);
@@ -1588,9 +1682,11 @@ void add_net(Table& t) {
   t["accept4"] = addr(&bi_accept4);
   t["send"] = addr(&bi_send);
   t["sendto"] = addr(&bi_sendto);
+  t["__sendto_chk"] = addr(&bi_sendto_chk);
   t["sendmsg"] = addr(&bi_sendmsg);
   t["recv"] = addr(&bi_recv);
   t["recvfrom"] = addr(&bi_recvfrom);
+  t["__recvfrom_chk"] = addr(&bi_recvfrom_chk);
   t["recvmsg"] = addr(&bi_recvmsg);
   t["shutdown"] = addr(&bi_shutdown);
   t["getsockname"] = addr(&bi_getsockname);
@@ -1601,7 +1697,11 @@ void add_net(Table& t) {
   t["pipe"] = addr(&bi_pipe);
   t["pipe2"] = addr(&bi_pipe2);
   t["poll"] = addr(&bi_poll);
-  t["__poll_chk"] = addr(&bi_poll);  // its extra size argument is ignored
+  t["__poll_chk"] = addr(&bi_poll_chk);
+  t["ppoll"] = t["ppoll64"] = addr(&bi_ppoll);
+  t["__ppoll_chk"] = addr(&bi_ppoll_chk);
+  t["__ppoll64_chk"] = addr(&bi_ppoll64_chk);
+  t["pselect"] = t["pselect64"] = addr(&bi_pselect);
   t["select"] = addr(&bi_select);
   t["__FD_SET_chk"] = addr(&bi_fd_set_chk);
   t["__FD_CLR_chk"] = addr(&bi_fd_clr_chk);
