@@ -8,7 +8,7 @@
 //   that cannot be opened gives the IOException of process_media_player_call
 //   ("setDataSourceFD failed.: status=0x80000000").
 // - prepare / prepareAsync read a video file's tracks (MP4), or decode an audio file (WAV, Ogg
-//   Vorbis, MP3, and AAC in MP4/M4A or ADTS with Media Foundation's decoder): MEDIA_SET_VIDEO_SIZE
+//   Vorbis, MP3, FLAC, and AAC in MP4/M4A or ADTS with Media Foundation's decoder): MEDIA_SET_VIDEO_SIZE
 //   ((0, 0) for an audio file) then MEDIA_PREPARED; a format it cannot decode is
 //   MEDIA_ERROR (MEDIA_ERROR_UNKNOWN, ERROR_UNSUPPORTED), which a synchronous prepare turns into
 //   "Prepare failed.: status=0x1".
@@ -24,7 +24,7 @@
 //   and getSelectedTrack (native_invoke).
 //
 // Limits: H.264 pictures only, and none without Media Foundation; an audio file is decoded whole
-// at prepare; no Opus nor FLAC, no AAC without Media Foundation; no streaming (http), no DRM, no
+// at prepare; no Opus, no AAC without Media Foundation; no streaming (http), no DRM, no
 // subtitles, no other track than the first of each kind, no playback speed; more than two channels
 // keep the first two.
 //

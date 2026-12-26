@@ -15,8 +15,8 @@
 // - pause, resume, stop, setVolume, setRate, setLoop, setPriority act on a stream; autoPause and
 //   autoResume on the streams that were playing; mute silences them all; unload forgets a sound.
 //
-// Limits: WAV, Ogg Vorbis, MP3 and AAC (M4A, ADTS) only (media_decoder.h); more than two channels keep the first two;
-// stream ids are sequential (StreamMap's perfect hash gives other numbers).
+// Limits: WAV, Ogg Vorbis, MP3, FLAC and AAC (M4A, ADTS) only (media_decoder.h); more than two channels
+// keep the first two; stream ids are sequential (StreamMap's perfect hash gives other numbers).
 //
 // Handle table: 0x113F (one entry per SoundPool, in SoundPool.mNativeContext).
 #include <algorithm>

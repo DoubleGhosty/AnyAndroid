@@ -26,6 +26,7 @@ add_executable(aa_unit_tests
   unit/test_media_extractor.cpp
   unit/test_media_gapless.cpp
   unit/test_media_fragments.cpp
+  unit/test_media_flac.cpp
   unit/test_media_mp3.cpp
   unit/test_media_ogg_wav.cpp
   unit/test_mediandk.cpp
@@ -713,6 +714,23 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${ogg_push} ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
              --probe aa.host.OggWavProbe)
+      # FLAC (FlacProbe): MediaExtractor, which decodes it, on 16 bits stereo and 24 bits mono (formats,
+      # samples, seekTo in its three modes), files refused, cut or damaged, then MediaCodec on the raw
+      # track, and c2.android.flac.decoder on the frames, 16-bit and float: 14994 and 4800 samples of the
+      # 440 Hz sine. The numbers are those of tests/unit/test_media_flac.cpp. Never skipped.
+      set(flac_push)
+      foreach(f sine440-s16.flac sine440-s24.flac)
+        list(APPEND flac_push --push ${E}/data/media/${f}=/data/local/tmp/${f})
+      endforeach()
+      aa_e2e(host-media-flac CODE 0 GOLDEN host-media-flac.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${flac_push} ${S}/hello-dex.apk aa.host.FlacProbe)
+      # MediaPlayer on the same files, from platform-demo in the foreground (FlacProbe.run).
+      aa_e2e(process-media-player-flac CODE 0 GOLDEN process-media-player-flac.txt
+        UNORDERED "com[.]android[.]providers[.]media"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${flac_push} ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
+             --probe aa.host.FlacProbe)
       # MediaPlayer on AAC files (an M4A, an ADTS stream, an MP4 whose pictures have no surface and
       # last longer than its sound), from platform-demo in the foreground (MediaExtractorProbe.run):
       # prepared through the extractor and MediaCodec's AAC decoder, their duration, played to the end. Skipped without Media

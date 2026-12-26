@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "framework-bridge/media_flac.h"
 #include "framework-bridge/media_fragments.h"
 #include "framework-bridge/media_mp3.h"
 #include "framework-bridge/media_ogg.h"
@@ -1234,13 +1235,18 @@ bool open_container(ByteSource& source, Container& out, std::string* error) {
     out.extractor = "WAVExtractor";
     return open_wav(source, out, error);
   }
-  // AACExtractor's Sniff: ID3v2 tags skipped, then an ADTS syncword.
+  // SniffFLAC and AACExtractor's Sniff: ID3v2 tags skipped, then "fLaC" or an ADTS syncword.
   uint64_t pos = 0;
   for (;;) {
     uint8_t id3[10];
     if (source.read_at(pos, std::span<uint8_t>(id3, 10)) < 10) break;
     if (std::memcmp(id3, "ID3", 3) != 0) break;
     pos += 10 + (uint64_t(id3[6] & 0x7f) << 21 | uint64_t(id3[7] & 0x7f) << 14 | uint64_t(id3[8] & 0x7f) << 7 | (id3[9] & 0x7f));
+  }
+  uint8_t flac[10];  // as many as SniffFLAC reads
+  if (source.read_at(pos, flac) == sizeof flac && is_flac(flac)) {
+    out.extractor = "FLACExtractor";
+    return open_flac(source, pos, out, error);
   }
   uint8_t sync[2];
   if (source.read_at(pos, std::span<uint8_t>(sync, 2)) == 2 && sync[0] == 0xff && (sync[1] & 0xf6) == 0xf0) {
@@ -1436,6 +1442,12 @@ void Extractor::fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode) {
     s.final = s.has_head ? Status::kOk : status == WavStream::Status::kError ? Status::kError : Status::kEndOfStream;
     return;
   }
+  if (t.flac) {
+    if (!seek && (s.final != Status::kOk || s.has_head)) return;
+    s.has_head = t.flac->read(*source_, s.flac, seek ? time_us : -1, s.frame) == FlacStream::Status::kOk;
+    s.final = s.has_head ? Status::kOk : Status::kEndOfStream;
+    return;
+  }
   if (t.fragments) {
     if (!seek && (s.final != Status::kOk || s.has_head)) return;
     const FragmentStream::Status status = t.fragments->read(*source_, s.fragment, seek ? time_us : -1, mode, s.frame);
@@ -1495,7 +1507,7 @@ void Extractor::fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode) {
 
 const Sample& Extractor::head(const Selected& s) const {
   const Track& t = container_.tracks[s.track];
-  return t.mp3 || t.ogg || t.wav || t.fragments ? s.frame : t.samples[s.head];
+  return t.mp3 || t.ogg || t.wav || t.fragments || t.flac ? s.frame : t.samples[s.head];
 }
 
 int64_t Extractor::fetch_all(bool seek, int64_t time_us, SeekMode mode, Status* status) {

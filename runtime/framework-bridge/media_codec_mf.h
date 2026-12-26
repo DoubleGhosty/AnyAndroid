@@ -4,7 +4,8 @@
 // and c2.android.avc.decoder run here on the decoders Windows ships with Media Foundation
 // (synchronous MFTs found by MFTEnumEx: the Microsoft AAC and H.264 decoders);
 // c2.android.mp3.decoder, c2.android.raw.decoder and c2.android.vorbis.decoder are AOSP's own
-// (media_mp3.h, media_wav.h, media_vorbis.h), there on any Windows.
+// (media_mp3.h, media_wav.h, media_vorbis.h), and c2.android.flac.decoder is written here
+// (media_flac.h): they are there on any Windows.
 //
 // - AAC (audio/mp4a-latm): raw access units after the AudioSpecificConfig (csd-0, or a buffer
 //   flagged BUFFER_FLAG_CODEC_CONFIG), or ADTS frames with "is-adts" = 1, as C2SoftAacDec takes
@@ -53,14 +54,14 @@ struct CodecConfig {
   std::string mime;
   int32_t sample_rate = 0;  // audio
   int32_t channels = 0;
-  int32_t pcm_encoding = 2;   // "pcm-encoding": raw only (what the others give is 16-bit)
+  int32_t pcm_encoding = 2;   // "pcm-encoding": raw; FLAC, 16-bit or float (the others give 16-bit)
   bool adts = false;          // "is-adts"
   std::optional<int32_t> encoder_delay;  // "encoder-delay", "encoder-padding": AAC, MP3 (media_gapless.h)
   std::optional<int32_t> encoder_padding;
   int32_t width = 0;          // video
   int32_t height = 0;
   int32_t color_format = 0;   // 0: not asked
-  std::vector<uint8_t> csd0;  // AudioSpecificConfig, the SPS, or Vorbis's identification header
+  std::vector<uint8_t> csd0;  // AudioSpecificConfig, the SPS, Vorbis's identification header, or FLAC's metadata
   std::vector<uint8_t> csd1;  // the PPS, or Vorbis's setup header
 };
 

@@ -13,6 +13,7 @@
 
 #include "framework-bridge/media_codec_mf.h"
 #include "framework-bridge/media_extractor.h"
+#include "framework-bridge/media_flac.h"
 
 #include <ivorbisfile.h>
 #include <pvmp3decoder_api.h>
@@ -253,6 +254,8 @@ bool decode_mp3(std::span<const uint8_t> f, DecodedAudio& out, std::string* erro
 // --- The other files: the extractors of media_extractor.h, then the decoders of MediaCodec
 // (media_codec_mf.h), as NuPlayer's GenericSource and its decoder do -------------------------------
 
+constexpr size_t kMaxSamples = size_t(1) << 30;  // 2 GiB: more than three hours of a CD
+
 bool decode_track(std::span<const uint8_t> f, DecodedAudio& out, std::string* error) {
   auto source = std::make_shared<MemorySource>(std::vector<uint8_t>(f.begin(), f.end()));
   Container container;
@@ -267,7 +270,7 @@ bool decode_track(std::span<const uint8_t> f, DecodedAudio& out, std::string* er
   out.duration_us = container.duration_us();
   Extractor extractor(source, std::move(container));
   const Track& track = extractor.container().tracks[index];
-  if (track.mime != "audio/mp4a-latm") {
+  if (track.mime != "audio/mp4a-latm" && !track.flac) {
     *error = "piste audio " + track.mime + " non prise en charge";
     return false;
   }
@@ -312,6 +315,11 @@ bool decode_track(std::span<const uint8_t> f, DecodedAudio& out, std::string* er
         out.channels = uint32_t(b.format.channels);
       } else if (b.data.size() >= 2) {
         const size_t at = out.pcm.size();
+        // A few bytes of FLAC may stand for a second of silence.
+        if (at > kMaxSamples) {
+          *error = track.mime + " : son trop long";
+          return false;
+        }
         out.pcm.resize(at + b.data.size() / 2);
         std::memcpy(out.pcm.data() + at, b.data.data(), b.data.size() / 2 * 2);
       }
@@ -324,6 +332,15 @@ bool decode_track(std::span<const uint8_t> f, DecodedAudio& out, std::string* er
     return false;
   }
   return true;
+}
+
+// SniffFLAC: behind the ID3v2 tags.
+bool starts_flac(std::span<const uint8_t> f) {
+  while (f.size() >= 10 && std::memcmp(f.data(), "ID3", 3) == 0) {
+    const size_t size = 10 + (size_t(f[6] & 0x7F) << 21 | size_t(f[7] & 0x7F) << 14 | size_t(f[8] & 0x7F) << 7 | size_t(f[9] & 0x7F));
+    f = f.subspan(std::min(size, f.size()));
+  }
+  return f.size() >= 10 && is_flac(f.data());
 }
 
 }  // namespace
@@ -339,6 +356,7 @@ bool decode(std::span<const uint8_t> file, DecodedAudio& out, std::string* error
   for (const char* box : kBoxes) {
     if (file.size() >= 8 && std::memcmp(file.data() + 4, box, 4) == 0) return decode_track(file, out, error);
   }
+  if (starts_flac(file)) return decode_track(file, out, error);
   if (file.size() >= 2 && file[0] == 0xFF && (file[1] & 0xF6) == 0xF0) return decode_track(file, out, error);
   if (file.size() >= 4 && (std::memcmp(file.data(), "ID3", 3) == 0 || (file[0] == 0xFF && (file[1] & 0xE0) == 0xE0))) {
     return decode_mp3(file, out, error);
