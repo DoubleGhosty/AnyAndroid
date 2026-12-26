@@ -453,23 +453,29 @@ public final class MediaExtractorProbe {
       return null;
     }
     for (String path : new String[] {M4A, ADTS, MP4}) {
-      MediaCodecProbe.check("MediaPlayer " + path.substring(path.lastIndexOf('/') + 1), () -> {
-        MediaPlayer player = new MediaPlayer();
-        try {
-          player.setDataSource(path);
-          player.prepare();
-          String s = "durée " + player.getDuration() + " ms";
-          player.start();
-          boolean playing = player.isPlaying();
-          long until = System.currentTimeMillis() + 5000;
-          while (player.isPlaying() && System.currentTimeMillis() < until) Thread.sleep(20);
-          return s + ", en lecture après start " + playing + ", lue jusqu'au bout " + !player.isPlaying();
-        } finally {
-          player.release();
-        }
-      });
+      play(path);
     }
     return null;
+  }
+
+  /** A sound file played to its end by MediaPlayer: its duration and its tracks (type, language). */
+  static void play(String path) {
+    MediaCodecProbe.check("MediaPlayer " + path.substring(path.lastIndexOf('/') + 1), () -> {
+      MediaPlayer player = new MediaPlayer();
+      try {
+        player.setDataSource(path);
+        player.prepare();
+        StringBuilder s = new StringBuilder("durée " + player.getDuration() + " ms, pistes");
+        for (MediaPlayer.TrackInfo t : player.getTrackInfo()) s.append(' ').append(t.getTrackType()).append(' ').append(t.getLanguage()).append(',');
+        player.start();
+        boolean playing = player.isPlaying();
+        long until = System.currentTimeMillis() + 5000;
+        while (player.isPlaying() && System.currentTimeMillis() < until) Thread.sleep(20);
+        return s + " en lecture après start " + playing + ", lue jusqu'au bout " + !player.isPlaying();
+      } finally {
+        player.release();
+      }
+    });
   }
 
   public static void main(String[] args) throws Exception {

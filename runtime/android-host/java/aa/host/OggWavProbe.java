@@ -60,6 +60,17 @@ public final class OggWavProbe {
     return noise;
   }
 
+  /**
+   * MediaPlayer on the same files (e2e process-media-player-ogg-wav), in an application's process once its
+   * activity is in the foreground (ProcessLauncher --probe).
+   */
+  public static Object run(Object application) {
+    for (String file : new String[] {OGG[0], OGG[1], OGG[4], WAV[0], WAV[4], OGG[2]}) {
+      MediaExtractorProbe.play(file.startsWith("/") ? file : Mp3Probe.DIRECTORY + file);
+    }
+    return null;
+  }
+
   public static void main(String[] args) throws Exception {
     // MediaCodec's constructor takes the thread's looper for its EventHandler.
     Looper.prepareMainLooper();

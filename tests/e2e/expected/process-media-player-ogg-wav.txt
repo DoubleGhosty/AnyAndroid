@@ -1,0 +1,17 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+processus attaché : com.android.providers.media.module (un autre processus Windows : true)
+application : com.android.providers.media.MediaApplication
+MediaPlayer sine440-vorbis.ogg : durée 500 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-vorbis-stereo.ogg : durée 500 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer Alarm_Beep_02.ogg : durée 250 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-u8.wav : durée 250 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-f32.wav : durée 250 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-opus.opus : java.io.IOException: Prepare failed.: status=0x1
+boucle principale quittée

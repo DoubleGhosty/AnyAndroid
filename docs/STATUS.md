@@ -532,7 +532,7 @@ sans sa fonctionnalité, éditions N ; `AA_NO_MEDIA_FOUNDATION=1` pour le reprod
 plus que le MP3 (vide avant lui) : les tests le disent et l'e2e est sauté (vérifié). Non
 faits : encodeurs, `getOutputImage` (null), modèle par blocs (`LinearBlock`),
 `MediaCrypto`, tunnel (la sortie sur une `Surface` est faite, voir « Vidéo sur une `Surface` ») ; HE-AAC non vérifié ; le décodage se fait dans `queueInputBuffer`, verrou
-global tenu ; Vorbis, Opus, VP8/VP9, AV1 et HEVC n'ont pas de `MediaCodec` (le MP3 : voir plus bas).
+global tenu ; Opus, VP8/VP9, AV1 et HEVC n'ont pas de `MediaCodec` (le MP3, Vorbis et le PCM : voir plus bas).
 
 **Conteneurs : `MediaExtractor` sur MP4 et ADTS, l'AAC dans `MediaPlayer`** (23 décembre).
 `media_extractor.cpp` reprend `MPEG4Extractor`, `SampleTable`, `AACExtractor` et
@@ -572,7 +572,7 @@ préparés, lus jusqu'au bout ; 232 ms, et 500 pour le MP4, dont les images dure
 sautés et `host-media-extractor` passe. Non faits : MP4 fragmenté (`moof`), pistes chiffrées
 (`getSampleCryptoInfo` : faux), sources http, `MediaCas`, Vorbis dans MP4, autres entrées
 d'échantillons (`mp4v`, `samr`, Opus, FLAC, AV1, VP9… rendues `application/octet-stream`), clés
-de couleur (`colr`) et HDR, autres extracteurs (Ogg, WAV, Matroska, MPEG-2 TS) ; dans
+de couleur (`colr`) et HDR, autres extracteurs (FLAC, Matroska, MPEG-2 TS) ; dans
 `MediaPlayer`, le retard et le remplissage de l'encodeur ne sont pas retirés.
 
 **MP3 dans `MediaExtractor` et `MediaCodec`** (25 décembre). `media_mp3_extractor.cpp` reprend
@@ -588,6 +588,18 @@ hostiles sans plantage), avec et sans Media Foundation, et e2e `host-media-mp3` 
 couches I et II (la piste est annoncée, sans codec), retrait des délais de l'encodeur pour l'AAC, qu'AOSP
 fait aussi. Non vérifiés : un VBRI d'un vrai encodeur (celui des tests est construit à la main), la
 comparaison avec un appareil.
+
+**Ogg et WAV dans `MediaExtractor`, Vorbis et PCM dans `MediaCodec`** (26 décembre). `media_ogg_extractor.cpp`
+reprend `OggExtractor` (Vorbis et Opus : pages, table de 512 positions, `valid-samples`),
+`media_wav_extractor.cpp` reprend `WAVExtractor` (PCM 8 à 32 bits, flottant, `WAVE_FORMAT_EXTENSIBLE`,
+sortie 16 bits). `c2.android.vorbis.decoder` (Tremolo) et `c2.android.raw.decoder` ne dépendent pas de Media
+Foundation ; `libmediandk` y passe aussi. Preuves : 15 tests unitaires (`media_ogg_*`, `media_vorbis_*`, `media_wav_*`,
+`media_raw_decoder`, `media_ogg_wav_ndk`), e2e `host-media-ogg-wav` (22 050 échantillons à 440 Hz, 4 512 et 11 053
+pour `Effect_Tick.ogg` et `Alarm_Beep_02.ogg` de l'image, 2 000 pour chacun des cinq codages WAV) et
+`process-media-player-ogg-wav` (`MediaPlayer` dans une application : durée, `getTrackInfo`, lecture jusqu'au bout),
+trois passages chacun. Non faits : décodeur Opus (`MediaPlayer` refuse le fichier), A-law, µ-law et MS-GSM (refusés à
+l'ouverture, AOSP les ouvre), `channel-mask` dans le format de sortie, `pcm-encoding` flottant des autres
+décodeurs. Non vérifiés : comparaison avec un téléphone, une vraie `.so` qui lit de l'Ogg par `libmediandk`.
 
 **Son des bibliothèques natives : OpenSL ES et AAudio** (25 décembre). `libOpenSLES.so` (56 symboles) et
 `libaaudio.so` (89) sont complètes à l'édition de liens : 0 absent selon `tools/dev/ndk_coverage.py`, pour les `.so`

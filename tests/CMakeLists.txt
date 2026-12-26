@@ -674,11 +674,18 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-media-ogg-wav CODE 0 GOLDEN host-media-ogg-wav.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${ogg_push} ${S}/hello-dex.apk aa.host.OggWavProbe)
+      # MediaPlayer on some of them, from platform-demo in the foreground (OggWavProbe.run): duration,
+      # getTrackInfo (one sound track), played to the end; Opus has no decoder.
+      aa_e2e(process-media-player-ogg-wav CODE 0 GOLDEN process-media-player-ogg-wav.txt
+        UNORDERED "com[.]android[.]providers[.]media"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${ogg_push} ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
+             --probe aa.host.OggWavProbe)
       # MediaPlayer on AAC files (an M4A, an ADTS stream, an MP4 whose pictures have no surface and
       # last longer than its sound), from platform-demo in the foreground (MediaExtractorProbe.run):
       # prepared through the extractor and MediaCodec's AAC decoder, their duration, played to the end. Skipped without Media
       # Foundation.
-      aa_e2e(process-media-player-aac CODE 0 MATCH "MediaPlayer sine440-mono-44k.m4a : durée 232 ms, en lecture après start true, lue jusqu'au bout true\nMediaPlayer sine440-mono-44k.aac : durée 232 ms, en lecture après start true, lue jusqu'au bout true\nMediaPlayer testsrc2-sine440.mp4 : durée 500 ms, en lecture après start true, lue jusqu'au bout true"
+      aa_e2e(process-media-player-aac CODE 0 MATCH "MediaPlayer sine440-mono-44k.m4a : durée 232 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true\nMediaPlayer sine440-mono-44k.aac : durée 232 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true\nMediaPlayer testsrc2-sine440.mp4 : durée 500 ms, pistes 1 und, 2 und, en lecture après start true, lue jusqu'au bout true"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${media_push} ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
              --probe aa.host.MediaExtractorProbe)

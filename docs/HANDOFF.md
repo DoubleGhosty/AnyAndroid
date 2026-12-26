@@ -265,8 +265,8 @@ des preuves est dans [STATUS.md](STATUS.md), la liste longue de ce qui manque da
 2. **Fin des plantages** : dialogue d'une application qui plante sans cesse, processus « mauvais » (`AppErrors`).
 3. Les points 6, 8, 9 et 10 du §9.
 
-Pour un deuxième agent, des sujets indépendants : extracteur Ogg, délais de l'encodeur AAC, MP4 fragmenté,
-extracteurs Matroska et TS.
+Pour un deuxième agent, des sujets indépendants : délais de l'encodeur AAC, MP4 fragmenté, extracteurs FLAC,
+Matroska et TS, décodeur Opus.
 
 ### 8.1 Ce qui marche
 
@@ -288,7 +288,7 @@ test automatique.
 | Descripteurs surveillés | `MessageQueue.addOnFileDescriptorEventListener` (sockets, tubes) | e2e `host-fd-events` |
 | Images | PNG, JPEG, WebP, GIF, BMP, ICO, HEIF lus par WIC ; `compress` en JPEG et PNG ; `BitmapFactory`, `BitmapRegionDecoder` et `ImageDecoder` avec leurs options | tests `graphics_platform_codecs_*`, e2e `host-images` |
 | Photos | `/sdcard` commun à l'appareil, analysé par MediaProvider dans MediaStore ; Gallery2 : album, grille, photo en plein écran, glissement, zoom | e2e `process-gallery-album`, `-photo` |
-| Média | `MediaCodec` AAC, H.264 et MP3 (ce dernier sans Media Foundation), `MediaExtractor` MP4/M4A/ADTS/MP3, `MediaPlayer` WAV, Ogg, MP3, AAC | e2e `host-media-*`, `process-media-player-aac` |
+| Média | `MediaCodec` AAC, H.264, MP3, Vorbis et PCM (les trois derniers sans Media Foundation), `MediaExtractor` MP4/M4A/ADTS/MP3/Ogg/WAV, `MediaPlayer` WAV, Ogg, MP3, AAC | e2e `host-media-*`, `process-media-player-*` |
 | Vidéo sur une `Surface` | `MediaCodec` et `AMediaCodec` vers une fenêtre ou une `SurfaceTexture` : heure, rotation, couleurs, `onFrameRendered` | e2e `process-video`, `process-video-texture`, `process-native-video`, `-arm64` ; tests `video_output_*` |
 | Vidéo dans `MediaPlayer` | MP4 H.264 et AAC, `VideoView`, `seekTo`, boucle, rotation, pistes | e2e `process-video-view`, `process-media-player-video` |
 | `SurfaceTexture` | images d'un `Canvas`, d'EGL ou d'un codec en texture externe | e2e `process-surface-texture` |
@@ -554,8 +554,8 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    25 décembre, puis la vidéo de `MediaPlayer` et de `VideoView` (`file_player.cpp`).
 6. **G4** : le reste de `libc` (§8, « Pour reprendre »), signaux de l'invité ARM64, `libandroid` complète, versions de
    symboles ELF, état AF_UNIX entre processus.
-7. **Média** : MP4 fragmenté, extracteurs Ogg, Matroska et TS (le MP3 est fait), retrait des délais de
-   l'encodeur AAC, encodeurs ; dans `MediaPlayer`, vitesse de lecture, sous-titres et flux réseau.
+7. **Média** : MP4 fragmenté, extracteurs FLAC, Matroska et TS (MP3, Ogg et WAV sont faits), décodeur Opus
+   (l'extraction est faite), retrait des délais de l'encodeur AAC, encodeurs ; dans `MediaPlayer`, vitesse de lecture, sous-titres et flux réseau.
 8. **Intégration** : saisie composée (TSF), actions et icônes des notifications, plusieurs fenêtres.
 9. **Permissions** : défaut 9 du §8.5, rôles et octrois par défaut des paquets de l'image, écran de
    réglage des permissions d'une application.
