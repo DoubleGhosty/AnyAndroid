@@ -110,6 +110,7 @@ public final class PlatformProbe {
     check("collations SQLite", PlatformProbe::collations);
     check("MediaCodec", PlatformProbe::mediaCodec);
     check("verrou de veille", PlatformProbe::wakeLock);
+    check("AudioManager", PlatformProbe::audioDevices);
     check("tâches de l'application", PlatformProbe::appTasks);
   }
 
@@ -650,6 +651,43 @@ public final class PlatformProbe {
       create = e.getCause().getClass().getName();
     }
     return "décodeur audio/3gpp : " + create;
+  }
+
+  // --- AudioManager.getDevices, registerAudioDeviceCallback ------------------------------------
+
+  private static String devices(Object[] devices) throws Exception {
+    StringBuilder out = new StringBuilder();
+    for (Object d : devices) {
+      out.append(out.length() == 0 ? "" : ", ").append("type ").append(call(d, "getType")).append(" sortie ").append(call(d, "isSink"))
+          .append(" fréquences ").append(java.util.Arrays.toString((int[]) call(d, "getSampleRates")))
+          .append(" canaux ").append(java.util.Arrays.toString((int[]) call(d, "getChannelCounts")))
+          .append(" formats ").append(java.util.Arrays.toString((int[]) call(d, "getEncodings")));
+    }
+    return devices.length + (devices.length == 0 ? "" : " (" + out + ")");
+  }
+
+  static String audioDevices() throws Exception {
+    Object audio = service("audio");
+    Object[] outputs = (Object[]) call(audio, "getDevices", new Class<?>[] {int.class}, 2);
+    Object[] inputs = (Object[]) call(audio, "getDevices", new Class<?>[] {int.class}, 1);
+    java.util.concurrent.SynchronousQueue<Integer> added = new java.util.concurrent.SynchronousQueue<>();
+    android.os.HandlerThread thread = new android.os.HandlerThread("audio");
+    thread.start();
+    android.media.AudioDeviceCallback callback = new android.media.AudioDeviceCallback() {
+      @Override
+      public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] devices) {
+        try {
+          added.offer(devices.length, 30, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+          throw new IllegalStateException(e);
+        }
+      }
+    };
+    Class<?>[] types = {type("android.media.AudioDeviceCallback"), type("android.os.Handler")};
+    call(audio, "registerAudioDeviceCallback", types, callback, new android.os.Handler(thread.getLooper()));
+    Integer first = added.poll(30, java.util.concurrent.TimeUnit.SECONDS);
+    call(audio, "unregisterAudioDeviceCallback", new Class<?>[] {types[0]}, callback);
+    return "sorties " + devices(outputs) + ", entrées " + devices(inputs) + ", annoncées à l'écouteur " + first;
   }
 
   // --- ActivityManager.getAppTasks -------------------------------------------------------------
