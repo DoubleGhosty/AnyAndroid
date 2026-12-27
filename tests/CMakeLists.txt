@@ -777,6 +777,11 @@ if(AA_LIBCORE_DIR)
              ${media_push} ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
              --probe aa.host.MediaExtractorProbe)
       set_tests_properties(e2e-process-media-player-aac PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # Frame metrics listeners of a window drawn in software: known once added, unknown once removed.
+      aa_e2e(process-frame-metrics CODE 0
+        MATCH "mesures d'images : avant IllegalArgumentException, ajouté puis retiré, encore IllegalArgumentException"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --probe aa.host.FrameMetricsProbe)
       # The clipboard (ClipboardService) through the framework's ClipboardManager, from
       # platform-demo in the foreground (ClipboardProbe): a text clip set, read back with its
       # description, a clip without item refused ("No items"), the system-only methods and

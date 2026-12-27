@@ -433,6 +433,36 @@ void register_framework_vector_drawable(rt::NativeRegistry& r) {
     if (a.h(2) == kNull) rt.throw_npe("HardwareRendererObserver : tableau null");
     return rt::ret_int(-1);
   });
+  // View.addFrameMetricsListener on a window shown without a ThreadedRenderer: Android only logs
+  // that it cannot observe the frames, then removeFrameMetricsListener throws, as the listener was
+  // never added. On a phone every window has a renderer and applications count on it (the Play
+  // Store crashes): the listener is registered here as in a window with a renderer, whose observer
+  // never hears of a frame. The other cases run the original method.
+  r.intrinsic("Landroid/view/View;", "addFrameMetricsListener",
+              "(Landroid/view/Window;Landroid/view/Window$OnFrameMetricsAvailableListener;Landroid/os/Handler;)V",
+              [](Runtime& rt, NativeArgs& a) -> uint64_t {
+                auto field = [&rt](Handle h, const char* name, const char* type) -> uint32_t& {
+                  rt::Object& o = rt.nonnull(h, name);
+                  rt::Field* f = find_field(o.klass, name, type);
+                  if (!f || f->is_static()) rt.throw_new("Ljava/lang/NoSuchFieldError;", name);
+                  return o.fields.at(f->slot);
+                };
+                Handle attach_info = field(a.h(0), "mAttachInfo", "Landroid/view/View$AttachInfo;");
+                if (attach_info == kNull || field(attach_info, "mThreadedRenderer", "Landroid/view/ThreadedRenderer;") != kNull) {
+                  const rt::Frame& f = rt.current_thread()->frames.back();
+                  return rt.invoke_bytecode(f.method, f.regs, f.nregs);
+                }
+                Handle added = construct(rt, "Landroid/view/FrameMetricsObserver;",
+                                            "(Landroid/view/Window;Landroid/os/Handler;Landroid/view/Window$OnFrameMetricsAvailableListener;)V",
+                                            {a.h(1), a.h(3), a.h(2)});
+                constexpr const char* kObservers = "mFrameMetricsObservers";
+                if (field(a.h(0), kObservers, "Ljava/util/ArrayList;") == kNull) {
+                  Handle list = construct(rt, "Ljava/util/ArrayList;", "()V", {});
+                  field(a.h(0), kObservers, "Ljava/util/ArrayList;") = list;
+                }
+                rt.call_virtual(field(a.h(0), kObservers, "Ljava/util/ArrayList;"), "add", "(Ljava/lang/Object;)Z", {added});
+                return 0;
+              }, "fenêtre sans ThreadedRenderer : écouteur inscrit, sans image à signaler");
   // The VirtualLightRefBase objects handed out: VectorDrawable trees,
   // AnimatedVectorDrawable's animator sets, canvas properties, frame observers.
   r.bind(ref, "nIncStrong", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
