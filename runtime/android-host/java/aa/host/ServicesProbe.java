@@ -460,7 +460,19 @@ public final class ServicesProbe {
         + ", applications installées " + outcome(() -> ((android.content.pm.ParceledListSlice<?>) unwrap(
             pmc.getMethod("getInstalledApplications", long.class, int.class), packageService, 0L, 0)).getList().size())
         + ", source " + outcome(() -> unwrap(pmc.getMethod("getInstallSourceInfo", String.class, int.class), packageService, pkg, 0) != null)
-        + ", état thermique " + outcome(() -> unwrap(thc.getMethod("getCurrentThermalStatus"), thermal)));
+        + ", état thermique " + outcome(() -> unwrap(thc.getMethod("getCurrentThermalStatus"), thermal))
+        + ", marge " + outcome(() -> unwrap(thc.getMethod("getThermalHeadroom", int.class), thermal, 10))
+        + ", seuils " + outcome(() -> unwrap(thc.getMethod("getThermalHeadroomThresholds"), thermal)));
+
+    // The performance hints of a device without the power HAL: a manager, no session.
+    Class<?> phc = Class.forName("android.os.PerformanceHintManager");
+    Method create = phc.getDeclaredMethod("create");
+    create.setAccessible(true);
+    Object hints = create.invoke(null);
+    Method session = phc.getMethod("createHintSession", int[].class, long.class);
+    System.out.println("performances : cadence " + outcome(() -> unwrap(phc.getMethod("getPreferredUpdateRateNanos"), hints))
+        + ", session " + outcome(() -> unwrap(session, hints, new int[] {android.os.Process.myTid()}, 16666666L))
+        + ", sans fil " + outcome(() -> unwrap(session, hints, new int[0], 16666666L)));
   }
 
   /** The notification channels as NotificationManager.createNotificationChannels and getNotificationChannel call them. */

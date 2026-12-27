@@ -574,6 +574,37 @@ TEST(bionic_dynamic_libraries) {  // ndk_dl.c
                  [](const elf::Library& lib, const char* name) { return fn<int(AA_SYSV*)()>(lib, name)(); });
 }
 
+TEST(bionic_android_functions) {  // ndk_android.c
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_ndk_androidtest.so");
+  CHECK_EQ(test::failures(test::kAndroidChecks, [&](const char* name) { return fn<int(AA_SYSV*)()>(lib, name)(); }), std::string());
+  const std::string cannot = "createSessionUsingConfig: PerformanceHint cannot create session. PowerHintSessions are not supported!";
+  const std::vector<std::string> expected = {
+      cannot, cannot, "Automatic GPU timing enabled but not supported", cannot,
+      "AWorkDuration_setActualTotalDurationNanos: Invalid value. Check failed: (actualTotalDurationNanos > 0) with value: 0",
+      "AWorkDuration_setActualGpuDurationNanos: Invalid value. Check failed: (actualGpuDurationNanos >= 0) with value: -5",
+      "Failed in registerThermalHeadroomListener 0"};
+  std::vector<std::string> logged;
+  for (const Logged& l : f.logs) logged.push_back(l.message);
+  CHECK(logged == expected);
+  const char* const misuses[] = {
+      "APerformanceHint_getPreferredUpdateRateNanos: manager is nullptr",
+      "APerformanceHint_reportActualWorkDuration: session is nullptr",
+      "ASessionCreationConfig_setTids: Invalid value. Check failed: (size > 0) with value: 0",
+      "Automatic session timing enabled without graphics pipeline mode",
+      "AWorkDuration_setActualCpuDurationNanos: aWorkDuration is nullptr",
+      "ACpuHeadroomParams_setCalculationWindowMillis: windowMillis should be positive but got 0",
+      "AGpuHeadroomParams_setCalculationType: calculationType should be one of AGpuHeadroomCalculationType values but got 2",
+      "ACpuHeadroomParams_setTids: Invalid non-positive tid 0",
+      "ASystemHealth_getGpuHeadroom: outHeadroom should not be null"};
+  int which = 0;
+  for (const char* message : misuses) {
+    bionic::attach(bionic::Process(bionic::process()));  // another process: no abort message yet
+    CHECK_EQ(f.fatal_message([&] { fn<void(AA_SYSV*)(int)>(lib, "misuse")(which); }), "Abort message: '" + std::string(message) + "'");
+    ++which;
+  }
+}
+
 TEST(bionic_platform_functions) {
   Fixture f;
   test::give_properties(bionic::process());

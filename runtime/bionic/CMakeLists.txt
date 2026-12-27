@@ -28,6 +28,7 @@ add_library(aa_bionic STATIC
   netdb.cpp
   options.cpp
   paths.cpp
+  performance.cpp
   platform.cpp
   process.cpp
   signals.cpp

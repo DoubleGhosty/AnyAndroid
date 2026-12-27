@@ -596,6 +596,12 @@ TEST(arm64_platform_functions) {  // ndk_platform.c
   });
 }
 
+TEST(arm64_android_functions) {  // ndk_android.c
+  with_library("libaa_arm64ndk_android.so", "android", [&](const elf::Library& lib) {
+    CHECK_EQ(test::failures(test::kAndroidChecks, [&](const char* name) { return int(int32_t(call(lib, name))); }), std::string());
+  });
+}
+
 TEST(arm64_links_libraries_together) {
   arm64::install();
   test::LinkedGroup{"libaa_arm64", "stand_ins_aarch64", &arm64_lib,

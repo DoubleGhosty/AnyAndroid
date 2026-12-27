@@ -206,7 +206,10 @@ service : PackageService.getInstallerPackageName
 service : PackageService.getInstalledApplications
 service : PackageService.getInstallSourceInfo
 service : ThermalService.getCurrentThermalStatus
-installations : installateur null, inconnu IllegalArgumentException (Unknown package: aa.inconnu), applications installées 1, source true, état thermique 0
+service : ThermalService.getThermalHeadroom
+service : ThermalService.getThermalHeadroomThresholds
+installations : installateur null, inconnu IllegalArgumentException (Unknown package: aa.inconnu), applications installées 1, source true, état thermique 0, marge NaN, seuils IllegalStateException (Thermal HAL connection is not initialized)
+performances : cadence -1, session null, sans fil IllegalArgumentException (thread id list can't be empty.)
 service : LocalServiceManager.checkService2
 service : ContentService.getIsSyncable
 service : ContentService.setMasterSyncAutomatically
@@ -281,7 +284,7 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 780 méthodes dans 73 classes, toutes reconnues
+surcharges : 783 méthodes dans 73 classes, toutes reconnues
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions

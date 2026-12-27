@@ -106,6 +106,8 @@ void set_abort_message(const char* message);
 void forget_loggers();
 // log.cpp: a message of the shims themselves in the application's log (priority as android/log.h).
 void shim_log(int priority, const char* tag, std::string message);
+// log.cpp: LOG_ALWAYS_FATAL, the platform's way out of a misuse: the message in the log, then abort.
+[[noreturn]] void log_fatal(const char* tag, const std::string& message);
 void add_cfi(Table& t);
 void add_dl(Table& t);
 // signals.cpp: from now on a fault of an x86_64 library is a signal, or the end of the process.
@@ -203,6 +205,7 @@ void add_regex(Table& t);
 void add_jnigraphics(Table& t);
 void add_looper(Table& t);
 void add_sensor(Table& t);
+void add_performance(Table& t);
 void add_choreographer(Table& t);
 // looper.cpp: the calling thread's ALooper (null when it has none), and `work` run on the thread of
 // a looper once the monotonic clock reaches `due` (nanoseconds; 0: at once), as a message or a

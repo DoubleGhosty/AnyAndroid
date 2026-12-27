@@ -222,6 +222,7 @@ int AA_SYSV bi_stats_event_write(StatsEvent*) { return 0; }
 }  // namespace
 
 void shim_log(int priority, const char* tag, std::string message) { sink(priority, tag, message); }
+[[noreturn]] void log_fatal(const char* tag, const std::string& message) { bi_log_assert(nullptr, tag, "%s", message.c_str()); }
 
 void forget_loggers() {
   g_logger.store(&bi_log_logd_logger);

@@ -22,6 +22,7 @@
 #include "common/linux_net.h"
 #include "common/log.h"
 #include "common/text.h"
+#include "elf/elf_loader.h"  // AA_SYSV
 #include "framework-bridge/internal.h"
 #include "framework-bridge/handles.h"
 #include "framework-bridge/media_bridge.h"
@@ -1095,6 +1096,28 @@ void register_host_power(rt::NativeRegistry& r) {
   });
 }
 
+// android.os.PerformanceHintManager on libandroid's performance hints (bionic/performance.cpp), as
+// android_os_PerformanceHintManager.cpp does. No session is ever made (createHintSession returns null), so the
+// natives of one are not reached.
+void register_performance_hints(rt::NativeRegistry& r) {
+  const char* hints = "Landroid/os/PerformanceHintManager;";
+  static const auto manager = [] { return reinterpret_cast<void*(AA_SYSV*)()>(bionic::lookup("APerformanceHint_getManager"))(); };
+  r.bind(hints, "nativeAcquireManager", "()J", [](Runtime&, NativeArgs&) -> uint64_t { return reinterpret_cast<uintptr_t>(manager()); });
+  r.bind(hints, "nativeGetPreferredUpdateRateNanos", "(J)J", [](Runtime&, NativeArgs& a) -> uint64_t {
+    using Rate = int64_t(AA_SYSV*)(void*);
+    return uint64_t(reinterpret_cast<Rate>(bionic::lookup("APerformanceHint_getPreferredUpdateRateNanos"))(reinterpret_cast<void*>(a.i64(0))));
+  });
+  r.bind(hints, "nativeCreateSession", "(J[IJ)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (!a.h(2)) return 0;
+    const auto& tids = rt.array(a.h(2), "int[]");
+    std::vector<int32_t> ids(tids.data.size() / sizeof(int32_t));
+    std::memcpy(ids.data(), tids.data.data(), ids.size() * sizeof(int32_t));
+    using Create = void*(AA_SYSV*)(void*, const int32_t*, size_t, int64_t);
+    const auto create = reinterpret_cast<Create>(bionic::lookup("APerformanceHint_createSession"));
+    return reinterpret_cast<uintptr_t>(create(reinterpret_cast<void*>(a.i64(0)), ids.data(), ids.size(), a.i64(3)));
+  });
+}
+
 }  // namespace
 
 int32_t display_rotation() { return g_display_rotation.load(); }
@@ -1122,6 +1145,7 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_process_binder(r);
   register_network_utils(r);
   register_host_power(r);
+  register_performance_hints(r);
   register_display_rotation(r);
   register_parcel_natives(r);
   register_framework_input(r);

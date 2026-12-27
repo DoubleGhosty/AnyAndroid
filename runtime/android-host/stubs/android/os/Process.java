@@ -5,6 +5,10 @@ public class Process {
     throw new RuntimeException("stub");
   }
 
+  public static final int myTid() {
+    throw new RuntimeException("stub");
+  }
+
   public static final int myUid() {
     throw new RuntimeException("stub");
   }

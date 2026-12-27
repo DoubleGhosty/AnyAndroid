@@ -72,6 +72,7 @@ inline const std::initializer_list<const char*> kPlatformChecks = {
     "mount_tables", "nothing_kept",     "file_keys",      "watched_files", "crash_details", "allocator_options",
     "properties",   "heap_walk",        "several_messages", "thread_storage", "stack_guards", "system_calls",
     "log_lines"};  // ndk_platform.c
+inline const std::initializer_list<const char*> kAndroidChecks = {"performance_hints", "system_health", "thermal_state"};  // ndk_android.c
 inline const std::initializer_list<const char*> kUnwindChecks = {"stack_traces", "walks", "callbacks", "exceptions",
                                                                  "rethrown",     "forced", "described_code"};  // ndk_unwind.c
 // The properties that ndk_platform.c expects.
