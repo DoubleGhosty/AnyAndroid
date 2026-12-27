@@ -502,6 +502,7 @@ int32_t AA_SYSV codec_configure(Codec* c, const MediaFormat* format, void* windo
   config.color_format = format->int32("color-format");
   if (const auto* csd = format->get<std::vector<uint8_t>>("csd-0")) config.csd0 = *csd;
   if (const auto* csd = format->get<std::vector<uint8_t>>("csd-1")) config.csd1 = *csd;
+  if (const auto* csd = format->get<std::vector<uint8_t>>("csd-2")) config.csd2 = *csd;
   const bool video = config.mime.rfind("video/", 0) == 0, shown = video && (window || (flags & kConfigureDetachedSurface));
   const int32_t color_format = config.color_format;
   VideoOutput::Options options;

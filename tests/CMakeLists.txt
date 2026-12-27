@@ -29,6 +29,7 @@ add_executable(aa_unit_tests
   unit/test_media_flac.cpp
   unit/test_media_mp3.cpp
   unit/test_media_ogg_wav.cpp
+  unit/test_media_opus.cpp
   unit/test_mediandk.cpp
   unit/test_native_audio.cpp
   unit/test_elf.cpp
@@ -704,11 +705,12 @@ if(AA_LIBCORE_DIR)
       # Ogg and WAV (OggWavProbe): MediaExtractor on Vorbis and Opus files and on two sounds of the system
       # image (formats, samples, seekTo in its three modes), broken ones, then MediaCodec's
       # c2.android.vorbis.decoder: 22050 samples of the 440 Hz sine, 4512 and 11053 of the image's
-      # files. Then the same on WAV files of five encodings, 2000 samples each, and on one written by
+      # files; c2.android.opus.decoder: CELT, SILK, 5.1 (26, 9 and 13 packets less the 312 samples of the
+      # delay), from 250 ms on, its headers in one buffer. Then the same on WAV files of five encodings, 2000 samples each, and on one written by
       # the probe, through c2.android.raw.decoder. The numbers are those of
       # tests/unit/test_media_ogg_wav.cpp and of ffprobe. Media Foundation is not involved: never skipped.
       set(ogg_push)
-      foreach(f sine440-vorbis.ogg sine440-vorbis-stereo.ogg sine440-opus.opus
+      foreach(f sine440-vorbis.ogg sine440-vorbis-stereo.ogg sine440-opus.opus sine440-opus-silk.opus tones-opus-5.1.opus
                 sine440-u8.wav sine440-s16.wav sine440-s24.wav sine440-s32.wav sine440-f32.wav)
         list(APPEND ogg_push --push ${E}/data/media/${f}=/data/local/tmp/${f})
       endforeach()
@@ -716,7 +718,7 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${ogg_push} ${S}/hello-dex.apk aa.host.OggWavProbe)
       # MediaPlayer on some of them, from platform-demo in the foreground (OggWavProbe.run): duration,
-      # getTrackInfo (one sound track), played to the end; Opus has no decoder.
+      # getTrackInfo (one sound track), played to the end.
       aa_e2e(process-media-player-ogg-wav CODE 0 GOLDEN process-media-player-ogg-wav.txt
         UNORDERED "com[.]android[.]providers[.]media"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

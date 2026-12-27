@@ -105,6 +105,7 @@ struct Stream {
     config.color_format = media::kColorYUV420SemiPlanar;
     config.csd0 = bytes_of(format(), "csd-0");
     config.csd1 = bytes_of(format(), "csd-1");
+    config.csd2 = bytes_of(format(), "csd-2");
     decoder = media::Decoder::create(config, why);
     return decoder != nullptr;
   }

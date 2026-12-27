@@ -120,7 +120,7 @@ bool decode_vorbis(std::span<const uint8_t> f, DecodedAudio& out, std::string* e
   OggVorbis_File vf;
   ov_callbacks cb{mem_read, mem_seek, mem_close, mem_tell};
   if (ov_open_callbacks(&m, &vf, nullptr, 0, cb) != 0) {
-    *error = "flux Ogg sans Vorbis (Opus, FLAC… non pris en charge)";
+    *error = "flux Ogg sans Vorbis ni Opus (FLAC… non pris en charge)";
     return false;
   }
   vorbis_info* info = ov_info(&vf, -1);
@@ -180,6 +180,8 @@ bool decode_track(std::span<const uint8_t> f, DecodedAudio& out, std::string* er
   config.encoder_delay = number("encoder-delay");
   config.encoder_padding = number("encoder-padding");
   if (const FormatValue* csd = track.format.find("csd-0")) config.csd0 = csd->bytes;
+  if (const FormatValue* csd = track.format.find("csd-1")) config.csd1 = csd->bytes;
+  if (const FormatValue* csd = track.format.find("csd-2")) config.csd2 = csd->bytes;
   std::string why;
   auto decoder = Decoder::create(config, &why);
   if (!decoder) {
@@ -233,6 +235,13 @@ bool decode_track(std::span<const uint8_t> f, DecodedAudio& out, std::string* er
   return true;
 }
 
+// An Ogg file whose first packet is an OpusHead.
+bool starts_opus(std::span<const uint8_t> f) {
+  constexpr size_t kPageHeader = 27;
+  if (f.size() < kPageHeader || f.size() < kPageHeader + f[26] + 8) return false;
+  return std::memcmp(f.data() + kPageHeader + f[26], "OpusHead", 8) == 0;
+}
+
 }  // namespace
 
 bool decode(std::span<const uint8_t> file, DecodedAudio& out, std::string* error) {
@@ -240,7 +249,7 @@ bool decode(std::span<const uint8_t> file, DecodedAudio& out, std::string* error
   if (file.size() >= 12 && std::memcmp(file.data(), "RIFF", 4) == 0 && std::memcmp(file.data() + 8, "WAVE", 4) == 0) {
     return decode_wav(file, out, error);
   }
-  if (file.size() >= 4 && std::memcmp(file.data(), "OggS", 4) == 0) return decode_vorbis(file, out, error);
+  if (file.size() >= 4 && std::memcmp(file.data(), "OggS", 4) == 0 && !starts_opus(file)) return decode_vorbis(file, out, error);
   return decode_track(file, out, error);
 }
 

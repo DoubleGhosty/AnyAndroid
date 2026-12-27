@@ -162,6 +162,7 @@ inline CodecConfig config_of(const Format& f) {
   if (f.find("encoder-padding")) c.encoder_padding = int32_t(number(f, "encoder-padding"));
   c.csd0 = buffer(f, "csd-0");
   c.csd1 = buffer(f, "csd-1");
+  c.csd2 = buffer(f, "csd-2");
   return c;
 }
 // The selected track from where it stands, to its end.

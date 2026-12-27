@@ -3,8 +3,8 @@
 // AOSP's codec list (media_codecs_google_c2_audio.xml and _video.xml). c2.android.aac.decoder
 // and c2.android.avc.decoder run here on the decoders Windows ships with Media Foundation
 // (synchronous MFTs found by MFTEnumEx: the Microsoft AAC and H.264 decoders);
-// c2.android.mp3.decoder, c2.android.raw.decoder and c2.android.vorbis.decoder are AOSP's own
-// (media_mp3.h, media_wav.h, media_vorbis.h), and c2.android.flac.decoder is written here
+// c2.android.mp3.decoder, c2.android.opus.decoder, c2.android.raw.decoder and c2.android.vorbis.decoder
+// are AOSP's own (media_mp3.h, media_opus.h, media_wav.h, media_vorbis.h), and c2.android.flac.decoder is written here
 // (media_flac.h): they are there on any Windows.
 //
 // - AAC (audio/mp4a-latm): raw access units after the AudioSpecificConfig (csd-0, or a buffer
@@ -61,8 +61,9 @@ struct CodecConfig {
   int32_t width = 0;          // video
   int32_t height = 0;
   int32_t color_format = 0;   // 0: not asked
-  std::vector<uint8_t> csd0;  // AudioSpecificConfig, the SPS, Vorbis's identification header, or FLAC's metadata
-  std::vector<uint8_t> csd1;  // the PPS, or Vorbis's setup header
+  std::vector<uint8_t> csd0;  // AudioSpecificConfig, the SPS, Vorbis's identification header, OpusHead, or FLAC's metadata
+  std::vector<uint8_t> csd1;  // the PPS, Vorbis's setup header, or Opus's codec delay
+  std::vector<uint8_t> csd2;  // Opus's seek pre-roll
 };
 
 // The output format the codec reports (MediaCodec.getOutputFormat).

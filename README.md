@@ -251,6 +251,7 @@ reste hors du dépôt), [miniz](runtime/third_party/miniz/README.md) (MIT),
 [Tremolo](runtime/third_party/tremolo/README.md) (BSD),
 le [résolveur DNS de bionic](runtime/third_party/bionic-dns/README.md) (ISC, BSD),
 [mp3dec](runtime/third_party/mp3dec/README.md) (Apache 2.0),
+[libopus](runtime/third_party/libopus/README.md) (BSD),
 [BoringSSL](runtime/third_party/boringssl/README.md) (Apache 2.0, OpenSSL, ISC) et
 [conscrypt](runtime/third_party/conscrypt/README.md) (Apache 2.0), et pour l'option `AA_ARM64`
 [dynarmic](runtime/third_party/dynarmic/README.aa.md) (0BSD, avec fmt, mcl, tsl-robin-map, xbyak,

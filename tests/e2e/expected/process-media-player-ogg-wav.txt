@@ -13,5 +13,7 @@ MediaPlayer sine440-vorbis-stereo.ogg : durée 500 ms, pistes 2 und, en lecture 
 MediaPlayer Alarm_Beep_02.ogg : durée 250 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
 MediaPlayer sine440-u8.wav : durée 250 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
 MediaPlayer sine440-f32.wav : durée 250 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
-MediaPlayer sine440-opus.opus : java.io.IOException: Prepare failed.: status=0x1
+MediaPlayer sine440-opus.opus : durée 500 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-opus-silk.opus : durée 500 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer tones-opus-5.1.opus : durée 250 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
 boucle principale quittée

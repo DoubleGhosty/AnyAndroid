@@ -1403,7 +1403,7 @@ TEST(media_ogg_wav_ndk) {
     ndk<int32_t>("AMediaFormat_delete", format);
     CHECK_EQ(ndk<int32_t>("AMediaExtractor_delete", x), 0);
   }
-  // No decoder: mu-law is no source, Opus is one without codec.
+  // No decoder: mu-law is no source; Opus is one (its decoder: test_media_opus.cpp).
   void* x = ndk<void*>("AMediaExtractor_new");
   CHECK(ndk<int32_t>("AMediaExtractor_setDataSource", x, "/data/mulaw.wav") != 0);
   CHECK_EQ(ndk<int32_t>("AMediaExtractor_delete", x), 0);
@@ -1411,6 +1411,6 @@ TEST(media_ogg_wav_ndk) {
   process.write("sine440-opus.opus", read_file("sine440-opus.opus"));
   CHECK_EQ(ndk<int32_t>("AMediaExtractor_setDataSource", x, "/data/sine440-opus.opus"), 0);
   CHECK_EQ(ndk<size_t>("AMediaExtractor_getTrackCount", x), size_t(1));
-  CHECK(ndk<void*>("AMediaCodec_createDecoderByType", "audio/opus") == nullptr);
+  CHECK(ndk<void*>("AMediaCodec_createDecoderByType", "audio/g711-mlaw") == nullptr);
   CHECK_EQ(ndk<int32_t>("AMediaExtractor_delete", x), 0);
 }

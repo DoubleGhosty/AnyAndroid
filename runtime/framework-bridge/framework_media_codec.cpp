@@ -514,9 +514,9 @@ Configuration read_format(Runtime& rt, Handle keys, Handle values, const char* m
     else if (k == "color-standard") c.output.colors.standard = number;
     else if (k == "color-range") c.output.colors.range = number;
     else if (k == "color-transfer") c.output.colors.transfer = number;
-    else if (k == "csd-0" || k == "csd-1") {
+    else if (k == "csd-0" || k == "csd-1" || k == "csd-2") {
       if (rt.instance_of(value, rt.find_class("Ljava/nio/ByteBuffer;"))) {
-        (k == "csd-0" ? c.config.csd0 : c.config.csd1) = byte_buffer_bytes(rt, value);
+        (k == "csd-0" ? c.config.csd0 : k == "csd-1" ? c.config.csd1 : c.config.csd2) = byte_buffer_bytes(rt, value);
       }
     }
   }
@@ -564,14 +564,14 @@ const media::CodecDescription& codec_at(Runtime& rt, int32_t index) {
 Handle capabilities(Runtime& rt, const media::CodecDescription& d) {
   bool audio = std::strncmp(d.mime, "audio/", 6) == 0, mp3 = std::strcmp(d.mime, "audio/mpeg") == 0,
        raw = std::strcmp(d.mime, "audio/raw") == 0, vorbis = std::strcmp(d.mime, "audio/vorbis") == 0,
-       flac = std::strcmp(d.mime, "audio/flac") == 0;
+       flac = std::strcmp(d.mime, "audio/flac") == 0, opus = std::strcmp(d.mime, "audio/opus") == 0;
   struct Level {
     int32_t profile, level;
   };
   // AACObjectLC, AACObjectHE, AACObjectHE_PS (what the Media Foundation decoder decodes); the
   // H.264 profiles of C2SoftAvcDec up to AVCLevel51, the Media Foundation decoder's limit.
-  // FLAC, MP3, raw and Vorbis have none.
-  std::vector<Level> levels = flac || mp3 || raw || vorbis ? std::vector<Level>{} : audio ? std::vector<Level>{{2, 0}, {5, 0}, {29, 0}}
+  // FLAC, MP3, Opus, raw and Vorbis have none.
+  std::vector<Level> levels = flac || mp3 || opus || raw || vorbis ? std::vector<Level>{} : audio ? std::vector<Level>{{2, 0}, {5, 0}, {29, 0}}
                                     : std::vector<Level>{{0x10000, 0x8000}, {1, 0x8000}, {2, 0x8000}, {0x80000, 0x8000}, {8, 0x8000}};
   const char* level_class = "Landroid/media/MediaCodecInfo$CodecProfileLevel;";
   Handle level_array = rt.new_array("[Landroid/media/MediaCodecInfo$CodecProfileLevel;", int32_t(levels.size()));
@@ -601,6 +601,10 @@ Handle capabilities(Runtime& rt, const media::CodecDescription& d) {
     put_string(rt, details, "max-channel-count", "2");
     put_string(rt, details, "sample-rate-ranges", "8000,11025,12000,16000,22050,24000,32000,44100,48000");
     put_string(rt, details, "bitrate-range", "8000-320000");
+  } else if (opus) {
+    put_string(rt, details, "max-channel-count", "8");
+    put_string(rt, details, "sample-rate-ranges", "48000");
+    put_string(rt, details, "bitrate-range", "6000-510000");
   } else if (raw) {
     put_string(rt, details, "max-channel-count", "12");
     put_string(rt, details, "sample-rate-ranges", "8000-192000");
