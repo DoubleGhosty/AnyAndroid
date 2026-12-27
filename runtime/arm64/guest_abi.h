@@ -4,10 +4,15 @@
 // these functions stand in front of them for AArch64 callers.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <utility>
 
 namespace aa::arm64 {
+
+// The calling thread's stack for AArch64 code (arm64.cpp): its lowest address and its size.
+std::pair<uintptr_t, size_t> guest_stack();
 
 // What an AArch64 import of `name` binds to instead of the shim (0: the shim itself): a host
 // function, AArch64 code of the translator's own (setjmp and longjmp, the floating-point
@@ -43,5 +48,8 @@ int64_t guest_syscall(int64_t number, const uint64_t args[6]);
 // AT_HWCAP of the translated CPU: what dynarmic executes (FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32),
 // not LSE atomics (emulated, slower than LDXR/STXR loops).
 uint64_t guest_hwcap();
+
+// arm64.cpp: AArch64 code of the translator's own, which guest code may run.
+void add_own_code(uintptr_t begin, uintptr_t end);
 
 }  // namespace aa::arm64

@@ -672,6 +672,14 @@ ne compte plus aucun symbole absent de `libc` sur 1454, contre 778 le 25 décemb
 - `longjmp` en arm64 (27 décembre) : quitter une fonction que la libc a appelée (comparateur de `qsort`, gestionnaire de
   signal) continuait dans le mauvais traducteur et finissait le processus. Le masque de signaux de `sigsetjmp`, ignoré en
   arm64, est rendu.
+- Fautes du code arm64 (27 décembre) : une mauvaise adresse, une page protégée, une instruction refusée, un atomique mal
+  aligné ou un débordement de pile deviennent le signal de Linux, avec les registres exacts et la trame qu'un
+  gestionnaire peut lire et modifier (`si_addr`, `ucontext_t`, `sigaltstack`). Avant, le processus finissait. Sans
+  gestionnaire, il finit encore, avec les lignes de `debuggerd` et la place dans la bibliothèque. Une faute dans une
+  fonction de l'hôte (`memcpy(NULL, …)`) n'est pas un signal.
+- Code que l'application génère elle-même en arm64 (27 décembre) : la mémoire rendue exécutable par `mmap` ou `mprotect`
+  était lancée comme du code x86_64 et plantait. Elle passe par le traducteur, y compris écrite par une vue de `memfd` et
+  exécutée par une autre ; un saut dans une page de données est refusé.
 - Appels système directs (27 décembre) : `syscall()` et l'instruction `svc #0` d'un code arm64 passent par une même table,
   avec les numéros de chaque architecture ; avant, trois étaient connus en x86_64 et douze en arm64. Rendent ENOSYS : `clone`, `getdents64`, la
   fin d'un seul fil, les minuteries du noyau. L'instruction `syscall` écrite dans du code x86_64 n'est pas interceptée.
@@ -679,7 +687,8 @@ ne compte plus aucun symbole absent de `libc` sur 1454, contre 778 le 25 décemb
 
 Preuves : tests `bionic_whole_libc`, `_stdio`, `_time`, `_threads`, `_misc`, `_users`, `_files`, `_signals`,
 `bionic_child_processes`, `bionic_dns_and_hosts`, `bionic_platform_functions`, `bionic_unwinder` et les mêmes en `arm64_*`, sur
-du C compilé pour Android x86_64 et arm64 ; e2e `host-exec` et `host-exec-arm64` (enfants et `exec`), `host-net` ; e2e `process-native-lib` et `-arm64` (trois passages) : dans une vraie
+du C compilé pour Android x86_64 et arm64 ; `arm64_faults` (dix fonctions de `arm64_faults.c`) et
+`bionic_shared_memory_holds_code` ; e2e `host-exec` et `host-exec-arm64` (enfants, `exec`, faute), `host-net` ; e2e `process-native-lib` et `-arm64` (trois passages) : dans une vraie
 application, une FIFO entre deux fils, `glob` et `nftw` sur l'image. `popen` échoue avec ENOSYS (pas de shell).
 Limites des fichiers : ni date d'accès, ni fraction de seconde, ni droit d'exécution (`access(X_OK)` accepte tout) ;
 propriétaire fixe ; les verrous de `fcntl` sont toujours accordés ; aucun terminal (`openpty` échoue).

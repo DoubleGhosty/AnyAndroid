@@ -39,6 +39,7 @@ struct Mapping {
   std::shared_ptr<vfs::OpenFile> file; // a MAP_SHARED writable file mapping, else null
   uint64_t offset = 0;
   bool exec_registered = false;
+  bool aarch64_code = false;           // some of it was AArch64 code: the translator is told of its end
   // A view of a shared memory section (MAP_SHARED of ashmem, memfd): the view's own base, which
   // may lie below the mapping (Windows maps from offsets aligned to 64 KiB); unmapped whole.
   void* view = nullptr;
@@ -60,6 +61,18 @@ std::map<uintptr_t, Mapping>::iterator mapping_at(uintptr_t address) {
 }
 
 size_t round_up(size_t n) { return (n + kPage - 1) & ~(kPage - 1); }
+
+// Memory AArch64 code asks to run code from (a compiler of its own, a loader of its own): code for the translator
+// (runtime/arm64), not for this processor. `prot` becomes the protection of the pages, without PROT_EXEC.
+bool aarch64_code(int& prot) {
+  if (!(prot & kProtExec) || !elf::aarch64_translator() || !called_by_aarch64()) return false;
+  prot = (prot & ~kProtExec) | kProtRead;
+  return true;
+}
+// Those pages unmapped or replaced (g_lock held).
+void end_code(const Mapping& m, uintptr_t from, uintptr_t to) {
+  if (m.aarch64_code) elf::aarch64_translator()->code(from, to, false);
+}
 
 // Writes the pages [from, to) of a shared file mapping back to its file (g_lock held).
 void write_back(uintptr_t base, Mapping& m, uintptr_t from, uintptr_t to) {
@@ -98,10 +111,12 @@ void* AA_SYSV bi_mmap(void* addr, size_t length, int prot, int flags, int fd, in
       return set_errno(kEPERM), kMapFailed;
     }
     if (flags & kMapFixed) return set_errno(kEINVAL), kMapFailed;
+    const bool translated = aarch64_code(prot);
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     uint64_t aligned = uint64_t(offset) - uint64_t(offset) % si.dwAllocationGranularity, delta = uint64_t(offset) - aligned;
-    void* view = MapViewOfFile(static_cast<HANDLE>(file->host_section()), (prot & kProtWrite) ? FILE_MAP_WRITE : FILE_MAP_READ,
+    const DWORD access = ((prot & kProtWrite) ? FILE_MAP_WRITE : FILE_MAP_READ) | ((prot & kProtExec) ? FILE_MAP_EXECUTE : 0);
+    void* view = MapViewOfFile(static_cast<HANDLE>(file->host_section()), access,
                                DWORD(aligned >> 32), DWORD(aligned), SIZE_T(size + delta));
     if (!view) return set_errno(kENOMEM), kMapFailed;
     std::lock_guard<std::mutex> lock(g_lock);
@@ -109,7 +124,11 @@ void* AA_SYSV bi_mmap(void* addr, size_t length, int prot, int flags, int fd, in
     m.size = size;
     m.mapped.assign(size / kPage, true);
     m.view = view;
+    m.aarch64_code = translated;
+    m.exec_registered = (prot & kProtExec) != 0;
     uintptr_t at = reinterpret_cast<uintptr_t>(view) + uintptr_t(delta);
+    if (translated) elf::aarch64_translator()->code(at, at + size, true);
+    if (m.exec_registered) elf::register_code(at, at + size, "mmap");
     mappings()[at] = std::move(m);
     return reinterpret_cast<void*>(at);
   }
@@ -121,6 +140,7 @@ void* AA_SYSV bi_mmap(void* addr, size_t length, int prot, int flags, int fd, in
     auto it = mapping_at(want);
     if (it != mappings().end() && want + size <= it->first + it->second.size) {
       // Inside one of ours: those pages replaced.
+      end_code(it->second, want, want + size);
       base = VirtualAlloc(addr, size, MEM_COMMIT, PAGE_READWRITE);
       if (base) {
         for (size_t p = (want - it->first) / kPage; p < (want + size - it->first) / kPage; ++p) it->second.mapped[p] = true;
@@ -163,7 +183,12 @@ void* AA_SYSV bi_mmap(void* addr, size_t length, int prot, int flags, int fd, in
     }
   }
   DWORD old;
+  const bool translated = aarch64_code(prot);
   VirtualProtect(base, size, win_protect(prot), &old);
+  if (translated) {
+    elf::aarch64_translator()->code(uintptr_t(base), uintptr_t(base) + size, true);
+    mapping_at(uintptr_t(base))->second.aarch64_code = true;
+  }
   if (prot & kProtExec) {
     auto it = mapping_at(uintptr_t(base));
     if (!it->second.exec_registered) {
@@ -188,9 +213,11 @@ int AA_SYSV bi_munmap(void* addr, size_t length) {
       continue;
     }
     Mapping& m = it->second;
+    end_code(m, a, b);
     if (m.view) {  // a view of shared memory: unmapped once none of its pages remains
       for (uintptr_t p = a; p < b; p += kPage) m.mapped[(p - base) / kPage] = false;
       if (std::none_of(m.mapped.begin(), m.mapped.end(), [](bool v) { return v; })) {
+        if (m.exec_registered) elf::unregister_code(base, end);
         UnmapViewOfFile(m.view);
         it = all.erase(it);
         continue;
@@ -222,7 +249,15 @@ int AA_SYSV bi_mprotect(void* addr, size_t length, int prot) {
   uintptr_t from = reinterpret_cast<uintptr_t>(addr);
   if (from & (kPage - 1)) return fail(kEINVAL);
   DWORD old;
+  const bool translated = aarch64_code(prot);
   if (!VirtualProtect(addr, round_up(length), win_protect(prot), &old)) return fail(kENOMEM);
+  if (const elf::AArch64Translator* t = elf::aarch64_translator(); t && !(prot & kProtExec)) {
+    t->executable(from, from + round_up(length), translated);
+    if (translated) {
+      std::lock_guard<std::mutex> lock(g_lock);
+      if (auto it = mapping_at(from); it != mappings().end()) it->second.aarch64_code = true;
+    }
+  }
   if (prot & kProtExec) {
     std::lock_guard<std::mutex> lock(g_lock);
     auto it = mapping_at(from);
@@ -243,6 +278,10 @@ int AA_SYSV bi_madvise(void* addr, size_t length, int advice) {
     MEMORY_BASIC_INFORMATION info{};
     if (VirtualQuery(addr, &info, sizeof info) && (info.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE))) {
       std::memset(addr, 0, round_up(length));
+      std::lock_guard<std::mutex> lock(g_lock);
+      if (auto it = mapping_at(from); it != mappings().end() && it->second.aarch64_code && elf::aarch64_translator()->is_code(from)) {
+        elf::aarch64_translator()->code(from, from + round_up(length), true);  // what was translated of it is gone
+      }
     }
     return 0;
   }
@@ -281,6 +320,7 @@ void* AA_SYSV bi_mremap(void* old_addr, size_t old_size, size_t new_size, int fl
     if (VirtualQuery(old_addr, &info, sizeof info)) prot = info.Protect;
   }
   int p = prot == PAGE_READONLY ? kProtRead : prot == PAGE_NOACCESS ? 0 : kProtRead | kProtWrite;
+  if (const elf::AArch64Translator* t = elf::aarch64_translator(); t && t->is_code(from)) p |= kProtExec;
   void* to = bi_mmap(nullptr, new_size, kProtRead | kProtWrite, kMapPrivate | kMapAnonymous, -1, 0);
   if (to == kMapFailed) return to;
   std::memcpy(to, old_addr, old_size);

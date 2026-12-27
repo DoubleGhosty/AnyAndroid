@@ -128,6 +128,7 @@ int main(int argc, char** argv, char** envp) {
       fflush(stdout);
       continue;
     }
+    if (strcmp(line, "faute") == 0) *(volatile int*)0x1230 = 1;
     if (strcmp(line, "remplace") == 0) execl(argv[0], argv[0], "un autre", (char*)NULL);
     for (size_t i = 0; i < n; ++i) line[i] = (char)toupper((unsigned char)line[i]);
     printf("= %s\n\n", line);  // a GTP answer: "=", the result, an empty line

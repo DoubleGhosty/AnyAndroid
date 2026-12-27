@@ -23,15 +23,18 @@ interface A64, hôte x86-64, Windows pris en charge, mode utilisateur seulement)
    (fastmem sans décalage) ; le chargeur ELF existant projette les objets `EM_AARCH64` et applique
    leurs relocations AArch64 (`RELATIVE`, `ABS64`, `GLOB_DAT`, `JUMP_SLOT`, `TLS_TPREL`, `TLSDESC`).
    Les pages de code ARM ne sont pas exécutables pour l'hôte : un appel direct de l'hôte vers elles
-   est une faute que le gestionnaire d'exceptions détourne vers l'entrée de l'invité.
+   est une faute que le gestionnaire d'exceptions détourne vers l'entrée de l'invité. Le traducteur
+   ne lit d'instructions que dans ces pages (`code_ranges`) : celles des bibliothèques, celles que
+   l'invité rend exécutables lui-même par `mmap` ou `mprotect`, et les siennes. Ailleurs, un saut
+   est `SIGSEGV`/`SEGV_ACCERR`, comme sans `PROT_EXEC`.
 3. **Invité → hôte** : chaque import (shims de bionic, liblog, libandroid, JNI…) reçoit un
    trampoline ARM `SVC #n ; RET` ; `CallSVC` convertit AAPCS64 (X0-X7, V0-V7, la pile) vers System V
    et rend X0/X1/V0. Les fonctions variadiques (famille `printf`, `Call*Method`) passent par une
    table qui construit le `va_list` System V ; un `va_list` AAPCS64 reçu est converti.
 4. **Hôte → invité** : un point d'entrée System V par fonction ARM appelée par l'hôte
    (initialiseurs, résolveurs IFUNC, `JNI_OnLoad`, méthodes `Java_*`, routines de `pthread_create`,
-   comparateurs, gestionnaires de signaux) lance le Jit du fil sur une pile d'invité (8 Mio et page
-   de garde) jusqu'au retour vers une adresse sentinelle. Un Jit par fil **et par niveau
+   comparateurs, gestionnaires de signaux) lance le Jit du fil sur une pile d'invité (8 Mio, dont
+   64 Kio de garde) jusqu'au retour vers une adresse sentinelle. Un Jit par fil **et par niveau
    d'imbrication** (invité → hôte → invité), les Jit finis gardés en réserve.
 5. **TLS** : `TPIDR_EL0` vers un bloc de contrôle de fil à la disposition de bionic arm64 (garde de
    pile à `[TPIDR + 40]`, TLS statique à 64), un bloc par fil.
@@ -41,6 +44,13 @@ interface A64, hôte x86-64, Windows pris en charge, mode utilisateur seulement)
    l'hôte couvre LDAR/STLR.
 7. **Code modifié** : `IC IVAU`, `mprotect`/`mmap` exécutables, `munmap` invalident les traductions
    des Jit de tous les fils.
+8. **Fautes et signaux** : chaque accès de l'invité à la mémoire passe par `memory.S`, dont les
+   instructions sont connues du gestionnaire d'exceptions : une adresse refusée y devient un résultat,
+   pas une exception qui traverserait le Jit. Le bloc s'arrête alors avec des registres exacts
+   (dynarmic modifié, voir son `README.aa.md`) et le gestionnaire de l'invité reçoit la trame que
+   Linux écrit sur sa pile (`signal_frame.cpp` : `siginfo_t`, `ucontext_t`, ESR) ; ce qu'il y change
+   est repris. Sans gestionnaire, le processus finit avec les lignes de `debuggerd`. Un signal envoyé
+   à un fil qui traduit attend le prochain arrêt du Jit.
 
 ## Jalons
 
@@ -58,5 +68,7 @@ interface A64, hôte x86-64, Windows pris en charge, mode utilisateur seulement)
 
 - Le code ARM tourne plus lentement que natif (de l'ordre de ×2 à ×5) et chaque Jit consomme de la
   mémoire pour ses traductions ; un cache plein est vidé puis retraduit.
-- Écarts connus : structures mixtes ou HFA passées par valeur, plus de huit arguments flottants,
-  code JIT de l'invité sur des pages RWX, `MADV_DONTNEED` sur du code.
+- Écarts connus : structures mixtes ou HFA passées par valeur, plus de huit arguments flottants. Une
+  faute dans une fonction de l'hôte appelée par l'invité (`memcpy(NULL, …)`) ne devient pas un
+  signal. Du code déjà traduit que `mprotect` rend non exécutable peut continuer de s'exécuter
+  jusqu'au prochain `IC IVAU`.

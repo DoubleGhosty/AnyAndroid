@@ -107,6 +107,21 @@ void AA_SYSV g_reset_stack_guards() {
   elf::reset_stack_guard();
   reinterpret_cast<uint64_t*>(uintptr_t(thread_pointer()))[5] = elf::stack_guard();
 }
+// pthread_getattr_np: the stack of the calling thread is the one its AArch64 code runs on, not Windows' (a garbage
+// collector looks for its roots from the stack pointer to there).
+int AA_SYSV g_getattr_np(uint64_t thread, uint8_t* attributes) {
+  using Get = int(AA_SYSV*)(uint64_t, uint8_t*);
+  using Self = uint64_t(AA_SYSV*)();
+  static const auto get = reinterpret_cast<Get>(bionic::lookup("pthread_getattr_np"));
+  static const auto self = reinterpret_cast<Self>(bionic::lookup("pthread_self"));
+  const int error = get(thread, attributes);
+  if (!error && thread == self()) {
+    const auto [base, size] = guest_stack();
+    std::memcpy(attributes + 8, &base, 8);  // pthread_attr_t: flags, then stack_base, stack_size
+    std::memcpy(attributes + 16, &size, 8);
+  }
+  return error;
+}
 // nsdispatch: the callbacks take a va_list, here AAPCS64's, all of its arguments on the "stack" it points to.
 int AA_SYSV g_nsdispatch(void* result, const void* table, const char* database, const char* method, const void* sources,
                          uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
@@ -316,6 +331,7 @@ uintptr_t stand_in_code() {
     }
     DWORD old;
     VirtualProtect(page, 4096, PAGE_READONLY, &old);
+    add_own_code(reinterpret_cast<uintptr_t>(page), reinterpret_cast<uintptr_t>(page) + 4096);
     return reinterpret_cast<uintptr_t>(page);
   }();
   return at;
@@ -409,6 +425,7 @@ uintptr_t guest_override(std::string_view name) {
         {"open64", f(&g_open)},         {"openat", f(&g_openat)},         {"openat64", f(&g_openat)},
         {"posix_spawn_file_actions_addopen", f(&g_spawn_addopen)},
         {"nsdispatch", f(&g_nsdispatch)},
+        {"pthread_getattr_np", f(&g_getattr_np)},
         {"__libc_get_static_tls_bounds", f(&g_static_tls_bounds)},
         {"android_reset_stack_guards", f(&g_reset_stack_guards)},
         {"__open_2", f(&g_open_2)},     {"__openat_2", f(&g_openat_2)},   {"fcntl", f(&g_fcntl)},

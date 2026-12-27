@@ -275,13 +275,15 @@ private:
         Optimization::PolyfillPass(ir_block, polyfill_options);
         Optimization::A64CallbackConfigPass(ir_block, conf);
         Optimization::NamingPass(ir_block);
-        if (conf.HasOptimization(OptimizationFlag::GetSetElimination) && !conf.check_halt_on_memory_access) {
-            Optimization::A64GetSetElimination(ir_block);
-            Optimization::DeadCodeElimination(ir_block);
+        // AnyAndroid: with check_halt_on_memory_access, the precise forms of these passes rather than none.
+        const bool precise = conf.check_halt_on_memory_access;
+        if (conf.HasOptimization(OptimizationFlag::GetSetElimination)) {
+            Optimization::A64GetSetElimination(ir_block, precise);
+            Optimization::DeadCodeElimination(ir_block, precise);
         }
         if (conf.HasOptimization(OptimizationFlag::ConstProp)) {
             Optimization::ConstantPropagation(ir_block);
-            Optimization::DeadCodeElimination(ir_block);
+            Optimization::DeadCodeElimination(ir_block, precise);
         }
         if (conf.HasOptimization(OptimizationFlag::MiscIROpt)) {
             Optimization::A64MergeInterpretBlocksPass(ir_block, conf.callbacks);

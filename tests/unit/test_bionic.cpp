@@ -359,6 +359,25 @@ TEST(bionic_zlib_streams_and_gzip_files) {
   CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "written_streams")(), 0);
   CHECK_EQ(fn<int(AA_SYSV*)(const char*)>(lib, "gzip_files")("/data"), 0);
 }
+// A compiler that maps its code twice: written through one view of a memfd, run through the other.
+TEST(bionic_shared_memory_holds_code) {
+  Fixture f;
+  auto memfd = shim<int(AA_SYSV*)(const char*, unsigned)>("memfd_create");
+  auto truncate = shim<int(AA_SYSV*)(int, int64_t)>("ftruncate");
+  auto map = shim<void*(AA_SYSV*)(void*, size_t, int, int, int, int64_t)>("mmap");
+  auto unmap = shim<int(AA_SYSV*)(void*, size_t)>("munmap");
+  const int fd = memfd("code", 0);
+  CHECK(fd >= 0 && truncate(fd, 8192) == 0);
+  auto* writable = static_cast<uint8_t*>(map(nullptr, 8192, 1 | 2, 1 /* MAP_SHARED */, fd, 0));
+  auto* runnable = static_cast<uint8_t*>(map(nullptr, 8192, 1 | 4, 1, fd, 0));
+  CHECK(writable != reinterpret_cast<uint8_t*>(-1) && runnable != reinterpret_cast<uint8_t*>(-1) && writable != runnable);
+  for (uint8_t i = 1; i < 5; ++i) {
+    const uint8_t code[] = {0xB8, i, 0, 0, 0, 0xC3};  // mov eax, i; ret
+    std::memcpy(writable, code, sizeof code);
+    CHECK_EQ(reinterpret_cast<int(AA_SYSV*)()>(runnable)(), int(i));
+  }
+  CHECK(unmap(writable, 8192) == 0 && unmap(runnable, 8192) == 0);
+}
 TEST(bionic_scanf_on_streams) {
   Fixture f;
   elf::Library& lib = f.linker.load("libaa_compresstest.so");

@@ -46,19 +46,18 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 - *Effort* : M. *Utilisateur* : non.
 
 **Fautes et signaux de l'invité.**
-- *Manque* : une faute de l'invité ARM64 termine le processus (ses signaux envoyés sont délivrés, et
-  `siglongjmp` en sort, depuis le 27 décembre). Pas d'exception C++ qui traverse des cadres de l'hôte, pas de
-  `sigaltstack`, en x86_64 aussi. Les fautes des bibliothèques x86_64 sont faites depuis le 22 décembre, les
-  minuteries (`timer_create`, `alarm`) dans les deux architectures depuis le 26. Aucun signal ne vient d'un autre
-  processus (ADR-009, « Écarts restants »).
-- *Pourquoi* : les moteurs de jeu, Breakpad/Crashpad (rapports de plantage) et les machines
-  virtuelles embarquées (JavaScriptCore, Hermes, mono) se servent de `SIGSEGV`. Sans lui, ces
-  applications meurent.
-- *Comment* : le gestionnaire vectorisé (VEH) de `runtime/bionic/signals.cpp` et
-  `runtime/elf/elf_tls.cpp` change une faute en signal délivré au fil, avec un `ucontext` Linux
-  construit (x86_64 ou arm64). Minuteries : `CreateTimerQueueTimer` plus l'APC déjà en place.
-  Entre processus : une trame sur le canal de `process_ipc.cpp`.
-- *Effort* : L. *Utilisateur* : non.
+- *Fait* : fautes des bibliothèques x86_64 (22 décembre), minuteries dans les deux architectures (26), fautes de
+  l'invité ARM64 et `sigaltstack` pour lui (27).
+- *Manque* : une faute dans une fonction de l'hôte appelée par une bibliothèque (`memcpy(NULL, …)`, `strlen` d'un
+  pointeur faux) termine le processus au lieu d'être un signal, dans les deux architectures. `sigaltstack` en x86_64 :
+  un débordement de pile y reste fatal. Pas d'exception C++ qui traverse des cadres de l'hôte. Aucun signal ne vient
+  d'un autre processus (ADR-009, « Écarts restants »).
+- *Pourquoi* : Breakpad/Crashpad (rapports de plantage) et les machines virtuelles embarquées (JavaScriptCore,
+  Hermes, mono) se servent de `SIGSEGV`.
+- *Comment* : dans le gestionnaire vectorisé (VEH) de `runtime/bionic/signals.cpp`, remonter de la fonction de l'hôte
+  à son appelant pour les fonctions sans verrou (`mem*`, `str*`). Entre processus : une trame sur le canal de
+  `process_ipc.cpp`.
+- *Effort* : M. *Utilisateur* : non.
 
 **Mémoire partagée.**
 - *Fait le 23 décembre* : ashmem, `memfd_create`, `android.os.SharedMemory` et les blobs de
@@ -293,7 +292,7 @@ entières d'applications.
    `Bitmap.getColorSpace` et `compress`, `Surface.copyFrom(BLASTBufferQueue)` et les exécutables
    natifs lancés par `ProcessBuilder` (e2e `host-exec`, `host-exec-arm64`).
 6. **Signaux nés des fautes (x86_64 et invité ARM64), minuteries, gestionnaires de l'invité** (L).
-   Sans utilisateur. **Fait le 22 décembre** pour les fautes des bibliothèques x86_64, le 26 pour les minuteries.
+   Sans utilisateur. **Fait** : fautes des bibliothèques x86_64 le 22 décembre, minuteries le 26, invité ARM64 le 27.
 7. **Mémoire partagée** (`SharedMemory`, ashmem, `memfd`, blobs de `Parcel`) (L). Sans
    utilisateur. **Fait le 23 décembre**, blobs de `Parcel` compris.
 8. **Diffusions implicites exemptées vers tous les paquets ; MediaProvider démarré en

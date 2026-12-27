@@ -80,18 +80,6 @@ TEST(arm64_runs_aarch64_library) {
   std::thread t([&] { other = call(*lib, "fib", {15}); });
   t.join();
   CHECK_EQ(other, uint64_t(610));
-
-  // A fault of the guest is reported, the translator stays usable.
-  bool faulted = false;
-  try {
-    const uint64_t zero = 0;
-    uint32_t udf = 0;  // UDF #0
-    arm64::call(reinterpret_cast<uintptr_t>(&udf), std::span<const uint64_t>(&zero, 1));
-  } catch (const std::exception&) {
-    faulted = true;
-  }
-  CHECK(faulted);
-  CHECK_EQ(call(*lib, "fib", {10}), uint64_t(55));
 }
 
 namespace {
@@ -277,7 +265,10 @@ TEST(arm64_atomics_and_host_pointers) {
 
   // Guest code rewritten by the guest: IC IVAU drops the stale translation.
   alignas(64) uint32_t code[16] = {0x52800020u /* MOV W0, #1 */, 0xD65F03C0u /* RET */};
-  CHECK_EQ(call(*lib, "rewrite_code", {reinterpret_cast<uintptr_t>(code)}), uint64_t(12));
+  const auto at = reinterpret_cast<uintptr_t>(code);
+  elf::aarch64_translator()->code(at, at + sizeof code, true);  // as mmap does with PROT_EXEC
+  CHECK_EQ(call(*lib, "rewrite_code", {at}), uint64_t(12));
+  elf::aarch64_translator()->code(at, at + sizeof code, false);
 }
 
 TEST(arm64_sees_arm64_structures) {
@@ -538,6 +529,17 @@ TEST(arm64_whole_signals) {  // ndk_signals.c
     std::string failed;  // the functions, with the line of the check
     for (const char* name : {"posix_timers", "timer_overruns", "timer_threads", "interval_timers", "interrupted_sleeps", "queued_signals",
                              "signal_descriptors", "memory_calls", "calls_refused", "scheduling_attributes", "left_callbacks", "left_handlers"}) {
+      if (const int32_t line = int32_t(call(lib, name))) failed += std::string(name) + " " + std::to_string(line) + " ";
+    }
+    CHECK_EQ(failed, std::string());
+  });
+}
+
+TEST(arm64_faults) {  // arm64_faults.c
+  with_library("libaa_arm64faults.so", "faults", [&](const elf::Library& lib) {
+    std::string failed;  // the functions, with the line of the check
+    for (const char* name : {"bad_addresses", "exact_registers", "protected_pages", "refused_instructions", "generated_code", "atomic_faults",
+                             "tagged_addresses", "overflowed_stacks", "nested_faults", "stopped_threads"}) {
       if (const int32_t line = int32_t(call(lib, name))) failed += std::string(name) + " " + std::to_string(line) + " ";
     }
     CHECK_EQ(failed, std::string());

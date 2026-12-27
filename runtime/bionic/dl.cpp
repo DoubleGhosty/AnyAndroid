@@ -200,6 +200,20 @@ int AA_SYSV bi_dl_iterate_phdr(int(AA_SYSV* callback)(PhdrInfo*, size_t, void*),
 
 }  // namespace
 
+std::string code_place(uint64_t address) {
+  elf::Linker* l = process().linker;
+  elf::Library* lib = l ? l->library_at(uintptr_t(address)) : nullptr;
+  if (!lib) return {};
+  char text[64];
+  std::snprintf(text, sizeof text, "+0x%llx", static_cast<unsigned long long>(address - lib->base()));
+  std::string place = lib->name() + text;
+  if (const auto symbol = lib->symbol_at(uintptr_t(address))) {
+    std::snprintf(text, sizeof text, "+%llu)", static_cast<unsigned long long>(address - symbol->second));
+    place += std::string(" (") + symbol->first + text;
+  }
+  return place;
+}
+
 void add_dl(Table& t) {
   t["dl_iterate_phdr"] = addr(&bi_dl_iterate_phdr);
   t["dlopen"] = addr(&bi_dlopen);

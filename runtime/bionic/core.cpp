@@ -96,6 +96,7 @@ void attach(Process p) {
   state() = std::move(p);
   seed_environment();
   forget_registered();
+  watch_library_faults();
 }
 
 void* lookup(std::string_view name) {

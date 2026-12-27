@@ -306,12 +306,7 @@ static const uint8_t kFrames[] = {
 void through(void (*code)(void (*)(void))) { code(trace_c); __asm__ volatile(""); }
 int described_code(void) {
   uint8_t frames[sizeof kFrames] __attribute__((aligned(8)));
-#ifdef __x86_64__
-  const int protection = 7;  // readable, writable, executable
-#else
-  const int protection = 3;  // the translator reads it
-#endif
-  uint8_t* code = mmap(NULL, 4096, protection, 0x22, -1, 0);
+  uint8_t* code = mmap(NULL, 4096, 7 /* readable, writable, executable */, 0x22, -1, 0);
   CHECK(code != (uint8_t*)-1);
   memcpy(code, kCode, sizeof kCode);
   memcpy(frames, kFrames, sizeof kFrames);

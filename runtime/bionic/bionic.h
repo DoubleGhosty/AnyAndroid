@@ -94,6 +94,57 @@ struct Program {
 // shell and UNIXProcess report.
 constexpr uint32_t kKilledBySignal = 0x53494780;
 
+// --- Signals and translated code (signals.cpp, runtime/arm64) ------------------------------------------
+
+// While one lives, a signal for this thread waits: Linux too interrupts a system call only where it waits, and
+// a handler may call the functions whose lock the thread holds.
+class SignalsDeferred {
+ public:
+  SignalsDeferred();
+  ~SignalsDeferred();
+  SignalsDeferred(const SignalsDeferred&) = delete;
+  SignalsDeferred& operator=(const SignalsDeferred&) = delete;
+};
+
+// A fault of AArch64 code: the signal the kernel sends for it (SIGSEGV, SIGBUS, SIGILL, SIGTRAP), si_code, si_addr,
+// the instruction, and what the signal frame says of it (ESR_EL1; 0: nothing).
+struct Fault {
+  int sig = 0;
+  int32_t code = 0;
+  uint64_t address = 0, pc = 0, syndrome = 0;
+};
+// SIGSEGV's si_code for `address`: SEGV_ACCERR in a page that exists (PROT_NONE's too), SEGV_MAPERR elsewhere.
+int32_t segv_code(uint64_t address);
+// The fault's signal on the calling thread: true once its handler has returned, false when there is none
+// (or the thread blocks the signal), and the process must end.
+bool deliver_fault(const Fault& f);
+// That end, with the lines debuggerd logs: the signal, where the code was, `registers` by name.
+[[noreturn]] void die_of_fault(const Fault& f, const std::vector<std::pair<const char*, uint64_t>>& registers);
+
+// A handler to run on the calling thread, its mask already in place.
+struct HandlerRun {
+  uint64_t handler = 0;
+  int sig = 0;
+  const void* info = nullptr;           // the siginfo_t, 128 bytes
+  uint64_t mask = 0;                    // uc_sigmask: the interrupted code's, which the handler may change
+  const Fault* fault = nullptr;         // of the translated code; null for a signal that was sent
+  uint64_t stack = 0, stack_size = 0;   // sigaltstack's (size 0: none)
+  bool on_stack = false;                // SA_ONSTACK: to be run there
+};
+// What the translator of AArch64 code does for the signals of a thread.
+struct GuestSignals {
+  // True when the calling thread is in translated code: its signals wait until it calls deliver_signals,
+  // which it does at the next stop.
+  bool (*running)() = nullptr;
+  // Runs a handler that is AArch64 code; false for another.
+  bool (*handle)(HandlerRun& run) = nullptr;
+  // The stack pointer of the thread's AArch64 code, 0 without any.
+  uint64_t (*stack_pointer)() = nullptr;
+};
+void set_guest_signals(const GuestSignals& guest);
+// Delivers the signals pending for the calling thread, unless it is in translated code (running).
+void deliver_signals();
+
 // The process the shims serve. Every field is optional: without a VFS, file functions fail with
 // ENOENT/EBADF; without a Linker, dlopen fails.
 struct Process {

@@ -5,10 +5,12 @@
 #include "elf/elf_loader.h"
 #include "elf/elf_tls.h"
 #include "arm64/guest_abi.h"
+#include "arm64/signal_frame.h"
 #include "bionic/bionic.h"
 
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -17,6 +19,7 @@
 #include <cstring>
 #include <deque>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,13 +34,33 @@
 #include <dynarmic/interface/A64/a64.h>
 #include <dynarmic/interface/A64/config.h>
 #include <dynarmic/interface/exclusive_monitor.h>
+#include <dynarmic/interface/halt_reason.h>
 
 extern "C" __attribute__((sysv_abi)) void aa_arm64_host_call(void* call);
 extern "C" __attribute__((sysv_abi)) void aa_arm64_host_leave(void* call);
 // signals.cpp, for setjmp.S: the thread's signal mask in word 9, put back when word 8 is not 0.
+extern "C" __attribute__((sysv_abi)) void aa_arm64_deliver_signals();
 extern "C" __attribute__((sysv_abi)) void aa_bionic_save_mask(uint64_t* env);
 extern "C" __attribute__((sysv_abi)) void aa_bionic_restore_mask(const uint64_t* env);
 extern "C" void aa_arm64_guest_entry();
+
+// memory.S: one access to the guest's memory. `fault` 0: done; `value` is then 1 for an exchange that was written,
+// else the address the processor refused.
+struct Access {
+  uint64_t fault, value;
+};
+extern "C" {
+void aa_arm64_memory();
+void aa_arm64_memory_end();
+void aa_arm64_memory_fault();
+void aa_arm64_exchange16_fault();
+#define AA_ACCESSES(n)                                                                          \
+  __attribute__((sysv_abi)) Access aa_arm64_load##n(uint64_t at, void* to);                      \
+  __attribute__((sysv_abi)) Access aa_arm64_store##n(uint64_t at, const void* from);             \
+  __attribute__((sysv_abi)) Access aa_arm64_exchange##n(uint64_t at, void* expected, const void* value);
+AA_ACCESSES(1) AA_ACCESSES(2) AA_ACCESSES(4) AA_ACCESSES(8) AA_ACCESSES(16)
+#undef AA_ACCESSES
+}
 
 namespace aa::arm64 {
 
@@ -53,7 +76,8 @@ constexpr uint32_t kImportSvc = 1;
 // R_AARCH64_TLSDESC's resolver: SVC #2 then RET.
 constexpr uint32_t kTlsDescriptorSvc = 2;
 constexpr uint32_t kRet = 0xD65F03C0u;
-constexpr size_t kStackSize = 8u << 20;  // 8 MiB, a thread's default
+constexpr size_t kStackSize = 8u << 20;   // 8 MiB, a thread's default
+constexpr size_t kStackGuard = 64u << 10;  // of it, at the bottom: no access, an overflow is a fault
 // Room kept above the guest's first frame: an import copies a few words beyond the guest's SP as
 // its possible stack arguments.
 constexpr size_t kStackTopRoom = 256;
@@ -171,6 +195,53 @@ Imports& imports() {
   return *i;
 }
 
+// AArch64 code: the libraries', what the application generates (mmap and mprotect with PROT_EXEC, mman.cpp), the
+// trampolines and own_code. Its pages are not executable for Windows: the host calling it faults, and the fault
+// becomes a call of the translator. Elsewhere there is nothing the translator may run, as without PROT_EXEC.
+struct CodeRanges {
+  std::mutex lock;
+  std::map<uintptr_t, uintptr_t> ranges;  // begin, end; apart from each other
+  std::atomic<uint64_t> version{1};
+};
+CodeRanges& code_ranges() {
+  static CodeRanges* r = new CodeRanges();
+  return *r;
+}
+// The range that holds `address`, else an empty one.
+std::pair<uintptr_t, uintptr_t> guest_code_at(uintptr_t address) {
+  CodeRanges& c = code_ranges();
+  std::lock_guard<std::mutex> guard(c.lock);
+  auto it = c.ranges.upper_bound(address);
+  if (it == c.ranges.begin() || (--it)->second <= address) return {0, 0};
+  return *it;
+}
+bool guest_code(uintptr_t address) { return guest_code_at(address).second != 0; }
+void set_guest_code(uintptr_t begin, uintptr_t end, bool code) {
+  CodeRanges& c = code_ranges();
+  std::lock_guard<std::mutex> guard(c.lock);
+  auto it = c.ranges.upper_bound(begin);
+  if (it != c.ranges.begin()) {
+    const auto before = std::prev(it);
+    if (code && before->second >= end) return;  // all of it already
+    if (before->second > begin || (code && before->second == begin)) it = before;
+  }
+  uintptr_t from = begin, to = end;
+  bool changed = code;
+  while (it != c.ranges.end() && (it->first < end || (code && it->first == end))) {
+    const auto [first, last] = *it;
+    it = c.ranges.erase(it);
+    changed = true;
+    if (code) {
+      from = std::min(from, first), to = std::max(to, last);
+      continue;
+    }
+    if (first < begin) c.ranges.emplace(first, begin);
+    if (last > end) it = c.ranges.emplace(end, last).first, ++it;
+  }
+  if (code) c.ranges.emplace(from, to);
+  if (changed) ++c.version;
+}
+
 // Whether `address` is code of the host (or of an x86_64 library): an executable page.
 bool host_code(uintptr_t address) {
   MEMORY_BASIC_INFORMATION mbi{};
@@ -211,6 +282,7 @@ uintptr_t import_symbol(uintptr_t host, std::string_view name) {
   if (im.used == kTrampolineChunk) {
     void* chunk = VirtualAlloc(nullptr, kTrampolineChunk, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!chunk) throw std::runtime_error("arm64 : mémoire des trampolines impossible");
+    set_guest_code(reinterpret_cast<uintptr_t>(chunk), reinterpret_cast<uintptr_t>(chunk) + kTrampolineChunk, true);
     im.chunks.push_back(static_cast<uint8_t*>(chunk));
     im.used = 0;
   }
@@ -388,9 +460,11 @@ struct HostCall {
   uint64_t count;
   uint64_t rax, rdx;
   uint64_t xmm0[2], xmm1[2];
+  const std::atomic<bool>* signals_wait;
 };
 static_assert(offsetof(HostCall, xmm) == 64 && offsetof(HostCall, stack) == 192 && offsetof(HostCall, rax) == 208 &&
-              offsetof(HostCall, xmm0) == 224 && sizeof(HostCall) == 256);
+              offsetof(HostCall, xmm0) == 224 && offsetof(HostCall, signals_wait) == 256 && sizeof(HostCall) <= 272 &&
+              sizeof(std::atomic<bool>) == 1);
 
 // The guest code of the translator itself, shared by every thread (read by the translator only):
 // the sentinel at 0, the TLS descriptor resolver at 16.
@@ -402,6 +476,7 @@ uintptr_t own_code() {
     std::memcpy(page, code, sizeof code);
     DWORD old;
     VirtualProtect(page, 4096, PAGE_READONLY, &old);
+    set_guest_code(reinterpret_cast<uintptr_t>(page), reinterpret_cast<uintptr_t>(page) + 4096, true);
     return reinterpret_cast<uintptr_t>(page);
   }();
   return at;
@@ -415,9 +490,70 @@ T load(uint64_t at) {
   std::memcpy(&v, reinterpret_cast<const void*>(uintptr_t(at)), sizeof v);
   return v;
 }
-template <typename T>
-void store(uint64_t at, T v) {
-  std::memcpy(reinterpret_cast<void*>(uintptr_t(at)), &v, sizeof v);
+
+// --- Accesses that may fault ----------------------------------------------------------------------
+
+// What Access::fault says (on_exception).
+enum : uint64_t { kDone = 0, kRefused = 1, kMisaligned = 2, kPageError = 3 };
+
+template <size_t kSize>
+Access load_at(uint64_t at, void* to) {
+  if constexpr (kSize == 1) return aa_arm64_load1(at, to);
+  if constexpr (kSize == 2) return aa_arm64_load2(at, to);
+  if constexpr (kSize == 4) return aa_arm64_load4(at, to);
+  if constexpr (kSize == 8) return aa_arm64_load8(at, to);
+  if constexpr (kSize == 16) return aa_arm64_load16(at, to);
+}
+template <size_t kSize>
+Access store_at(uint64_t at, const void* from) {
+  if constexpr (kSize == 1) return aa_arm64_store1(at, from);
+  if constexpr (kSize == 2) return aa_arm64_store2(at, from);
+  if constexpr (kSize == 4) return aa_arm64_store4(at, from);
+  if constexpr (kSize == 8) return aa_arm64_store8(at, from);
+  if constexpr (kSize == 16) return aa_arm64_store16(at, from);
+}
+// A sequentially consistent compare-and-exchange (LOCK CMPXCHG; of 16 bytes too, which every x86-64 CPU Windows
+// runs on has). `expected` becomes what the memory held.
+template <size_t kSize>
+Access exchange_at(uint64_t at, void* expected, const void* value) {
+  if constexpr (kSize == 1) return aa_arm64_exchange1(at, expected, value);
+  if constexpr (kSize == 2) return aa_arm64_exchange2(at, expected, value);
+  if constexpr (kSize == 4) return aa_arm64_exchange4(at, expected, value);
+  if constexpr (kSize == 8) return aa_arm64_exchange8(at, expected, value);
+  if constexpr (kSize == 16) return aa_arm64_exchange16(at, expected, value);
+}
+
+constexpr int kSigIll = 4, kSigTrap = 5, kSigBus = 7, kSigSegv = 11;
+
+// The signal of a data access the processor refused at `at` (arch/arm64/mm/fault.c): SIGSEGV; SIGBUS for a
+// misaligned atomic access and for a page that cannot be read in. With ESR_EL1 as a level 0 abort: its class (a
+// data abort), IL, WnR and the status code.
+bionic::Fault data_fault(uint64_t at, const Access& a, bool write) {
+  constexpr uint64_t kDataAbort = (uint64_t(0x24) << 26) | (1u << 25);
+  bionic::Fault f;
+  f.sig = kSigSegv;
+  f.address = a.value;
+  uint64_t status = 0x07;  // a translation fault, level 3
+  if (a.fault == kMisaligned) {
+    f.address = at;
+    if (at >> 47) {  // no address of a process: x86 says no more of it than of a misaligned one
+      f.code = 1;
+      status = 0x04;  // level 0
+    } else {
+      f.sig = kSigBus;
+      f.code = 1;     // BUS_ADRALN
+      status = 0x21;  // alignment
+    }
+  } else if (a.fault == kPageError) {
+    f.sig = kSigBus;
+    f.code = 2;     // BUS_ADRERR
+    status = 0x10;  // external abort
+  } else {
+    f.code = bionic::segv_code(f.address);
+    if (f.code == 2) status = 0x0F;  // a permission fault, level 3
+  }
+  f.syndrome = kDataAbort | (write ? 0x40 : 0) | status;
+  return f;
 }
 
 // --- Exclusive accesses and atomics -----------------------------------------------------------
@@ -455,51 +591,22 @@ void release_processor(size_t id) {
   p.used[id] = false;
 }
 
-// A 16-byte compare-and-swap (LOCK CMPXCHG16B, every x86-64 CPU Windows runs on): `expected`
-// becomes the value in memory; true when `value` was written.
-bool compare_and_swap_128(uint64_t at, uint64_t expected[2], const uint64_t value[2]) {
-  bool done;
-  __asm__ volatile("lock cmpxchg16b %1"
-                   : "=@ccz"(done), "+m"(*reinterpret_cast<volatile uint64_t(*)[2]>(uintptr_t(at))), "+a"(expected[0]),
-                     "+d"(expected[1])
-                   : "b"(value[0]), "c"(value[1])
-                   : "memory");
-  return done;
-}
-
+// The new value of an ARMv8.1 atomic (LSE) that dynarmic does not decode: LD<op> (ADD, CLR, EOR, SET, SMAX, SMIN,
+// UMAX, UMIN) and SWP.
 template <typename T>
-bool compare_and_swap(uint64_t at, T expected, T value) {
-  return __atomic_compare_exchange_n(reinterpret_cast<T*>(uintptr_t(at)), &expected, value, false, __ATOMIC_SEQ_CST,
-                                     __ATOMIC_SEQ_CST);
-}
-
-// The ARMv8.1 atomics (LSE) that dynarmic does not decode: LD<op> and SWP (ADD, CLR, EOR, SET,
-// SMAX, SMIN, UMAX, UMIN), CAS and CASP, as sequentially consistent host atomics (they cover the
-// acquire and release forms). Returns false for any other instruction.
-template <typename T>
-bool lse_op(unsigned op, bool swap, uint64_t address, uint64_t source, uint64_t& old_out) {
+T lse_value(unsigned op, bool swap, T old, T v) {
   using S = std::make_signed_t<T>;
-  T* p = reinterpret_cast<T*>(uintptr_t(address));
-  const T v = T(source);
-  T old = __atomic_load_n(p, __ATOMIC_SEQ_CST), next;
-  do {
-    if (swap) {
-      next = v;
-    } else {
-      switch (op) {
-        case 0: next = T(old + v); break;
-        case 1: next = T(old & ~v); break;
-        case 2: next = T(old ^ v); break;
-        case 3: next = T(old | v); break;
-        case 4: next = S(old) > S(v) ? old : v; break;
-        case 5: next = S(old) < S(v) ? old : v; break;
-        case 6: next = old > v ? old : v; break;
-        default: next = old < v ? old : v; break;
-      }
-    }
-  } while (!__atomic_compare_exchange_n(p, &old, next, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
-  old_out = old;
-  return true;
+  if (swap) return v;
+  switch (op) {
+    case 0: return T(old + v);
+    case 1: return T(old & ~v);
+    case 2: return T(old ^ v);
+    case 3: return T(old | v);
+    case 4: return S(old) > S(v) ? old : v;
+    case 5: return S(old) < S(v) ? old : v;
+    case 6: return old > v ? old : v;
+    default: return old < v ? old : v;
+  }
 }
 
 // --- Invalidation ------------------------------------------------------------------------------
@@ -533,6 +640,7 @@ struct GuestRegs {
   Dynarmic::A64::Vector v[8] = {};
   const uint64_t* stack = nullptr;  // words passed on the guest's stack
   size_t stack_words = 0;
+  uint64_t frame = 0;               // X29: the frame record of the caller, 0 for none
   uint64_t x0 = 0, x1 = 0;
   Dynarmic::A64::Vector v0 = {}, v1 = {};
 };
@@ -554,7 +662,11 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
   uint64_t sp() const { return jit_->GetSP(); }
   uint64_t first_sp() const { return first_sp_; }  // of the function it runs
   // The call of a host function it waits for, null when there is none.
-  HostCall* host_call() const { return host_call_; }
+  HostCall* host_call() const { return host_call_ && host_call_->frame ? host_call_ : nullptr; }
+  // Makes the code stop before its next block.
+  void halt() { jit_->HaltExecution(); }
+  GuestState state() const;
+  void set_state(const GuestState& s);
   void land(const GuestJmpBuf& at, uint32_t value);
   // The floating-point environment (FPCR, FPSR): one per thread, carried between nesting levels.
   std::pair<uint32_t, uint32_t> fp_state() const { return {jit_->GetFpcr(), jit_->GetFpsr()}; }
@@ -563,40 +675,37 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
     jit_->SetFpsr(s.second);
   }
 
-  // Memory: the host's, at the same address.
-  std::uint8_t MemoryRead8(Dynarmic::A64::VAddr vaddr) override { return load<uint8_t>(vaddr); }
-  std::uint16_t MemoryRead16(Dynarmic::A64::VAddr vaddr) override { return load<uint16_t>(vaddr); }
-  std::uint32_t MemoryRead32(Dynarmic::A64::VAddr vaddr) override { return load<uint32_t>(vaddr); }
-  std::uint64_t MemoryRead64(Dynarmic::A64::VAddr vaddr) override { return load<uint64_t>(vaddr); }
-  Dynarmic::A64::Vector MemoryRead128(Dynarmic::A64::VAddr vaddr) override {
-    return {load<uint64_t>(vaddr), load<uint64_t>(vaddr + 8)};
-  }
-  void MemoryWrite8(Dynarmic::A64::VAddr vaddr, std::uint8_t value) override { store(vaddr, value); }
-  void MemoryWrite16(Dynarmic::A64::VAddr vaddr, std::uint16_t value) override { store(vaddr, value); }
-  void MemoryWrite32(Dynarmic::A64::VAddr vaddr, std::uint32_t value) override { store(vaddr, value); }
-  void MemoryWrite64(Dynarmic::A64::VAddr vaddr, std::uint64_t value) override { store(vaddr, value); }
-  void MemoryWrite128(Dynarmic::A64::VAddr vaddr, Dynarmic::A64::Vector value) override {
-    store(vaddr, value[0]);
-    store(vaddr + 8, value[1]);
-  }
+  // Memory: the host's, at the same address. An access the processor refuses stops the code at its instruction
+  // (HaltReason::MemoryAbort: the registers as they were before it) and becomes a signal (stop).
+  std::uint8_t MemoryRead8(Dynarmic::A64::VAddr vaddr) override { return read<uint8_t>(vaddr); }
+  std::uint16_t MemoryRead16(Dynarmic::A64::VAddr vaddr) override { return read<uint16_t>(vaddr); }
+  std::uint32_t MemoryRead32(Dynarmic::A64::VAddr vaddr) override { return read<uint32_t>(vaddr); }
+  std::uint64_t MemoryRead64(Dynarmic::A64::VAddr vaddr) override { return read<uint64_t>(vaddr); }
+  Dynarmic::A64::Vector MemoryRead128(Dynarmic::A64::VAddr vaddr) override { return read<Dynarmic::A64::Vector>(vaddr); }
+  void MemoryWrite8(Dynarmic::A64::VAddr vaddr, std::uint8_t value) override { write(vaddr, value); }
+  void MemoryWrite16(Dynarmic::A64::VAddr vaddr, std::uint16_t value) override { write(vaddr, value); }
+  void MemoryWrite32(Dynarmic::A64::VAddr vaddr, std::uint32_t value) override { write(vaddr, value); }
+  void MemoryWrite64(Dynarmic::A64::VAddr vaddr, std::uint64_t value) override { write(vaddr, value); }
+  void MemoryWrite128(Dynarmic::A64::VAddr vaddr, Dynarmic::A64::Vector value) override { write(vaddr, value); }
 
-  bool MemoryWriteExclusive8(Dynarmic::A64::VAddr a, std::uint8_t v, std::uint8_t e) override { return compare_and_swap(a, e, v); }
-  bool MemoryWriteExclusive16(Dynarmic::A64::VAddr a, std::uint16_t v, std::uint16_t e) override { return compare_and_swap(a, e, v); }
-  bool MemoryWriteExclusive32(Dynarmic::A64::VAddr a, std::uint32_t v, std::uint32_t e) override { return compare_and_swap(a, e, v); }
-  bool MemoryWriteExclusive64(Dynarmic::A64::VAddr a, std::uint64_t v, std::uint64_t e) override { return compare_and_swap(a, e, v); }
+  bool MemoryWriteExclusive8(Dynarmic::A64::VAddr a, std::uint8_t v, std::uint8_t e) override { return exchange(a, e, v); }
+  bool MemoryWriteExclusive16(Dynarmic::A64::VAddr a, std::uint16_t v, std::uint16_t e) override { return exchange(a, e, v); }
+  bool MemoryWriteExclusive32(Dynarmic::A64::VAddr a, std::uint32_t v, std::uint32_t e) override { return exchange(a, e, v); }
+  bool MemoryWriteExclusive64(Dynarmic::A64::VAddr a, std::uint64_t v, std::uint64_t e) override { return exchange(a, e, v); }
   bool MemoryWriteExclusive128(Dynarmic::A64::VAddr a, Dynarmic::A64::Vector v, Dynarmic::A64::Vector e) override {
-    uint64_t expected[2] = {e[0], e[1]};
-    const uint64_t value[2] = {v[0], v[1]};
-    return compare_and_swap_128(a, expected, value);
+    return exchange(a, e, v);
   }
 
   void InterpreterFallback(Dynarmic::A64::VAddr pc, size_t) override {
-    if (emulate(pc)) {
-      jit_->SetPC(pc + 4);
+    const uint32_t instruction = load<uint32_t>(pc);
+    if (emulate(instruction)) {
+      jit_->SetPC(guest_fault_ ? pc : pc + 4);
       return;
     }
-    fault_ = "arm64 : instruction non traduite à 0x" + hex(pc) + " (" + hex(load<uint32_t>(pc)) + ")";
-    jit_->HaltExecution();
+    // One this translator does not know: SIGILL for a program that asked for it (it may be trying what the
+    // processor can do), else said plainly.
+    unknown_ = "arm64 : instruction non traduite à 0x" + hex(pc) + " (" + hex(instruction) + ")";
+    raise_at(pc, kSigIll, 1);
   }
   void CallSVC(std::uint32_t swi) override;
   void ExceptionRaised(Dynarmic::A64::VAddr pc, Dynarmic::A64::Exception exception) override {
@@ -611,15 +720,32 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
         fault_ = e.what();
       }
     } else {
-      fault_ = "arm64 : exception " + std::to_string(int(exception)) + " à 0x" + hex(pc);
+      switch (exception) {
+        case Dynarmic::A64::Exception::NoExecuteFault: {  // a branch to where there is no code
+          raise_at(pc, kSigSegv, bionic::segv_code(pc));
+          jit_->InvalidateCacheRange(pc, 4);  // the page may be given PROT_EXEC later
+          // An instruction abort: a permission or a translation fault, level 3.
+          guest_fault_->syndrome = (uint64_t(0x20) << 26) | (1u << 25) | (guest_fault_->code == 2 ? 0x0F : 0x07);
+          break;
+        }
+        case Dynarmic::A64::Exception::Breakpoint: raise_at(pc, kSigTrap, 1); break;  // BRK: TRAP_BRKPT
+        default: raise_at(pc, kSigIll, 1); break;                                     // ILL_ILLOPC
+      }
+      return;
     }
     jit_->HaltExecution();
   }
-  // Instruction fetch: guest code is read where it is; host code is not AArch64 (nullopt: the
-  // NoExecuteFault above).
+  // Instruction fetch: guest code is read where it is; anything else is not AArch64 code that can be run (nullopt:
+  // the NoExecuteFault above).
   std::optional<std::uint32_t> MemoryReadCode(Dynarmic::A64::VAddr vaddr) override {
-    if (host_code(vaddr)) return std::nullopt;
-    return load<uint32_t>(vaddr);
+    if (const uint64_t version = code_ranges().version.load(); version != code_version_ || vaddr < code_.first || vaddr >= code_.second) {
+      code_ = guest_code_at(vaddr);
+      code_version_ = version;
+      if (!code_.second) return std::nullopt;
+    }
+    uint32_t instruction;
+    if (load_at<4>(vaddr, &instruction).fault) return std::nullopt;
+    return instruction;
   }
   // IC IVAU: the cache line (64 bytes, CTR_EL0 below) for every translator.
   void InstructionCacheOperationRaised(Dynarmic::A64::InstructionCacheOperation op, Dynarmic::A64::VAddr value) override {
@@ -641,6 +767,50 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
  private:
   bool call(HostCall& c);
   void jump(const GuestJmpBuf* buffer, uint32_t value);
+  void stop();
+
+  // One access, by `one` (an Access of the address); false when it faults, which ends the instruction. The top byte
+  // of an address is a tag the processor ignores (TBI, which Linux gives every process).
+  template <typename One>
+  bool access(uint64_t at, bool writes, One&& one) {
+    Access a = one(at);
+    if (a.fault == kDone) [[likely]] return true;
+    if (const uint64_t untagged = at << 8 >> 8; untagged != at) {
+      at = untagged;
+      a = one(at);
+      if (a.fault == kDone) return true;
+    }
+    guest_fault_ = data_fault(at, a, writes);
+    jit_->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+    return false;
+  }
+  template <typename T>
+  T read(uint64_t at) {
+    T v{};
+    access(at, false, [&](uint64_t a) { return load_at<sizeof(T)>(a, &v); });
+    return v;
+  }
+  template <typename T>
+  void write(uint64_t at, const T& v) {
+    access(at, true, [&](uint64_t a) { return store_at<sizeof(T)>(a, &v); });
+  }
+  // A compare-and-exchange; `expected` becomes what the memory held.
+  template <typename T>
+  bool exchange(uint64_t at, T& expected, const T& value) {
+    bool done = false;
+    access(at, true, [&](uint64_t a) {
+      const Access r = exchange_at<sizeof(T)>(a, &expected, &value);
+      done = !r.fault && r.value;
+      return r;
+    });
+    return done;
+  }
+  // The instruction at `pc` is one the processor refuses.
+  void raise_at(uint64_t pc, int sig, int32_t code) {
+    guest_fault_ = bionic::Fault{sig, code, pc, pc, 0};
+    jit_->SetPC(pc);
+    jit_->HaltExecution();
+  }
   static std::string hex(uint64_t v) {
     char buf[20];
     std::snprintf(buf, sizeof buf, "%llx", static_cast<unsigned long long>(v));
@@ -667,7 +837,7 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
     }
     seen_epoch_ = l.epoch.load();
   }
-  bool emulate(uint64_t pc);
+  bool emulate(uint32_t instruction);
   uint64_t reg(unsigned n) const { return n == 31 ? 0 : jit_->GetRegister(n); }  // XZR
   uint64_t base(unsigned n) const { return n == 31 ? jit_->GetSP() : jit_->GetRegister(n); }
   void set_reg(unsigned n, uint64_t v) {
@@ -678,13 +848,21 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
   uint64_t* tpidr_el0_;
   size_t processor_ = acquire_processor();
   uint64_t seen_epoch_ = code_log().epoch.load();
+  std::pair<uintptr_t, uintptr_t> code_{};  // the guest code last read from, of that version of code_ranges
+  uint64_t code_version_ = 0;
   uint64_t tpidrro_el0_ = 0;
   std::unique_ptr<Dynarmic::A64::Jit> jit_;
   uint64_t first_sp_ = 0;
   HostCall* host_call_ = nullptr;
   bool returned_ = false;
   std::optional<std::string> fault_;
+  std::optional<bionic::Fault> guest_fault_;  // of the instruction at PC: a signal, once the code has stopped
+  std::string unknown_;                       // what to say of it when nothing handles SIGILL
+  std::atomic<bool>& signals_wait_;           // the thread's, below
 };
+
+// The signals of a thread that is in translated code wait for it to stop: true once there is one.
+thread_local std::atomic<bool> t_signals_wait{false};
 
 // A thread's guest state: its stack, its thread pointer block (bionic's TLS slots for arm64:
 // TPIDR_EL0 points to them, the stack guard at slot 5, [TPIDR_EL0 + 40]), its translators.
@@ -692,7 +870,10 @@ class Thread {
  public:
   Thread() {
     stack_ = static_cast<uint8_t*>(VirtualAlloc(nullptr, kStackSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    if (!stack_) throw std::runtime_error("arm64 : pile de l'invité impossible");
+    DWORD old;
+    if (!stack_ || !VirtualProtect(stack_, kStackGuard, PAGE_NOACCESS, &old)) {
+      throw std::runtime_error("arm64 : pile de l'invité impossible");
+    }
     slots_[kSlotThreadId] = reinterpret_cast<uintptr_t>(this);
     slots_[kSlotStackGuard] = elf::stack_guard();
     tpidr_el0_ = reinterpret_cast<uintptr_t>(slots_);
@@ -705,16 +886,23 @@ class Thread {
   // Calls `fn` on the next level: below the guest frames of the levels running (their SP), or
   // from the top of the stack. Stack arguments are copied at the new SP.
   void enter(uintptr_t fn, GuestRegs& r) {
-    if (depth_ == translators_.size()) translators_.push_back(std::make_unique<Translator>(*this, &tpidr_el0_));
-    uint64_t top = depth_ ? translators_[depth_ - 1]->sp() : reinterpret_cast<uintptr_t>(stack_) + kStackSize;
-    uint64_t sp = (top - kStackTopRoom - r.stack_words * 8) & ~uint64_t(15);
-    if (sp < reinterpret_cast<uintptr_t>(stack_) + 64 * 1024) throw std::runtime_error("arm64 : pile de l'invité épuisée");
+    const uint64_t sp = (this->sp() - kStackTopRoom - r.stack_words * 8) & ~uint64_t(15);
+    if (on_stack(sp) && sp < reinterpret_cast<uintptr_t>(stack_) + kStackGuard + 64 * 1024) {
+      throw std::runtime_error("arm64 : pile de l'invité épuisée");
+    }
     if (r.stack_words) std::memcpy(reinterpret_cast<void*>(uintptr_t(sp)), r.stack, r.stack_words * 8);
+    enter_at(fn, sp, r);
+  }
+  void enter_at(uintptr_t fn, uint64_t sp, GuestRegs& r) {
+    if (depth_ == translators_.size()) {
+      const bionic::SignalsDeferred deferred;  // whose handler would come here too
+      translators_.push_back(std::make_unique<Translator>(*this, &tpidr_el0_));
+    }
     Translator& t = *translators_[depth_];
     // The floating-point environment is the thread's: the inner level starts with the outer one's
     // and gives it back (fesetround in a callback holds after it).
     if (depth_) t.set_fp_state(translators_[depth_ - 1]->fp_state());
-    ++depth_;
+    ++depth_;  // from here on the thread is in translated code (running)
     try {
       t.run(fn, sp, r);
     } catch (...) {
@@ -723,6 +911,53 @@ class Thread {
     }
     --depth_;
     if (depth_) translators_[depth_ - 1]->set_fp_state(t.fp_state());
+    if (t_signals_wait.exchange(false)) bionic::deliver_signals();  // after the code's last stop
+  }
+
+  // --- Signals (bionic::GuestSignals) ---
+
+  // In translated code, or in the translator for it, not in a host function it called: its signals wait for the
+  // next stop.
+  bool running() const {
+    if (!depth_ || translators_[depth_ - 1]->host_call()) return false;
+    t_signals_wait = true;
+    translators_[depth_ - 1]->halt();
+    return true;
+  }
+  // Runs an AArch64 handler on the next level, under the signal's frame, and gives the code it interrupts the
+  // registers it leaves there.
+  void handle(bionic::HandlerRun& run) {
+    Translator* const below = depth_ ? translators_[depth_ - 1].get() : nullptr;
+    GuestState state = below ? below->state() : GuestState{};
+    state.sp = sp();
+    uint64_t top = state.sp;
+    const bool there = top > run.stack && top - run.stack <= run.stack_size;
+    if (run.on_stack && run.stack_size && !there) top = run.stack + run.stack_size;
+    const uint64_t frame = (top - kSignalFrameSize) & ~uint64_t(15);
+    // No room for it (the stack that overflowed, say): the kernel ends the process.
+    uint8_t byte = 0;
+    for (uint64_t at = frame; at < frame + kSignalFrameSize; at += 2048) {
+      if (load_at<1>(at, &byte).fault || store_at<1>(at, &byte).fault) {
+        die(run.fault ? *run.fault : bionic::Fault{kSigSegv, 0x80, 0, state.pc, 0}, state);  // SI_KERNEL
+      }
+    }
+    write_signal_frame(frame, run, state);
+    const SignalFrame at = signal_frame_at(frame);
+    GuestRegs r;
+    r.x[0] = uint64_t(run.sig);
+    r.x[1] = at.info;
+    r.x[2] = at.context;
+    r.frame = at.record;
+    enter_at(uintptr_t(run.handler), frame, r);
+    read_signal_frame(frame, state, run.mask);
+    if (below) below->set_state(state);
+  }
+  bool entered() const { return depth_ > 0; }
+  uint64_t sp() const { return depth_ ? translators_[depth_ - 1]->sp() : reinterpret_cast<uintptr_t>(stack_) + kStackSize; }
+  // The end of the process by a fault nothing handles.
+  [[noreturn]] static void die(const bionic::Fault& f, const GuestState& s);
+  std::pair<uintptr_t, size_t> stack() const {
+    return {reinterpret_cast<uintptr_t>(stack_) + kStackGuard, kStackSize - kStackGuard};
   }
 
   // A longjmp to a frame of an outer level: the levels above that one end without returning, and so do the host
@@ -732,9 +967,9 @@ class Thread {
   // The level whose frames `sp` is among: the running one for a stack that is not this thread's.
   size_t level_of(uint64_t sp) const {
     size_t level = depth_ - 1;
-    const auto bottom = reinterpret_cast<uintptr_t>(stack_);
-    if (sp <= bottom || sp > bottom + kStackSize) return level;
-    while (level > 0 && translators_[level]->first_sp() < sp) --level;
+    if (!on_stack(sp)) return level;
+    // A level that started elsewhere is a signal handler's, on sigaltstack's stack.
+    while (level > 0 && (!on_stack(translators_[level]->first_sp()) || translators_[level]->first_sp() < sp)) --level;
     return level;
   }
   size_t level() const { return depth_ - 1; }
@@ -761,6 +996,10 @@ class Thread {
 
  private:
   static constexpr size_t kSlotThreadId = 1, kSlotStackGuard = 5;  // tls_defines.h, arm64
+  bool on_stack(uint64_t sp) const {
+    const auto bottom = reinterpret_cast<uintptr_t>(stack_);
+    return sp > bottom && sp <= bottom + kStackSize;
+  }
 
   uint8_t* stack_ = nullptr;
   alignas(16) uint64_t slots_[16] = {};
@@ -775,12 +1014,29 @@ class Thread {
   std::optional<Jump> jump_;
 };
 
+thread_local Thread* t_thread = nullptr;  // the calling thread's, null before it runs any AArch64 code
 Thread& thread() {
-  thread_local Thread t;
-  return t;
+  if (t_thread) return *t_thread;
+  const bionic::SignalsDeferred deferred;
+  struct Entry {
+    Thread thread;
+    ~Entry() { t_thread = nullptr; }
+  };
+  thread_local Entry entry;
+  return *(t_thread = &entry.thread);
 }
 
-Translator::Translator(Thread& thread, uint64_t* tpidr_el0) : thread_(thread), tpidr_el0_(tpidr_el0) {
+void Thread::die(const bionic::Fault& f, const GuestState& s) {
+  static const char* const kNames[31] = {"x0",  "x1",  "x2",  "x3",  "x4",  "x5",  "x6",  "x7",  "x8",  "x9",  "x10",
+                                         "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x18", "x19", "x20", "x21",
+                                         "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29", "lr"};
+  std::vector<std::pair<const char*, uint64_t>> registers;
+  for (size_t i = 0; i < 31; ++i) registers.emplace_back(kNames[i], s.x[i]);
+  registers.emplace_back("sp", s.sp);
+  bionic::die_of_fault(f, registers);
+}
+
+Translator::Translator(Thread& thread, uint64_t* tpidr_el0) : thread_(thread), tpidr_el0_(tpidr_el0), signals_wait_(t_signals_wait) {
   Dynarmic::A64::UserConfig config;
   config.callbacks = this;
   config.tpidr_el0 = tpidr_el0_;
@@ -788,70 +1044,102 @@ Translator::Translator(Thread& thread, uint64_t* tpidr_el0) : thread_(thread), t
   config.enable_cycle_counting = false;
   config.global_monitor = &monitor();
   config.processor_id = processor_;
+  config.check_halt_on_memory_access = true;  // an access that faults is the last thing the code does
   jit_ = std::make_unique<Dynarmic::A64::Jit>(config);
 }
 
-bool Translator::emulate(uint64_t pc) {
-  const uint32_t i = load<uint32_t>(pc);
+GuestState Translator::state() const {
+  GuestState s;
+  const auto x = jit_->GetRegisters();
+  std::copy(x.begin(), x.end(), s.x);
+  const auto v = jit_->GetVectors();
+  std::copy(v.begin(), v.end(), s.v);
+  s.sp = jit_->GetSP();
+  s.pc = jit_->GetPC();
+  s.pstate = jit_->GetPstate();
+  s.fpsr = jit_->GetFpsr();
+  s.fpcr = jit_->GetFpcr();
+  return s;
+}
+void Translator::set_state(const GuestState& s) {
+  std::array<uint64_t, 31> x;
+  std::copy(std::begin(s.x), std::end(s.x), x.begin());
+  jit_->SetRegisters(x);
+  std::array<Dynarmic::A64::Vector, 32> v;
+  std::copy(std::begin(s.v), std::end(s.v), v.begin());
+  jit_->SetVectors(v);
+  jit_->SetSP(s.sp);
+  jit_->SetPC(s.pc);
+  jit_->SetPstate(s.pstate);
+  jit_->SetFpsr(s.fpsr);
+  jit_->SetFpcr(s.fpcr);
+  jit_->ClearExclusiveState();  // as an exception return does
+}
+
+// An instruction that dynarmic does not decode; false when it is not known here either. One that faults leaves
+// guest_fault_.
+bool Translator::emulate(uint32_t i) {
   const unsigned size = i >> 30, rs = (i >> 16) & 31, rn = (i >> 5) & 31, rt = i & 31;
-  // LD<op> / SWP: size 111 0 00 A R 1 Rs o3 opc 00 Rn Rt (o3 opc = 1 100 is LDAPR: a load).
+  // `f` with a value of the type of `size`.
+  auto sized = [&](auto f) {
+    switch (size) {
+      case 0: f(uint8_t{}); break;
+      case 1: f(uint16_t{}); break;
+      case 2: f(uint32_t{}); break;
+      default: f(uint64_t{}); break;
+    }
+  };
+  // LD<op> / SWP: size 111 0 00 A R 1 Rs o3 opc 00 Rn Rt (o3 opc = 1 100 is LDAPR: a load). Sequentially
+  // consistent, which covers the acquire and release forms.
   if ((i & 0x3F200C00u) == 0x38200000u) {
     const unsigned o3 = (i >> 15) & 1, opc = (i >> 12) & 7;
+    const uint64_t a = base(rn), v = reg(rs);
     if (o3 && opc == 4) {  // LDAPR: an acquire load (TSO covers it)
-      uint64_t v = 0;
-      std::memcpy(&v, reinterpret_cast<const void*>(uintptr_t(base(rn))), size_t(1) << size);
-      set_reg(rt, v);
+      sized([&](auto zero) {
+        const uint64_t loaded = read<decltype(zero)>(a);
+        if (!guest_fault_) set_reg(rt, loaded);
+      });
       return true;
     }
     if (o3 && opc != 0) return false;
-    uint64_t old = 0;
-    const uint64_t a = base(rn), v = reg(rs);
-    switch (size) {
-      case 0: lse_op<uint8_t>(opc, o3, a, v, old); break;
-      case 1: lse_op<uint16_t>(opc, o3, a, v, old); break;
-      case 2: lse_op<uint32_t>(opc, o3, a, v, old); break;
-      default: lse_op<uint64_t>(opc, o3, a, v, old); break;
-    }
-    set_reg(rt, old);
+    sized([&](auto zero) {
+      using T = decltype(zero);
+      T old = read<T>(a);
+      while (!guest_fault_) {
+        if (exchange<T>(a, old, lse_value<T>(opc, o3, old, T(v)))) {
+          set_reg(rt, old);
+          break;
+        }
+      }
+    });
     return true;
   }
   // CAS: size 001000 1 L 1 Rs o0 11111 Rn Rt.
   if ((i & 0x3FA07C00u) == 0x08A07C00u) {
     const uint64_t a = base(rn), expected = reg(rs), value = reg(rt);
-    uint64_t old = 0;
-    auto cas = [&](auto zero) {
+    sized([&](auto zero) {
       using T = decltype(zero);
-      T e = T(expected);
-      __atomic_compare_exchange_n(reinterpret_cast<T*>(uintptr_t(a)), &e, T(value), false, __ATOMIC_SEQ_CST,
-                                  __ATOMIC_SEQ_CST);
-      old = e;  // the value in memory, written or not
-    };
-    switch (size) {
-      case 0: cas(uint8_t{}); break;
-      case 1: cas(uint16_t{}); break;
-      case 2: cas(uint32_t{}); break;
-      default: cas(uint64_t{}); break;
-    }
-    set_reg(rs, old);
+      T old = T(expected);
+      exchange<T>(a, old, T(value));
+      if (!guest_fault_) set_reg(rs, old);  // the value in memory, written or not
+    });
     return true;
   }
   // CASP: 0 sz 001000 0 L 1 Rs o0 11111 Rn Rt (register pairs).
   if ((i & 0xBFA07C00u) == 0x08207C00u) {
-    const bool wide = (i >> 30) & 1;
     const uint64_t a = base(rn);
-    if (!wide) {
-      const uint64_t e = (reg(rs) & 0xFFFFFFFFu) | (reg(rs + 1) << 32), v = (reg(rt) & 0xFFFFFFFFu) | (reg(rt + 1) << 32);
-      uint64_t old = e;
-      __atomic_compare_exchange_n(reinterpret_cast<uint64_t*>(uintptr_t(a)), &old, v, false, __ATOMIC_SEQ_CST,
-                                  __ATOMIC_SEQ_CST);
-      set_reg(rs, old & 0xFFFFFFFFu);
-      set_reg(rs + 1, old >> 32);
-    } else {
-      uint64_t old[2] = {reg(rs), reg(rs + 1)};
-      const uint64_t value[2] = {reg(rt), reg(rt + 1)};
-      compare_and_swap_128(a, old, value);
+    if ((i >> 30) & 1) {
+      Dynarmic::A64::Vector old = {reg(rs), reg(rs + 1)};
+      exchange<Dynarmic::A64::Vector>(a, old, {reg(rt), reg(rt + 1)});
+      if (guest_fault_) return true;
       set_reg(rs, old[0]);
       set_reg(rs + 1, old[1]);
+    } else {
+      uint64_t old = (reg(rs) & 0xFFFFFFFFu) | (reg(rs + 1) << 32);
+      exchange<uint64_t>(a, old, (reg(rt) & 0xFFFFFFFFu) | (reg(rt + 1) << 32));
+      if (guest_fault_) return true;
+      set_reg(rs, old & 0xFFFFFFFFu);
+      set_reg(rs + 1, old >> 32);
     }
     return true;
   }
@@ -862,12 +1150,14 @@ void Translator::run(uintptr_t fn, uint64_t sp, GuestRegs& r) {
   sync_code();
   for (size_t i = 0; i < 8; ++i) jit_->SetRegister(i, r.x[i]);
   for (size_t i = 0; i < 8; ++i) jit_->SetVector(i, r.v[i]);
+  jit_->SetRegister(29, r.frame);
   jit_->SetRegister(30, sentinel());  // LR: the sentinel
   jit_->SetSP(sp);
   jit_->SetPC(fn);
   first_sp_ = sp;
   returned_ = false;
   while (!returned_) {
+    stop();
     jit_->Run();
     if (thread_.leaving()) thread_.leave();
     if (fault_) {
@@ -884,6 +1174,33 @@ void Translator::run(uintptr_t fn, uint64_t sp, GuestRegs& r) {
 
 __attribute__((sysv_abi)) int64_t syscall_of_guest(int64_t number, const uint64_t* args) { return guest_syscall(number, args); }
 
+// The code has stopped, or is about to start: the signal of the instruction that faulted, then those sent
+// meanwhile, handled here as if the code had been interrupted (their handlers may leave it by a longjmp).
+__attribute__((sysv_abi)) uint64_t fault_of_guest(const bionic::Fault* f) { return bionic::deliver_fault(*f); }
+void Translator::stop() {
+  while (guest_fault_ || signals_wait_) {
+    HostCall c{};
+    bionic::Fault f;
+    if (guest_fault_) {
+      f = *guest_fault_;
+      f.pc = jit_->GetPC();
+      guest_fault_.reset();
+      c.fn = reinterpret_cast<uintptr_t>(&fault_of_guest);
+      c.gpr[0] = reinterpret_cast<uintptr_t>(&f);
+    } else {
+      c.fn = reinterpret_cast<uintptr_t>(&aa_arm64_deliver_signals);
+    }
+    const bool fault = c.gpr[0] != 0;
+    if (call(c) && fault && !c.rax) {  // no handler: the end
+      if (!unknown_.empty()) throw std::runtime_error(std::exchange(unknown_, {}));
+      Thread::die(f, state());
+    }
+    if (fault) unknown_.clear();
+    if (thread_.leaving()) thread_.leave();
+    sync_code();
+  }
+}
+
 void Thread::leave() {
   const auto fp = translators_[--depth_]->fp_state();
   Translator& below = *translators_[depth_ - 1];
@@ -895,6 +1212,7 @@ void Thread::leave() {
 // Calls the host. False when a callback left that call by a longjmp: this level goes on where it leads, or
 // ends in its turn.
 bool Translator::call(HostCall& c) {
+  c.signals_wait = &signals_wait_;
   host_call_ = &c;
   aa_arm64_host_call(&c);
   host_call_ = nullptr;
@@ -1060,55 +1378,60 @@ void Translator::call_host(const Import& im) {
 
 // --- Host -> guest --------------------------------------------------------------------------------
 
-// The AArch64 code of the loaded libraries: the host calling into it faults (its pages are not
-// executable), and the fault is turned into a call of the translator.
-struct CodeRanges {
-  std::mutex lock;
-  std::vector<std::pair<uintptr_t, uintptr_t>> ranges;
-};
-CodeRanges& code_ranges() {
-  static CodeRanges* r = new CodeRanges();
-  return *r;
-}
-bool guest_code(uintptr_t address) {
-  CodeRanges& c = code_ranges();
-  std::lock_guard<std::mutex> guard(c.lock);
-  for (const auto& [from, to] : c.ranges) {
-    if (address >= from && address < to) return true;
-  }
-  return false;
-}
 void note_code(uintptr_t begin, uintptr_t end, bool added) {
-  CodeRanges& c = code_ranges();
-  std::lock_guard<std::mutex> guard(c.lock);
-  if (added) {
-    c.ranges.emplace_back(begin, end);
-  } else {
-    std::erase(c.ranges, std::pair<uintptr_t, uintptr_t>(begin, end));
-  }
+  set_guest_code(begin, end, added);
   code_changed(begin, end);
 }
 
+// An access of memory.S that faults returns what the processor said of it.
+//
 // A host function called an AArch64 function as System V code: an execute fault at the function's
 // own address. The fault resumes in aa_arm64_guest_entry (host_call.S), the function in R11; or,
 // when it is the trampoline of an import, in the host's function itself.
-LONG CALLBACK on_guest_call(EXCEPTION_POINTERS* e) {
+LONG CALLBACK on_exception(EXCEPTION_POINTERS* e) {
   const EXCEPTION_RECORD* r = e->ExceptionRecord;
-  if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || r->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
+  const bool page_error = r->ExceptionCode == EXCEPTION_IN_PAGE_ERROR;
+  if ((r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION && !page_error) || r->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
   const uintptr_t rip = uintptr_t(e->ContextRecord->Rip);
+  if (rip >= reinterpret_cast<uintptr_t>(&aa_arm64_memory) && rip < reinterpret_cast<uintptr_t>(&aa_arm64_memory_end)) {
+    CONTEXT& c = *e->ContextRecord;
+    const bool wide = rip >= reinterpret_cast<uintptr_t>(&aa_arm64_exchange16);
+    // A general protection fault has no address: Windows gives -1.
+    const auto address = uint64_t(r->ExceptionInformation[1]);
+    c.Rax = page_error ? kPageError : address == ~uint64_t(0) ? kMisaligned : kRefused;
+    c.Rdx = address;
+    c.Rip = wide ? reinterpret_cast<uintptr_t>(&aa_arm64_exchange16_fault) : reinterpret_cast<uintptr_t>(&aa_arm64_memory_fault);
+    return EXCEPTION_CONTINUE_EXECUTION;
+  }
+  if (page_error) return EXCEPTION_CONTINUE_SEARCH;
   if (r->ExceptionInformation[0] != 8 || uintptr_t(r->ExceptionInformation[1]) != rip) return EXCEPTION_CONTINUE_SEARCH;
-  if (!guest_code(rip)) {
-    const uintptr_t function = function_at(rip);
-    if (!function) return EXCEPTION_CONTINUE_SEARCH;
+  if (const uintptr_t function = function_at(rip)) {
     e->ContextRecord->Rip = function;
     return EXCEPTION_CONTINUE_EXECUTION;
   }
+  if (!guest_code(rip)) return EXCEPTION_CONTINUE_SEARCH;
   e->ContextRecord->R11 = rip;
   e->ContextRecord->Rip = reinterpret_cast<uintptr_t>(&aa_arm64_guest_entry);
   return EXCEPTION_CONTINUE_EXECUTION;
 }
 
+bool in_guest() { return t_thread && t_thread->running(); }
+uint64_t guest_sp() { return t_thread && t_thread->entered() ? t_thread->sp() : 0; }
+bool run_guest_handler(bionic::HandlerRun& run) {
+  if (!guest_code(uintptr_t(run.handler))) return false;
+  thread().handle(run);
+  return true;
+}
+
 }  // namespace
+
+void add_own_code(uintptr_t begin, uintptr_t end) { set_guest_code(begin, end, true); }
+
+// From aa_arm64_host_call and Translator::stop: the signals that waited, now that the thread is in a host call.
+extern "C" __attribute__((sysv_abi)) void aa_arm64_deliver_signals() {
+  t_signals_wait = false;
+  bionic::deliver_signals();
+}
 
 // From aa_arm64_guest_entry: System V (six integer registers, eight vector registers, then the
 // stack) to AAPCS64, results back. A fault of the guest here has no caller to report to (the host
@@ -1154,6 +1477,7 @@ double call_double(uintptr_t fn, std::span<const uint64_t> args) {
 }
 
 uint64_t thread_pointer() { return thread().tpidr_el0(); }
+std::pair<uintptr_t, size_t> guest_stack() { return thread().stack(); }
 
 void register_jni_va_function(uintptr_t fn, uintptr_t variadic, uint8_t method_arg, uint8_t va_arg) {
   VaFunctions& v = va_functions();
@@ -1176,12 +1500,15 @@ void set_jni_signature(const char* (*signature)(uint64_t method)) {
 
 void install() {
   static const elf::AArch64Translator translator = [] {
-    AddVectoredExceptionHandler(1, on_guest_call);
+    AddVectoredExceptionHandler(1, on_exception);
+    bionic::set_guest_signals({&in_guest, &run_guest_handler, &guest_sp});
     elf::AArch64Translator t;
     t.run = &call;
     t.import = &import_symbol;
     t.tls_descriptor = tls_descriptor_code();
     t.code = &note_code;
+    t.executable = &set_guest_code;
+    t.is_code = &guest_code;
     t.hwcap = guest_hwcap();
     return t;
   }();

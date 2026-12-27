@@ -1149,6 +1149,11 @@ class DevMount final : public Mount {
   static bool known(const std::string& n) { return n == "null" || n == "zero" || n == "random" || n == "urandom"; }
 };
 
+// Executable too: a compiler maps its code twice, once to write it, once to run it.
+HANDLE new_section(uint64_t size) {
+  return CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, DWORD(size >> 32), DWORD(size), nullptr);
+}
+
 // Shared memory: a section of the paging file. One view of it, kept, serves read and write;
 // mmap maps the section itself (its own views), so every mapping, in this process or another
 // that received the section, sees the same bytes. Its size is fixed once set (ashmem's, or
@@ -1187,7 +1192,7 @@ class SharedMemoryFile final : public OpenFile {
     std::lock_guard<std::mutex> guard(lock_);
     if (!section_) {  // memfd: the first ftruncate sizes it
       if (size == 0) return;
-      section_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, DWORD(size >> 32), DWORD(size), nullptr);
+      section_ = new_section(size);
       if (!section_) throw VfsError{kENOMEM, "ftruncate"};
       capacity_ = size_ = size;
       return;
@@ -1225,7 +1230,7 @@ std::shared_ptr<OpenFile> wrap_host_handle(void* handle, bool readable, bool wri
 std::shared_ptr<OpenFile> shared_memory(uint64_t size) {
   HANDLE section = nullptr;
   if (size > 0) {
-    section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, DWORD(size >> 32), DWORD(size), nullptr);
+    section = new_section(size);
     if (!section) throw VfsError{kENOMEM, "shared memory"};
   }
   auto f = std::make_shared<SharedMemoryFile>(section, size, 7);

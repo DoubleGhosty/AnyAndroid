@@ -14,7 +14,8 @@ import java.nio.charset.StandardCharsets;
  * its lib directory; then its exit status, its standard error (separate, then merged), an end of
  * input, a destroy(), and the programs that stay refused (the system's tools, a name searched in
  * PATH) or do not exist. "enfant": the program starts another copy of itself with posix_spawn, spoken
- * to by two pipes, which ends by its exit status, then by a signal.
+ * to by two pipes, which ends by its exit status, then by a signal. "faute": it writes where there is
+ * no memory.
  */
 public final class ExecProbe {
   private ExecProbe() {}
@@ -78,6 +79,18 @@ public final class ExecProbe {
     replaced.getOutputStream().flush();
     while ((line = rout.readLine()) != null) System.out.println("après exec : " + line);
     System.out.println("après exec, code : " + replaced.waitFor());
+
+    // A fault of the program: SIGSEGV, 0x80 + 11, and what debuggerd logs on its standard error.
+    Process faulty = new ProcessBuilder(exe).start();
+    BufferedReader ferr = reader(faulty.getErrorStream());
+    faulty.getOutputStream().write("faute\n".getBytes(StandardCharsets.UTF_8));
+    faulty.getOutputStream().flush();
+    System.out.println("faute : " + ferr.readLine().replaceAll("tid \\d+", "tid N"));
+    line = ferr.readLine();
+    boolean placed = line.matches("F/DEBUG:   #00 pc [0-9a-f]{16}  .*exec_echo\\+0x[0-9a-f]+.*");
+    System.out.println("faute, place : " + (placed ? "exec_echo" : line));
+    while (ferr.readLine() != null) {}
+    System.out.println("faute, code : " + faulty.waitFor());
 
     // destroy(): SIGKILL, 0x80 + 9.
     Process killed = new ProcessBuilder(exe).start();

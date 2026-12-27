@@ -371,7 +371,8 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
 - **HEIF, ICO, HE-AAC, `WEBP` sur Windows Server** : HEIF, ICO et HE-AAC sans échantillon de test ;
   WebP rend null sur Windows Server.
 - **`copyFrom(BLASTBufferQueue)`** : exercé par GoDroid et les tests GL seulement.
-- **ARM64** : pas de signaux de l'invité, vitesse jamais mesurée. **ARM 32 bits** : non pris en charge.
+- **ARM64** : une faute dans une fonction de l'hôte (`memcpy(NULL, …)`) n'est pas un signal ; vitesse jamais mesurée
+  sur une application. **ARM 32 bits** : non pris en charge.
 - **Longue durée** : aucune exécution de plusieurs heures, mémoire non mesurée.
 
 ### 8.4 Travail non fusionné et dossiers de la machine
@@ -552,7 +553,7 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 4. ~~**GL4** : Gallery2 en e2e, relecture asynchrone des images~~ : faits le 25 décembre.
 5. ~~**`SurfaceTexture`**, sortie vidéo de `MediaCodec` et d'`AMediaCodec` sur une `Surface`~~ : faits le
    25 décembre, puis la vidéo de `MediaPlayer` et de `VideoView` (`file_player.cpp`).
-6. **G4** : le reste de `libc` (§8, « Pour reprendre »), signaux de l'invité ARM64, `libandroid` complète, versions de
+6. **G4** : le reste de `libc` (§8, « Pour reprendre »), fautes dans les fonctions de l'hôte, `libandroid` complète, versions de
    symboles ELF, état AF_UNIX entre processus.
 7. **Média** : extracteurs Matroska et TS (MP3, Ogg, WAV, FLAC et MP4 fragmenté sont faits), décodeur Opus
    (l'extraction est faite), fragments chiffrés, encodeurs ; dans `MediaPlayer`, délai LAME des MP3, décodage au fil de

@@ -15,7 +15,9 @@
 
 namespace Dynarmic::Optimization {
 
-void A64GetSetElimination(IR::Block& block) {
+// AnyAndroid: `precise` keeps the registers exact at each memory access, for the signal of one that faults: a
+// register set before an access stays set there, even when the block sets it again later.
+void A64GetSetElimination(IR::Block& block, bool precise) {
     using Iterator = IR::Block::iterator;
 
     enum class TrackingType {
@@ -144,6 +146,12 @@ void A64GetSetElimination(IR::Block& block) {
             break;
         }
         default: {
+            if (precise && inst->IsMemoryReadOrWrite()) {
+                for (auto& info : reg_info) info.set_instruction_present = false;
+                for (auto& info : vec_info) info.set_instruction_present = false;
+                sp_info.set_instruction_present = false;
+                nzcv_info.set_instruction_present = false;
+            }
             if (inst->ReadsFromCPSR() || inst->WritesToCPSR()) {
                 nzcv_info = {};
             }

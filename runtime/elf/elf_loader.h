@@ -84,8 +84,15 @@ struct AArch64Translator {
   // The guest resolver of R_AARCH64_TLSDESC (the descriptor's first word; its second is a
   // TlsIndex*).
   uintptr_t tls_descriptor = 0;
-  // An AArch64 library's code mapped (added) or unmapped.
+  // AArch64 code mapped (added) or unmapped: a library's, or memory the application makes executable (mman.cpp).
   void (*code)(uintptr_t begin, uintptr_t end, bool added) = nullptr;
+  // mprotect: AArch64 code can be run from there, or no longer. As on the processor, what changed in it meanwhile
+  // is seen once the application has cleared the instruction cache (IC IVAU); what has run once may also go on
+  // running from the translator's cache, where a phone would fault (a compiler that writes its code between two
+  // mprotect would otherwise have all of it translated again each time).
+  void (*executable)(uintptr_t begin, uintptr_t end, bool executable) = nullptr;
+  // Whether AArch64 code can be run at `address`.
+  bool (*is_code)(uintptr_t address) = nullptr;
   // AT_HWCAP of the translated CPU, passed to IFUNC resolvers.
   uint64_t hwcap = 0;
 };

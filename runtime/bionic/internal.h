@@ -35,16 +35,6 @@ Process& process();
 
 inline void set_errno(int e) { error_number() = e; }
 
-// While one lives, a signal for this thread waits (signals.cpp): Linux too interrupts a system call only
-// where it waits, and a handler may call the functions whose lock the thread holds.
-class SignalsDeferred {
- public:
-  SignalsDeferred();
-  ~SignalsDeferred();
-  SignalsDeferred(const SignalsDeferred&) = delete;
-  SignalsDeferred& operator=(const SignalsDeferred&) = delete;
-};
-
 // Runs `f` under the process's lock (Process::locked), returning its result.
 template <typename F>
 auto under_lock(F f) -> decltype(f()) {
@@ -113,6 +103,13 @@ void add_log(Table& t);
 // log.cpp: a message of the shims themselves in the application's log (priority as android/log.h).
 void shim_log(int priority, const char* tag, std::string message);
 void add_dl(Table& t);
+// signals.cpp: from now on a fault of an x86_64 library is a signal, or the end of the process.
+void watch_library_faults();
+// signals.cpp: whether AArch64 code called the host on this thread.
+bool called_by_aarch64();
+// dl.cpp: the library whose image holds `address` and the offset there, "libfoo.so+0x1234 (symbol+16)"; empty for
+// no library. Without the process's lock: for a crash report.
+std::string code_place(uint64_t address);
 void add_scan(Table& t);
 void add_pthread(Table& t);
 void add_mman(Table& t);

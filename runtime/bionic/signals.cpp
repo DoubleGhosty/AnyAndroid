@@ -19,11 +19,13 @@
 // overflow, floating-point exceptions), SIGILL (illegal or privileged instruction), SIGTRAP
 // (int3). The handler runs on the faulting thread with a Linux x86_64 ucontext_t made from the
 // Windows context (gregs, the signal mask); the registers it leaves there are resumed, or it
-// leaves by siglongjmp. Without a handler, or with the signal blocked, the fault stays fatal.
+// leaves by siglongjmp. Without a handler, or with the signal blocked, the fault ends the process, with
+// the lines debuggerd logs (die_of_fault). The faults of AArch64 code come from its translator
+// (deliver_fault), which also runs the handlers that are such code (GuestSignals): on the guest's stack or
+// sigaltstack's, with an arm64 ucontext_t, a signal of another thread waiting for a stop between two blocks.
 // setjmp and longjmp of that code: setjmp.S, the signal mask through aa_bionic_save_mask.
 // Not done: faults in the shims' own code (Linux would deliver those too), signals from other
-// processes, timers delivering signals (timer_create, alarm, setitimer), handlers on sigaltstack's
-// stack (a stack overflow stays fatal).
+// processes, x86_64 handlers on sigaltstack's stack (a stack overflow stays fatal).
 #include <windows.h>
 
 #include <algorithm>
@@ -66,7 +68,7 @@ struct LinuxSigaction {
   uint64_t sa_restorer;
 };
 static_assert(sizeof(LinuxSigaction) == 32);
-constexpr int32_t kSaSiginfo = 0x4, kSaNodefer = 0x40000000, kSaResethand = 0x80000000;
+constexpr int32_t kSaSiginfo = 0x4, kSaOnstack = 0x08000000, kSaNodefer = 0x40000000, kSaResethand = 0x80000000;
 constexpr uint64_t kSigDfl = 0, kSigIgn = 1;
 
 // siginfo_t (128 bytes): signo, errno, code, then for a signal of a process its pid, uid and
@@ -80,6 +82,26 @@ struct LinuxSiginfo {
 };
 static_assert(sizeof(LinuxSiginfo) == 128);
 constexpr int32_t kSiUser = 0, kSiKernel = 0x80, kSiQueue = -1, kSiTkill = -6;
+
+// Linux x86_64 ucontext_t (bionic's sys/ucontext.h): uc_flags, uc_link, uc_stack, the
+// mcontext (23 general registers, the FPU state pointer, reserved words), the signal mask, then
+// the FPU state (fxsave format) the pointer points to.
+enum Greg : int {
+  kR8, kR9, kR10, kR11, kR12, kR13, kR14, kR15, kRdi, kRsi, kRbp, kRbx, kRdx, kRax, kRcx, kRsp, kRip,
+  kEfl, kCsgsfs, kErr, kTrapno, kOldmask, kCr2, kNgreg
+};
+struct LinuxUcontext {
+  uint64_t uc_flags, uc_link;
+  uint64_t ss_sp;
+  int32_t ss_flags, ss_pad;
+  uint64_t ss_size;
+  int64_t gregs[kNgreg];
+  uint64_t fpregs;
+  uint64_t reserved1[8];
+  SigSet uc_sigmask;
+  alignas(16) uint8_t fpregs_mem[512];
+};
+static_assert(offsetof(LinuxUcontext, gregs) == 40 && offsetof(LinuxUcontext, uc_sigmask) == 296);
 
 struct AlternateStack {  // stack_t
   uint64_t sp;
@@ -265,6 +287,37 @@ LinuxSiginfo info_of(int sig, const Pending& p) {
   return info;
 }
 
+GuestSignals g_guest;  // the translator of AArch64 code, if any
+
+// Runs the handler of `action` on the calling thread, with its mask and the signal itself blocked (SA_NODEFER: not
+// the signal). What it leaves in the ucontext_t holds afterwards, the mask first (rt_sigreturn). A handler that is
+// AArch64 code runs in the translator, which makes its own context, on sigaltstack's stack when SA_ONSTACK asks.
+void run_handler(ThreadSignals& t, const LinuxSigaction& action, int sig, LinuxSiginfo& info, LinuxUcontext& u,
+                 const Fault* fault = nullptr) {
+  ++t.handled;
+  const SigSet saved = t.mask.load();
+  t.mask.store((saved | action.sa_mask | ((action.sa_flags & kSaNodefer) ? 0 : bit(sig))) & ~kUnblockable);
+  HandlerRun run;
+  run.handler = action.handler;
+  run.sig = sig;
+  run.info = &info;
+  run.mask = saved;
+  run.fault = fault;
+  run.stack = t.alternate.sp;
+  run.stack_size = t.alternate.size;
+  run.on_stack = (action.sa_flags & kSaOnstack) != 0;
+  if (!g_guest.handle || !g_guest.handle(run)) {
+    u.uc_sigmask = saved;
+    if (action.sa_flags & kSaSiginfo) {
+      reinterpret_cast<void(AA_SYSV*)(int, LinuxSiginfo*, void*)>(action.handler)(sig, &info, &u);
+    } else {
+      reinterpret_cast<void(AA_SYSV*)(int)>(action.handler)(sig);
+    }
+    run.mask = u.uc_sigmask;
+  }
+  t.mask.store(run.mask & ~kUnblockable);
+}
+
 // Runs the action of `sig` on the calling thread (its mask allows it).
 void run_action(ThreadSignals& t, int sig, const Pending& p) {
   LinuxSigaction action;
@@ -279,20 +332,9 @@ void run_action(ThreadSignals& t, int sig, const Pending& p) {
     if (ignored_by_default(sig)) return;
     terminate_by(sig, p.code);
   }
-  ++t.handled;
-  // The handler, with its mask and the signal itself blocked (SA_NODEFER: not the signal).
-  SigSet saved = t.mask.load();
-  SigSet during = saved | action.sa_mask | ((action.sa_flags & kSaNodefer) ? 0 : bit(sig));
-  t.mask.store(during & ~kUnblockable);
-  if (action.sa_flags & kSaSiginfo) {
-    LinuxSiginfo info = info_of(sig, p);
-    alignas(16) static thread_local uint8_t ucontext[1024];  // ucontext_t: not filled (no fault here)
-    std::memset(ucontext, 0, sizeof ucontext);
-    reinterpret_cast<void(AA_SYSV*)(int, LinuxSiginfo*, void*)>(action.handler)(sig, &info, ucontext);
-  } else {
-    reinterpret_cast<void(AA_SYSV*)(int)>(action.handler)(sig);
-  }
-  t.mask.store(saved);
+  LinuxSiginfo info = info_of(sig, p);
+  LinuxUcontext u{};  // x86_64: the mask only (the registers are on the thread's stack, where Windows saved them)
+  run_handler(t, action, sig, info, u);
 }
 
 // Delivers the signals pending for the calling thread (or its process) that it does not block.
@@ -306,12 +348,12 @@ void CALLBACK deliver_apc(ULONG_PTR) {
   if (t_held) {
     t_missed = true;
   } else {
-    deliver_pending(self());
+    deliver_signals();
   }
 }
 void deliver_missed() {
   t_missed = false;
-  deliver_pending(self());
+  deliver_signals();
 }
 
 using QueueUserApc2 = BOOL(WINAPI*)(PAPCFUNC, HANDLE, ULONG_PTR, int);
@@ -437,26 +479,6 @@ int AA_SYSV bi_sigprocmask(int how, const SigSet* set, SigSet* old) {
 
 constexpr int kSigIll = 4, kSigTrap = 5, kSigBus = 7, kSigFpe = 8, kSigSegv = 11;
 
-// Linux x86_64 ucontext_t (bionic's sys/ucontext.h): uc_flags, uc_link, uc_stack, the
-// mcontext (23 general registers, the FPU state pointer, reserved words), the signal mask, then
-// the FPU state (fxsave format) the pointer points to.
-enum Greg : int {
-  kR8, kR9, kR10, kR11, kR12, kR13, kR14, kR15, kRdi, kRsi, kRbp, kRbx, kRdx, kRax, kRcx, kRsp, kRip,
-  kEfl, kCsgsfs, kErr, kTrapno, kOldmask, kCr2, kNgreg
-};
-struct LinuxUcontext {
-  uint64_t uc_flags, uc_link;
-  uint64_t ss_sp;
-  int32_t ss_flags, ss_pad;
-  uint64_t ss_size;
-  int64_t gregs[kNgreg];
-  uint64_t fpregs;
-  uint64_t reserved1[8];
-  SigSet uc_sigmask;
-  alignas(16) uint8_t fpregs_mem[512];
-};
-static_assert(offsetof(LinuxUcontext, gregs) == 40 && offsetof(LinuxUcontext, uc_sigmask) == 296);
-
 void to_linux(const CONTEXT& c, LinuxUcontext& u) {
   const DWORD64 regs[kR15 + 1] = {c.R8, c.R9, c.R10, c.R11, c.R12, c.R13, c.R14, c.R15};
   for (int i = kR8; i <= kR15; ++i) u.gregs[i] = int64_t(regs[i]);
@@ -496,16 +518,10 @@ bool signal_of(const EXCEPTION_RECORD& r, int& sig, int32_t& code, uint64_t& add
   switch (r.ExceptionCode) {
     case EXCEPTION_ACCESS_VIOLATION:
       sig = kSigSegv;
-      // SEGV_ACCERR for a page that exists but forbids the access (write, execute), SEGV_MAPERR
-      // otherwise.
+      code = 1;
       if (r.NumberParameters >= 2) {
         address = uint64_t(r.ExceptionInformation[1]);
-        MEMORY_BASIC_INFORMATION mbi{};
-        bool mapped = VirtualQuery(reinterpret_cast<const void*>(uintptr_t(address)), &mbi, sizeof mbi) &&
-                      mbi.State == MEM_COMMIT && !(mbi.Protect & PAGE_NOACCESS);
-        code = mapped ? 2 : 1;
-      } else {
-        code = 1;
+        code = segv_code(address);
       }
       return true;
     case EXCEPTION_IN_PAGE_ERROR:
@@ -527,8 +543,24 @@ bool signal_of(const EXCEPTION_RECORD& r, int& sig, int32_t& code, uint64_t& add
   }
 }
 
+// The action of a fault's signal: false when it ends the process (default, ignored, or blocked: force_sig).
+bool fault_action(ThreadSignals& t, int sig, LinuxSigaction& action) {
+  Hold guard(g_lock);
+  action = g_actions[sig];
+  if (action.handler <= kSigIgn || (t.mask.load() & bit(sig))) return false;
+  if (action.sa_flags & kSaResethand) g_actions[sig].handler = kSigDfl;
+  return true;
+}
+LinuxSiginfo info_of_fault(int sig, int32_t code, uint64_t address) {
+  LinuxSiginfo info{};
+  info.si_signo = sig;
+  info.si_code = code;
+  std::memcpy(&info.si_pid, &address, 8);  // si_addr: the union's first field, at offset 16
+  return info;
+}
+
 // Last of the vectored handlers (the %fs patcher and the AArch64 translator come first): a fault
-// at an instruction of a library, whose signal has a handler the thread does not block.
+// at an instruction of a library.
 LONG CALLBACK on_library_fault(EXCEPTION_POINTERS* e) {
   int sig = 0;
   int32_t code = 0;
@@ -536,43 +568,31 @@ LONG CALLBACK on_library_fault(EXCEPTION_POINTERS* e) {
   if (!signal_of(*e->ExceptionRecord, sig, code, address)) return EXCEPTION_CONTINUE_SEARCH;
   CONTEXT& context = *e->ContextRecord;
   if (!elf::is_library_code(uintptr_t(context.Rip))) return EXCEPTION_CONTINUE_SEARCH;
-  LinuxSigaction action;
-  {
-    Hold guard(g_lock);
-    action = g_actions[sig];
-    if (action.handler <= kSigIgn) return EXCEPTION_CONTINUE_SEARCH;  // default or ignored: fatal
-    if (action.sa_flags & kSaResethand) g_actions[sig].handler = kSigDfl;
-  }
   ThreadSignals& t = self();
-  SigSet saved = t.mask.load();
-  if (saved & bit(sig)) return EXCEPTION_CONTINUE_SEARCH;  // a blocked synchronous fault kills
+  LinuxSigaction action;
+  if (!fault_action(t, sig, action)) {
+    Fault f;
+    f.sig = sig;
+    f.code = code;
+    f.address = address;
+    f.pc = context.Rip;
+    die_of_fault(f, {{"rip", context.Rip}, {"rsp", context.Rsp}, {"rbp", context.Rbp}, {"rax", context.Rax},
+                     {"rbx", context.Rbx}, {"rcx", context.Rcx}, {"rdx", context.Rdx}, {"rsi", context.Rsi},
+                     {"rdi", context.Rdi}, {"r8", context.R8}, {"r9", context.R9}, {"r10", context.R10},
+                     {"r11", context.R11}, {"r12", context.R12}, {"r13", context.R13}, {"r14", context.R14},
+                     {"r15", context.R15}});
+  }
   // int3 has executed: Linux reports the address after it, in RIP.
-  alignas(16) LinuxUcontext u{};
+  LinuxUcontext u{};
   to_linux(context, u);
   u.gregs[kTrapno] = sig == kSigSegv ? 14 : sig == kSigFpe ? 0 : sig == kSigIll ? 6 : sig == kSigTrap ? 3 : 0;
   if (sig == kSigSegv) u.gregs[kCr2] = int64_t(address);
   if (sig == kSigTrap) u.gregs[kRip] = int64_t(context.Rip) + 1;
-  u.uc_sigmask = saved;
-  LinuxSiginfo info{};
-  info.si_signo = sig;
-  info.si_code = code;
-  std::memcpy(&info.si_pid, &address, 8);  // si_addr: the union's first field, at offset 16
-  t.mask.store((saved | action.sa_mask | ((action.sa_flags & kSaNodefer) ? 0 : bit(sig))) & ~kUnblockable);
+  LinuxSiginfo info = info_of_fault(sig, code, address);
   elf::attach_thread();
-  if (action.sa_flags & kSaSiginfo) {
-    reinterpret_cast<void(AA_SYSV*)(int, LinuxSiginfo*, void*)>(action.handler)(sig, &info, &u);
-  } else {
-    reinterpret_cast<void(AA_SYSV*)(int)>(action.handler)(sig);
-  }
-  // rt_sigreturn: the mask and the registers the handler leaves.
-  t.mask.store(u.uc_sigmask & ~kUnblockable);
-  from_linux(u, context);
+  run_handler(t, action, sig, info, u);
+  from_linux(u, context);  // rt_sigreturn: the registers the handler leaves
   return EXCEPTION_CONTINUE_EXECUTION;
-}
-
-void watch_library_faults() {
-  static std::once_flag once;
-  std::call_once(once, [] { AddVectoredExceptionHandler(0, on_library_fault); });
 }
 
 // sigaction: SIGKILL and SIGSTOP refuse a new action (EINVAL), as the kernel does.
@@ -584,7 +604,6 @@ int AA_SYSV bi_sigaction(int sig, const LinuxSigaction* act, LinuxSigaction* old
   if (act) {
     g_actions[sig] = *act;
     g_actions[sig].padding = 0;
-    if (sig == kSigSegv || sig == kSigBus || sig == kSigFpe || sig == kSigIll || sig == kSigTrap) watch_library_faults();
   }
   return 0;
 }
@@ -829,18 +848,22 @@ int AA_SYSV bi_sigsetmask(int mask) {
 }
 int AA_SYSV bi_killpg(int group, int sig) { return group < 0 ? fail(kEINVAL) : bi_kill(-group, sig); }
 
-// sigaltstack: the thread's record. The handlers run on the thread's own stack, which a fault of a
-// library's code leaves usable except when it is full (a stack overflow stays fatal, above).
+// sigaltstack: the thread's record, for the handlers with SA_ONSTACK that are AArch64 code. Those of x86_64 code run
+// on the thread's own stack, which a fault leaves usable except when it is full (a stack overflow stays fatal).
 int AA_SYSV bi_sigaltstack(const AlternateStack* ss, AlternateStack* old) {
-  constexpr int32_t kDisable = 2;
-  constexpr uint64_t kLeast = 2048;  // MINSIGSTKSZ
+  constexpr int32_t kOnStack = 1, kDisable = 2;
+  const uint64_t sp = g_guest.stack_pointer ? g_guest.stack_pointer() : 0;  // of AArch64 code, 0 for the rest
+  const uint64_t least = sp ? 5120 : 2048;                                  // MINSIGSTKSZ
   AlternateStack& mine = self().alternate;
-  const AlternateStack before = mine;
+  AlternateStack before = mine;
+  const bool in_use = sp > mine.sp && sp - mine.sp <= mine.size;  // on_sig_stack
+  if (in_use) before.flags = kOnStack;
   if (ss) {
-    if (ss->flags & ~kDisable) return fail(kEINVAL);
+    if (in_use) return fail(kEPERM);
+    if (ss->flags & ~(kDisable | kOnStack)) return fail(kEINVAL);
     if (ss->flags & kDisable) {
       mine = {0, kDisable, 0, 0};
-    } else if (ss->size < kLeast) {
+    } else if (ss->size < least) {
       return fail(kENOMEM);
     } else {
       mine = {ss->sp, 0, 0, ss->size};
@@ -957,6 +980,62 @@ extern "C" void aa_bionic_setjmp();
 extern "C" void aa_bionic__setjmp();
 extern "C" void aa_bionic_sigsetjmp();
 extern "C" void aa_bionic_longjmp();
+
+void set_guest_signals(const GuestSignals& guest) { g_guest = guest; }
+void deliver_signals() {
+  if (!g_guest.running || !g_guest.running()) deliver_pending(self());
+}
+
+void watch_library_faults() {
+  static std::once_flag once;
+  std::call_once(once, [] { AddVectoredExceptionHandler(0, on_library_fault); });
+}
+
+bool called_by_aarch64() { return g_guest.stack_pointer && g_guest.stack_pointer() != 0; }
+
+int32_t segv_code(uint64_t address) {
+  MEMORY_BASIC_INFORMATION mbi{};
+  const bool there = VirtualQuery(reinterpret_cast<const void*>(uintptr_t(address)), &mbi, sizeof mbi) && mbi.State == MEM_COMMIT;
+  return there ? 2 : 1;  // SEGV_ACCERR (PROT_NONE too), SEGV_MAPERR
+}
+
+bool deliver_fault(const Fault& f) {
+  ThreadSignals& t = self();
+  LinuxSigaction action;
+  if (!fault_action(t, f.sig, action)) return false;
+  LinuxSiginfo info = info_of_fault(f.sig, f.code, f.address);
+  LinuxUcontext u{};
+  run_handler(t, action, f.sig, info, u, &f);
+  return true;
+}
+
+// The lines debuggerd logs: the signal, then the registers, those that point into a library with their place.
+void die_of_fault(const Fault& f, const std::vector<std::pair<const char*, uint64_t>>& registers) {
+  const char* code = f.code == kSiKernel  ? "SI_KERNEL"
+                     : f.sig == kSigSegv ? (f.code == 2 ? "SEGV_ACCERR" : "SEGV_MAPERR")
+                     : f.sig == kSigBus ? (f.code == 1 ? "BUS_ADRALN" : "BUS_ADRERR")
+                     : f.sig == kSigIll ? (f.code == 1 ? "ILL_ILLOPC" : f.code == 5 ? "ILL_PRVOPC" : "ILL_ILLOPN")
+                     : f.sig == kSigTrap ? "TRAP_BRKPT"
+                                         : "FPE";
+  std::string text;
+  char line[160];
+  std::snprintf(line, sizeof line, "F/libc: Fatal signal %d (%s), code %d (%s), fault addr 0x%llx in tid %lu\n", f.sig,
+                name_of(f.sig), f.code, code, static_cast<unsigned long long>(f.address), GetCurrentThreadId());
+  text += line;
+  const std::string at = code_place(f.pc);
+  std::snprintf(line, sizeof line, "F/DEBUG:   #00 pc %016llx  ", static_cast<unsigned long long>(f.pc));
+  text += line + (at.empty() ? "<unknown>" : at) + "\n";
+  for (const auto& [name, value] : registers) {
+    std::snprintf(line, sizeof line, "F/DEBUG:   %-3s %016llx", name, static_cast<unsigned long long>(value));
+    text += line;
+    if (const std::string place = code_place(value); !place.empty()) text += "  " + place;
+    text += "\n";
+  }
+  aa::log::print_error("%s", text.c_str());
+  TerminateProcess(GetCurrentProcess(), kKilledBySignal | UINT(f.sig));
+  for (;;) {
+  }
+}
 
 uint64_t handled_signals() { return self().handled; }
 int64_t interruptible_sleep(int64_t nanos) { return sleep_through(nanos); }

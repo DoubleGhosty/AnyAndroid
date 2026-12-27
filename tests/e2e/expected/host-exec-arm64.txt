@@ -21,6 +21,9 @@ avant exec : prêt arm64 argc=1 argv1=- constructeur=7 env=(absent)
 après exec : prêt arm64 argc=2 argv1=un autre constructeur=7 env=(absent)
 après exec : fini
 après exec, code : 21
+faute : F/libc: Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x1230 in tid N
+faute, place : exec_echo
+faute, code : 139
 détruit : prêt arm64 argc=1 argv1=- constructeur=7 env=(absent)
 détruit, code : 137
 terminé

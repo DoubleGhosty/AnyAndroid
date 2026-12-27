@@ -72,6 +72,7 @@ Thread* self() {
 void finish(Thread* t, void* result) {
   t->result = result;
   run_key_destructors();
+  set_signal_mask(~uint64_t(0));  // nothing of the thread is there for a handler any more, as in bionic
   int expected = 1;
   if (t->state.load() == 1 && t->state.compare_exchange_strong(expected, 1)) {
     CloseHandle(t->handle);
