@@ -221,6 +221,25 @@ void parcel_write_raw(Runtime& rt, Handle parcel_object, const void* data, uint3
   write_raw(rt, parcel_of_object(rt, parcel_object), data, n);
 }
 
+bool parcel_allows_fds(Runtime& rt, Handle parcel_object) { return parcel_of_object(rt, parcel_object).allow_fds; }
+
+void parcel_write_fd(Runtime& rt, Handle parcel_object, int32_t fd) {
+  NativeParcel& p = parcel_of_object(rt, parcel_object);
+  p.fds.push_back(fd);
+  p.fd_offsets.push_back(p.pos);
+  write_i32(rt, p, kFdTag);
+  write_i32(rt, p, int32_t(p.fds.size() - 1));
+  write_i64(rt, p, 0);
+}
+
+int32_t parcel_read_fd(Runtime& rt, Handle parcel_object) {
+  NativeParcel& p = parcel_of_object(rt, parcel_object);
+  int32_t tag = read_i32(p);
+  int32_t index = read_i32(p);
+  read_i64(p);
+  return tag != kFdTag || index < 0 || size_t(index) >= p.fds.size() ? -1 : p.fds[size_t(index)];
+}
+
 void parcel_write_string8(Runtime& rt, Handle parcel_object, const std::string& v) {
   NativeParcel& p = parcel_of_object(rt, parcel_object);
   write_i32(rt, p, int32_t(v.size()));

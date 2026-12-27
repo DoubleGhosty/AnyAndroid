@@ -343,6 +343,10 @@ int64_t parcel_read_i64(rt::Runtime& rt, rt::Handle parcel, bool* ok);
 void parcel_write_i64(rt::Runtime& rt, rt::Handle parcel, int64_t v);
 std::vector<uint8_t> parcel_read_byte_vector(rt::Runtime& rt, rt::Handle parcel, bool* ok);
 void parcel_write_byte_vector(rt::Runtime& rt, rt::Handle parcel, const std::vector<uint8_t>& v);
+// File descriptors: written, the parcel owns `fd` from then on; read, the parcel's own, or -1.
+bool parcel_allows_fds(rt::Runtime& rt, rt::Handle parcel);
+void parcel_write_fd(rt::Runtime& rt, rt::Handle parcel, int32_t fd);
+int32_t parcel_read_fd(rt::Runtime& rt, rt::Handle parcel);
 // Parcels between processes (process_ipc.cpp, ADR-011), under the runtime's lock.
 int64_t parcel_native_create();
 void parcel_native_destroy(int64_t ptr);

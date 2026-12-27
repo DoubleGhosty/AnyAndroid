@@ -30,11 +30,14 @@
 #include "framework-bridge/handles.h"
 #include "framework-bridge/native_memory.h"
 #include "framework-bridge/skia_bridge.h"
+#include "include/core/SkBitmap.h"
 #include "include/core/SkColorSpace.h"
+#include "include/core/SkData.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkMatrix.h"
 #include "include/core/SkPixmap.h"
 #include "third_party/miniz/miniz.h"
+#include "vfs/vfs.h"
 
 namespace aa::bridge {
 
@@ -444,8 +447,13 @@ struct BitmapState {
   // with the canvases that draw into it.
   std::shared_ptr<PixelBuffer> pixels = std::make_shared<PixelBuffer>();
   std::vector<uint8_t> nine_patch_chunk;
-  int64_t color_space_ptr = 0;
+  sk_sp<SkColorSpace> color_space;  // sRGB when null
   bool recycled = false;
+  // Pixels that processes share (Android's ashmem bitmaps). Once the bitmap is immutable, `shared`
+  // holds its pixels as its Config lays them out in memory.
+  bool ashmem = false;
+  std::shared_ptr<vfs::OpenFile> shared;
+  std::shared_ptr<int32_t> shared_fd;  // its descriptor once asked for, closed with the bitmap
 
   void copy_from(const BitmapState& o) {
     width = o.width;
@@ -459,7 +467,7 @@ struct BitmapState {
     generation_id = o.generation_id;
     pixels = std::make_shared<PixelBuffer>(*o.pixels);
     nine_patch_chunk = o.nine_patch_chunk;
-    color_space_ptr = o.color_space_ptr;
+    color_space = o.color_space;
     recycled = o.recycled;
   }
 
@@ -479,18 +487,72 @@ SkImageInfo color_info(int32_t w, int32_t h) {
   return SkImageInfo::Make(w, h, kBGRA_8888_SkColorType, kUnpremul_SkAlphaType, SkColorSpace::MakeSRGB());
 }
 
+// The memory layout Android gives a bitmap of this Config (what copyPixelsToBuffer shows); ours is
+// always N32. ARGB_4444 bitmaps are made ARGB_8888, as Android's.
+SkImageInfo config_info(const BitmapState& b) {
+  SkImageInfo info = b.info();
+  switch (b.config) {
+    case 1: return info.makeColorType(kAlpha_8_SkColorType).makeAlphaType(kPremul_SkAlphaType);
+    case 3: return info.makeColorType(kRGB_565_SkColorType).makeAlphaType(kOpaque_SkAlphaType);
+    case 6: return info.makeColorType(kRGBA_F16_SkColorType);
+    case 8: return info.makeColorType(kRGBA_1010102_SkColorType);
+    default: return info;
+  }
+}
+
+constexpr int32_t kAlpha8 = 1, kRgb565 = 3;  // Bitmap.Config nativeInt
+// The Configs that keep less than the colors given.
+bool loses_colors(int32_t config) { return config == kAlpha8 || config == kRgb565; }
+
+int32_t bytes_per_pixel(const BitmapState& b) { return config_info(b).bytesPerPixel(); }
+
+// The bytes of a java.nio.Buffer from its position (AutoBufferPointer): at least `size` of them.
+uint8_t* buffer_bytes(Runtime& rt, Handle buffer, size_t size, bool writes) {
+  if (buffer == kNull) rt.throw_npe("buffer");
+  int64_t address = int64_t(rt.call_static("Ljava/nio/NIOAccess;", "getBasePointer", "(Ljava/nio/Buffer;)J", {buffer}));
+  if (address != 0) return native_span(rt, address, size, writes).data();
+  Handle array = Handle(rt.call_static("Ljava/nio/NIOAccess;", "getBaseArray", "(Ljava/nio/Buffer;)Ljava/lang/Object;", {buffer}));
+  int32_t offset = int32_t(rt.call_static("Ljava/nio/NIOAccess;", "getBaseArrayOffset", "(Ljava/nio/Buffer;)I", {buffer}));
+  if (array == kNull) rt.throw_new("Ljava/lang/IllegalArgumentException;", "buffer");
+  auto& data = rt.array(array, "array").data;
+  if (offset < 0 || size_t(offset) > data.size() || data.size() - size_t(offset) < size) {
+    rt.throw_new("Ljava/lang/RuntimeException;", "Buffer not large enough for pixels");
+  }
+  return data.data() + offset;
+}
+
 // Bitmap_getPixels: the colors of [x, x+w) x [y, y+h) into dst (row stride).
 void read_colors(const BitmapState& b, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t* dst, size_t stride) {
   if (w <= 0 || h <= 0) return;
-  b.pixmap().readPixels(color_info(w, h), dst, stride * 4, x, y);
+  if (!loses_colors(b.config)) {
+    b.pixmap().readPixels(color_info(w, h), dst, stride * 4, x, y);
+    return;
+  }
+  const SkImageInfo info = config_info(b).makeWH(w, h);
+  std::vector<uint8_t> kept(info.computeMinByteSize());
+  b.pixmap().readPixels(info, kept.data(), info.minRowBytes(), x, y);
+  SkPixmap(info, kept.data(), info.minRowBytes()).readPixels(color_info(w, h), dst, stride * 4);
+}
+
+// Writes into [x, x+w) x [y, y+h) what `fill` puts into pixels of the bitmap's Config: a color
+// loses there what Android's bitmap loses.
+void fill_as_config(BitmapState& b, int32_t x, int32_t y, int32_t w, int32_t h,
+                    const std::function<void(const SkPixmap&)>& fill) {
+  const SkPixmap dst = b.pixmap();
+  const SkPixmap part(dst.info().makeWH(w, h), dst.addr(x, y), dst.rowBytes());
+  if (!loses_colors(b.config)) return fill(part);
+  const SkImageInfo info = config_info(b).makeWH(w, h);
+  std::vector<uint8_t> kept(info.computeMinByteSize());
+  const SkPixmap as_config(info, kept.data(), info.minRowBytes());
+  fill(as_config);
+  as_config.readPixels(part);
 }
 
 // GraphicsJNI::SetPixels: colors written at (x, y) with the bitmap's format.
 void write_colors(BitmapState& b, int32_t x, int32_t y, int32_t w, int32_t h, const uint32_t* src, size_t stride) {
   if (w <= 0 || h <= 0) return;
-  SkPixmap colors(color_info(w, h), src, stride * 4);
-  SkPixmap dst = b.pixmap();
-  colors.readPixels(dst.info().makeWH(w, h), dst.writable_addr(x, y), dst.rowBytes());
+  const SkPixmap colors(color_info(w, h), src, stride * 4);
+  fill_as_config(b, x, y, w, h, [&](const SkPixmap& dst) { colors.readPixels(dst); });
 }
 
 struct NinePatchChunkState {
@@ -638,6 +700,129 @@ Handle named_color_space(Runtime& rt, const char* name) {
                                "(Landroid/graphics/ColorSpace$Named;)Landroid/graphics/ColorSpace;", {n}));
 }
 
+// --- Bitmaps in parcels (Bitmap_writeToParcel, Bitmap_createFromParcel) ---
+
+int32_t install_shared(Runtime& rt, const std::shared_ptr<vfs::OpenFile>& region) {
+  try {
+    return libcore_vfs().install(region, vfs::kO_RDWR, "/dev/ashmem");
+  } catch (const vfs::VfsError& e) {
+    throw_errno(rt, "ashmem", e.err);
+  }
+}
+
+// The bitmap's pixels in a region that other processes can only read, once.
+void share_pixels(Runtime& rt, BitmapState& b) {
+  if (b.shared) return;
+  const SkImageInfo info = config_info(b);
+  std::vector<uint8_t> bytes(info.computeMinByteSize());
+  b.pixmap().readPixels(info, bytes.data(), info.minRowBytes());
+  try {
+    b.shared = vfs::shared_memory(bytes.size());
+    b.shared->write(0, {bytes.data(), bytes.size()});
+    b.shared->set_prot_mask(1);  // PROT_READ (F_SEAL_FUTURE_WRITE)
+  } catch (const vfs::VfsError& e) {
+    b.shared.reset();
+    throw_errno(rt, "ashmem", e.err);
+  }
+}
+
+constexpr int32_t kBlobInPlace = 0, kBlobAshmem = 1;  // BlobType
+constexpr size_t kBlobInPlaceLimit = 12 * 1024, kBlobMaxInPlaceLimit = 1024 * 1024;
+
+uint64_t write_bitmap_to_parcel(Runtime& rt, NativeArgs& a) {
+  auto b = bitmap(rt, a.i64(0));
+  const Handle parcel = a.h(3);
+  if (parcel == kNull) return rt::ret_bool(false);
+  std::lock_guard<std::mutex> guard(b->lock);
+  const SkImageInfo info = config_info(*b);
+  const size_t size = info.computeMinByteSize();
+  const bool ashmem = size > kBlobInPlaceLimit && parcel_allows_fds(rt, parcel);
+  // In a region the pixels no longer change with the bitmap: immutable there (shouldParcelAsMutable).
+  parcel_write_i32(rt, parcel, b->is_mutable && !ashmem);
+  parcel_write_i32(rt, parcel, b->config);
+  parcel_write_i32(rt, parcel, int32_t(info.alphaType()));
+  std::vector<uint8_t> space;
+  if (b->color_space && b->config != kAlpha8) {
+    sk_sp<SkData> data = b->color_space->serialize();
+    space.assign(data->bytes(), data->bytes() + data->size());
+  }
+  parcel_write_byte_vector(rt, parcel, space);
+  parcel_write_i32(rt, parcel, b->width);
+  parcel_write_i32(rt, parcel, b->height);
+  parcel_write_i32(rt, parcel, a.i32(2));  // density
+  const bool own_region = b->ashmem && !b->is_mutable && parcel_allows_fds(rt, parcel);
+  if (own_region || ashmem) {
+    std::shared_ptr<vfs::OpenFile> region;
+    if (own_region) {
+      share_pixels(rt, *b);
+      region = b->shared;
+    } else {
+      BitmapState now;
+      now.copy_from(*b);
+      share_pixels(rt, now);
+      region = now.shared;
+    }
+    parcel_write_i32(rt, parcel, kBlobAshmem);
+    parcel_write_i32(rt, parcel, int32_t(size));
+    parcel_write_fd(rt, parcel, install_shared(rt, region));
+    return rt::ret_bool(true);
+  }
+  if (size > kBlobMaxInPlaceLimit) rt.throw_new("Ljava/lang/RuntimeException;", "Could not copy bitmap to parcel blob.");
+  std::vector<uint8_t> bytes(size);
+  b->pixmap().readPixels(info, bytes.data(), info.minRowBytes());
+  parcel_write_i32(rt, parcel, kBlobInPlace);
+  parcel_write_byte_vector(rt, parcel, bytes);
+  return rt::ret_bool(true);
+}
+
+std::shared_ptr<BitmapState> read_bitmap_from_parcel(Runtime& rt, Handle parcel) {
+  if (parcel == kNull) rt.throw_npe("parcel cannot be null");
+  auto bad = [&rt](const std::string& why) { rt.throw_new("Landroid/os/BadParcelableException;", why); };
+  bool ok = true;
+  auto b = std::make_shared<BitmapState>();
+  b->is_mutable = parcel_read_i32(rt, parcel, &ok) != 0;
+  b->config = parcel_read_i32(rt, parcel, &ok);
+  const int32_t alpha = parcel_read_i32(rt, parcel, &ok);
+  const std::vector<uint8_t> space = parcel_read_byte_vector(rt, parcel, &ok);
+  b->width = parcel_read_i32(rt, parcel, &ok);
+  b->height = parcel_read_i32(rt, parcel, &ok);
+  b->density = parcel_read_i32(rt, parcel, &ok);
+  const int32_t type = parcel_read_i32(rt, parcel, &ok);
+  if (b->config != kAlpha8 && b->config != kRgb565 && b->config != 5 && b->config != 6 && b->config != 8) {
+    bad("Bitmap_createFromParcel unknown colortype: " + std::to_string(b->config));
+  }
+  if (!ok || b->width <= 0 || b->height <= 0 || int64_t(b->width) * b->height > INT32_MAX / 8) {
+    bad("Received bad bitmap size: width=" + std::to_string(b->width) + ", height=" + std::to_string(b->height));
+  }
+  b->has_alpha = alpha != kOpaque_SkAlphaType && b->config != kRgb565;
+  b->is_premultiplied = alpha != kUnpremul_SkAlphaType;
+  if (!space.empty()) b->color_space = SkColorSpace::Deserialize(space.data(), space.size());
+  const SkImageInfo info = config_info(*b);
+  const size_t size = info.computeMinByteSize();
+  std::vector<uint8_t> bytes;
+  if (type == kBlobInPlace) {
+    bytes = parcel_read_byte_vector(rt, parcel, &ok);
+  } else if (type == kBlobAshmem) {
+    const int32_t length = parcel_read_i32(rt, parcel, &ok);
+    const int32_t fd = parcel_read_fd(rt, parcel);
+    if (length < 0 || size_t(length) < size || fd < 0) bad("Failed to read from Parcel, error=-22");
+    bytes.resize(size);
+    try {
+      if (libcore_vfs().pread(fd, {bytes.data(), size}, 0) != size) ok = false;
+      b->shared = libcore_vfs().open_file(fd);
+    } catch (const vfs::VfsError&) {
+      ok = false;
+    }
+    b->ashmem = true;
+  } else {
+    ok = false;
+  }
+  if (!ok || bytes.size() < size) bad("Failed to read from Parcel, error=-22");
+  b->allocate();
+  SkPixmap(info, bytes.data(), info.minRowBytes()).readPixels(b->pixmap());
+  return b;
+}
+
 void register_bitmap(rt::NativeRegistry& r) {
   const char* bm = "Landroid/graphics/Bitmap;";
   static const int64_t bm_free = register_free_function([](int64_t h) { img_tables().bitmaps.remove(h); });
@@ -665,8 +850,9 @@ void register_bitmap(rt::NativeRegistry& r) {
            state->width = width;
            state->height = height;
            state->config = config;
+           state->has_alpha = config != kRgb565;
            state->is_mutable = is_mutable;
-           state->color_space_ptr = cs_ptr;
+           state->color_space = skia_color_space(rt, cs_ptr);
            state->allocate();
 
            if (a.h(0) != kNull) {
@@ -702,7 +888,7 @@ void register_bitmap(rt::NativeRegistry& r) {
   r.bind(bm, "nativeRowBytes", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto b = bitmap(rt, a.i64(0));
     std::lock_guard<std::mutex> guard(b->lock);
-    return rt::ret_int(b->width * 4);
+    return rt::ret_int(b->width * bytes_per_pixel(*b));
   });
 
   r.bind(bm, "nativeConfig", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -733,7 +919,7 @@ void register_bitmap(rt::NativeRegistry& r) {
   r.bind(bm, "nativeSetHasAlpha", "(JZZ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto b = bitmap(rt, a.i64(0));
     std::lock_guard<std::mutex> guard(b->lock);
-    b->has_alpha = a.z(2);
+    b->has_alpha = a.z(2) && b->config != kRgb565;
     return 0;
   });
 
@@ -809,6 +995,80 @@ void register_bitmap(rt::NativeRegistry& r) {
     return 0;
   });
 
+  // Bitmap_getColor: RGBA_F16 unpremultiplied, in the bitmap's colour space.
+  r.bind(bm, "nativeGetColor", "(JII)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto b = bitmap(rt, a.i64(0));
+    std::lock_guard<std::mutex> guard(b->lock);
+    uint64_t color = 0;
+    SkImageInfo info = SkImageInfo::Make(1, 1, kRGBA_F16_SkColorType, kUnpremul_SkAlphaType, b->info().refColorSpace());
+    b->pixmap().readPixels(info, &color, sizeof color, a.i32(2), a.i32(3));
+    return rt::ret_long(int64_t(color));
+  });
+
+  // copyPixelsTo/FromBuffer: the pixels as they are in memory for the bitmap's Config, without
+  // unpremultiplying (Java checked the buffer's size).
+  r.bind(bm, "nativeCopyPixelsToBuffer", "(JLjava/nio/Buffer;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto b = bitmap(rt, a.i64(0));
+    SkImageInfo info;
+    {
+      std::lock_guard<std::mutex> guard(b->lock);
+      info = config_info(*b);
+    }
+    uint8_t* out = buffer_bytes(rt, a.h(2), info.computeMinByteSize(), true);
+    std::lock_guard<std::mutex> guard(b->lock);
+    SkPixmap src = b->pixmap();
+    if (info.alphaType() == kOpaque_SkAlphaType) src = SkPixmap(src.info().makeAlphaType(kOpaque_SkAlphaType), src.addr(), src.rowBytes());
+    src.readPixels(info, out, info.minRowBytes());
+    return 0;
+  });
+  r.bind(bm, "nativeCopyPixelsFromBuffer", "(JLjava/nio/Buffer;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto b = bitmap(rt, a.i64(0));
+    SkImageInfo info;
+    {
+      std::lock_guard<std::mutex> guard(b->lock);
+      info = config_info(*b);
+    }
+    const uint8_t* in = buffer_bytes(rt, a.h(2), info.computeMinByteSize(), false);
+    std::lock_guard<std::mutex> guard(b->lock);
+    SkPixmap dst = b->pixmap();
+    SkPixmap(info, in, info.minRowBytes()).readPixels(dst.info(), dst.writable_addr(), dst.rowBytes());
+    ++b->generation_id;
+    return 0;
+  });
+
+  // SkBitmap::extractAlpha: an ALPHA_8 bitmap, grown by the paint's mask filter; offsetXY says by how much.
+  r.bind(bm, "nativeExtractAlpha", "(JJ[I)Landroid/graphics/Bitmap;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto b = bitmap(rt, a.i64(0));
+    SkPaint paint;
+    if (a.i64(2) != 0) paint = skia_paint_of(rt, a.i64(2)).paint;
+    SkBitmap alpha;
+    SkIPoint offset = {0, 0};
+    {
+      std::lock_guard<std::mutex> guard(b->lock);
+      SkBitmap src;
+      src.installPixels(b->pixmap());
+      if (!src.extractAlpha(&alpha, a.i64(2) != 0 ? &paint : nullptr, &offset)) {
+        rt.throw_new("Ljava/lang/OutOfMemoryError;", "failed to allocate pixels for alpha");
+      }
+    }
+    if (a.h(4) != kNull) {
+      rt::ArrayObject& xy = rt.array(a.h(4), "int[]");
+      if (xy.length >= 2) {
+        const int32_t values[2] = {offset.fX, offset.fY};
+        std::memcpy(xy.data.data(), values, sizeof values);
+      }
+    }
+    auto state = std::make_shared<BitmapState>();
+    state->width = alpha.width();
+    state->height = alpha.height();
+    state->config = 1;  // ALPHA_8
+    state->allocate();
+    SkPixmap dst = state->pixmap();
+    alpha.pixmap().readPixels(dst.info(), dst.writable_addr(), dst.rowBytes());
+    const int32_t width = state->width, height = state->height;
+    return create_bitmap_object(rt, img_tables().bitmaps.add(std::move(state)), width, height, 0, true, kNull, kNull);
+  });
+
   r.bind(bm, "nativeSetPixels", "(J[IIIIIII)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto b = bitmap(rt, a.i64(0));
     if (a.h(2) == kNull) rt.throw_npe("pixels");
@@ -837,7 +1097,8 @@ void register_bitmap(rt::NativeRegistry& r) {
   r.bind(bm, "nativeGetAllocationByteCount", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto b = bitmap(rt, a.i64(0));
     std::lock_guard<std::mutex> guard(b->lock);
-    return rt::ret_int(int32_t(b->pixels->data.size() * 4));  // the memory, kept by nativeReconfigure
+    // The memory, kept by nativeReconfigure.
+    return rt::ret_int(int32_t(b->pixels->data.size() * size_t(bytes_per_pixel(*b))));
   });
 
   r.bind(bm, "nativeIsImmutable", "(J)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -862,14 +1123,14 @@ void register_bitmap(rt::NativeRegistry& r) {
   r.bind(bm, "nativeComputeColorSpace", "(J)Landroid/graphics/ColorSpace;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto b = bitmap(rt, a.i64(0));
     int32_t config;
-    int64_t space;
+    sk_sp<SkColorSpace> space;
     {
       std::lock_guard<std::mutex> guard(b->lock);
-      config = b->config, space = b->color_space_ptr;
+      config = b->config, space = b->color_space;
     }
-    constexpr int32_t kAlpha8 = 1, kRgbaF16 = 6;  // Bitmap.Config nativeInt
+    constexpr int32_t kRgbaF16 = 6;  // Bitmap.Config nativeInt
     if (config == kAlpha8) return kNull;
-    sk_sp<SkColorSpace> cs = space ? skia_color_space(rt, space) : SkColorSpace::MakeSRGB();
+    sk_sp<SkColorSpace> cs = space ? space : SkColorSpace::MakeSRGB();
     auto named = [&](const char* name) -> uint64_t { return named_color_space(rt, name); };
     sk_sp<SkColorSpace> linear = SkColorSpace::MakeSRGBLinear();
     bool is_linear = SkColorSpace::Equals(cs.get(), linear.get());
@@ -917,8 +1178,9 @@ void register_bitmap(rt::NativeRegistry& r) {
 
   r.bind(bm, "nativeSetColorSpace", "(JJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto b = bitmap(rt, a.i64(0));
+    sk_sp<SkColorSpace> space = skia_color_space(rt, a.i64(2));
     std::lock_guard<std::mutex> guard(b->lock);
-    b->color_space_ptr = a.i64(2);
+    b->color_space = std::move(space);
     return 0;
   });
 
@@ -968,6 +1230,7 @@ void register_bitmap(rt::NativeRegistry& r) {
     b->height = a.i32(3);
     b->config = a.i32(4);
     b->is_premultiplied = a.z(5);
+    b->has_alpha = b->config != kRgb565;  // validateAlpha
     // The memory is kept when it is large enough, as Android's reconfigure.
     size_t needed = size_t(b->width) * size_t(b->height);
     if (needed > b->pixels->data.size()) b->allocate();
@@ -979,7 +1242,7 @@ void register_bitmap(rt::NativeRegistry& r) {
     auto b = bitmap(rt, a.i64(0));
     SkColor color = SkColor(uint32_t(a.i32(2)));
     std::lock_guard<std::mutex> guard(b->lock);
-    b->pixmap().erase(color);  // SkBitmap::eraseColor
+    fill_as_config(*b, 0, 0, b->width, b->height, [&](const SkPixmap& p) { p.erase(color); });  // SkBitmap::eraseColor
     ++b->generation_id;
     return 0;
   });
@@ -988,7 +1251,7 @@ void register_bitmap(rt::NativeRegistry& r) {
     auto b = bitmap(rt, a.i64(0));
     SkColor4f color = color4f_of_long(a.i64(4));
     std::lock_guard<std::mutex> guard(b->lock);
-    b->pixmap().erase(color);
+    fill_as_config(*b, 0, 0, b->width, b->height, [&](const SkPixmap& p) { p.erase(color); });
     ++b->generation_id;
     return 0;
   });
@@ -1000,14 +1263,97 @@ void register_bitmap(rt::NativeRegistry& r) {
       std::lock_guard<std::mutex> guard(src->lock);
       copy->copy_from(*src);
     }
-    copy->config = a.i32(2);
+    if (copy->config != a.i32(2)) {  // bitmapCopyTo
+      const auto before = copy->pixels;
+      const SkPixmap from = copy->pixmap();
+      copy->config = a.i32(2);
+      if (copy->config == kRgb565) copy->has_alpha = false;
+      if (loses_colors(copy->config)) {
+        copy->allocate();
+        fill_as_config(*copy, 0, 0, copy->width, copy->height, [&](const SkPixmap& dst) { from.readPixels(dst); });
+      }
+    }
     copy->is_mutable = a.z(3);
     int64_t h = img_tables().bitmaps.add(std::move(copy));
     return create_bitmap_object(rt, h, src->width, src->height, src->density, true, kNull, kNull);
   });
 
-  r.bind(bm, "nativeIsBackedByAshmem", "(J)Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(false); });
-  r.bind(bm, "nativeGetAshmemFD", "(J)I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(-1); });
+  // The same Config, immutable (Bitmap.asShared and the bitmaps of HardwareBuffers use it).
+  r.bind(bm, "nativeCopyPreserveInternalConfig", "(J)Landroid/graphics/Bitmap;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto src = bitmap(rt, a.i64(0));
+    auto copy = std::make_shared<BitmapState>();
+    {
+      std::lock_guard<std::mutex> guard(src->lock);
+      copy->copy_from(*src);
+    }
+    copy->is_mutable = false;
+    const int32_t width = copy->width, height = copy->height, density = copy->density;
+    const bool premultiplied = copy->is_premultiplied;
+    return create_bitmap_object(rt, img_tables().bitmaps.add(std::move(copy)), width, height, density, premultiplied, kNull, kNull);
+  });
+
+  r.bind(bm, "nativeIsBackedByAshmem", "(J)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto b = bitmap(rt, a.i64(0));
+    std::lock_guard<std::mutex> guard(b->lock);
+    return rt::ret_bool(b->ashmem);
+  });
+  // The descriptor stays the bitmap's.
+  r.bind(bm, "nativeGetAshmemFD", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto b = bitmap(rt, a.i64(0));
+    std::lock_guard<std::mutex> guard(b->lock);
+    if (!b->ashmem || b->is_mutable) return rt::ret_int(-1);
+    share_pixels(rt, *b);
+    if (!b->shared_fd) {
+      b->shared_fd = std::shared_ptr<int32_t>(new int32_t(install_shared(rt, b->shared)), [](int32_t* fd) {
+        try {
+          libcore_vfs().close(*fd);
+        } catch (const vfs::VfsError&) {
+        }
+        delete fd;
+      });
+    }
+    return rt::ret_int(*b->shared_fd);
+  }, S::kPartial, "-1 pour un bitmap partagé encore modifiable");
+  // Bitmap_copyAshmem: an immutable copy of the same Config that processes share.
+  r.bind(bm, "nativeCopyAshmem", "(J)Landroid/graphics/Bitmap;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto src = bitmap(rt, a.i64(0));
+    auto copy = std::make_shared<BitmapState>();
+    {
+      std::lock_guard<std::mutex> guard(src->lock);
+      copy->copy_from(*src);
+    }
+    copy->ashmem = true;
+    copy->is_mutable = false;
+    share_pixels(rt, *copy);
+    const int32_t width = copy->width, height = copy->height;
+    return create_bitmap_object(rt, img_tables().bitmaps.add(std::move(copy)), width, height, -1, true, kNull, kNull);
+  });
+  r.bind(bm, "nativeCreateEmptyAshmemBitmap", "(IIIJ)Landroid/graphics/Bitmap;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    const int32_t width = a.i32(0), height = a.i32(1), config = a.i32(2);
+    if (width <= 0 || height <= 0 || int64_t(width) * height > INT32_MAX / 4) {
+      rt.throw_new("Ljava/lang/OutOfMemoryError;", "");
+    }
+    auto state = std::make_shared<BitmapState>();
+    state->width = width;
+    state->height = height;
+    state->config = config;
+    state->has_alpha = config != kRgb565;
+    if (config != kAlpha8) state->color_space = skia_color_space(rt, a.i64(3));
+    state->ashmem = true;
+    state->allocate();
+    return create_bitmap_object(rt, img_tables().bitmaps.add(std::move(state)), width, height, -1, true, kNull, kNull);
+  });
+  r.bind(bm, "nativeWriteToParcel", "(JILandroid/os/Parcel;)Z", write_bitmap_to_parcel);
+  r.bind(bm, "nativeCreateFromParcel", "(Landroid/os/Parcel;J)Landroid/graphics/Bitmap;",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           std::shared_ptr<BitmapState> state = read_bitmap_from_parcel(rt, a.h(0));
+           const int32_t width = state->width, height = state->height, density = state->density;
+           return create_bitmap_object(rt, img_tables().bitmaps.add(std::move(state)), width, height, density, true, kNull, kNull);
+         });
+  r.bind(bm, "nativeSkipFromParcel", "(Landroid/os/Parcel;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    read_bitmap_from_parcel(rt, a.h(0));
+    return 0;
+  });
   r.bind(bm, "nativeGetHardwareBuffer", "(J)Landroid/hardware/HardwareBuffer;",
          [](Runtime&, NativeArgs&) -> uint64_t { return kNull; });
 }
