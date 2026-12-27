@@ -47,6 +47,11 @@ public final class WindowService extends IWindowManager.Stub {
     return out;
   }
 
+  /** isKeyguardLocked (WindowManagerService, PhoneWindowManager): there is no lock screen. */
+  public boolean isKeyguardLocked() {
+    return false;
+  }
+
   /** isKeyguardSecure: no lock screen credential (as the "trust" and lock settings services say). */
   public boolean isKeyguardSecure(int userId) {
     return false;

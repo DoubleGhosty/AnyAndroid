@@ -21,6 +21,9 @@ public interface IActivityTaskManager {
 
   void moveTaskToFront(IApplicationThread caller, String callingPackage, int taskId, int flags, Bundle options);
 
+  int startActivities(IApplicationThread caller, String callingPackage, String callingFeatureId, Intent[] intents,
+      String[] resolvedTypes, IBinder resultTo, Bundle options, int userId);
+
   int startActivity(
       IApplicationThread caller,
       String callingPackage,

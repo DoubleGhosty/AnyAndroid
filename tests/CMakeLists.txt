@@ -1233,6 +1233,13 @@ if(AA_LIBCORE_DIR)
       # J10: launch modes and intent flags (ActivityStarter in one task): singleTop delivers
       # onNewIntent, CLEAR_TOP|SINGLE_TOP finishes what is above, NO_HISTORY finishes the activity
       # once covered, REORDER_TO_FRONT brings an instance forward, singleTask clears above it.
+      # Activity.startActivities and Context.startActivities (StartActivitiesProbe): only the last
+      # activity is created, the one below it when it finishes; an absent activity throws, the ones
+      # before it stay; a task cleared by the first intent.
+      aa_e2e(process-start-activities CODE 0
+        MATCH "plusieurs activités : la dernière devant, exception aucune, créées 2, même tâche true\n.*plusieurs activités : puis celle d'en dessous\n.*plusieurs activités : la seconde absente, exception ActivityNotFoundException, la première reste\n.*plusieurs activités : tâche vidée, exception aucune, créées 1\n.*plusieurs activités : puis la nouvelle racine\n"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/two-screens.apk aa.host.ProcessLauncher com.anyandroid.samples.nav --probe aa.host.StartActivitiesProbe)
       aa_e2e(process-launchmode CODE 0 GOLDEN process-launchmode.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nsettle 2500\nquit"

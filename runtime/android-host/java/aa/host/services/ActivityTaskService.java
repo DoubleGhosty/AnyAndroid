@@ -308,6 +308,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
    * first (its pause resumes the new top); with none, the top starts or resumes at once.
    */
   private void switchTop() {
+    if (startingSeveral) return;
     ActivityRecord top = stack.peek();
     if (top == null || top.state == STATE_RESUMED && !top.pausing) return;
     for (ActivityRecord r : stack) {
@@ -429,38 +430,60 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     return startActivity(null, packageName, null, intent, resolvedType, resultTo, resultWho, requestCode, 0, null, null);
   }
 
-  /**
-   * ActivityStartController.startActivities: the intents go on the task in order, only the last
-   * one is started (the others start when it finishes, as the history below it).
-   */
-  synchronized int startActivitiesInPackage(String packageName, Intent[] intents, String[] resolvedTypes) {
-    launchingPackage = packageName;
-    ActivityInfo[] infos = new ActivityInfo[intents.length];
-    for (int i = 0; i < intents.length; i++) {
-      infos[i] = resolveActivity(intents[i], resolvedTypes != null ? resolvedTypes[i] : null);
-      if (infos[i] == null) {
-        return intents[i].getComponent() != null ? START_CLASS_NOT_FOUND : START_INTENT_NOT_RESOLVED;
-      }
-    }
-    // Without a source activity the first intent asks for a new task (computeLaunchingTaskFlags):
-    // the task of its affinity, or a new one; the others go on top of it, in it.
-    int firstFlags = intents[0].getFlags() | FLAG_ACTIVITY_NEW_TASK;
-    Task target = reusableTask(infos[0], firstFlags);
-    if (target != null && target != frontTask()) bringTaskToFront(target);
-    if (target != null && (firstFlags & FLAG_ACTIVITY_CLEAR_TASK) != 0) {
-      for (ActivityRecord r : new java.util.ArrayList<>(stack)) {
-        if (r.task != target) continue;
-        if (r.state != STATE_RESUMED) finishQuietly(r, RESULT_CANCELED, null);
-        else r.finishing = true;  // paused when the last intent starts, then destroyed
-      }
-    }
-    for (int i = 0; i < intents.length - 1; i++) {
-      target = addRecord(intents[i], infos[i], intents[i].getFlags(), null, null, -1, target).task;
-    }
-    int last = intents.length - 1;
-    return startActivity(null, packageName, null, intents[last], resolvedTypes != null ? resolvedTypes[last] : null,
-        null, null, -1, 0, null, null);
+  /** ActivityTaskManagerInternal.startActivitiesInPackage: a pending intent of several activities, as its creator. */
+  synchronized int startActivitiesInPackage(String packageName, int uid, Intent[] intents, String[] resolvedTypes) {
+    return startActivities(packageName, uid, intents, resolvedTypes, null);
   }
+
+  /** ActivityTaskManagerService.startActivities: Activity.startActivities, Context.startActivities, TaskStackBuilder. */
+  @Override
+  public int startActivities(IApplicationThread caller, String callingPackage, String callingFeatureId,
+      Intent[] intents, String[] resolvedTypes, IBinder resultTo, Bundle options, int userId) {
+    return startActivities(callingPackage, Binder.getCallingUid(), intents, resolvedTypes, resultTo);
+  }
+
+  /**
+   * ActivityStartController.startActivities: each intent is started from the activity of the one before it when that
+   * activity belongs to the caller, else from the caller's in a new task. Only the last one is shown: the pause of the
+   * activity in front is still under way when the others are added; they start when it finishes, as the history below
+   * it. An intent that fails stops there, the ones before it stay.
+   */
+  private synchronized int startActivities(String callingPackage, int callingUid, Intent[] intents,
+      String[] resolvedTypes, IBinder resultTo) {
+    if (intents == null) throw new NullPointerException("intents is null");
+    if (resolvedTypes == null) throw new NullPointerException("resolvedTypes is null");
+    if (intents.length != resolvedTypes.length) {
+      throw new IllegalArgumentException("intents are length different than resolvedTypes");
+    }
+    for (Intent intent : intents) {
+      if (intent != null && intent.hasFileDescriptors()) {
+        throw new IllegalArgumentException("File descriptors passed in Intent");
+      }
+    }
+    IBinder source = resultTo;
+    boolean newTask = false;
+    startingSeveral = true;
+    try {
+      for (int i = 0; i < intents.length; i++) {
+        if (intents[i] == null) continue;  // ArrayUtils.filterNotNull
+        Intent intent = new Intent(intents[i]);
+        if (newTask) intent.addFlags(FLAG_ACTIVITY_NEW_TASK);
+        int result = startActivity(null, callingPackage, null, intent, resolvedTypes[i], source, null, -1, 0, null, null);
+        if (result < START_SUCCESS) return result;
+        ActivityRecord started = topNonFinishing();
+        boolean own = started != null && started.info.applicationInfo.uid == callingUid;
+        source = own ? started.token : resultTo;
+        newTask = !own;
+      }
+    } finally {
+      startingSeveral = false;
+      switchTop();
+    }
+    return START_SUCCESS;
+  }
+
+  /** Several activities are being started (startActivities): the top is only resumed after the last one. */
+  private boolean startingSeveral;
 
   /** ActivityTaskManagerInternal.sendActivityResult: an activity result pending intent was sent. */
   synchronized void sendActivityResult(IBinder token, String resultWho, int requestCode, int resultCode, Intent data) {

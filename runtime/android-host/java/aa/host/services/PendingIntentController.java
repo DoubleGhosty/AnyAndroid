@@ -243,7 +243,7 @@ final class PendingIntentController {
         try {
           if (tasks == null) throw new IllegalStateException("no activity task manager");
           return allIntents != null
-              ? tasks.startActivitiesInPackage(rec.key.packageName, allIntents, allResolvedTypes)
+              ? tasks.startActivitiesInPackage(rec.key.packageName, rec.uid, allIntents, allResolvedTypes)
               : tasks.startActivityInPackage(rec.key.packageName, finalIntent, resolvedType, resultTo, resultWho,
                   requestCode);
         } catch (RuntimeException e) {
