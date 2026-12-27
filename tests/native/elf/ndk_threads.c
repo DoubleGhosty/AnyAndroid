@@ -85,20 +85,23 @@ static const struct timespec kBad = {1, 1000000000}, kPast = {-1, 0};
 struct held {
   void* lock;
   int (*take)(void*), (*give)(void*);
-  long ms;
-  int ready;  // atomic
+  int ready, told;  // atomic
   int error;
 };
 static void* hold(void* p) {
   struct held* h = p;
   h->error = h->take(h->lock);
   __atomic_store_n(&h->ready, 1, __ATOMIC_SEQ_CST);
-  pause_ms(h->ms);
+  // Not for a fixed time: on a busy machine the first thread's waits last longer than any. (Ten seconds at most.)
+  for (int i = 0; i < 1000 && !__atomic_load_n(&h->told, __ATOMIC_SEQ_CST); ++i) pause_ms(10);
+  pause_ms(30);
   h->error |= h->give(h->lock);
   return NULL;
 }
-static pthread_t held_for(struct held* h, void* lock, void* take, void* give, long ms) {
-  *h = (struct held){lock, (int (*)(void*))take, (int (*)(void*))give, ms, 0, 0};
+// The lock is given back 30 ms after let_go.
+static void let_go(struct held* h) { __atomic_store_n(&h->told, 1, __ATOMIC_SEQ_CST); }
+static pthread_t held_by_another(struct held* h, void* lock, void* take, void* give) {
+  *h = (struct held){lock, (int (*)(void*))take, (int (*)(void*))give, 0, 0, 0};
   pthread_t t = 0;
   pthread_create(&t, NULL, hold, h);
   while (!__atomic_load_n(&h->ready, __ATOMIC_SEQ_CST)) thrd_yield();
@@ -114,7 +117,7 @@ int timed_mutexes(void) {
   for (int type = 0; type < 3; ++type) {
     CHECK(pthread_mutexattr_init(&attr) == 0 && pthread_mutexattr_settype(&attr, type) == 0 && pthread_mutex_init(&m, &attr) == 0);
     struct held h;
-    pthread_t t = held_for(&h, &m, pthread_mutex_lock, pthread_mutex_unlock, 120);
+    pthread_t t = held_by_another(&h, &m, pthread_mutex_lock, pthread_mutex_unlock);
     struct timespec at = after(REALTIME, 30);
     CHECK(pthread_mutex_timedlock(&m, &at) == ETIMEDOUT && now(REALTIME) >= value(at));
     at = after(MONOTONIC, 10);
@@ -123,6 +126,7 @@ int timed_mutexes(void) {
     CHECK(pthread_mutex_clocklock(&m, MONOTONIC, &at) == ETIMEDOUT && now(MONOTONIC) >= value(at));
     CHECK(pthread_mutex_clocklock(&m, 7, &at) == EINVAL && pthread_mutex_timedlock(&m, &kBad) == EINVAL && pthread_mutex_timedlock(&m, &kPast) == ETIMEDOUT);
     at = after(REALTIME, 5000);
+    let_go(&h);
     CHECK(pthread_mutex_timedlock(&m, &at) == 0 && now(REALTIME) < value(at));  // given back in time
     CHECK(pthread_join(t, NULL) == 0 && h.error == 0);
     if (type == 0) CHECK(pthread_mutex_timedlock(&m, &kPast) == ETIMEDOUT);
@@ -176,7 +180,7 @@ static void* read_once(void* p) {
 int read_write_locks(void) {
   pthread_rwlock_t l = {{0}};
   struct held h;
-  pthread_t t = held_for(&h, &l, pthread_rwlock_wrlock, pthread_rwlock_unlock, 120);
+  pthread_t t = held_by_another(&h, &l, pthread_rwlock_wrlock, pthread_rwlock_unlock);
   struct timespec at = after(REALTIME, 15);
   CHECK(pthread_rwlock_timedrdlock(&l, &at) == ETIMEDOUT && now(REALTIME) >= value(at));
   at = after(REALTIME, 5);
@@ -190,6 +194,7 @@ int read_write_locks(void) {
   CHECK(pthread_rwlock_clockrdlock(&l, 4, &at) == EINVAL && pthread_rwlock_timedrdlock(&l, &kBad) == EINVAL);
   CHECK(pthread_rwlock_tryrdlock(&l) == EBUSY && pthread_rwlock_trywrlock(&l) == EBUSY);
   at = after(REALTIME, 5000);
+  let_go(&h);
   CHECK(pthread_rwlock_timedrdlock(&l, &at) == 0 && pthread_join(t, NULL) == 0 && h.error == 0);
   CHECK(pthread_rwlock_rdlock(&l) == 0 && pthread_rwlock_trywrlock(&l) == EBUSY && pthread_rwlock_destroy(&l) == EBUSY);
   CHECK(pthread_rwlock_unlock(&l) == 0 && pthread_rwlock_unlock(&l) == 0 && pthread_rwlock_unlock(&l) == EPERM);
@@ -222,12 +227,13 @@ int read_write_locks(void) {
   struct counted c = {.order = 0};
   pthread_t reader;
   CHECK(pthread_rwlock_init(&c.lock, &attr) == 0);
-  t = held_for(&h, &c.lock, pthread_rwlock_rdlock, pthread_rwlock_unlock, 400);
+  t = held_by_another(&h, &c.lock, pthread_rwlock_rdlock, pthread_rwlock_unlock);
   long start = now(MONOTONIC);
   CHECK(pthread_create(&reader, NULL, read_once, &c) == 0 && pthread_join(reader, NULL) == 0 && c.reader == 1);
   at = after(REALTIME, 60);
   CHECK(pthread_rwlock_timedwrlock(&c.lock, &at) == ETIMEDOUT);
-  CHECK(pthread_rwlock_tryrdlock(&c.lock) == 0 && pthread_rwlock_unlock(&c.lock) == 0 && now(MONOTONIC) - start < 390000000);
+  CHECK(pthread_rwlock_tryrdlock(&c.lock) == 0 && pthread_rwlock_unlock(&c.lock) == 0 && now(MONOTONIC) - start < 9000000000);  // none waited for the end
+  let_go(&h);
   CHECK(pthread_join(t, NULL) == 0 && pthread_rwlockattr_destroy(&attr) == 0 && attr == -1);
   return 0;
 }
