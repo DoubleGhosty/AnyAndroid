@@ -69,7 +69,7 @@ Il faut Windows 10 ou 11 en 64 bits, et [MSYS2](https://www.msys2.org/). Dans le
 « MSYS2 UCRT64 », installez le compilateur et les outils :
 
 ```bash
-pacman -S --needed git unzip mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld mingw-w64-ucrt-x86_64-python
+pacman -S --needed git unzip mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-libquadmath mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld mingw-w64-ucrt-x86_64-python
 ```
 
 Pour lancer de vraies applications d'Android (étape 4), il faut aussi un JDK 17 ou plus récent,
