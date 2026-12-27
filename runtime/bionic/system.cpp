@@ -5,7 +5,6 @@
 // GetProcessMemoryInfo as kernel32's K32GetProcessMemoryInfo (no psapi.lib); after windows.h.
 #define PSAPI_VERSION 2
 #include <psapi.h>
-#include <tlhelp32.h>
 
 #include <algorithm>
 #include <cpuid.h>
@@ -13,6 +12,7 @@
 #include <cstring>
 
 #include "bionic/internal.h"
+#include "vfs/vfs.h"
 
 namespace aa::bionic {
 
@@ -146,21 +146,7 @@ int AA_SYSV bi_getrusage(int who, Rusage* out) {
 
 int own_pid() { return int(GetCurrentProcessId()); }
 // The process that started this one (on Android, the zygote).
-int AA_SYSV bi_getppid() {
-  static const int parent = [] {
-    int found = 1;
-    HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (all == INVALID_HANDLE_VALUE) return found;
-    PROCESSENTRY32W e{};
-    e.dwSize = sizeof e;
-    for (BOOL more = Process32FirstW(all, &e); more; more = Process32NextW(all, &e)) {
-      if (e.th32ProcessID == GetCurrentProcessId()) found = int(e.th32ParentProcessID);
-    }
-    CloseHandle(all);
-    return found;
-  }();
-  return parent;
-}
+int AA_SYSV bi_getppid() { return int(vfs::parent_pid()); }
 // The process leads its group and its session, as libcore's Os.getpgid has it (on Android they are the
 // zygote's).
 int group_of(int pid) {

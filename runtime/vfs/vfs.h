@@ -172,6 +172,12 @@ std::unique_ptr<Mount> host_mount(const std::filesystem::path& dir, bool read_on
 void use_posix_file_semantics(bool enabled);
 // /dev: null, zero, random, urandom.
 std::unique_ptr<Mount> dev_mount();
+// /proc: self and this process's directory, with its status file (procfs.cpp).
+std::unique_ptr<Mount> proc_mount();
+// The name /proc/<pid>/status gives this process (Process.setArgV0), cut to 15 bytes as the kernel's.
+void set_process_name(const std::string& name);
+// The process that started this one (on Android, the zygote).
+uint32_t parent_pid();
 
 // Host encoding of a Linux file name (reversible): characters Windows refuses,
 // '%' itself, trailing dots/spaces and reserved device names become %XX.

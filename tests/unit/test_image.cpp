@@ -1566,6 +1566,35 @@ TEST(vfs_mounts_the_application_later) {
   CHECK(v->list("/") == whole->list("/"));
 }
 
+TEST(vfs_process_status) {
+  // /proc, its own process alone (hidepid=2): the lines of proc_pid_status the applications read.
+  vfs::LayoutOptions lo;
+  lo.data_root = fresh_dir("vfs-proc");
+  lo.package = "com.example.app";
+  auto v = vfs::make_android_vfs(lo);
+  vfs::set_process_name("com.example.application");
+  const std::string text = str(v->read_file("/proc/self/status"));
+  auto value = [&](const std::string& key) -> std::string {
+    const size_t at = ("\n" + text).find("\n" + key + ":\t");
+    return at == std::string::npos ? "absent" : text.substr(at + key.size() + 2, text.find('\n', at) - at - key.size() - 2);
+  };
+  auto kilobytes = [&](const std::string& key) {
+    const std::string s = value(key);
+    CHECK(s.size() >= 11 && s.substr(s.size() - 3) == " kB");
+    return std::stoull(s);
+  };
+  CHECK_EQ(value("Name"), std::string("com.example.app"));  // 15 bytes
+  CHECK_EQ(v->readlink("/proc/self"), value("Pid"));
+  CHECK_EQ(value("Tgid"), value("Pid"));
+  CHECK(kilobytes("VmRSS") > 1000 && kilobytes("VmHWM") >= kilobytes("VmRSS"));
+  CHECK_EQ(kilobytes("RssAnon") + kilobytes("RssFile"), kilobytes("VmRSS"));
+  CHECK(std::stoul(value("Threads")) >= 1);
+  CHECK_EQ(v->stat("/proc/self/status").size, uint64_t(0));
+  CHECK(v->list("/proc") == (std::vector<std::string>{value("Pid"), "self"}));
+  CHECK_EQ(vfs_errno([&] { v->write_file("/proc/self/status", bytes("x")); }), vfs::kEACCES);
+  CHECK_EQ(vfs_errno([&] { v->read_file("/proc/1/status"); }), vfs::kENOENT);
+}
+
 TEST(vfs_sandboxed_data_areas) {
   auto root = fresh_dir("vfs-data");
   vfs::LayoutOptions lo;

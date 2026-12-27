@@ -759,6 +759,7 @@ void register_process_binder(rt::NativeRegistry& r) {
       name = end ? name.substr(name.size() - 15) : name.substr(0, 15);
     }
     bionic::set_default_log_tag(name);
+    vfs::set_process_name(name);
     return 0;
   });
   r.bind(proc, "getUidForName", "(Ljava/lang/String;)I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(-1); });

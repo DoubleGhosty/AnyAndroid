@@ -1934,6 +1934,14 @@ std::vector<uint8_t> Vfs::read_file(std::string_view path, uint64_t max_size) {
       if (n == 0) break;
       got += n;
     }
+    // The files of /proc give no size: read to their end.
+    while (st.size == 0 && st.type == NodeType::kFile) {
+      out.resize(got + 4096);
+      size_t n = read(fd, std::span(out).subspan(got));
+      if (n == 0) break;
+      got += n;
+      if (got > max_size) throw VfsError{kEFBIG, std::string(path)};
+    }
     out.resize(got);
   } catch (...) {
     close(fd);
@@ -2069,6 +2077,7 @@ std::shared_ptr<Vfs> make_device_vfs(const LayoutOptions& o) {
     vfs->mount("/", host_mount(o.data_root / "root", true));
   }
   vfs->mount("/dev", dev_mount());
+  vfs->mount("/proc", proc_mount());
   return vfs;
 }
 
