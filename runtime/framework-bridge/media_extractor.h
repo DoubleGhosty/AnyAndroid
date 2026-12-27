@@ -131,11 +131,25 @@ struct OggCursor {
   int64_t start_granule = -1;
 };
 
-// Where the reading of a FLAC file stands: behind the last frame, and the bytes read around there.
+// The last frame a FLAC decoder gave (libFLAC's last_frame).
+struct FlacFrame;
+struct FlacLast {
+  bool set = false;
+  uint64_t first = 0;  // the number of its first sample
+  uint32_t block = 0, sample_rate = 0, channels = 0, bits = 0;
+  void keep(const FlacFrame& frame);
+  // Whether libFLAC puts silence between that frame and this one.
+  bool misses(const FlacFrame& next) const;
+};
+
+// Where the reading of a FLAC file stands: libFLAC's stream decoder, and the bytes read around there.
 struct FlacCursor {
-  uint64_t offset = 0;
-  bool follows = true;  // a frame starts right there; else it is to be looked for
-  uint64_t samples = 0;  // up to the end of the last frame
+  enum class State { kSearch, kEndOfStream, kDead };  // kDead: ABORTED or SEEK_ERROR, for good
+  State state = State::kSearch;
+  uint64_t offset = 0;   // the next byte to read
+  uint64_t samples = 0;  // samples_decoded: up to the end of the last frame since the last search, or 0
+  FlacLast last;
+  uint32_t channels = 0, bits = 0;  // of the last frame ever
   uint64_t window_offset = 0;
   std::vector<uint8_t> window;
 };
@@ -197,6 +211,10 @@ struct Container {
   // GenericSource's mDurationUs: the longest of the file's and its tracks', -1 when none is known.
   int64_t duration_us() const;
 };
+
+// The samples of no byte a track may have: a file can declare millions of them in a few bytes (a phone
+// goes through them all). An MP4's table is cut there, and MediaPlayer's decoding ends there.
+constexpr uint32_t kMaxEmptySamples = 1 << 20;
 
 // Parses an MP4, ADTS, MP3, Ogg, WAV or FLAC source. False with the reason (French) when no extractor takes it or
 // it is broken (MediaExtractorFactory finds none: "Failed to instantiate extractor.").

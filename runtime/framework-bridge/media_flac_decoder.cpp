@@ -35,29 +35,34 @@ class FlacDecoder final : public Decoder {
     DecodedBuffer buffer;
     buffer.pts_us = pts_us;
     buffer.eos = ended_ = flags & kFlagEndOfStream;
+    bool decoded = false;
     if (!data.empty()) {
       // "First frame has to include configuration, forcing config"
       if (!started_ || (flags & kFlagCodecConfig)) {
         if (!configure(data, error)) return false;
-      } else if (!decode(data, buffer, error)) {
-        return false;
+      } else {
+        if (!decode(data, buffer, error)) return false;
+        decoded = true;  // a buffer goes out, even an empty one
       }
     }
-    if (!buffer.data.empty() && !reported_) {
+    if (decoded && !reported_) {
       reported_ = true;
       DecodedBuffer change;
       change.format_change = true;
       change.format = format_;
       out.push_back(std::move(change));
     }
-    if (!buffer.data.empty() || buffer.eos) out.push_back(std::move(buffer));
+    if (decoded || buffer.eos) out.push_back(std::move(buffer));
     return true;
   }
 
-  // onStop: the metadata may come again, but the decoder keeps what it read.
+  // onStop: the metadata may come again. FLACDecoder keeps the STREAMINFO it checks frames against,
+  // libFLAC, reset, does not: a frame that leaves its rate or bits to it is none then.
   void flush() override {
     pending_.clear();
-    configured_ = failed_ = ended_ = false;
+    stream_ = {};
+    last_ = {};
+    configured_ = failed_ = ended_ = stream_ended_ = false;
   }
 
  private:
@@ -98,7 +103,7 @@ class FlacDecoder final : public Decoder {
     if (!flac_bits_allowed(info.bits)) return fail(error, "nombre de bits non pris en charge");
     if (info.sample_rate > uint32_t(kMaxRate)) return fail(error, "fréquence non prise en charge");
     pending_.clear();
-    info_ = info;
+    info_ = stream_ = info;
     if (info.sample_rate == 0) return true;  // it configures nothing then
     configured_ = true;
     if (format_.sample_rate != int32_t(info.sample_rate) || format_.channels != int32_t(info.channels)) reported_ = false;
@@ -107,28 +112,32 @@ class FlacDecoder final : public Decoder {
     return true;
   }
 
-  // decodeOneFrame: the bytes go behind those left, and the first frame there comes out.
+  // decodeOneFrame: the bytes go behind those left, and the first frame there comes out; nothing at
+  // the end of what there is, where libFLAC stays.
   bool decode(std::span<const uint8_t> data, DecodedBuffer& out, std::string* error) {
     if (failed_) return fail(error, "décodeur en erreur");
+    if (stream_ended_) return true;
     pending_.insert(pending_.end(), data.begin(), data.end());
     FlacFrame frame;
     uint64_t effort = 0;
-    for (size_t at = 0; at + 1 < pending_.size(); ++at) {
-      if (pending_[at] != 0xFF) continue;
-      const FlacResult result = decode_flac_frame(std::span<const uint8_t>(pending_).subspan(at), info_, frame);
-      if (result == FlacResult::kCut) return fail(error, "trame tronquée");
-      if (result == FlacResult::kNoFrame) {
-        effort += 1 + frame.size + uint64_t(frame.channels) * frame.block;
-        if (effort > kMaxEffort) return fail(error, "données invalides");
-        continue;
+    for (size_t at = next_flac_sync(pending_, 0); at + 1 < pending_.size(); at = next_flac_sync(pending_, at + frame.resume)) {
+      const FlacResult result = decode_flac_frame(std::span<const uint8_t>(pending_).subspan(at), stream_, frame);
+      if (result == FlacResult::kCutHeader) return fail(error, "en-tête de trame tronqué");
+      if (result == FlacResult::kFrame) {
+        if (last_.misses(frame)) return fail(error, "échantillons manquants entre deux trames");
+        last_.keep(frame);
+        if (!flac_frame_fits(frame, info_)) return fail(error, "trame différente de ce que dit STREAMINFO");
+        // Without a STREAMINFO, the first frame tells the size of the blocks.
+        if (stream_.max_block == 0 && frame.first == 0) stream_.min_block = stream_.max_block = frame.block;
+        out.data = flac_pcm(frame, format_.pcm_encoding == kFloat);
+        pending_.erase(pending_.begin(), pending_.begin() + ptrdiff_t(at + frame.size));
+        return true;
       }
-      if (!flac_frame_fits(frame, info_)) return fail(error, "trame différente de ce que dit STREAMINFO");
-      if (!frame.crc_ok) std::fill(frame.samples.begin(), frame.samples.end(), 0);
-      out.data = flac_pcm(frame, format_.pcm_encoding == kFloat);
-      pending_.erase(pending_.begin(), pending_.begin() + ptrdiff_t(at + frame.size));
-      return true;
+      effort += 64 + frame.size + uint64_t(frame.channels) * frame.block;
+      if (effort > kMaxEffort) return fail(error, "données invalides");
     }
     pending_.clear();
+    stream_ended_ = true;
     return true;
   }
 
@@ -136,7 +145,9 @@ class FlacDecoder final : public Decoder {
 
   std::vector<uint8_t> header_;   // csd-0, until it is read
   std::vector<uint8_t> pending_;  // FLACDecoder's buffer
-  FlacInfo info_;
+  FlacInfo info_, stream_;        // what a frame is to be, and what libFLAC knows
+  FlacLast last_;
+  bool stream_ended_ = false;     // FLAC__STREAM_DECODER_END_OF_STREAM
   OutputFormat format_;
   bool started_ = false;     // something came: mInputBufferCount
   bool configured_ = false;  // mHasStreamInfo

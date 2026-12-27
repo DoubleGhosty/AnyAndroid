@@ -300,10 +300,12 @@ bool decode_track(std::span<const uint8_t> f, DecodedAudio& out, std::string* er
   out.channels = uint32_t(config.channels);
   std::deque<DecodedBuffer> decoded;
   std::vector<uint8_t> bytes;
+  uint32_t empty = 0;
   for (bool ended = false; !ended;) {
     const Sample* sample = nullptr;
     // A track that cannot be read further plays to there: NuPlayerDecoder takes any error for its end.
-    ended = extractor.current(nullptr, &sample) != Extractor::Status::kOk || !read_sample(*source, track, *sample, bytes);
+    ended = extractor.current(nullptr, &sample) != Extractor::Status::kOk || !read_sample(*source, track, *sample, bytes) ||
+            (bytes.empty() && ++empty > kMaxEmptySamples);
     if (ended ? !decoder->queue({}, 0, kFlagEndOfStream, decoded, &why)
               : !decoder->queue(bytes, sample->time_us, 0, decoded, &why)) {
       *error = track.mime + " : " + why;

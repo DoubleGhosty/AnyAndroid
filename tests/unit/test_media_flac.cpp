@@ -24,6 +24,8 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "common/hash.h"
@@ -405,16 +407,23 @@ TEST(media_flac_channels_and_bits) {
     CHECK_EQ(read(stream_info({16, 16, r.hertz + 1, 1, 16, 16}) + f).frames, size_t(0));  // not STREAMINFO's: the end
   }
 
-  // Blocks of varied sizes, numbered by their first sample, on up to 36 bits.
+  // Blocks of varied sizes, numbered by their first sample, on up to 36 bits; of less than 16 samples,
+  // or what is missing between them would end the track.
   const auto silent = [](Writer& w) { constant(w, 1, 16); };
   Bytes file = stream_info({16, 4000, 8000, 1, 16, 0});
   std::vector<int64_t> times;
   for (uint64_t first : {uint64_t(0), uint64_t(100), uint64_t(2000), uint64_t(60000), uint64_t(1) << 20, uint64_t(1) << 25, uint64_t(1) << 30,
                          (uint64_t(1) << 36) - 1}) {
-    file = file + frame({uint32_t(16 + first % 100), first, true}, silent);
+    file = file + frame({uint32_t(1 + first % 15), first, true}, silent);
     times.push_back(int64_t(first * 125));
   }
   CHECK(read(file).times == times);
+  // The number of a frame has 31 bits at most: seven bytes start none.
+  const Bytes far = frame({16, uint64_t(1) << 31}, silent), near = frame({16, (uint64_t(1) << 31) - 1}, silent);
+  CHECK_EQ(read(stream_info({}) + far).frames, size_t(0));
+  CHECK_EQ(read(stream_info({}) + near).frames, size_t(1));
+  // A STREAMINFO of varied sizes: every number is a sample's, whatever the frame says.
+  CHECK(read(stream_info({15, 16, 8000}) + frame({16, 3, false}, silent)).times == std::vector<int64_t>{3 * 125});
 }
 
 // What STREAMINFO and the other metadata may say.
@@ -496,14 +505,26 @@ TEST(media_flac_hostile_frames) {
   CHECK_EQ(read(stream_info(info) + frame({16, 0, false, 0, 6}, [](Writer& w) { constant(w, 5, 24); }) + good).frames, size_t(0));
   // A block of none at all: no frame may fit.
   CHECK_EQ(read(stream_info({0, 0, 44100, 1, 16, 0}) + good).frames, size_t(0));
-  // Predictions that would grow without end stay within the bits of a sample.
+  // Bits that are not zero behind the last subframe, under a right CRC (read_zero_padding_).
+  for (int padding : {0, 1}) {
+    CHECK_EQ(read(stream_info(info) + frame({16}, [&](Writer& w) { subframe_head(w, 1, 1), w.put(0, 15 * 16), w.put(uint64_t(padding), 1); })).frames,
+             size_t(padding == 0));
+  }
+  CHECK_EQ(read(stream_info(info) + frame({16, 0, false, 0, 2}, [](Writer& w) { constant(w, 5, 12), w.put(1, 4); })).frames, size_t(0));
+  // Samples that do not fit their bits: no frame (FLAC__STREAM_DECODER_ERROR_STATUS_OUT_OF_BOUNDS).
   Samples loud(16, 32767);
   const Bytes grown = frame({16}, [&](Writer& w) {
     subframe_head(w, 32, 0);
     w.put(32767, 16), w.put(14, 4), w.put(0, 5), w.put(16383, 15);
     residual(w, Samples(16), 16, 1, {});
   });
-  CHECK_EQ(read(stream_info(info) + grown).frames, size_t(1));
+  CHECK_EQ(read(stream_info(info) + grown).frames, size_t(0));
+  const Info two{16, 16, 44100, 2, 16, 0};
+  const auto apart = [](int64_t side) {
+    return frame({16, 0, false, 8}, [=](Writer& w) { constant(w, 32767, 16), constant(w, side, 17); });
+  };
+  CHECK_EQ(read(stream_info(two) + apart(65535)).frames, size_t(1));  // right: -32768
+  CHECK_EQ(read(stream_info(two) + apart(-1)).frames, size_t(0));     // 32768
   // Nothing but heads of frames of eight channels that end nowhere.
   Bytes heads = stream_info({65535, 65535, 44100, 8, 32, 0});
   const Bytes one = frame({65535, 0, false, 7}, [](Writer& w) {
@@ -528,34 +549,102 @@ TEST(media_flac_hostile_frames) {
   CHECK(ms_since(start) < 10000);
 }
 
-// A damaged frame, something between two frames, a file cut anywhere.
+// A damaged file, as libFLAC's stream_decoder.c and FLACExtractor.cpp take it.
 TEST(media_flac_damage) {
   const Bytes file = read_file(kS24), whole = read(file).bytes;
   constexpr size_t kPositions[] = {60, 1332, 2338, 3422, 4696, 4973};
-  // The CRC-16 of the second frame is wrong: silence of its length.
+  constexpr size_t kBlock = 1152 * 2;  // bytes of 16-bit sound
+  const std::vector<int64_t> all{0, 24000, 48000, 72000, 96000};
+  const auto from = [&](size_t frame) { return std::vector<int64_t>(all.begin() + long(frame), all.end()); };
+  // The CRC-16 of the second frame, then its head: when the third one shows that samples are
+  // missing, writeCallback is called twice, and the track ends with the first.
+  for (const auto& [at, bit] : {std::pair<size_t, int>{2337, 1}, {1334, 0x10}, {1800, 0x40}}) {
+    Bytes b = file;
+    b[at] = uint8_t(b[at] ^ bit);
+    const Read r = read(b);
+    CHECK(r.times == std::vector<int64_t>{0});
+    CHECK(r.bytes == Bytes(whole.begin(), whole.begin() + kBlock));
+    // The decoder is ABORTED: no seek leads anywhere, until the track is selected again.
+    auto x = open(b);
+    CHECK(x->select_track(0));
+    CHECK_EQ(drain(*x).size(), size_t(1));
+    CHECK_EQ(seek(*x, 0, SeekMode::kClosestSync), kNone);
+    CHECK_EQ(seek(*x, 60000, SeekMode::kClosestSync), kNone);
+    CHECK(x->unselect_track(0) && x->select_track(0));
+    CHECK_EQ(seek(*x, 60000, SeekMode::kClosestSync), 60000);
+    CHECK_EQ(drain(*x).size(), size_t(3));
+    // To a sample of the damaged frame: SEEK_ERROR, for good as well.
+    CHECK_EQ(seek(*x, 30000, SeekMode::kClosestSync), kNone);
+    CHECK_EQ(seek(*x, 0, SeekMode::kClosestSync), kNone);
+    CHECK(flac_md5_matches(x->source(), x->container().tracks[0]) == std::optional<bool>(false));
+
+    // From the last samples of the first frame: less than 16, and nothing fills the hole.
+    for (int64_t left : {1, 15, 16, 17}) {
+      x = open(b);
+      CHECK(x->select_track(0));
+      const int64_t sample = 1152 - left, us = sample * 125 / 6;
+      x->seek_to(us + 1, SeekMode::kClosestSync);
+      std::vector<int64_t> times;
+      for (const Got& g : drain(*x)) times.push_back(g.time_us);
+      std::vector<int64_t> expected{us};
+      if (left < 16) expected.insert(expected.end(), {48000, 72000, 96000});
+      CHECK(times == expected);
+    }
+  }
+  // The first frame: it is only skipped; but the start cannot be sought.
   Bytes b = file;
-  b[2337] ^= 1;
-  Bytes expected = whole;
-  std::fill(expected.begin() + 1152 * 2, expected.begin() + 2304 * 2, 0);
-  CHECK(read(b).bytes == expected);
+  b[1331] ^= 1;
+  CHECK(read(b).times == from(1));
+  CHECK(read(b).bytes == Bytes(whole.begin() + kBlock, whole.end()));
   auto x = open(b);
-  CHECK(flac_md5_matches(x->source(), x->container().tracks[0]) == std::optional<bool>(false));
-  // Its head is: the frame is left out, and those behind it keep their times.
+  CHECK(x->select_track(0));
+  CHECK_EQ(seek(*x, 0, SeekMode::kClosestSync), kNone);
+  CHECK_EQ(seek(*x, 60000, SeekMode::kClosestSync), kNone);
+  // The last one: the end, which is not for good.
   b = file;
-  b[1334] ^= 0x10;
-  CHECK(read(b).times == (std::vector<int64_t>{0, 48000, 72000, 96000}));
-  // A seek into it goes to the next one.
+  b.back() ^= 1;
   x = open(b);
   CHECK(x->select_track(0));
-  CHECK_EQ(seek(*x, 30000, SeekMode::kClosestSync), 48000);
+  CHECK_EQ(drain(*x).size(), size_t(4));
+  CHECK_EQ(seek(*x, 60000, SeekMode::kClosestSync), 60000);
+  // Blocks of 15 samples: one may be missing. Of 16, none.
+  for (uint32_t block : {15u, 16u}) {
+    const auto one = [&](uint64_t i) { return frame({block, i}, [&](Writer& w) { constant(w, int64_t(i), 16); }); };
+    const Read r = read(stream_info({block, block, 8000}) + one(0) + one(1) + one(3) + one(4));
+    CHECK_EQ(r.frames, block == 15 ? size_t(4) : size_t(2));
+  }
   // Bytes between two frames, sync codes among them.
   b = file;
   Bytes junk;
-  for (int i = 0; i < 3000; ++i) junk = junk + Bytes{0xFF, 0xF8, uint8_t(i), 0xFF};
+  for (int i = 0; i < 3000; ++i) junk = junk + Bytes{0xFF, 0xF8, uint8_t(i), 0xFF, 0};
   b.insert(b.begin() + 2338, junk.begin(), junk.end());
   CHECK(read(b).bytes == whole);
-  // Behind the last sample STREAMINFO counts, nothing is played.
-  CHECK(read(file + Bytes(file.begin() + 60, file.end())).bytes == whole);
+  // A header is read whole, its CRC-8 with it, before the search goes on: here that byte is the
+  // first one of a frame, which is lost.
+  junk = Bytes{0xFF, 0xF8, 0xC9, 0x08, 0};
+  b = file;
+  b.insert(b.begin() + kHead24, junk.begin(), junk.end());
+  CHECK(read(b).times == from(1));
+  // libFLAC does not count: what is behind the last sample is played too.
+  CHECK(read(file + Bytes(file.begin() + 60, file.end())).bytes == whole + whole);
+
+  // A SEEKTABLE that leads astray: past the end, and to a frame that is not the one it says.
+  const auto with_table = [&](uint64_t sample, uint64_t offset) {
+    Bytes f(file.begin(), file.begin() + 42);
+    f[4] &= 0x7F;
+    return f + Bytes{0x83, 0, 0, 18} + be(sample, 8) + be(offset, 8) + be(1152, 2) + Bytes(file.begin() + long(kHead24), file.end());
+  };
+  for (const auto& [sample, offset, time] : {std::tuple<uint64_t, uint64_t, int64_t>{2304, 2278, 60000},  // right
+                                             {2304, uint64_t(1) << 40, 60000},  // above the upper bound: not looked at either
+                                             {2304, UINT64_MAX, kNone},
+                                             {2880, 0, kNone},
+                                             {4000, 0, kNone},
+                                             {5000, 0, 60000}}) {  // behind the last sample: not looked at
+    x = open(with_table(sample, offset));
+    CHECK(x != nullptr);
+    CHECK(x->select_track(0));
+    CHECK_EQ(seek(*x, 60000, SeekMode::kClosestSync), time);
+  }
 
   for (size_t size = 0; size < file.size(); size += 7) {
     const Read r = read(Bytes(file.begin(), file.begin() + long(size)));
@@ -650,7 +739,7 @@ TEST(media_flac_codec) {
       }
     }
 
-    // A frame in two buffers cannot be: an error, and one again. Two in one: one comes out, then the other.
+    // Two frames in one buffer: one comes out, then the other.
     auto decoder = flac_decoder(head);
     std::deque<DecodedBuffer> out;
     CHECK(decoder->queue(frames[0] + frames[1], 0, 0, out, &error));
@@ -659,18 +748,39 @@ TEST(media_flac_codec) {
     CHECK_EQ(out.size(), size_t(3));
     CHECK_EQ(out[1].data.size(), out[2].data.size());
     CHECK(out[1].data != out[2].data);
-    decoder = flac_decoder(head);
-    CHECK(!decoder->queue(Bytes(frames[0].begin(), frames[0].end() - 40), 0, 0, out, &error));
-    CHECK_EQ(error, std::string("FLAC : trame tronquée"));
-    CHECK(!decoder->queue(frames[1], 0, 0, out, &error));
-    // No frame in there: nothing, without an error.
-    decoder = flac_decoder(head);
-    out.clear();
-    CHECK(decoder->queue(Bytes(100, 7), 0, 0, out, &error));
-    CHECK(out.empty());
-    CHECK(decoder->queue({}, 9, kFlagEndOfStream, out, &error));
-    CHECK_EQ(out.size(), size_t(1));
-    CHECK(out[0].eos);
+    // libFLAC at END_OF_STREAM: a unit cut, damaged or without a frame gives an empty buffer, and so
+    // does every one behind it until flush.
+    Bytes damaged = frames[0];
+    damaged.back() ^= 1;
+    for (const Bytes& unit : {Bytes(frames[0].begin(), frames[0].end() - 40), damaged, Bytes(100, 7), Bytes{0xFF}}) {
+      decoder = flac_decoder(head);
+      out.clear();
+      CHECK(decoder->queue(unit, 3, 0, out, &error));
+      CHECK(decoder->queue(frames[1], 4, 0, out, &error));
+      CHECK_EQ(out.size(), size_t(3));
+      CHECK(out[0].format_change);
+      CHECK(out[1].data.empty() && out[1].pts_us == 3 && !out[1].eos);
+      CHECK(out[2].data.empty() && out[2].pts_us == 4 && !out[2].eos);
+      CHECK(decoder->queue({}, 9, kFlagEndOfStream, out, &error));
+      CHECK_EQ(out.size(), size_t(4));
+      CHECK(out[3].eos);
+      decoder->flush();
+      out.clear();
+      CHECK(decoder->queue(head, 0, kFlagCodecConfig, out, &error));
+      CHECK(decoder->queue(frames[1], 5, 0, out, &error));
+      CHECK_EQ(out.size(), size_t(1));
+      CHECK(!out[0].data.empty());
+    }
+    // Cut within the head of a frame, or behind a unit that never came: an error, until flush.
+    for (int way = 0; way < 2; ++way) {
+      decoder = flac_decoder(head);
+      if (way) CHECK(decoder->queue(frames[0], 0, 0, out, &error));
+      CHECK(!decoder->queue(way ? frames[2] : Bytes(frames[0].begin(), frames[0].begin() + 4), 0, 0, out, &error));
+      CHECK_EQ(error, std::string(way ? "FLAC : échantillons manquants entre deux trames" : "FLAC : en-tête de trame tronqué"));
+      CHECK(!decoder->queue(frames[1], 0, 0, out, &error));
+      decoder->flush();
+      CHECK(decoder->queue(frames[1], 0, 0, out, &error));
+    }
     // A frame first, metadata without STREAMINFO, that of another file.
     CHECK(!flac_decoder({})->queue(frames[0], 0, 0, out, &error));
     CHECK(!flac_decoder(ascii("fLaC") + Bytes{0x81, 0, 0, 0})->queue(frames[0], 0, 0, out, &error));
@@ -678,6 +788,19 @@ TEST(media_flac_codec) {
     CHECK(!flac_decoder(stream_info({0, 0}))->queue(frames[0], 0, 0, out, &error));
     CHECK(!flac_decoder(stream_info({16, 16, 655351}))->queue({}, 0, 0, out, &error));
   }
+  // A frame that leaves its rate to STREAMINFO: libFLAC has none after flush, until it comes again.
+  const Bytes head = stream_info({16, 16}), one = frame({16}, [](Writer& w) { constant(w, 5, 16); });
+  auto reset = flac_decoder(head);
+  std::deque<DecodedBuffer> sound;
+  CHECK(reset->queue(one, 0, 0, sound, nullptr));
+  CHECK_EQ(sound.back().data.size(), size_t(32));
+  for (uint32_t config_flag : {0u, kFlagCodecConfig}) {
+    reset->flush();
+    if (config_flag) CHECK(reset->queue(head, 0, config_flag, sound, nullptr));
+    CHECK(reset->queue(one, 0, 0, sound, nullptr));
+    CHECK_EQ(sound.back().data.size(), config_flag ? size_t(32) : size_t(0));
+  }
+
   CodecConfig config;
   config.mime = "audio/flac";
   CHECK_EQ(bridge::media::input_buffer_size(config, 0), 32768);

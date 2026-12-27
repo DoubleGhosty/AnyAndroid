@@ -4,7 +4,8 @@ sine440-s24.flac : 1 piste : bits-per-sample=24, channel-count=1, durationUs=100
 sine440-s24.flac, seekTo : 50000 → 50000 (2112 o), 50000 (2112 o), 50000 (2112 o) ; 0 → 0 (2304 o), 0 (2304 o), 0 (2304 o) ; 99999 → 99979 (2 o), 99979 (2 o), 99979 (2 o) ; 100000 → fin, fin, fin
 bloc de métadonnées sans fin, 20 bits, fichier coupé dans STREAMINFO : IOException, IOException, IOException
 coupé à 3000 octets : ordre 00 ; piste 0 : 2 échantillons, 0..24000 µs, drapeaux 11, CRC-32 f7cb96e5
-somme de la deuxième trame fausse : ordre 00000 ; piste 0 : 5 échantillons, 0..96000 µs, drapeaux 11111, CRC-32 c80bab97
+somme de la deuxième trame fausse : ordre 0 ; piste 0 : 1 échantillons, 0..0 µs, drapeaux 1, CRC-32 0cd1c506
+somme de la première trame fausse : ordre 0000 ; piste 0 : 4 échantillons, 24000..96000 µs, drapeaux 1111, CRC-32 38500ca6
 décodeur : c2.android.flac.decoder, encodeur false, canaux 8, débits [1, 21000000], fréquences null, profils 0
 sine440-s16.flac → MediaCodec : [channel-count=2, mime=audio/raw, pcm-encoding=2, sample-rate=44100], 5 tampons, pts 0, 92879…, fin true, 14994 échantillons par canal, tonalité 440 Hz
 sine440-s24.flac → MediaCodec : [channel-count=1, mime=audio/raw, pcm-encoding=2, sample-rate=48000], 6 tampons, pts 0, 24000…, fin true, 4800 échantillons par canal, tonalité 440 Hz
@@ -12,3 +13,4 @@ sine440-s16.flac → MediaCodec, dès 100 ms : [channel-count=2, mime=audio/raw,
 trames de sine440-s16.flac, csd-0 : c2.android.flac.decoder, tampon de 32768 octets, channel-count=2, mime=audio/raw, pcm-encoding=2, sample-rate=44100, 4 tampons, fin true, 14994 échantillons par canal, crc ad97b379, tonalité 440 Hz
 trames de sine440-s24.flac, tampon de configuration : c2.android.flac.decoder, tampon de 32768 octets, channel-count=1, mime=audio/raw, pcm-encoding=2, sample-rate=48000, 5 tampons, fin true, 4800 échantillons par canal, crc 27ab1977, tonalité 440 Hz
 trames de sine440-s24.flac, virgule flottante : c2.android.flac.decoder, tampon de 32768 octets, channel-count=1, mime=audio/raw, pcm-encoding=4, sample-rate=48000, 5 tampons, fin true, 4800 échantillons par canal, crc f5858982, tonalité 440 Hz
+somme de la troisième trame fausse, dans le décodeur : c2.android.flac.decoder, tampon de 32768 octets, channel-count=1, mime=audio/raw, pcm-encoding=2, sample-rate=48000, 2 tampons et 3 vides, fin true, 2304 échantillons par canal, crc f7cb96e5, tonalité 0 Hz

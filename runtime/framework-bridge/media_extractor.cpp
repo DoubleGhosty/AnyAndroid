@@ -889,11 +889,10 @@ void Mp4Parser::finish_track() {
   uint32_t count = t.sample_count;
   // Of one size for all, their number stands alone: no more than the file holds, and one that cannot be read.
   if (t.constant_size) count = uint32_t(std::min<uint64_t>(count, source_size_ / t.constant_size + 1));
-  track.samples.resize(count);
-  std::vector<uint64_t> decode(count);
+  std::vector<uint64_t> decode;
   uint64_t max_size = 0;
   {
-    uint32_t index = 0;
+    uint32_t index = 0, empty = 0;
     for (size_t e = 0; e < t.stsc.size() && index < count; ++e) {
       uint32_t first = t.stsc[e].first_chunk;
       uint32_t last = e + 1 < t.stsc.size() ? t.stsc[e + 1].first_chunk : uint32_t(t.chunk_offsets.size() + 1);
@@ -904,18 +903,18 @@ void Mp4Parser::finish_track() {
         uint64_t at = t.chunk_offsets[chunk - 1];
         for (uint32_t k = 0; k < t.stsc[e].samples_per_chunk && index < count; ++k, ++index) {
           uint32_t size = t.constant_size ? t.constant_size : t.sizes[index];
-          track.samples[index].offset = at;
-          track.samples[index].size = size;
+          if (size == 0 && ++empty > kMaxEmptySamples) count = index;
+          if (index == count) break;
+          Sample& sample = track.samples.emplace_back();
+          sample.offset = at;
+          sample.size = size;
           at += size;
         }
       }
     }
-    if (index < count) {
-      // Samples without a chunk: the table is cut there (reading them fails on a phone).
-      count = index;
-      track.samples.resize(count);
-      decode.resize(count);
-    }
+    // Samples without a chunk: the table is cut there (reading them fails on a phone).
+    count = index;
+    decode.resize(count);
     for (uint32_t i = 0; i < count; ++i) max_size = std::max<uint64_t>(max_size, track.samples[i].size);
   }
   {

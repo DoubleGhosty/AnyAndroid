@@ -270,3 +270,40 @@ TEST(media_gapless_broken_files) {
   CHECK(opened > 2000);
   CHECK(ms_since(start) < 30000);
 }
+
+// Millions of samples of no byte, two in each byte of a table or 10000 in a moof of 56: what
+// MediaPlayer.prepare makes of them. Without a limit, 16 millions took it 3.6 s and over a gigabyte.
+TEST(media_mp4_empty_samples) {
+  if (skip_without("audio/mp4a-latm")) return;
+  using bridge::media::kMaxEmptySamples;
+  const Bytes file = read_file(kFile), fragmented = read_file("sine440-frag-sidx.m4a");
+  bridge::media::DecodedAudio sound;
+  std::string error;
+  CHECK(bridge::media::decode(fragmented, sound, &error));
+  const size_t samples = sound.pcm.size();
+  const auto start = std::chrono::steady_clock::now();
+  for (uint32_t count : {1000u, kMaxEmptySamples, kMaxEmptySamples + 1, 16000000u}) {
+    const Bytes sizes = box("stz2", be(0, 4) + be(4, 4) + be(count, 4) + Bytes((count + 1) / 2));
+    const Bytes chunks = box("stsc", be(0, 4) + be(1, 4) + be(1, 4) + be(count, 4) + be(1, 4));
+    const Bytes many = grow(file, {find_box(file, "moov"), find_box(file, "trak"), find_box(file, "mdia"), find_box(file, "minf"), find_box(file, "stbl")},
+                            sizes + chunks);
+    auto x = open(many);
+    CHECK(x != nullptr);
+    CHECK_EQ(x->container().tracks[0].samples.size(), size_t(std::min(count, kMaxEmptySamples)));
+    CHECK(bridge::media::decode(many, sound, &error));
+    CHECK_EQ(sound.pcm.size(), size_t(0));
+  }
+  const Bytes tfhd = box("tfhd", be(0x000018, 4) + be(1, 4) + be(1024, 4) + be(0, 4));
+  const Bytes moof = box("moof", box("traf", tfhd + box("trun", be(0, 4) + be(10000, 4))));
+  CHECK_EQ(moof.size(), size_t(56));
+  Bytes many = fragmented;
+  for (int i = 0; i < 2000; ++i) many.insert(many.end(), moof.begin(), moof.end());
+  auto x = open(many);
+  CHECK(x != nullptr);
+  CHECK(x->select_track(0));
+  CHECK(x->advance() == Extractor::Status::kOk);
+  CHECK(bridge::media::decode(many, sound, &error));
+  CHECK_EQ(sound.pcm.size(), samples);
+  std::printf("  %lld ms\n", static_cast<long long>(ms_since(start)));
+  CHECK(ms_since(start) < 10000);
+}

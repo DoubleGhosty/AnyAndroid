@@ -19,10 +19,10 @@ namespace aa::bridge::media {
 namespace {
 
 constexpr uint32_t kMaxBlocks = 65536;            // metadata blocks: a file of nothing else
+constexpr uint32_t kSeekPoint = 18;               // bytes of a point of the SEEKTABLE block (8.5)
 constexpr size_t kMinWindow = 16 * 1024;          // what a frame is first looked for in
 constexpr size_t kMaxWindow = 4 * 1024 * 1024;    // more than the largest one, verbatim, of 8 channels of 32 bits
 constexpr uint64_t kMaxEffort = 16 * 1024 * 1024;  // bytes and samples of what looked like frames and was none
-constexpr uint64_t kNear = 16 * 1024;             // where the search by halves ends
 
 uint32_t be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
 
@@ -37,17 +37,6 @@ std::span<const uint8_t> view(ByteSource& source, FlacCursor& c, uint64_t at, si
     c.window.resize(std::min(source.read_at(at, c.window), c.window.size()));
   }
   return std::span<const uint8_t>(c.window).subspan(size_t(at - c.window_offset));
-}
-
-// Where the next sync code may be, after the first byte.
-size_t next_sync(std::span<const uint8_t> data) {
-  for (size_t i = 1; i < data.size(); ++i) {
-    const void* found = std::memchr(data.data() + i, 0xFF, data.size() - i);
-    if (!found) break;
-    i = size_t(static_cast<const uint8_t*>(found) - data.data());
-    if (i + 1 == data.size() || (data[i + 1] & 0xFE) == 0xF8) return i;
-  }
-  return data.size();
 }
 
 // The PICTURE block (RFC 9639, 8.8): its picture, or nothing when a length is wrong.
@@ -70,73 +59,121 @@ std::span<const uint8_t> picture_data(std::span<const uint8_t> b) {
 
 }  // namespace
 
-bool FlacStream::find(ByteSource& source, FlacCursor& cursor, uint64_t end, FlacFrame& frame) const {
+bool FlacStream::next(ByteSource& source, FlacCursor& c, uint64_t& effort, FlacFrame& frame) const {
+  if (c.state != FlacCursor::State::kSearch) return false;
+  c.offset = std::max(c.offset, first_frame_);
   const size_t least = std::clamp<size_t>(info_.max_frame, kMinWindow, kMaxWindow);
   size_t want = least;
-  uint64_t effort = 0;
-  bool follows = std::exchange(cursor.follows, false);
-  while (cursor.offset < end) {
-    const auto data = view(source, cursor, cursor.offset, want);
-    if (data.empty()) return false;
+  for (;;) {
+    const auto data = view(source, c, c.offset, want);
+    if (data.empty()) break;
+    if (const size_t skip = next_flac_sync(data, 0); skip != 0) {
+      c.offset += skip;
+      want = least;
+      continue;
+    }
     const FlacResult result = decode_flac_frame(data, info_, frame);
-    if (result == FlacResult::kFrame && (follows || (frame.crc_ok && flac_frame_fits(frame, info_)))) {
-      frame.offset = cursor.offset;
-      if (frame.crc_ok) {
-        cursor.offset += frame.size;
-        cursor.follows = true;
-      } else {
-        // Its length may be wrong as well.
-        std::fill(frame.samples.begin(), frame.samples.end(), 0);
-        cursor.offset += 1;
-      }
+    if (result == FlacResult::kFrame) {
+      frame.offset = c.offset;
+      c.offset += frame.size;
+      c.samples = frame.first + frame.block;
+      c.channels = frame.channels;
+      c.bits = frame.bits;
       return true;
     }
-    effort += 64 + frame.size + uint64_t(frame.channels) * frame.block;
-    if (effort > kMaxEffort) return false;
-    if (result == FlacResult::kCut && data.size() >= want && want < kMaxWindow) {
+    if (result != FlacResult::kNoFrame && data.size() >= want && want < kMaxWindow) {
       want = std::min(std::max(want, data.size()) * 2, kMaxWindow);
       if (want > data.size()) continue;
     }
-    follows = false;
+    if (result == FlacResult::kCutHeader) break;
+    effort += 64 + frame.size + uint64_t(frame.channels) * frame.block;
+    if (effort > kMaxEffort) break;
     want = least;
-    cursor.offset += next_sync(data);
+    c.offset += frame.resume;
   }
+  c.state = FlacCursor::State::kEndOfStream;
   return false;
 }
 
 bool FlacStream::next(ByteSource& source, FlacCursor& cursor, FlacFrame& frame) const {
-  cursor.offset = std::max(cursor.offset, first_frame_);
-  // Behind the last sample there may be something else.
-  const auto ended = [&](uint64_t sample) { return info_.total != 0 && sample >= info_.total; };
-  if (ended(cursor.samples) || !find(source, cursor, UINT64_MAX, frame) || !flac_frame_fits(frame, info_) || ended(frame.first)) return false;
-  cursor.samples = frame.first + frame.block;
+  uint64_t effort = 0;
+  if (!next(source, cursor, effort, frame)) return false;
+  if (cursor.last.misses(frame)) {
+    cursor.state = FlacCursor::State::kDead;  // the second block written in one call
+    return false;
+  }
+  cursor.last.keep(frame);
   return true;
 }
 
-// The frame `target` is in: by halves of the file, then one after another.
-bool FlacStream::seek(ByteSource& source, FlacCursor& cursor, uint64_t target, FlacFrame& frame) const {
-  uint64_t low = first_frame_, high = source.size();
-  cursor.samples = 0;
-  while (target != 0 && low < high && high - low > kNear) {
-    const uint64_t middle = low + (high - low) / 2;
-    cursor.offset = middle;
-    cursor.follows = false;
-    if (!find(source, cursor, high, frame) || frame.first > target) {
-      high = middle;
-    } else if (target - frame.first < frame.block) {
-      cursor.samples = frame.first + frame.block;
-      return true;
-    } else {
-      low = cursor.offset;
+// Its arithmetic is libFLAC's: which frames of a broken file it meets depends on it.
+bool FlacStream::seek(ByteSource& source, FlacCursor& c, uint64_t target, FlacFrame& frame) const {
+  const auto fail = [&] {
+    c.state = FlacCursor::State::kDead;
+    return false;
+  };
+  const uint32_t channels = c.channels ? c.channels : info_.channels, bits = c.bits ? c.bits : info_.bits;
+  uint32_t per_frame = info_.max_frame > 0 ? (info_.max_frame + info_.min_frame) / 2 + 1
+                       : info_.min_block == info_.max_block && info_.min_block > 0 ? info_.min_block * channels * bits / 8 + 64
+                                                                                   : 4096 * channels * bits / 8 + 64;
+  uint64_t low = first_frame_, low_sample = 0, high = source.size(), high_sample = info_.total > 0 ? info_.total : target;
+  if (c.state == FlacCursor::State::kSearch && c.samples != 0) {
+    if (target < c.samples) high = c.offset, high_sample = c.samples;
+    else low = c.offset, low_sample = c.samples;
+  }
+  if (!seek_table_.empty()) {
+    const auto usable = [&](const SeekPoint& p) { return p.sample != UINT64_MAX && p.samples > 0 && (info_.total == 0 || p.sample < info_.total); };
+    const auto below = std::find_if(seek_table_.rbegin(), seek_table_.rend(), [&](const SeekPoint& p) { return usable(p) && p.sample <= target; });
+    const auto above = std::find_if(seek_table_.begin(), seek_table_.end(), [&](const SeekPoint& p) { return usable(p) && p.sample > target; });
+    const uint64_t new_low = below != seek_table_.rend() ? first_frame_ + below->offset : low;
+    const uint64_t new_high = above != seek_table_.end() ? first_frame_ + above->offset : high;
+    if (new_high >= new_low) {
+      low = new_low, high = new_high;
+      if (below != seek_table_.rend()) low_sample = below->sample;
+      if (above != seek_table_.end()) high_sample = above->sample;
     }
   }
-  cursor.offset = low;
-  cursor.follows = true;
-  while (next(source, cursor, frame)) {
-    if (frame.first > target || target - frame.first < frame.block) return true;
-    if (frame.offset >= high) return false;  // the numbers do not grow: not through the whole file for it
+  if (high_sample == low_sample) {
+    if (info_.total != 0) return fail();
+    ++high_sample;
   }
-  return false;
+  uint64_t effort = 0;
+  for (bool first = true, from_low = false;;) {
+    if (low_sample >= high_sample || low > high || high >= uint64_t(INT64_MAX) || target > high_sample) return fail();
+    auto at = int64_t(low);
+    if (!from_low) {
+      at += int64_t(double(target - low_sample) / double(high_sample - low_sample) * double(high - low)) - int64_t(per_frame);
+    }
+    if (at >= int64_t(high)) at = int64_t(high) - 1;
+    at = std::max(at, int64_t(low));
+    // FLAC__stream_decoder_flush.
+    c.state = FlacCursor::State::kSearch;
+    c.offset = uint64_t(at);
+    c.samples = 0;
+    c.last = {};
+    if (!next(source, c, effort, frame)) {
+      if (from_low || effort > kMaxEffort) return fail();
+      from_low = true;
+      continue;
+    }
+    from_low = false;
+    c.last.keep(frame);
+    if (frame.first <= target && target - frame.first < frame.block) return true;
+    // Every step costs something, so that numbers in no order do not make it go on.
+    effort += 4096 + frame.size + uint64_t(frame.channels) * frame.block / 8;
+    if (effort > kMaxEffort) return fail();
+    const uint64_t behind = frame.first + frame.block;
+    if (behind >= high_sample && !first) {
+      if (at == int64_t(low)) return fail();
+      per_frame = per_frame > high - low ? uint32_t(high - low) : per_frame ? per_frame * 2 : 16;
+      continue;
+    }
+    first = false;
+    if (frame.first < low_sample) return fail();
+    if (target < frame.first) high_sample = behind, high = c.offset;
+    else low_sample = behind, low = c.offset;
+    per_frame = uint32_t(2 * (c.offset - uint64_t(at)) / 3 + 16);
+  }
 }
 
 FlacStream::Status FlacStream::read(ByteSource& source, FlacCursor& cursor, int64_t seek_us, Sample& sample) const {
@@ -145,7 +182,9 @@ FlacStream::Status FlacStream::read(ByteSource& source, FlacCursor& cursor, int6
     // seekTimeUs * rate / 1000000, without its overflow.
     const uint64_t us = uint64_t(seek_us), rate = info_.sample_rate;
     const uint64_t target = std::min(us / 1000000 * rate + us % 1000000 * rate / 1000000, info_.total);
-    if ((info_.total != 0 && target == info_.total) || !seek(source, cursor, target, frame)) return Status::kEndOfStream;
+    if (cursor.state == FlacCursor::State::kDead || (info_.total != 0 && target == info_.total) || !seek(source, cursor, target, frame)) {
+      return Status::kEndOfStream;
+    }
     if (target > frame.first) {
       // FLAC__stream_decoder_seek_absolute gives the frame from that very sample on.
       const auto skipped = uint32_t(target - frame.first), left = frame.block - skipped;
@@ -158,10 +197,13 @@ FlacStream::Status FlacStream::read(ByteSource& source, FlacCursor& cursor, int6
       frame.samples = std::move(rest);
       frame.block = left;
       frame.first = target;
+      cursor.last.keep(frame);
     }
   } else if (!next(source, cursor, frame)) {
     return Status::kEndOfStream;
   }
+  // readBuffer gives nothing for a frame that is not what STREAMINFO says; the decoder is behind it.
+  if (!flac_frame_fits(frame, info_)) return Status::kEndOfStream;
   const uint64_t first = frame.first;
   auto pcm = std::make_shared<const std::vector<uint8_t>>(flac_pcm(frame, false));
   sample = Sample{};
@@ -201,7 +243,16 @@ bool open_flac(ByteSource& source, uint64_t offset, Container& out, std::string*
     last = h[0] & 0x80;
     const uint32_t type = h[0] & 0x7F, size = uint32_t(h[1]) << 16 | uint32_t(h[2]) << 8 | h[3];
     if (at > source.size() || size > source.size() - at) return refuse("métadonnées du fichier FLAC tronquées");
-    if (type == 4 || type == 6) {
+    if (type == 3) {  // SEEKTABLE
+      if (size % kSeekPoint != 0) return refuse("table de recherche du fichier FLAC invalide");
+      std::vector<uint8_t> body(size);
+      if (source.read_at(at, body) != body.size()) return refuse("métadonnées du fichier FLAC illisibles");
+      stream->seek_table_.clear();
+      for (size_t i = 0; i < size; i += kSeekPoint) {
+        const uint8_t* p = &body[i];
+        stream->seek_table_.push_back({uint64_t(be32(p)) << 32 | be32(p + 4), uint64_t(be32(p + 8)) << 32 | be32(p + 12), uint32_t(p[16]) << 8 | p[17]});
+      }
+    } else if (type == 4 || type == 6) {
       std::vector<uint8_t> body(size);
       if (source.read_at(at, body) != body.size()) return refuse("métadonnées du fichier FLAC illisibles");
       if (type == 4) {

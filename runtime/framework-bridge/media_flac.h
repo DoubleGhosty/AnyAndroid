@@ -11,9 +11,22 @@
 //   metadata blocks first, in csd-0 or the first buffer, then a frame a buffer; 16-bit or float.
 // Both take 8, 16, 24 and 32 bits alone, and refuse a frame that is not what STREAMINFO says.
 //
-// Of a broken file: a frame whose CRC-16 is wrong plays as silence of its length; one that cannot be
-// decoded is left out, up to the next one; the last one, cut, too. AOSP leaves this to libFLAC, which
-// was not at hand to compare. Neither checks the MD5 of the sound; flac_md5_matches does.
+// Of a broken file, both do what libFLAC 1.5 does behind them (its stream_decoder.c: read_frame_,
+// frame_sync_, process_single, seek_to_absolute_sample_). A frame that is wrong (a CRC, a reserved
+// value, samples that do not fit) is no frame, and the next one is looked for right behind its sync
+// code. When that one shows that samples are missing since the last frame given, libFLAC writes
+// silence first; but both writeCallback take one block a call and refuse the second. So:
+// - the extractor's track ends with the last good frame before the hole, for good: the decoder is
+//   ABORTED, and a seek fails too, until the track is selected again. Damage before the first frame,
+//   or behind one of less than 16 samples (the rest of a frame a seek led into may be one), is only
+//   skipped. A seek that finds no frame with its sample is the end for good as well (SEEK_ERROR).
+// - the codec gives an empty buffer for a unit without a whole frame, and for every one after it
+//   until flush (END_OF_STREAM); a unit cut within a frame's header, or one behind missing samples,
+//   is an error.
+// Left out: more than twenty reserved frames in a row, which end a seek at a time that depends on
+// libFLAC's read buffer; that buffer also makes the codec look for a frame of more than 8 KiB from
+// elsewhere than behind its sync code.
+// Neither checks the MD5 of the sound; flac_md5_matches does.
 //
 // Not done: FLAC in Ogg, in MP4 (fLaC) and in Matroska.
 #include <array>
@@ -44,18 +57,23 @@ FlacInfo parse_flac_info(const uint8_t* block);
 
 struct FlacFrame {
   uint64_t offset = 0;  // in the file
-  uint32_t size = 0;  // bytes; those looked at when there is no frame
+  uint32_t size = 0;    // bytes; those looked at when there is no frame
+  uint32_t resume = 0;  // when there is none, how many bytes on the next one is looked for
   uint32_t block = 0;
   uint32_t sample_rate = 0;
   uint32_t channels = 0;  // 0 when there was not even a header
   uint32_t bits = 0;
   uint64_t first = 0;  // the number of its first sample
-  bool crc_ok = false;
   std::vector<int32_t> samples;  // a channel after another
 };
-enum class FlacResult { kFrame, kNoFrame, kCut };  // kCut: the data ends before the frame
+// kCut: the data ends before the frame; kCutHeader: before the end of its header.
+enum class FlacResult { kFrame, kNoFrame, kCut, kCutHeader };
 
-// The frame that starts with `data`; kNoFrame when none does, or it cannot be decoded.
+// Where a sync code is in `data` from `from` on, or its first byte at the very end; data.size() when
+// there is none.
+size_t next_flac_sync(std::span<const uint8_t> data, size_t from);
+// The frame that starts with `data`; kNoFrame when none does, or it is wrong. An `info` of zeros is a
+// STREAMINFO that is not known.
 FlacResult decode_flac_frame(std::span<const uint8_t> data, const FlacInfo& info, FlacFrame& frame);
 
 // What both check of a frame: a block no longer than STREAMINFO's longest, and its rate, channels and
@@ -80,10 +98,17 @@ class FlacStream {
  private:
   friend bool open_flac(ByteSource& source, uint64_t offset, Container& out, std::string* error);
 
-  // The next frame from the cursor on that starts before `end`.
-  bool find(ByteSource& source, FlacCursor& cursor, uint64_t end, FlacFrame& frame) const;
+  // process_single: the next frame from the cursor on; false at the end. `effort` grows with what
+  // was looked at for nothing: a hostile file is left there.
+  bool next(ByteSource& source, FlacCursor& cursor, uint64_t& effort, FlacFrame& frame) const;
+  // seek_to_absolute_sample_: the frame `target` is in, or the end for good.
   bool seek(ByteSource& source, FlacCursor& cursor, uint64_t target, FlacFrame& frame) const;
 
+  struct SeekPoint {
+    uint64_t sample = 0, offset = 0;  // from the first frame on
+    uint32_t samples = 0;
+  };
+  std::vector<SeekPoint> seek_table_;
   FlacInfo info_;
   uint64_t first_frame_ = 0;  // its offset
 };

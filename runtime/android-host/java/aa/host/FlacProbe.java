@@ -28,7 +28,10 @@ public final class FlacProbe {
 
   /** The frames of a file through c2.android.flac.decoder, as an application that has cut it itself. */
   static String frames(String file, int[] sizes, int rate, int channels, int encoding, boolean csd) throws Exception {
-    byte[] all = MediaExtractorProbe.readAll(Mp3Probe.DIRECTORY + file);
+    return frames(MediaExtractorProbe.readAll(Mp3Probe.DIRECTORY + file), sizes, rate, channels, encoding, csd);
+  }
+
+  static String frames(byte[] all, int[] sizes, int rate, int channels, int encoding, boolean csd) throws Exception {
     MediaFormat format = MediaFormat.createAudioFormat("audio/flac", rate, channels);
     format.setInteger("pcm-encoding", encoding);
     if (csd) format.setByteBuffer("csd-0", ByteBuffer.wrap(Arrays.copyOf(all, sizes[0])));
@@ -41,6 +44,7 @@ public final class FlacProbe {
     String output = "";
     int capacity = 0;
     int buffers = 0;
+    int empty = 0;
     int next = csd ? 1 : 0;
     int at = csd ? sizes[0] : 0;
     boolean ended = false;
@@ -65,9 +69,10 @@ public final class FlacProbe {
         b.position(info.offset);
         b.get(data);
         pcm.write(data, 0, data.length);
-        if (data.length > 0) buffers++;
         codec.releaseOutputBuffer(out, false);
         ended = (info.flags & MediaExtractorProbe.FLAG_END_OF_STREAM) != 0;
+        if (data.length > 0) buffers++;
+        else if (!ended) empty++;
       }
     }
     codec.stop();
@@ -82,7 +87,7 @@ public final class FlacProbe {
       int p = i * channels * width;
       mono.putShort(width == 4 ? (short) (from.getFloat(p) * 32768) : from.getShort(p));
     }
-    return name + ", tampon de " + capacity + " octets, " + output + ", " + buffers + " tampons, fin " + ended + ", " + count
+    return name + ", tampon de " + capacity + " octets, " + output + ", " + buffers + " tampons" + (empty > 0 ? " et " + empty + " vides" : "") + ", fin " + ended + ", " + count
         + " échantillons par canal, crc " + MediaCodecProbe.crc(sound) + ", tonalité " + MediaCodecProbe.tone(mono.array(), rate) + " Hz";
   }
 
@@ -121,11 +126,14 @@ public final class FlacProbe {
             + Mp3Probe.refused(Arrays.copyOf(file, 40)));
     MediaCodecProbe.check("coupé à 3000 octets", () -> samples(Arrays.copyOf(file, 3000)));
     MediaCodecProbe.check("somme de la deuxième trame fausse", () -> samples(with(file, 2337, file[2337] ^ 1)));
+    MediaCodecProbe.check("somme de la première trame fausse", () -> samples(with(file, 1331, file[1331] ^ 1)));
     MediaCodecProbe.check("décodeur", () -> Mp3Probe.capabilities("audio/flac"));
     for (String f : new String[] {S16, S24}) MediaCodecProbe.check(f + " → MediaCodec", () -> Mp3Probe.decode(f, null, 0));
     MediaCodecProbe.check(S16 + " → MediaCodec, dès 100 ms", () -> Mp3Probe.decode(S16, null, 100000));
     MediaCodecProbe.check("trames de " + S16 + ", csd-0", () -> frames(S16, SIZES_16, 44100, 2, ENCODING_PCM_16BIT, true));
     MediaCodecProbe.check("trames de " + S24 + ", tampon de configuration", () -> frames(S24, SIZES_24, 48000, 1, ENCODING_PCM_16BIT, false));
     MediaCodecProbe.check("trames de " + S24 + ", virgule flottante", () -> frames(S24, SIZES_24, 48000, 1, ENCODING_PCM_FLOAT, true));
+    MediaCodecProbe.check("somme de la troisième trame fausse, dans le décodeur", () ->
+        frames(with(file, 3421, file[3421] ^ 1), SIZES_24, 48000, 1, ENCODING_PCM_16BIT, true));
   }
 }
