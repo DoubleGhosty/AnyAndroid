@@ -744,7 +744,9 @@ int AA_SYSV bi_sigsuspend(const SigSet* during) {
 
 // The wait of poll, select and epoll_wait and their forms with a mask (internal.h): short looks,
 // since what they wait for is no wait of this file. What is ready comes before a pending signal,
-// which then stays so (do_poll, restore_saved_sigmask_unless).
+// which then stays so (do_poll, restore_saved_sigmask_unless), and before EINTR once a handler has
+// run: the kernel looks again first (do_poll, do_wait), so that a child's own SIGCHLD does not hide
+// its end.
 int masked_wait(const SigSet* during, int64_t timeout, const std::function<int(int)>& wait) {
   if (const int ready = wait(0); ready || timeout == 0) return ready;
   ThreadSignals& t = self();
@@ -758,7 +760,8 @@ int masked_wait(const SigSet* during, int64_t timeout, const std::function<int(i
   int result = 0;
   while (!result) {
     if (t.handled != before) {
-      result = fail(kEINTR);
+      result = wait(0);
+      if (!result) result = fail(kEINTR);
       break;
     }
     int slice = during ? 10 : 100;  // milliseconds; a mask is there to be interrupted
