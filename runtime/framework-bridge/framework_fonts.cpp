@@ -15,10 +15,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -238,6 +240,56 @@ std::shared_ptr<const text::Font> engine_font(Runtime& rt, const Font& f) {
   text::FontStyle style{uint16_t(std::clamp(f.weight, 0, 1000)), f.italic};
   return std::make_shared<const text::Font>(std::make_shared<BufferSource>(rt, f.data), uint32_t(std::max(0, f.ttc_index)),
                                             std::move(axes), style, lazy_locales(rt, f.locales));
+}
+
+// The axes of the collection's fonts, sorted.
+std::set<uint32_t> supported_axes(const Collection& c) {
+  std::set<uint32_t> tags;
+  for (const auto& family : c.families) {
+    for (const auto& f : family->fonts) {
+      for (const text::Axis& a : f->engine->fvar()) tags.insert(a.tag);
+    }
+  }
+  return tags;
+}
+
+// minikin's createCollectionWithVariation: the families that support one of the axes, with their
+// fonts at these coordinates; the other families as they are. nullptr when none supports any.
+std::shared_ptr<const Collection> with_variation(const Collection& c, const text::VariationSettings& settings) {
+  auto supports = [&settings](const std::shared_ptr<const Font>& f) {
+    return std::any_of(settings.begin(), settings.end(),
+                       [&f](const text::Variation& v) { return f->engine->axis_supported(v.tag); });
+  };
+  std::vector<Axis> axes;
+  for (const text::Variation& v : settings) axes.push_back({int32_t(v.tag), v.value});
+  auto out = std::make_shared<Collection>();
+  bool changed = false;
+  for (const auto& family : c.families) {
+    if (std::none_of(family->fonts.begin(), family->fonts.end(), supports)) {
+      out->families.push_back(family);
+      continue;
+    }
+    auto varied = std::make_shared<Family>(*family);
+    varied->fonts.clear();
+    varied->variation_family_type = 0;
+    std::vector<std::shared_ptr<const text::Font>> engines;
+    for (const auto& f : family->fonts) {
+      if (!supports(f)) continue;
+      auto font = std::make_shared<Font>(*f);
+      font->axes = axes;
+      font->engine = std::make_shared<const text::Font>(f->engine, settings);
+      engines.push_back(font->engine);
+      varied->fonts.push_back(std::move(font));
+    }
+    varied->engine = std::make_shared<const text::FontFamily>(family->engine, std::move(engines));
+    out->families.push_back(std::move(varied));
+    changed = true;
+  }
+  if (!changed) return nullptr;
+  std::vector<std::shared_ptr<const text::FontFamily>> engines;
+  for (const auto& family : out->families) engines.push_back(family->engine);
+  out->engine = std::make_shared<const text::FontCollection>(std::move(engines));
+  return out;
 }
 
 void register_fonts(rt::NativeRegistry& r) {
@@ -480,6 +532,37 @@ void register_typefaces(rt::NativeRegistry& r) {
     set_relative_style(t, t.base_weight, t.api_style);
     return add_typeface(std::move(t));
   });
+  // Typeface::createFromTypefaceWithVariation (Paint.setFontVariationSettings).
+  r.bind(tf, "nativeCreateFromTypefaceWithVariation", "(JLjava/util/List;)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    Handle list = a.h(2);
+    if (list == kNull) rt.throw_npe("axes");
+    rt::Class* axis_class = rt.find_class("Landroid/graphics/fonts/FontVariationAxis;");
+    rt::Field* tag = find_field(axis_class, "mTag", "I");
+    rt::Field* value = find_field(axis_class, "mStyleValue", "F");
+    if (!tag || !value) rt.throw_new("Ljava/lang/NoSuchFieldError;", "FontVariationAxis");
+    std::vector<text::Variation> variations;
+    int32_t count = int32_t(rt.call_virtual(list, "size", "()I"));
+    for (int32_t i = 0; i < count; ++i) {
+      Handle axis = Handle(rt.call_virtual(list, "get", "(I)Ljava/lang/Object;", {uint32_t(i)}));
+      if (axis == kNull) continue;
+      const rt::Object& o = rt.nonnull(axis, "axis");
+      variations.push_back({o.fields.at(tag->slot), std::bit_cast<float>(o.fields.at(value->slot))});
+    }
+    auto src = resolve_default(rt, a.i64(0));
+    Typeface t = *src;  // the styles are not updated
+    text::VariationSettings settings = text::sorted_variations(std::move(variations));
+    if (auto varied = with_variation(*src->collection, settings)) t.collection = std::move(varied);
+    return add_typeface(std::move(t));
+  });
+  r.bind(tf, "nativeGetSupportedAxes", "(J)[I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::set<uint32_t> found = supported_axes(*get(rt, tables().typefaces, a.i64(0), "Typeface")->collection);
+    if (found.empty()) return rt::ret_obj(kNull);
+    std::vector<int32_t> tags(found.begin(), found.end());
+    std::sort(tags.begin(), tags.end());
+    Handle h = rt.new_array("[I", int32_t(tags.size()));
+    std::memcpy(rt.array(h, "int[]").data.data(), tags.data(), tags.size() * sizeof(int32_t));
+    return rt::ret_obj(h);
+  });
   r.bind(tf, "nativeGetStyle", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     return rt::ret_int(get(rt, tables().typefaces, a.i64(0), "Typeface")->api_style);
   });
@@ -550,6 +633,16 @@ int64_t font_handle_from_engine(rt::Runtime&, const std::shared_ptr<const text::
   auto it = tables().engine_to_font.find(engine_font.get());
   if (it != tables().engine_to_font.end()) {
     return tables().fonts.add(it->second);
+  }
+  if (engine_font->parent()) {
+    // A font made by variation settings: its original, with the coordinates set.
+    if (auto original = tables().engine_to_font.find(engine_font->parent().get()); original != tables().engine_to_font.end()) {
+      auto varied = std::make_shared<Font>(*original->second);
+      varied->engine = engine_font;
+      varied->axes.clear();
+      for (const text::Variation& v : engine_font->variations()) varied->axes.push_back({int32_t(v.tag), v.value});
+      return tables().fonts.add(std::move(varied));
+    }
   }
   auto f = std::make_shared<Font>();
   f->engine = engine_font;

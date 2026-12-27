@@ -51,6 +51,8 @@ class Font {
        LazyLocaleListId locales);
   // A font over a face already opened.
   Font(std::shared_ptr<Face> face, FontStyle style, LazyLocaleListId locales);
+  // `parent` at other coordinates (createFontWithVariation): `axes` apply over its own.
+  Font(std::shared_ptr<const Font> parent, VariationSettings axes);
 
   // The face (opened on first use); nullptr when FreeType rejects the font.
   std::shared_ptr<Face> face() const;
@@ -58,13 +60,17 @@ class Font {
   std::vector<uint8_t> table(uint32_t tag) const;
   FontStyle style() const { return style_; }
   uint32_t locale_list_id() const { return locales_.get(); }
+  // The font this one was made from by variation settings, or nullptr.
+  const std::shared_ptr<const Font>& parent() const { return parent_; }
   bool axis_supported(uint32_t tag) const { return fvar_axis(tag) != nullptr; }
   const Axis* fvar_axis(uint32_t tag) const;
+  const std::vector<Axis>& fvar() const;
   // getAdjustedTypeface: the face at `axes`, minus those at their default;
   // nullptr when the font cannot be opened.
   std::shared_ptr<Face> adjusted(const VariationSettings& axes) const;
 
  private:
+  std::shared_ptr<const Font> parent_;
   std::shared_ptr<const FontSource> source_;
   uint32_t index_ = 0;
   std::vector<Variation> axes_;
@@ -89,6 +95,9 @@ class FontFamily {
  public:
   FontFamily(LazyLocaleListId locales, FamilyVariant variant, std::vector<std::shared_ptr<const Font>> fonts,
              bool custom_fallback, bool default_fallback, VariationFamilyType variation_type);
+  // createCollectionWithVariation's family: `parent` with `fonts`, its fonts at coordinates that
+  // the developer set, which a requested style no longer changes. Covers what `parent` covers.
+  FontFamily(const std::shared_ptr<const FontFamily>& parent, std::vector<std::shared_ptr<const Font>> fonts);
   size_t font_count() const { return fonts_.size(); }
   const std::shared_ptr<const Font>& font(size_t i) const { return fonts_[i]; }
   uint32_t locale_list_id() const { return locales_.get(); }
@@ -104,6 +113,7 @@ class FontFamily {
   FakedFont closest_match(FontStyle style, const VariationSettings& axes = {}) const;
 
  private:
+  std::shared_ptr<const FontFamily> parent_;  // of a family with variation settings
   std::vector<std::shared_ptr<const Font>> fonts_;
   LazyLocaleListId locales_;
   FamilyVariant variant_;

@@ -53,10 +53,23 @@ Font::Font(std::shared_ptr<Face> face, FontStyle style, LazyLocaleListId locales
       opened_(true),
       face_(std::move(face)) {}
 
+Font::Font(std::shared_ptr<const Font> parent, VariationSettings axes)
+    : parent_(std::move(parent)),
+      source_(parent_->source_),
+      index_(parent_->index_),
+      axes_(std::move(axes)),
+      style_(parent_->style_),
+      locales_(parent_->locales_) {}
+
 std::shared_ptr<Face> Font::face() const {
   std::lock_guard<std::mutex> guard(lock_);
   if (!opened_) {
     opened_ = true;
+    if (parent_) {
+      std::shared_ptr<Face> base = parent_->face();
+      if (base) face_ = base->with_variations(axes_);
+      return face_;
+    }
     FontData data = source_->bytes();
     std::string error;
     if (data.bytes) face_ = Face::open(std::move(data), index_, axes_, &error);
@@ -66,9 +79,13 @@ std::shared_ptr<Face> Font::face() const {
 
 std::vector<uint8_t> Font::table(uint32_t t) const { return read_table(*source_, index_, t); }
 
-const Axis* Font::fvar_axis(uint32_t t) const {
+const std::vector<Axis>& Font::fvar() const {
   std::call_once(fvar_once_, [this] { fvar_ = parse_fvar(table(tag('f', 'v', 'a', 'r'))); });
-  for (const Axis& a : fvar_) {
+  return fvar_;
+}
+
+const Axis* Font::fvar_axis(uint32_t t) const {
+  for (const Axis& a : fvar()) {
     if (a.tag == t) return &a;
   }
   return nullptr;
@@ -185,6 +202,15 @@ FontFamily::FontFamily(LazyLocaleListId locales, FamilyVariant variant, std::vec
       default_fallback_(default_fallback),
       variation_type_(variation_type) {}
 
+FontFamily::FontFamily(const std::shared_ptr<const FontFamily>& parent, std::vector<std::shared_ptr<const Font>> fonts)
+    : parent_(parent->parent_ ? parent->parent_ : parent),
+      fonts_(std::move(fonts)),
+      locales_(parent->locales_),
+      variant_(parent->variant_),
+      custom_fallback_(parent->custom_fallback_),
+      default_fallback_(parent->default_fallback_),
+      variation_type_(VariationFamilyType::kNone) {}
+
 bool FontFamily::color_emoji() const {
   ColorEmoji known = color_emoji_.load();
   if (known == ColorEmoji::kUnknown) {
@@ -195,6 +221,7 @@ bool FontFamily::color_emoji() const {
 }
 
 const Coverage& FontFamily::coverage() const {
+  if (parent_) return parent_->coverage();
   std::call_once(coverage_once_, [this] {
     if (fonts_.empty()) return;
     std::vector<uint8_t> cmap = closest_match(FontStyle{}).font->table(tag('c', 'm', 'a', 'p'));
@@ -204,6 +231,7 @@ const Coverage& FontFamily::coverage() const {
 }
 
 bool FontFamily::has_vs_table() const {
+  if (parent_) return parent_->has_vs_table();
   coverage();
   return has_vs_table_;
 }
@@ -219,6 +247,14 @@ FakedFont FontFamily::closest_match(FontStyle style, const VariationSettings& ax
     }
   }
   const Font& font = *fonts_[best];
+  if (parent_) {
+    // The variation settings are the developer's: neither merged with `axes` nor with the style
+    // (getClosestMatch, computeFakery).
+    FontFakery fakery;
+    fakery.fake_bold = style.weight >= 600 && style.weight - font.style().weight >= 200;
+    fakery.fake_italic = style.italic && !font.style().italic;
+    return FakedFont{fonts_[best], std::move(fakery)};
+  }
   if (axes.empty() && style == font.style()) return FakedFont{fonts_[best], FontFakery{}};
   return FakedFont{fonts_[best], merge(font, sorted_variations(font.variations()), axes, font.style(), style)};
 }

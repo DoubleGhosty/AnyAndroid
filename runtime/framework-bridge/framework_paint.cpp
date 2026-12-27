@@ -46,6 +46,7 @@ struct PaintState {
   int32_t start_hyphen = 0, end_hyphen = 0;
   int32_t locale_list_id = 0;
   std::u16string font_features;
+  text::VariationSettings font_variations;  // setFontVariationOverride
   int64_t typeface = 0, xfermode = 0;
   // The effects, referenced when set (HWUI's Paint holds the Skia objects).
   sk_sp<SkShader> shader;
@@ -62,9 +63,15 @@ struct Paint {
   PaintState s;
 };
 
-// Kind tag: unique across the runtime (tests/check_handle_kinds.cmake).
+struct VariationBuilder {
+  std::mutex lock;
+  std::vector<text::Variation> settings;
+};
+
+// Kind tags: unique across the runtime (tests/check_handle_kinds.cmake).
 struct Tables {
   HandleTable<Paint> paints{0x1103};
+  HandleTable<VariationBuilder> variation_builders{0x1149};
 };
 
 Tables& tables() {
@@ -155,6 +162,7 @@ text::Paint minikin_paint(Runtime& rt, const PaintState& s) {
   p.locale_list_id = uint32_t(s.locale_list_id);
   p.font_style = t.style;
   p.font_features = text::parse_font_features(text::utf16_to_utf8(s.font_features));
+  p.font_variations = s.font_variations;
   p.vertical_text = (s.flags & kVerticalText) != 0;
   // An unset elegant text height lays out with the elegant variant.
   p.family_variant = s.elegant_text_height == kElegantDisabled ? text::FamilyVariant::kDefault
@@ -861,6 +869,29 @@ void register_framework_paint(rt::NativeRegistry& r) {
     pt->s.font_features = std::move(settings);
     return 0;
   });
+  // The coordinates set over those of the fonts (Paint.setFontVariationOverride).
+  r.bind(p, "nCreateFontVariationBuilder", "(I)J", [](Runtime&, NativeArgs&) -> uint64_t {
+    return uint64_t(tables().variation_builders.add(std::make_shared<VariationBuilder>()));
+  });
+  r.bind(p, "nAddFontVariationToBuilder", "(JIF)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto b = tables().variation_builders.get(a.i64(0));
+    if (!b) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] axes de variation invalides");
+    std::lock_guard<std::mutex> guard(b->lock);
+    b->settings.push_back({uint32_t(a.i32(2)), a.f32(3)});
+    return 0;
+  });
+  r.bind(p, "nSetFontVariationOverride", "(JJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto pt = paint(rt, a.i64(0));
+    text::VariationSettings settings;
+    if (auto b = tables().variation_builders.get(a.i64(2))) {
+      std::lock_guard<std::mutex> guard(b->lock);
+      settings = text::sorted_variations(std::move(b->settings));
+      tables().variation_builders.remove(a.i64(2));
+    }
+    std::lock_guard<std::mutex> guard(pt->lock);
+    pt->s.font_variations = std::move(settings);
+    return 0;
+  });
   // What changes the size or shape of text (minikin's MinikinPaint equality).
   r.bind(p, "nEqualsForTextMeasurement", "(JJ)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto x = paint(rt, a.i64(0));
@@ -875,6 +906,7 @@ void register_framework_paint(rt::NativeRegistry& r) {
                         l.hinting == m.hinting && l.elegant_text_height == m.elegant_text_height &&
                         l.start_hyphen == m.start_hyphen && l.end_hyphen == m.end_hyphen &&
                         l.locale_list_id == m.locale_list_id && l.font_features == m.font_features &&
+                        l.font_variations == m.font_variations &&
                         l.typeface == m.typeface);
   });
 
