@@ -112,6 +112,11 @@ aa_native_library(libnative OUT native_so ABI x86_64 SOURCE native-lib/jni/nativ
 aa_sample(native-lib DEPENDS ${native_so} EXTRA_ARGS
   --stub-lib lib/arm64-v8a/libnative.so:aarch64
   --asset ${native_so}=lib/x86_64/libnative.so)
+# split-demo: one application in three APKs, the activity of native-lib in the base.
+aa_sample(split-demo DIR split-demo/base EXTRA_ARGS --smali ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/smali)
+aa_sample(split-demo-feature DIR split-demo/feature)
+aa_sample(split-demo-x86_64 DIR split-demo/config DEPENDS ${native_so} EXTRA_ARGS
+  --asset ${native_so}=lib/x86_64/libnative.so)
 set(gl_native SOURCE gl-native/jni/glnative.c LIBS c log android EGL GLESv2)
 aa_native_library(libglnative OUT gl_so ABI x86_64 ${gl_native})
 aa_sample(gl-native DEPENDS ${gl_so} EXTRA_ARGS --asset ${gl_so}=lib/x86_64/libglnative.so)

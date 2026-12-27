@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Application en trois APK, comme un magasin l'installe : la base, le module « feature » (la classe
+     Application et un fichier d'assets) et « config.x86_64 » (libnative.so). Son activité est celle
+     de native-lib, qui charge libnative.so. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.anyandroid.samples.split"
+    android:versionCode="1"
+    android:versionName="1.0">
+  <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34"/>
+  <application android:label="Application en plusieurs APK" android:name="com.anyandroid.samples.split.App">
+    <activity android:name="com.anyandroid.samples.nativelib.MainActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>

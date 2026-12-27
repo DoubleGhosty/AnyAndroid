@@ -759,14 +759,17 @@ std::vector<uint8_t> read_app_file(const Args& a, const std::string& file) {
 // The x86_64 libraries are served at /data/app/<package>/lib/x86_64 (G4); an APK without them has
 // its arm64-v8a ones served at lib/arm64 when the AArch64 translator is built (ADR-013), as
 // PackageManagerService picks the first ABI of the device's list the APK has (x86_64, then
-// arm64-v8a with a native bridge). armeabi-v7a and x86 cannot run. Returns the lib directory's ABI.
-std::string collect_native_libs(const apk::LoadedApk& apk,
+// arm64-v8a with a native bridge). armeabi-v7a and x86 cannot run. `apks`: the base and the splits.
+// Returns the lib directory's ABI.
+std::string collect_native_libs(const std::vector<const apk::LoadedApk*>& apks,
                                 std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>>& native_libs) {
   auto collect = [&](const std::string& abi) {
-    for (const auto& lib : apk.native_libs) {
-      std::string name = lib.path.substr(lib.path.rfind('/') + 1);
-      if (lib.abi == abi && lib.path == "lib/" + abi + "/" + name && apk.zip) {
-        native_libs[name] = std::make_shared<const std::vector<uint8_t>>(apk.zip->read(lib.path));
+    for (const apk::LoadedApk* apk : apks) {
+      for (const auto& lib : apk->native_libs) {
+        std::string name = lib.path.substr(lib.path.rfind('/') + 1);
+        if (lib.abi == abi && lib.path == "lib/" + abi + "/" + name && apk->zip) {
+          native_libs[name] = std::make_shared<const std::vector<uint8_t>>(apk->zip->read(lib.path));
+        }
       }
     }
   };
@@ -778,6 +781,23 @@ std::string collect_native_libs(const apk::LoadedApk& apk,
   }
 #endif
   return "x86_64";
+}
+
+// The splits of an application installed at run time, beside its base APK (PackageService.install).
+// Their code and resources are read by the framework; their libraries, here.
+std::vector<std::unique_ptr<apk::LoadedApk>> read_splits(const Args& a, const std::string& file) {
+  std::vector<std::unique_ptr<apk::LoadedApk>> splits;
+  if (!text::starts_with(file, "data:/data/app/") || !a.has("--data-dir")) return splits;
+  const fs::path base = path_from_utf8(a.get("--data-dir")) / "app" / path_from_utf8(file.substr(15));
+  std::error_code ec;
+  for (const auto& entry : fs::directory_iterator(base.parent_path(), ec)) {
+    if (entry.path() == base || entry.path().extension() != ".apk") continue;
+    apk::LoadOptions options;
+    options.inspect = false;
+    auto bytes = std::make_shared<const std::vector<uint8_t>>(read_file(entry.path(), 512u << 20));
+    splits.push_back(apk::load_apk_bytes(bytes, *bytes, entry.path(), options));
+  }
+  return splits;
 }
 
 // The application an `exec` process runs: its APK, or a DEX file alone.
@@ -823,7 +843,10 @@ bool load_exec_app(const Args& a, const std::string& file, int32_t uid, ExecApp&
         if (uid < 0) uid = bridge::shared_user_uid(app.apk->manifest->shared_user_id);
         if (uid >= 0) bridge::libcore_config().uid = uid, vfs::owner_uid() = uint32_t(uid);
       }
-      app.native_abi_dir = collect_native_libs(*app.apk, app.native_libs);
+      const std::vector<std::unique_ptr<apk::LoadedApk>> splits = read_splits(a, file);
+      std::vector<const apk::LoadedApk*> apks = {app.apk.get()};
+      for (const auto& split : splits) apks.push_back(split.get());
+      app.native_abi_dir = collect_native_libs(apks, app.native_libs);
       if (!app.apk->native_libs.empty() && app.native_libs.empty()) {
         log::warn("compat", "bibliothèques natives présentes, aucune pour x86_64 : elles ne seront pas chargées");
       }
@@ -1906,7 +1929,7 @@ int cmd_elf_exec(const Args& a) {
       auto apk = apk::load_apk_bytes(std::move(bytes), path_from_utf8(a.get("--apk")));
       if (apk->manifest) lo.package = apk->manifest->package;
       lo.app_files["base.apk"] = app;
-      lo.native_abi_dir = collect_native_libs(*apk, lo.native_libs);
+      lo.native_abi_dir = collect_native_libs({apk.get()}, lo.native_libs);
       lib_dir = "/data/app/" + lo.package + "/lib/" + lo.native_abi_dir;
     }
     fs::path bcp_dir = path_from_utf8(a.get("--bootclasspath"));

@@ -911,6 +911,16 @@ if(AA_LIBCORE_DIR)
         ARGS exec --push ${S}/basic-activity.apk=/sdcard/install-me.apk
              --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/installer-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.installer --probe aa.host.InstallProbe)
+      # The same for an application in several APKs, as a store sends it (split-demo): the base and a
+      # feature module in a session, the module of its ABI in a second one that inherits them. Its
+      # Application class and an asset come from the feature, libnative.so from the ABI's.
+      aa_e2e(process-install-splits CODE 0
+        MATCH "parties feature, chemins /data/app/com.anyandroid.samples.split-1/split_feature.apk, ABI x86_64, installateur com.anyandroid.samples.installer.*parties config.x86_64,feature, chemins /data/app/com.anyandroid.samples.split-1/split_config.x86_64.apk,/data/app/com.anyandroid.samples.split-1/split_feature.apk.*événements créée, ouverte, 40 %, 80 %, 90 %, réussie, créée, ouverte, 80 %, 90 %, réussie.*processus attaché : com.anyandroid.samples.split .*cycle : com.anyandroid.samples.nativelib.MainActivity.onResume"
+        ERROR_MATCH "installation de base.apk, split_config.x86_64.apk, split_feature.apk.*I/SplitDemo: fichier du module feature"
+        ARGS exec --push ${S}/split-demo.apk=/sdcard/install-me.apk --push ${S}/split-demo-feature.apk=/sdcard/install-me-1.apk
+             --push ${S}/split-demo-x86_64.apk=/sdcard/install-more/abi.apk
+             --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/installer-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.installer --probe aa.host.InstallProbe)
       # ADR-013 A5: a real application whose native code exists only for arm64-v8a, MuPDF viewer
       # (F-Droid, com.artifex.mupdf.viewer.app 1.28.5a, versionCode 270; libmupdf_java.so for
       # arm64-v8a, armeabi-v7a and x86, no x86_64), given as AA_MUPDF_APK (outside the repository,

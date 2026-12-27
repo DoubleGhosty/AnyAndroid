@@ -17,7 +17,8 @@ import java.util.Map;
 
 /**
  * PackageManager.getPackageInstaller's service (PackageInstallerService and
- * PackageInstallerSession of Android 17), for single-package sessions installing an APK:
+ * PackageInstallerSession of Android 17), for sessions installing one application, from its base
+ * APK and its splits (what a store sends: a feature, a language, a density, an ABI):
  *
  *  - createSession gives a session staged in /data/app/vmdl&lt;id&gt;.tmp, owned by the caller's uid
  *    ("Caller has no access to session" for another uid, as assertCallerIsOwnerOrRoot);
@@ -25,20 +26,26 @@ import java.util.Map;
  *    device sets fw.revocable_fd (the property that makes PackageInstaller.Session write into the
  *    returned descriptor instead of through a FileBridge socket, which the processes of this
  *    device do not pass to each other);
- *  - commit parses and installs the APK (PackageService.install), then reports the status to
+ *  - commit checks that the APKs go together (validateApkInstallLocked: one package, one version,
+ *    no split twice, the splits an application cannot do without), names them base.apk and
+ *    split_&lt;name&gt;.apk, takes from the installed version those that a MODE_INHERIT_EXISTING session
+ *    does not bring, and installs them (PackageService.install); it then reports the status to
  *    the session's IntentSender with the extras of PackageInstallerSession.sendOnPackageInstalled
  *    (EXTRA_PACKAGE_NAME, EXTRA_SESSION_ID, EXTRA_STATUS, EXTRA_STATUS_MESSAGE, EXTRA_LEGACY_STATUS)
  *    and broadcasts ACTION_PACKAGE_ADDED. An installer without INSTALL_PACKAGES gets
  *    STATUS_PENDING_USER_ACTION and the intent of ACTION_CONFIRM_INSTALL, as on a phone; the
  *    installation then waits for setPermissionsResult (the PackageInstaller application's answer).
  *
- * Not done: multi-package and staged sessions, splits (one APK per session), updates of the
- * image's packages, signature checks on update, uninstall, archiving, callbacks.
+ * PackageInstaller.SessionCallback is told of each session: created, its icon and label, active
+ * while open, its progress, finished.
+ *
+ * Not done: multi-package and staged sessions, updates of the image's packages, incremental
+ * installation, keeping the checksums an installer gives, uninstall, archiving.
  */
 public final class PackageInstallerService extends IPackageInstaller.Stub {
   // PackageInstaller's statuses and extras (values of Android 17's framework.jar).
   private static final int STATUS_PENDING_USER_ACTION = -1, STATUS_SUCCESS = 0, STATUS_FAILURE = 1,
-      STATUS_FAILURE_INVALID = 4, STATUS_FAILURE_CONFLICT = 5;
+      STATUS_FAILURE_INVALID = 4;
   private static final String EXTRA_STATUS = "android.content.pm.extra.STATUS";
   private static final String EXTRA_STATUS_MESSAGE = "android.content.pm.extra.STATUS_MESSAGE";
   private static final String EXTRA_PACKAGE_NAME = "android.content.pm.extra.PACKAGE_NAME";
@@ -47,6 +54,8 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
   private static final String ACTION_CONFIRM_INSTALL = "android.content.pm.action.CONFIRM_INSTALL";
   // PackageManager.INSTALL_SUCCEEDED, INSTALL_FAILED_INVALID_APK, INSTALL_FAILED_ABORTED.
   private static final int INSTALL_SUCCEEDED = 1, INSTALL_FAILED_INVALID_APK = -2, INSTALL_FAILED_ABORTED = -115;
+  private static final int MODE_INHERIT_EXISTING = 2;  // SessionParams
+  private static final String APP_METADATA = "app.metadata";
   // ParcelFileDescriptor.MODE_READ_WRITE | MODE_CREATE, MODE_READ_ONLY.
   private static final int MODE_READ_WRITE_CREATE = 0x30000000 | 0x08000000, MODE_READ_ONLY = 0x10000000;
   private static final int SYSTEM_UID = 1000;
@@ -57,6 +66,7 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
   private final PackageService packages;
   private final Map<Integer, Session> sessions = new java.util.HashMap<>();
   private final java.util.Random random = new java.util.Random();
+  private final android.os.RemoteCallbackList<IPackageInstallerCallback> callbacks = new android.os.RemoteCallbackList<>();
 
   public PackageInstallerService(PackageService packages) {
     super(LocalPermissionEnforcer.INSTANCE);
@@ -66,20 +76,50 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
   public int createSession(PackageInstaller.SessionParams params, String installerPackageName,
       String installerAttributionTag, int userId) {
     int uid = Binder.getCallingUid();
+    int id;
     synchronized (sessions) {
-      int id;
       do {
         id = random.nextInt(Integer.MAX_VALUE - 1) + 1;
       } while (sessions.containsKey(id));
       Session s = new Session(id, uid, installerPackageName, params, new File("/data/app/vmdl" + id + ".tmp"));
       if (!s.stage.isDirectory() && !s.stage.mkdirs()) throw new IllegalStateException("Failed to create session directory");
       sessions.put(id, s);
-      return id;
     }
+    notifyCallbacks("onSessionCreated", id);
+    return id;
   }
 
   public IPackageInstallerSession openSession(int sessionId) {
-    return owned(sessionId);
+    Session s = owned(sessionId);
+    s.open();
+    return s;
+  }
+
+  public void updateSessionAppIcon(int sessionId, android.graphics.Bitmap appIcon) {
+    owned(sessionId).params.appIcon = appIcon;
+    notifyCallbacks("onSessionBadgingChanged", sessionId);
+  }
+
+  public void updateSessionAppLabel(int sessionId, String appLabel) {
+    Session s = owned(sessionId);
+    if (appLabel.equals(s.params.appLabel)) return;
+    s.params.appLabel = appLabel;
+    notifyCallbacks("onSessionBadgingChanged", sessionId);
+  }
+
+  /** PackageInstallerService.Callbacks: every registered callback, whatever its process. */
+  private void notifyCallbacks(String event, Object... args) {
+    synchronized (callbacks) {
+      int n = callbacks.beginBroadcast();
+      for (int i = 0; i < n; i++) {
+        try {
+          aa.host.Reflect.call(callbacks.getBroadcastItem(i), event, args);
+        } catch (RuntimeException e) {
+          System.err.println("W/PackageInstaller: [AnyAndroid] " + event + " : " + e);  // its process is gone
+        }
+      }
+      callbacks.finishBroadcast();
+    }
   }
 
   public PackageInstaller.SessionInfo getSessionInfo(int sessionId) {
@@ -115,9 +155,13 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
     return new ParceledListSlice<>(new ArrayList<>());
   }
 
-  public void registerCallback(IPackageInstallerCallback callback, int userId) {}
+  public void registerCallback(IPackageInstallerCallback callback, int userId) {
+    callbacks.register(callback, Binder.getCallingUid());
+  }
 
-  public void unregisterCallback(IPackageInstallerCallback callback) {}
+  public void unregisterCallback(IPackageInstallerCallback callback) {
+    callbacks.unregister(callback);
+  }
 
   /** The PackageInstaller application's answer to ACTION_CONFIRM_INSTALL. */
   public void setPermissionsResult(int sessionId, boolean accepted) {
@@ -166,7 +210,9 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
     final File stage;
     final long created = System.currentTimeMillis();
     boolean sealed, committed;
-    float progress;
+    float clientProgress, progress, reported;
+    private int opened;
+    private final java.util.Set<String> removed = new java.util.HashSet<>(), checked = new java.util.HashSet<>();
     IntentSender receiver;
 
     Session(int id, int uid, String installer, PackageInstaller.SessionParams params, File stage) {
@@ -186,12 +232,14 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
       i.progress = progress;
       i.sealed = sealed;
       i.isCommitted = committed;
-      i.active = !committed;
+      i.active = opened > 0;
       i.mode = params.mode;
       i.installFlags = params.installFlags;
       i.installReason = params.installReason;
       i.sizeBytes = params.sizeBytes;
       i.appPackageName = params.appPackageName;
+      i.appIcon = params.appIcon;
+      i.appLabel = params.appLabel;
       i.originatingUid = params.originatingUid;
       i.createdMillis = created;
       i.updatedMillis = created;
@@ -205,6 +253,26 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
         throw new IllegalArgumentException("Invalid name: " + name);
       }
       return new File(stage, name);
+    }
+
+    void open() {
+      boolean first;
+      synchronized (this) {
+        first = opened++ == 0;
+      }
+      if (first) notifyCallbacks("onSessionActiveChanged", id, true);
+    }
+
+    /** computeProgressLocked: what the installer has written is 80 % of it. */
+    private void progress(float client, boolean force) {
+      float now;
+      synchronized (this) {
+        clientProgress = client;
+        progress = Math.max(0f, Math.min(client * 0.8f, 0.8f)) + (committed ? 0.1f : 0f);
+        if (!force && progress - reported < 0.01) return;
+        reported = now = progress;
+      }
+      notifyCallbacks("onSessionProgressChanged", id, now);
     }
 
     private void assertOpen() {
@@ -242,32 +310,65 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
 
     public void removeSplit(String splitName) {
       assertOpen();
+      if (params.appPackageName == null) throw new IllegalStateException("Must specify package name to remove a split");
+      removed.add(splitName);
+    }
+
+    /** PackageInstaller.Session.setAppMetadata: a file beside the APKs, which getNames does not tell of. */
+    public ParcelFileDescriptor openWriteAppMetadata() throws java.io.IOException {
+      return openWrite(APP_METADATA, 0, -1);
+    }
+
+    public ParcelFileDescriptor getAppMetadataFd() throws java.io.IOException {
+      return file(APP_METADATA).isFile() ? openRead(APP_METADATA) : null;
+    }
+
+    public void removeAppMetadata() {
+      assertOpen();
+      file(APP_METADATA).delete();
+    }
+
+    /** The checksums an installer knows for one of its files: that file must be there at the commit. */
+    public void setChecksums(String name, android.content.pm.Checksum[] checksums, byte[] signature) {
+      if (checksums.length == 0) return;
+      assertOpen();
+      if (!checked.add(name)) throw new IllegalStateException("Duplicate checksums.");
     }
 
     public String[] getNames() {
       String[] names = stage.list();
-      return names != null ? names : new String[0];
+      if (names == null) return new String[0];
+      List<String> out = new ArrayList<>(java.util.Arrays.asList(names));
+      out.remove(APP_METADATA);
+      return out.toArray(new String[0]);
     }
 
     public void setClientProgress(float p) {
-      progress = p;
+      progress(p, p == 0);
     }
 
     public void addClientProgress(float p) {
-      progress += p;
+      progress(clientProgress + p, false);
     }
 
     public void seal() {
       sealed = true;
     }
 
-    public void close() {}
+    public void close() {
+      boolean last;
+      synchronized (this) {
+        last = opened > 0 && --opened == 0;
+      }
+      if (last) notifyCallbacks("onSessionActiveChanged", id, false);
+    }
 
     public void abandon() {
       synchronized (sessions) {
-        sessions.remove(id);
+        if (sessions.remove(id) == null) return;
       }
       delete(stage);
+      notifyCallbacks("onSessionFinished", id, false);
     }
 
     public boolean isMultiPackage() {
@@ -298,6 +399,7 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
         committed = true;
         receiver = statusReceiver;
       }
+      progress(1f, true);
       // PackageInstallerSession.computeUserActionRequirement: an installer holding
       // INSTALL_PACKAGES installs without asking.
       if (uid == SYSTEM_UID || uid == 0 || granted("android.permission.INSTALL_PACKAGES", uid)) {
@@ -313,24 +415,124 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
       send(fillIn);
     }
 
-    /** installPackageLI for the session's APK; the result to the receiver, then PACKAGE_ADDED. */
-    void install() {
-      File apk = null;
+    private java.io.IOException invalid(String why) {
+      return new java.io.IOException("INSTALL_FAILED_INVALID_APK: " + why);
+    }
+
+    /**
+     * PackageInstallerSession.validateApkInstallLocked: leaves in the stage directory only the APKs
+     * of the new version, under their names, and the metadata file. An installer names its files as
+     * it likes: what an APK is stands in its manifest. Returns the package.
+     */
+    private String validate() throws java.io.IOException {
+      java.util.Map<String, File> parts = new java.util.HashMap<>();  // by split name; "" is the base
+      boolean splitRequired = false;
+      String name = null;
+      long version = 0;
       File[] files = stage.listFiles();
-      if (files != null) {
-        for (File f : files) if (f.getName().endsWith(".apk")) apk = f;
+      for (File f : files != null ? files : new File[0]) {
+        if (f.getName().equals(APP_METADATA)) continue;
+        checked.remove(f.getName());
+        // Beside the APKs an installer writes files for ART (base.dm) and fs-verity (base.apk.idsig),
+        // of no use here. A name without extension is an APK's too.
+        if (f.getName().endsWith(".dm") || f.getName().endsWith(".idsig") || f.getName().endsWith(".fsv_sig")
+            || f.getName().endsWith(".prof")) {
+          f.delete();
+          continue;
+        }
+        Object lite;
+        try {
+          lite = aa.host.Reflect.callStatic(PackageParser.class, "parseApkLite", f, 0);
+        } catch (RuntimeException e) {
+          throw invalid("Failed to parse " + f + ": " + (e.getCause() != null ? e.getCause() : e));
+        }
+        String apkPackage = (String) aa.host.Reflect.get(lite, "packageName");
+        long apkVersion = ((long) (Integer) aa.host.Reflect.get(lite, "versionCodeMajor") << 32)
+            | ((Integer) aa.host.Reflect.get(lite, "versionCode") & 0xffffffffL);
+        String split = (String) aa.host.Reflect.get(lite, "splitName");
+        if (name == null) {
+          name = apkPackage;
+          version = apkVersion;
+        }
+        if (!name.equals(apkPackage)) throw invalid(f + " package " + apkPackage + " inconsistent with " + name);
+        if (params.appPackageName != null && !params.appPackageName.equals(apkPackage)) {
+          throw invalid(f + " specified package " + params.appPackageName + " inconsistent with " + apkPackage);
+        }
+        if (version != apkVersion) throw invalid(f + " version code " + apkVersion + " inconsistent with " + version);
+        if (parts.put(split == null ? "" : split, f) != null) throw invalid("Split " + split + " was defined multiple times");
+        if (split == null) splitRequired = (Boolean) aa.host.Reflect.get(lite, "isSplitRequired");
       }
-      if (apk == null) {
-        finish(STATUS_FAILURE_INVALID, INSTALL_FAILED_INVALID_APK, "INSTALL_FAILED_INVALID_APK: No packages staged", null);
-        return;
+      if (!checked.isEmpty()) {
+        throw new java.io.IOException("INSTALL_FAILED_SESSION_INVALID: Invalid checksum name(s): " + String.join(",", checked));
       }
+      if (parts.isEmpty() && removed.isEmpty()) throw invalid("Session: " + id + ". No packages staged in " + stage);
+      boolean inherit = params.mode == MODE_INHERIT_EXISTING;
+      if (!inherit && !parts.containsKey("")) throw invalid("Full install must include a base package");
+      if (!inherit && splitRequired && parts.size() <= 1) {
+        throw new java.io.IOException("INSTALL_FAILED_MISSING_SPLIT: Missing split for " + name);
+      }
+      // Two passes: a file may already have the name another one is to take.
+      java.util.Map<File, File> renamed = new java.util.HashMap<>();
+      int n = 0;
+      for (Map.Entry<String, File> part : parts.entrySet()) {
+        File aside = new File(stage, "part" + n++ + ".tmp");
+        rename(part.getValue(), aside);
+        renamed.put(aside, new File(stage, fileName(part.getKey())));
+      }
+      for (Map.Entry<File, File> r : renamed.entrySet()) rename(r.getKey(), r.getValue());
+      if (!inherit) return name;
+      if (name == null) name = params.appPackageName;
+      List<File> existing = packages.installedApks(name);
+      if (existing == null) throw invalid("Missing existing base package");
+      for (File f : existing) {
+        File target = new File(stage, f.getName());
+        if (target.exists()) continue;
+        boolean gone = false;
+        for (String split : removed) gone |= f.getName().equals(fileName(split));
+        if (!gone) copy(f, target);
+      }
+      return name;
+    }
+
+    /** ApkLiteParseUtils.splitNameToFileName. */
+    private String fileName(String split) throws java.io.IOException {
+      String file = split.isEmpty() ? "base.apk" : "split_" + split + ".apk";
+      if (file.indexOf('/') >= 0 || file.indexOf('\0') >= 0) throw invalid("Invalid filename: " + file);
+      return file;
+    }
+
+    private void rename(File from, File to) throws java.io.IOException {
+      if (!from.renameTo(to)) throw new java.io.IOException("INSTALL_FAILED_INTERNAL_ERROR: " + from + " -> " + to);
+    }
+
+    private void copy(File from, File to) throws java.io.IOException {
+      byte[] buf = new byte[1 << 18];
+      try (java.io.InputStream in = new java.io.FileInputStream(from);
+           java.io.OutputStream out = new java.io.FileOutputStream(to)) {
+        for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+      }
+    }
+
+    /** installPackageLI for the session's APKs; the result to the receiver, then PACKAGE_ADDED. */
+    void install() {
       PackageParser.Package installed;
+      boolean update;
       try {
-        installed = packages.install(apk);
+        String name = validate();
+        synchronized (packages) {
+          String[] names = stage.list();
+          if (names != null) java.util.Arrays.sort(names);
+          System.err.println("I/PackageManager: [AnyAndroid] installation de " + String.join(", ", names != null ? names : new String[0]));
+          update = packages.isInstalled(name);
+          installed = packages.install(stage, installer);
+        }
       } catch (java.io.IOException | RuntimeException e) {
         String message = String.valueOf(e.getMessage());
-        int status = message.startsWith("INSTALL_FAILED_DUPLICATE_PACKAGE") ? STATUS_FAILURE_CONFLICT : STATUS_FAILURE_INVALID;
-        finish(status, INSTALL_FAILED_INVALID_APK, message, null);
+        System.err.println("W/PackageManager: [AnyAndroid] installation refusée : " + message);
+        int legacy = legacyStatus(message);
+        int status = (Integer) aa.host.Reflect.callStatic(aa.host.Reflect.type("android.content.pm.PackageManager"),
+            "installStatusToPublicStatus", legacy);
+        finish(status, legacy, message, null);
         return;
       }
       if (installed == null) {
@@ -345,7 +547,19 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
         Intent added = new Intent("android.intent.action.PACKAGE_ADDED");
         aa.host.Reflect.call(added, "setData", android.net.Uri.parse("package:" + installed.packageName));
         added.putExtra("android.intent.extra.UID", installed.applicationInfo.uid);
+        if (update) added.putExtra("android.intent.extra.REPLACING", true);
         am.sendSystemBroadcast(added);
+      }
+    }
+
+    /** The PackageManager constant that begins the message. */
+    private int legacyStatus(String message) {
+      int colon = message.indexOf(':');
+      try {
+        return (Integer) aa.host.Reflect.getStatic(aa.host.Reflect.type("android.content.pm.PackageManager"),
+            message.substring(0, Math.max(colon, 0)));
+      } catch (RuntimeException e) {
+        return INSTALL_FAILED_INVALID_APK;
       }
     }
 
@@ -361,6 +575,7 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
       fillIn.putExtra(EXTRA_STATUS_MESSAGE, message);
       fillIn.putExtra(EXTRA_LEGACY_STATUS, legacyStatus);
       send(fillIn);
+      notifyCallbacks("onSessionFinished", id, status == STATUS_SUCCESS);
     }
 
     private void send(Intent fillIn) {

@@ -1,3 +1,3 @@
 package android.content.pm;
 
-public interface IPackageInstallerCallback {}
+public interface IPackageInstallerCallback extends android.os.IInterface {}

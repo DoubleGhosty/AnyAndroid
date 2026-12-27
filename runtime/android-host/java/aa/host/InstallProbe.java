@@ -12,12 +12,51 @@ import java.lang.reflect.Method;
  * pushed to /sdcard/install-me.apk written through Session.openWrite, commit with a PendingIntent
  * of a receiver of the application, then, on STATUS_SUCCESS, PackageManager.getPackageInfo of the
  * new package and its launch intent started: the installed application runs in its own process.
+ * An application of several APKs (e2e process-install-splits) has /sdcard/install-me-*.apk too, in
+ * the same session; those of /sdcard/install-more come in a second one, which inherits the
+ * installed APKs (MODE_INHERIT_EXISTING), as a store adds a part of an application.
  * Each line is what the application sees; the run ends 25 s after the launch (endFromProbe).
  */
 public final class InstallProbe {
   private InstallProbe() {}
 
   private static final String ACTION = "aa.host.INSTALL_STATUS";
+  private static final java.util.List<String> events = new java.util.ArrayList<>();
+  private static boolean inherited;
+
+  /** What PackageInstaller.registerSessionCallback tells, in order; the progress as a percentage. */
+  private static final class Events extends android.content.pm.PackageInstaller.SessionCallback {
+    private static void add(String event) {
+      synchronized (events) {
+        events.add(event);
+      }
+    }
+
+    @Override
+    public void onCreated(int sessionId) {
+      add("créée");
+    }
+
+    @Override
+    public void onBadgingChanged(int sessionId) {
+      add("présentation");
+    }
+
+    @Override
+    public void onActiveChanged(int sessionId, boolean active) {
+      add(active ? "ouverte" : "refermée");
+    }
+
+    @Override
+    public void onProgressChanged(int sessionId, float progress) {
+      add(Math.round(progress * 100) + " %");
+    }
+
+    @Override
+    public void onFinished(int sessionId, boolean success) {
+      add(success ? "réussie" : "échouée");
+    }
+  }
 
   public static Object run(Object app) throws Exception {
     Class<?> context = Class.forName("android.content.Context");
@@ -40,9 +79,18 @@ public final class InstallProbe {
     Method register = context.getMethod("registerReceiver", android.content.BroadcastReceiver.class,
         Class.forName("android.content.IntentFilter"), String.class, Class.forName("android.os.Handler"), int.class);
     register.invoke(app, receiver, filter, null, handler, 4 /* RECEIVER_NOT_EXPORTED */);
+    Object installer = Reflect.call(Reflect.call(app, "getPackageManager"), "getPackageInstaller");
+    // On a thread of their own: the receiver's waits for the last of them.
+    Object eventThread = Reflect.newInstance(Class.forName("android.os.HandlerThread"), "InstallEvents");
+    Reflect.call(eventThread, "start");
+    Reflect.call(installer, "registerSessionCallback", new Events(),
+        Reflect.newInstance(Class.forName("android.os.Handler"), Reflect.call(eventThread, "getLooper")));
     Thread t = new Thread(() -> {
       try {
-        install(app);
+        java.util.List<File> apks = new java.util.ArrayList<>();
+        apks.add(new File("/sdcard/install-me.apk"));
+        for (File f : apks("/sdcard")) if (f.getName().startsWith("install-me-")) apks.add(f);
+        install(app, apks, null);
       } catch (Throwable e) {
         while (e instanceof java.lang.reflect.InvocationTargetException && e.getCause() != null) e = e.getCause();
         System.out.println("installation : échec " + e);
@@ -53,22 +101,39 @@ public final class InstallProbe {
     return Boolean.FALSE;  // the run goes on: the status, then the installed application
   }
 
-  private static void install(Object app) throws Exception {
+  private static java.util.List<File> apks(String dir) {
+    File[] files = new File(dir).listFiles();
+    java.util.List<File> out = new java.util.ArrayList<>();
+    if (files != null) for (File f : files) if (f.getName().endsWith(".apk")) out.add(f);
+    java.util.Collections.sort(out);
+    return out;
+  }
+
+  /** A session of these APKs; `inherit`: the installed package it completes, or null. */
+  private static void install(Object app, java.util.List<File> apks, String inherit) throws Exception {
     Object pm = Reflect.call(app, "getPackageManager");
     Object installer = Reflect.call(pm, "getPackageInstaller");
     Class<?> paramsClass = Class.forName("android.content.pm.PackageInstaller$SessionParams");
-    Object params = paramsClass.getConstructor(int.class).newInstance(1 /* MODE_FULL_INSTALL */);
+    // MODE_FULL_INSTALL, MODE_INHERIT_EXISTING.
+    Object params = paramsClass.getConstructor(int.class).newInstance(inherit == null ? 1 : 2);
+    if (inherit != null) Reflect.call(params, "setAppPackageName", inherit);
     int id = (Integer) installer.getClass().getMethod("createSession", paramsClass).invoke(installer, params);
     System.out.println("installation : session créée");
     Object session = installer.getClass().getMethod("openSession", int.class).invoke(installer, id);
-    File apk = new File("/sdcard/install-me.apk");
     Method openWrite = session.getClass().getMethod("openWrite", String.class, long.class, long.class);
-    long size = apk.length();
-    try (InputStream in = new FileInputStream(apk);
-         OutputStream out = (OutputStream) openWrite.invoke(session, "base.apk", 0L, size)) {
-      byte[] buf = new byte[65536];
-      for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
-      session.getClass().getMethod("fsync", OutputStream.class).invoke(session, out);
+    long size = 0;
+    for (int i = 0; i < apks.size(); i++) {
+      File apk = apks.get(i);
+      size += apk.length();
+      // The names of the parts are the installer's own.
+      String name = apks.size() == 1 && inherit == null ? "base.apk" : i + ".apk";
+      try (InputStream in = new FileInputStream(apk);
+           OutputStream out = (OutputStream) openWrite.invoke(session, name, 0L, apk.length())) {
+        byte[] buf = new byte[65536];
+        for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+        session.getClass().getMethod("fsync", OutputStream.class).invoke(session, out);
+      }
+      Reflect.call(session, "setStagingProgress", (i + 1f) / apks.size());
     }
     String[] names = (String[]) session.getClass().getMethod("getNames").invoke(session);
     System.out.println("installation : " + size + " octets écrits, fichiers " + String.join(",", names));
@@ -99,6 +164,22 @@ public final class InstallProbe {
     System.out.println("installation : " + pkg + " version " + info.getClass().getField("versionName").get(info) + ", uid "
         + ai.getClass().getField("uid").get(ai) + ", système " + ((flags & 1) != 0) + ", "
         + ai.getClass().getField("sourceDir").get(ai));
+    String[] splits = (String[]) info.getClass().getField("splitNames").get(info);
+    java.util.List<File> more = apks("/sdcard/install-more");
+    if (splits != null || !more.isEmpty()) {
+      System.out.println("installation : parties " + String.join(",", splits == null ? new String[0] : splits) + ", chemins "
+          + String.join(",", (String[]) ai.getClass().getField("splitSourceDirs").get(ai)) + ", ABI "
+          + Reflect.get(ai, "primaryCpuAbi") + ", installateur " + Reflect.call(pm, "getInstallerPackageName", pkg));
+    }
+    if (!more.isEmpty() && !inherited) {
+      inherited = true;
+      install(app, more, pkg);
+      return;
+    }
+    Thread.sleep(500);  // the last callback comes after the status
+    synchronized (events) {
+      System.out.println("installation : événements " + String.join(", ", events));
+    }
     android.content.Intent launch = (android.content.Intent) pm.getClass()
         .getMethod("getLaunchIntentForPackage", String.class).invoke(pm, pkg);
     System.out.println("installation : lancement " + (launch == null ? "introuvable" : "trouvé"));

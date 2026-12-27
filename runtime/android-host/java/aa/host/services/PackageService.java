@@ -230,17 +230,18 @@ public final class PackageService extends IPackageManager.Stub {
   }
 
   /**
-   * installPackageLI, reduced: `apk` (already checked by PackageInstallerService) becomes
-   * /data/app/&lt;package&gt;-1/base.apk; a new package is added to the index, an update replaces
-   * its APK and keeps its uid. Returns the parsed package, or throws with a PackageManager
-   * INSTALL_FAILED_* message.
+   * installPackageLI, reduced: the APKs of `stage`, named by PackageInstallerService as Android
+   * names them (base.apk, split_&lt;name&gt;.apk), become those of /data/app/&lt;package&gt;-1; a new
+   * package is added to the index, an update replaces the APKs and keeps the uid. The signatures
+   * are verified, and an update must come from the same signer and not go back in version. Returns
+   * the parsed package, or throws with a PackageManager INSTALL_* message.
    */
-  synchronized PackageParser.Package install(File apk) throws java.io.IOException {
+  synchronized PackageParser.Package install(File stage, String installer) throws java.io.IOException {
     PackageParser.Package parsed;
     try {
-      parsed = new PackageParser().parsePackage(apk, 0);
+      parsed = new PackageParser().parsePackage(stage, 0);
     } catch (PackageParser.PackageParserException e) {
-      throw new java.io.IOException("INSTALL_PARSE_FAILED_NOT_APK: Failed to parse " + apk + ": " + e);
+      throw new java.io.IOException("INSTALL_PARSE_FAILED_NOT_APK: Failed to parse " + stage + ": " + e);
     }
     String name = parsed.packageName;
     if (ours(name) || (systemIndexOf(name) >= 0 && !isInstalled(name))) {
@@ -248,39 +249,203 @@ public final class PackageService extends IPackageManager.Stub {
       // done here.
       throw new java.io.IOException("INSTALL_FAILED_DUPLICATE_PACKAGE: Package " + name + " is a system package");
     }
+    Object signing = verified(parsed);
+    PackageParser.Package previous = isInstalled(name) ? systemPackage(name) : null;
+    if (previous != null) assertUpdates(previous, parsed, signing);
     File dir = new File("/data/app/" + name + "-1");
     if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("INSTALL_FAILED_INSUFFICIENT_STORAGE: " + dir);
-    File target = new File(dir, "base.apk");
-    if (target.exists()) target.setWritable(true);  // an update replaces it
-    try (java.io.InputStream in = new java.io.FileInputStream(apk);
-         java.io.OutputStream out = new java.io.FileOutputStream(target)) {
-      byte[] buf = new byte[65536];
-      for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+    java.util.Set<String> kept = new java.util.HashSet<>();
+    File[] staged = stage.listFiles();
+    if (staged == null) throw new java.io.IOException("INSTALL_FAILED_INTERNAL_ERROR: " + stage);
+    byte[] buf = new byte[1 << 18];
+    for (File from : staged) {
+      File target = new File(dir, from.getName());
+      kept.add(from.getName());
+      if (target.exists()) target.setWritable(true);  // an update replaces it
+      try (java.io.InputStream in = new java.io.FileInputStream(from);
+           java.io.OutputStream out = new java.io.FileOutputStream(target)) {
+        for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+      }
+      // Read-only for the application, as installd leaves base.apk (system's, 0644): ART refuses
+      // code from a file its process can write ("Writable dex file … is not allowed").
+      target.setReadOnly();
     }
-    // Read-only for the application, as installd leaves base.apk (system's, 0644): ART refuses
-    // code from a file its process can write ("Writable dex file … is not allowed").
-    target.setReadOnly();
-    if (!isInstalled(name)) {
-      StringBuilder authorities = new StringBuilder();
-      for (PackageParser.Provider pr : parsed.providers) {
-        if (pr.info.authority != null) authorities.append(authorities.length() > 0 ? ";" : "").append(pr.info.authority);
+    // The parts of the previous version that this one does not have.
+    File[] present = dir.listFiles();
+    if (present != null) {
+      for (File f : present) {
+        if (kept.contains(f.getName()) || !f.isFile()) continue;
+        f.setWritable(true);
+        if (!f.delete()) System.err.println("W/PackageManager: [AnyAndroid] ancien fichier gardé : " + f);
       }
-      java.util.Set<String> actions = new java.util.LinkedHashSet<>(), serviceActions = new java.util.LinkedHashSet<>();
-      for (PackageParser.Activity a : parsed.activities) {
-        for (PackageParser.ActivityIntentInfo f : a.intents) for (int i = 0; i < f.countActions(); i++) actions.add(f.getAction(i));
-      }
-      for (PackageParser.Service sv : parsed.services) {
-        for (PackageParser.ServiceIntentInfo f : sv.intents) for (int i = 0; i < f.countActions(); i++) serviceActions.add(f.getAction(i));
-      }
-      String line = name + "\t" + target.getPath() + "\t" + authorities + "\t" + String.join(";", actions) + "\t"
-          + String.join(";", serviceActions) + "\n";
-      try (java.io.FileWriter w = new java.io.FileWriter(INSTALLED_LIST, true)) {
-        w.write(line);
-      }
-      systemIndex = null;  // read again with the new line
     }
+    if (installer != null) {
+      try (java.io.FileWriter w = new java.io.FileWriter(new File(dir, INSTALLER_FILE))) {
+        w.write(installer);
+      }
+    }
+    writeInstalled(name, indexLine(parsed, new File(dir, "base.apk")));
+    systemIndex = null;  // read again with the new line
     systemPackages.remove(name);
     return systemPackage(name);
+  }
+
+  /** The package that installed this one (PackageInstaller.SessionParams), beside its APKs. */
+  private static final String INSTALLER_FILE = "installer";
+
+  /** The line of an installed package in {@link #INSTALLED_LIST}. */
+  private static String indexLine(PackageParser.Package parsed, File base) {
+    StringBuilder authorities = new StringBuilder();
+    for (PackageParser.Provider pr : parsed.providers) {
+      if (pr.info.authority != null) authorities.append(authorities.length() > 0 ? ";" : "").append(pr.info.authority);
+    }
+    java.util.Set<String> actions = new java.util.LinkedHashSet<>(), serviceActions = new java.util.LinkedHashSet<>();
+    for (PackageParser.Activity a : parsed.activities) {
+      for (PackageParser.ActivityIntentInfo f : a.intents) for (int i = 0; i < f.countActions(); i++) actions.add(f.getAction(i));
+    }
+    for (PackageParser.Service sv : parsed.services) {
+      for (PackageParser.ServiceIntentInfo f : sv.intents) for (int i = 0; i < f.countActions(); i++) serviceActions.add(f.getAction(i));
+    }
+    return parsed.packageName + "\t" + base.getPath() + "\t" + authorities + "\t" + String.join(";", actions) + "\t"
+        + String.join(";", serviceActions);
+  }
+
+  /** The list with this package's line, at its place when it had one: the others' uids do not move. */
+  private static void writeInstalled(String name, String line) throws java.io.IOException {
+    List<String> lines = readInstalled();
+    boolean known = false;
+    for (int i = 0; i < lines.size(); i++) {
+      if (!lines.get(i).startsWith(name + "\t")) continue;
+      lines.set(i, line);
+      known = true;
+    }
+    if (!known) lines.add(line);
+    try (java.io.FileWriter w = new java.io.FileWriter(INSTALLED_LIST)) {
+      for (String l : lines) w.write(l + "\n");
+    }
+  }
+
+  /**
+   * The signatures of every APK of the package, verified, and the same in all of them
+   * (PackageParser.collectCertificates): its SigningDetails, null for a package without any
+   * signature. A phone refuses that one; here it installs, for an application one builds oneself.
+   */
+  private static Object verified(PackageParser.Package parsed) throws java.io.IOException {
+    try {
+      Reflect.callStatic(PackageParser.class, "collectCertificates", parsed, false);
+      return Reflect.get(parsed, "mSigningDetails");
+    } catch (RuntimeException e) {
+      Throwable cause = e;
+      while (cause.getCause() != null && !(cause instanceof PackageParser.PackageParserException)) cause = cause.getCause();
+      Object error = cause instanceof PackageParser.PackageParserException ? Reflect.get(cause, "error") : null;
+      if (Integer.valueOf(INSTALL_PARSE_FAILED_NO_CERTIFICATES).equals(error) && !claimsSignature(parsed)) {
+        System.err.println("W/PackageManager: [AnyAndroid] paquet sans signature installé : " + parsed.packageName);
+        return null;
+      }
+      throw new java.io.IOException((Integer.valueOf(-104).equals(error) ? "INSTALL_PARSE_FAILED_INCONSISTENT_CERTIFICATES: "
+          : "INSTALL_PARSE_FAILED_NO_CERTIFICATES: ") + cause.getMessage());
+    }
+  }
+
+  private static final int INSTALL_PARSE_FAILED_NO_CERTIFICATES = -103;
+
+  /** Whether an APK of the package has a signature, even a wrong one: a signing block, or a file of v1. */
+  private static boolean claimsSignature(PackageParser.Package parsed) throws java.io.IOException {
+    List<String> apks = new ArrayList<>();
+    apks.add((String) Reflect.get(parsed, "baseCodePath"));
+    String[] splits = (String[]) Reflect.get(parsed, "splitCodePaths");
+    if (splits != null) apks.addAll(java.util.Arrays.asList(splits));
+    for (String apk : apks) {
+      try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(apk)) {
+        for (java.util.Enumeration<? extends java.util.zip.ZipEntry> e = zip.entries(); e.hasMoreElements(); ) {
+          String entry = e.nextElement().getName().toUpperCase(java.util.Locale.ROOT);
+          if (entry.startsWith("META-INF/") && (entry.endsWith(".SF") || entry.endsWith(".RSA") || entry.endsWith(".DSA")
+              || entry.endsWith(".EC"))) {
+            return true;
+          }
+        }
+      }
+      try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(apk, "r")) {
+        // The signing block ends with its magic just before the central directory, whose offset is
+        // in the last record of the file.
+        int tail = (int) Math.min(f.length(), 65557);
+        byte[] end = new byte[tail];
+        f.seek(f.length() - tail);
+        f.readFully(end);
+        for (int i = tail - 22; i >= 0; i--) {
+          if (end[i] != 'P' || end[i + 1] != 'K' || end[i + 2] != 5 || end[i + 3] != 6) continue;
+          long directory = (end[i + 16] & 0xffL) | (end[i + 17] & 0xffL) << 8 | (end[i + 18] & 0xffL) << 16
+              | (end[i + 19] & 0xffL) << 24;
+          byte[] magic = new byte[16];
+          if (directory < 16 || directory > f.length()) return true;  // not a sound APK
+          f.seek(directory - 16);
+          f.readFully(magic);
+          if (new String(magic, java.nio.charset.StandardCharsets.ISO_8859_1).equals("APK Sig Block 42")) return true;
+          break;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** verifySignatures, then checkDowngrade: whether `parsed` may replace `previous`. */
+  private void assertUpdates(PackageParser.Package previous, PackageParser.Package parsed, Object signing)
+      throws java.io.IOException {
+    String name = parsed.packageName;
+    ensureCertificates(previous);
+    Object before = Reflect.get(previous, "mSigningDetails");
+    boolean signed = before != null && Reflect.get(before, "signatures") != null;
+    final int installedData = 1, rollback = 8;  // SigningDetails.CertCapabilities
+    if (signed && (signing == null || !((Boolean) Reflect.call(signing, "checkCapability", before, installedData)
+        || (Boolean) Reflect.call(before, "checkCapability", signing, rollback)))) {
+      throw new java.io.IOException("INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package " + name
+          + " signatures do not match newer version; ignoring!");
+    }
+    long old = (Long) Reflect.call(previous, "getLongVersionCode"), next = (Long) Reflect.call(parsed, "getLongVersionCode");
+    if (next < old) {
+      throw new java.io.IOException("INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected: Update version code " + next
+          + " is older than current " + old);
+    }
+  }
+
+  /** The APKs of an installed package: its base and its splits; null when it is not installed. */
+  synchronized List<File> installedApks(String packageName) {
+    if (!isInstalled(packageName)) return null;
+    List<File> out = new ArrayList<>();
+    File[] files = new File(systemIndex()[systemIndexOf(packageName)][1]).getParentFile().listFiles();
+    if (files != null) for (File f : files) if (f.getName().endsWith(".apk")) out.add(f);
+    return out;
+  }
+
+  /**
+   * What PackageManagerService completes for a package of several APKs (its splits: a feature,
+   * the resources of a language or of a density, the native code of an ABI), for LoadedApk to
+   * take code, resources and libraries from all of them.
+   */
+  private static void attachSplits(PackageParser.Package p) {
+    String[] paths = (String[]) Reflect.get(p, "splitCodePaths");
+    if (paths == null || paths.length == 0) return;
+    Reflect.set(p.applicationInfo, "splitNames", Reflect.get(p, "splitNames"));
+    Reflect.call(p, "setApplicationInfoSplitCodePaths", (Object) paths);
+    Reflect.call(p, "setApplicationInfoSplitResourcePaths", (Object) paths);
+  }
+
+  /** PackageAbiHelper.derivePackageAbi: the first ABI of the device that the APKs have libraries for. */
+  private static String abi(List<File> apks) {
+    boolean arm64 = false;
+    for (File apk : apks) {
+      try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(apk)) {
+        for (java.util.Enumeration<? extends java.util.zip.ZipEntry> e = zip.entries(); e.hasMoreElements(); ) {
+          String entry = e.nextElement().getName();
+          if (!entry.endsWith(".so")) continue;
+          if (entry.startsWith("lib/x86_64/")) return "x86_64";
+          if (entry.startsWith("lib/arm64-v8a/")) arm64 = true;
+        }
+      } catch (java.io.IOException e) {
+        System.err.println("W/PackageManager: [AnyAndroid] APK illisible : " + apk + " : " + e);
+      }
+    }
+    return arm64 ? "arm64-v8a" : "x86_64";
   }
 
   private int systemIndexOf(String packageName) {
@@ -325,7 +490,9 @@ public final class PackageService extends IPackageManager.Stub {
     if (i < 0) return null;
     String apk = systemIndex()[i][1];
     try {
-      PackageParser.Package p = new PackageParser().parsePackage(new File(apk), 0);
+      boolean installed = apk.startsWith("/data/app/");
+      // An installed application is a directory: its base APK and its splits.
+      PackageParser.Package p = new PackageParser().parsePackage(installed ? new File(apk).getParentFile() : new File(apk), 0);
       // What PackageManagerService completes for a system package: uid, paths, flags,
       // process names, data directories of user 0.
       ApplicationInfo ai = p.applicationInfo;
@@ -340,15 +507,16 @@ public final class PackageService extends IPackageManager.Stub {
       if (withApplication) nativeMountPackageData(p.packageName);
       ai.sourceDir = apk;
       ai.publicSourceDir = apk;
-      boolean installed = apk.startsWith("/data/app/");
+      attachSplits(p);
       // Its own process (ADR-012: exec image:<APK>, or data:<APK> for an installed one) serves the APK's x86_64 libraries at
       // /data/app/<package>/lib/x86_64, as for the application: GmsCore's NativeHotLoader loads
       // libgmscore from there (the image has no lib directory beside the APK).
-      ai.nativeLibraryDir = "/data/app/" + p.packageName + "/lib/x86_64";
+      String abi = installed ? abi(installedApks(p.packageName)) : "x86_64";
+      ai.nativeLibraryDir = "/data/app/" + p.packageName + "/lib/" + (abi.equals("x86_64") ? abi : "arm64");
       // Its ABI (PackageAbiHelper): LoadedApk.makePaths then searches "<apk>!/lib/x86_64", where a
       // system application keeps its libraries uncompressed (GmsCore's conscrypt), in its own
       // process and in another that loads its code (ADR-012).
-      Reflect.set(ai, "primaryCpuAbi", "x86_64");
+      Reflect.set(ai, "primaryCpuAbi", abi);
       if (!installed) ai.flags |= FLAG_SYSTEM;
       if (apk.contains("/priv-app/")) Reflect.set(ai, "privateFlags", (Integer) Reflect.get(ai, "privateFlags") | PRIVATE_FLAG_PRIVILEGED);
       if (ai.processName == null) ai.processName = p.packageName;
@@ -1132,21 +1300,35 @@ public final class PackageService extends IPackageManager.Stub {
     return new ParceledListSlice<>(list);
   }
 
+  /** The package whose session installed this one, null for the others. */
+  private synchronized String installerOf(String packageName) {
+    if (!isInstalled(packageName)) return null;
+    File f = new File(new File(systemIndex()[systemIndexOf(packageName)][1]).getParentFile(), INSTALLER_FILE);
+    if (!f.isFile()) return null;
+    try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f))) {
+      return r.readLine();
+    } catch (java.io.IOException e) {
+      return null;
+    }
+  }
+
   /**
-   * No installer: the application was installed by AnyAndroid (as by adb) and the system
-   * packages come with the image. An unknown package is refused, as PackageManagerService does.
+   * The installer of an application installed at run time. None for the launched application,
+   * installed by AnyAndroid (as by adb), nor for the system packages, which come with the image. An
+   * unknown package is refused, as PackageManagerService does.
    */
   public String getInstallerPackageName(String packageName) {
     if (!"android".equals(packageName) && anyPackage(packageName) == null) {
       throw new IllegalArgumentException("Unknown package: " + packageName);
     }
-    return null;
+    return installerOf(packageName);
   }
 
-  /** The install source of a package: none (no initiating, originating or installing package); null if unknown. */
+  /** The install source of a package: that installer, which started the session too; null if unknown. */
   public android.content.pm.InstallSourceInfo getInstallSourceInfo(String packageName, int userId) {
     if (!"android".equals(packageName) && anyPackage(packageName) == null) return null;
-    return new android.content.pm.InstallSourceInfo(null, null, null, null);
+    String installer = installerOf(packageName);
+    return new android.content.pm.InstallSourceInfo(installer, null, null, installer);
   }
 
   @Override
