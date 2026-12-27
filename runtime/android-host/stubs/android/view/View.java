@@ -22,6 +22,18 @@ public class View {
   public final int getHeight() {
     throw new RuntimeException("stub");
   }
+  public void setVisibility(int visibility) {
+    throw new RuntimeException("stub");
+  }
+  public void setBackgroundColor(int color) {
+    throw new RuntimeException("stub");
+  }
+  public void invalidateDrawable(android.graphics.drawable.Drawable drawable) {
+    throw new RuntimeException("stub");
+  }
+  public void onFrameRateHint(android.graphics.drawable.Drawable who, float fps) {
+    throw new RuntimeException("stub");
+  }
   public void invalidate() {
     throw new RuntimeException("stub");
   }

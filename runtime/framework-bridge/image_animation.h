@@ -124,9 +124,10 @@ class EncodedImage {
   // That region of the first image, reduced to `size`. As decode for the rest.
   CodecResult decode_region(const Rect& region, Size size, Alpha alpha, void* pixels, size_t row_bytes);
 
-  // Gives Skia's decoder away, for a player written on it (SkAnimatedImage). Nothing but the
-  // destructor may be called afterwards.
+  // Gives Skia's decoder away, for a player written on it (SkAnimatedImage). Nothing but can_decode
+  // and the destructor may be called afterwards.
   std::unique_ptr<SkAndroidCodec> take_codec();
+  bool can_decode() const { return codec_ != nullptr; }  // false once it is taken
 
  private:
   explicit EncodedImage(std::unique_ptr<SkAndroidCodec> codec);

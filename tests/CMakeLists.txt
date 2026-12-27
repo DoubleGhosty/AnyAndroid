@@ -500,6 +500,19 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${image_push}
              ${S}/hello-dex.apk aa.host.ImagesProbe)
+      # AnimatedImageDrawable in an ImageView of a real window (AnimatedImageProbe): a GIF of three
+      # images of 1.5 s played twice, each colour waited for on the screen in turn, then the green
+      # window that onAnimationEnd asks for (a colour missed or skipped fails wait-pixel). Then the same
+      # file reduced, cropped, with a PostProcessor (the white band of the last frame), without end:
+      # hidden, then stopped, it asks for no drawing. And android.graphics.Movie, off screen.
+      set(colour "wait-pixel 540 900")
+      set(once "${colour} #FD0000 60000\n${colour} #00FE00 60000\n${colour} #0000FE 60000")
+      aa_e2e(process-animated-image CODE 0 GOLDEN process-animated-image.txt
+        FRAME 1080x1920 "540,480,#204060" "540,1310,#FFFFFF" "540,1560,#FFFFFF" "540,1590,#204060"
+        ARGS exec --input "after-frames 1\n${once}\n${once}\nwait-pixel 540 1880 #006400 60000\nwait-pixel 540 1880 #204060 90000\nquit"
+             --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX} ${image_push}
+             --push ${E}/data/media/image-colours-24x16.gif=/data/local/tmp/image-colours-24x16.gif
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.AnimatedImageProbe)
       # J3: the platform's services and natives as an application reaches them (PlatformProbe, run
       # in platform-demo's process once its activity is in the foreground): ShortcutManager,
       # sync adapters and settings, the content cache, StatsManager, SubscriptionManager,

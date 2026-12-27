@@ -29,6 +29,7 @@
 #include "bionic/bionic.h"
 #include "dex-engine/jni.h"
 
+#include "framework-bridge/framework_images.h"
 #include "framework-bridge/handles.h"
 #include "framework-bridge/image_animation.h"
 #include "framework-bridge/native_memory.h"
@@ -1604,7 +1605,8 @@ Handle build_decoder_instance(Runtime& rt, std::shared_ptr<ImageDecoderState> de
                               {lo(handle), hi(handle),
                                swaps_sides(dec->decoded.origin) ? dec->decoded.height : dec->decoded.width,
                                swaps_sides(dec->decoded.origin) ? dec->decoded.width : dec->decoded.height,
-                               0, uint32_t(dec->decoded.has_nptc ? 1 : 0),
+                               dec->decoded.codec && dec->decoded.codec->animated() ? 1u : 0u,
+                               uint32_t(dec->decoded.has_nptc ? 1 : 0),
                                mime_type, kNull, padding_rect});
 
   rt::Class* cls = rt.find_class("Landroid/graphics/ImageDecoder;");
@@ -1650,6 +1652,7 @@ Handle image_decoder_bitmap(Runtime& rt, const std::shared_ptr<ImageDecoderState
   const PngDecoded& d = dec->decoded;
   auto illegal_state = [&](const char* message) { rt.throw_new("Ljava/lang/IllegalStateException;", message); };
   if (target.w <= 0 || target.h <= 0) illegal_state("Could not scale to target size!");
+  if (d.codec && !d.codec->can_decode()) illegal_state("[AnyAndroid] ImageDecoder déjà pris par un AnimatedImageDrawable");
   const Size upright = swaps_sides(d.origin) ? Size{target.h, target.w} : target;  // in the file's orientation
   Size decoded = upright;
   const int32_t sample = sample_size_for(d, decoded);
@@ -1724,10 +1727,7 @@ Handle image_decoder_bitmap(Runtime& rt, const std::shared_ptr<ImageDecoderState
   if (post_process) {
     rt::GlobalRef keep(rt, result);
     Handle canvas = construct(rt, "Landroid/graphics/Canvas;", "(Landroid/graphics/Bitmap;)V", {result});
-    rt::Object* o = rt.object(java_decoder);
-    rt::Method* method = o->klass->declared_method("postProcessAndRelease", "(Landroid/graphics/Canvas;)I");
-    const uint32_t args[] = {java_decoder, canvas};
-    const int32_t format = int32_t(rt.invoke(method, args, 2));
+    const int32_t format = post_process_and_release(rt, java_decoder, canvas);
     constexpr int32_t kUnknown = 0, kTranslucent = -3, kOpaque = -1;  // PixelFormat
     if (format != kUnknown && format != kTranslucent && format != kOpaque) {
       rt.throw_new("Ljava/lang/IllegalArgumentException;", "invalid return from postProcess: " + std::to_string(format));
@@ -2379,12 +2379,27 @@ bitmap_hooks(rt::Runtime& rt) {
   return {get, unlock};
 }
 
+std::shared_ptr<EncodedImage> image_decoder_codec(rt::Runtime& rt, int64_t handle) {
+  std::shared_ptr<EncodedImage> codec = decoder(rt, handle)->decoded.codec;
+  return codec && codec->can_decode() ? codec : nullptr;
+}
+
+int32_t post_process_and_release(rt::Runtime& rt, Handle image_decoder, Handle canvas) {
+  rt::Object* o = rt.object(image_decoder);
+  rt::Method* method = o->klass->declared_method("postProcessAndRelease", "(Landroid/graphics/Canvas;)I");
+  const uint32_t args[] = {image_decoder, canvas};
+  return int32_t(rt.invoke(method, args, 2));
+}
+
+std::vector<uint8_t> read_input_stream(rt::Runtime& rt, Handle stream) { return read_stream(rt, stream, kNull); }
+
 void register_framework_images(rt::NativeRegistry& r) {
   register_nine_patch(r);
   register_bitmap_factory(r);
   register_region_decoder(r);
   register_bitmap(r);
   register_image_decoder(r);
+  register_framework_animated_images(r);
 }
 
 }  // namespace aa::bridge

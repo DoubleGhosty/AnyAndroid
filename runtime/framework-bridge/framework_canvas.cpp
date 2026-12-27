@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "framework-bridge/framework_images.h"
 #include "framework-bridge/handles.h"
 #include "framework-bridge/skia_bridge.h"
 #include "include/core/SkBitmap.h"
@@ -110,7 +111,9 @@ struct CanvasState {
   std::mutex lock;
   PixelTarget target;  // keeps the pixels alive while the canvas draws into them
   SkBitmap bitmap;
-  std::unique_ptr<SkPictureRecorder> recorder;  // RecordingCanvas: the display list being recorded
+  // RecordingCanvas: the display list being recorded; or a plain picture (record_picture).
+  std::unique_ptr<SkPictureRecorder> recorder;
+  bool display_list = false;
   CanvasPtr canvas;
   struct SaveRec {
     int save_count;
@@ -137,17 +140,19 @@ struct CanvasState {
     }
     canvas = CanvasPtr(new SkCanvas(bitmap), CanvasDeleter{true});
     recorder.reset();
+    display_list = false;
     save_stack.clear();
     clip_stack.clear();
   }
 
   // RecordingCanvas (SkiaRecordingCanvas::initDisplayList): a fresh display list of the size of
   // the node, recorded as an SkPicture.
-  void start_recording(int32_t width, int32_t height) {
+  void start_recording(int32_t width, int32_t height, bool for_node = true) {
     canvas.reset();
     target = PixelTarget{};
     bitmap.reset();
     recorder = std::make_unique<SkPictureRecorder>();
+    display_list = for_node;
     SkCanvas* c = recorder->beginRecording(SkRect::MakeWH(float(std::max(width, 0)), float(std::max(height, 0))));
     canvas = CanvasPtr(c, CanvasDeleter{false});
     save_stack.clear();
@@ -1530,6 +1535,32 @@ void register_framework_canvas(rt::NativeRegistry& r) {
 
 void with_skia_canvas(Runtime& rt, int64_t handle, const std::function<void(SkCanvas*)>& fn) {
   draw(rt, handle, [&](CanvasState& c) { fn(c.canvas.get()); });
+}
+
+sk_sp<SkPicture> record_picture(Runtime& rt, int32_t width, int32_t height,
+                                const std::function<void(int64_t)>& draw_into) {
+  auto state = std::make_shared<CanvasState>();  // outlives its handle, which the Canvas releases
+  state->start_recording(width, height, false);
+  draw_into(canvases().add(state));
+  std::lock_guard<std::mutex> guard(state->lock);
+  return state->finish_recording();
+}
+
+bool canvas_is_display_list(Runtime& rt, int64_t handle) {
+  bool result = false;
+  draw(rt, handle, [&](CanvasState& c) { result = c.display_list; });
+  return result;
+}
+
+void draw_canvas_image(Runtime& rt, int64_t handle, const sk_sp<SkImage>& image, float left, float top,
+                       int64_t paint) {
+  std::optional<SkiaPaint> p;
+  if (paint != 0) p = skia_paint_of(rt, paint);
+  draw(rt, handle, [&](CanvasState& c) {
+    c.apply_looper(p ? &*p : nullptr, [&](const SkiaPaint& q) {
+      c.canvas->drawImage(image, left, top, q.sampling(), &q.paint);
+    });
+  });
 }
 
 }  // namespace aa::bridge

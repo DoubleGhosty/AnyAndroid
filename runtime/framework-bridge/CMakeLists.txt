@@ -1,9 +1,11 @@
 add_library(aa_bridge STATIC
   android_app.cpp
+  animated_image.cpp
   android_res.cpp
   android_webkit.cpp
   android_widget.cpp
   bridge.cpp
+  framework_animated_image.cpp
   framework_appmem.cpp
   framework_canvas.cpp
   framework_effects.cpp

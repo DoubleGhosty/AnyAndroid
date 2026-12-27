@@ -8,6 +8,9 @@ public final class ImageDecoder implements AutoCloseable {
     public android.util.Size getSize() {
       throw new RuntimeException("stub");
     }
+    public boolean isAnimated() {
+      throw new RuntimeException("stub");
+    }
     public String getMimeType() {
       throw new RuntimeException("stub");
     }
@@ -38,6 +41,13 @@ public final class ImageDecoder implements AutoCloseable {
     throw new RuntimeException("stub");
   }
   public static Bitmap decodeBitmap(Source src, OnHeaderDecodedListener listener)
+      throws java.io.IOException {
+    throw new RuntimeException("stub");
+  }
+  public static android.graphics.drawable.Drawable decodeDrawable(Source src) throws java.io.IOException {
+    throw new RuntimeException("stub");
+  }
+  public static android.graphics.drawable.Drawable decodeDrawable(Source src, OnHeaderDecodedListener listener)
       throws java.io.IOException {
     throw new RuntimeException("stub");
   }

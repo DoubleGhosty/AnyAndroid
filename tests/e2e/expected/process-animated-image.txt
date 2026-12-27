@@ -1,0 +1,25 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+Movie 48x32, 600 ms, opaque false : true C6E72A50 true AC1D8EFC true 3F023185 true C6E72A50 true 3F023185
+Movie coupé : 0x0, 0 ms ; pas un GIF : null
+WebP d'une image : BitmapDrawable
+image/gif, animé true
+image 24x16, répétitions 1, en marche false
+onFrameRateHint 0.667
+onAnimationStart, en marche true
+onAnimationEnd, en marche false, après cinq images de 1,5 s
+image 32x32, répétitions 1, en marche false
+onFrameRateHint 0.667
+onAnimationStart, en marche true
+visible : dessins demandés true
+cachée : dessins demandés en 3 s 0
+de nouveau visible : dessins demandés true
+onFrameRateHint 0.000
+onAnimationEnd, en marche false
+arrêtée : dessins demandés en 3 s 0

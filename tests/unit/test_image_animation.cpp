@@ -1,4 +1,5 @@
-// GIF and WebP by Android's decoders (framework-bridge/image_animation.h).
+// GIF and WebP by Android's decoders (framework-bridge/image_animation.h), and their players,
+// AnimatedImageDrawable and Movie (framework-bridge/animated_image.h).
 //
 // The expected values never come from the code under test: they are worked out by hand on the small
 // files built here, whose drawing the test spells out letter by letter, or measured with FFmpeg
@@ -25,11 +26,20 @@
 #include <string>
 #include <vector>
 
+#include "framework-bridge/animated_image.h"
 #include "framework-bridge/image_animation.h"
+#include "include/core/SkBitmap.h"
+#include "include/core/SkBlendMode.h"
+#include "include/core/SkCanvas.h"
+#include "include/core/SkColorFilter.h"
+#include "include/core/SkImageInfo.h"
+#include "include/core/SkRect.h"
 #include "test.h"
 
+using aa::bridge::AnimatedImage;
 using aa::bridge::CodecResult;
 using aa::bridge::EncodedImage;
+using aa::bridge::GifMovie;
 
 namespace {
 
@@ -602,4 +612,207 @@ TEST(image_animation_long_restore_chain) {
     CHECK_EQ(letters(canvas(*image, 19999)), std::string("GR"));
   });
   CHECK(time < 20);
+}
+
+// --- AnimatedImageDrawable and Movie (framework-bridge/animated_image.h) ---------------------------
+
+namespace {
+
+constexpr int64_t kMs = 1000000;
+
+std::unique_ptr<AnimatedImage> animated(const Bytes& file, int width, int height, SkIRect crop) {
+  auto image = open(file);
+  return AnimatedImage::make(*image, width, height, crop, nullptr, nullptr, false);
+}
+
+// What it draws at `now` on a clear canvas, and the delay it gives.
+std::string drawn(AnimatedImage& image, int width, int height, int64_t now, int64_t& next) {
+  Pixels pixels(size_t(width) * size_t(height), 0);
+  auto canvas = SkCanvas::MakeRasterDirect(SkImageInfo::Make(width, height, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
+                                           pixels.data(), size_t(width) * 4);
+  next = image.draw(canvas.get(), now);
+  return letters(pixels);
+}
+
+std::string movie_at(GifMovie& movie, uint32_t ms) {
+  movie.set_time(ms);
+  const SkBitmap& b = movie.bitmap();
+  CHECK(b.readyToDraw());
+  Pixels p;
+  for (int y = 0; y < b.height(); ++y) for (int x = 0; x < b.width(); ++x) p.push_back(*b.getAddr32(x, y));
+  return letters(p);
+}
+
+}  // namespace
+
+// AnimatedImageDrawable::drawStaging, the times worked out from its source.
+TEST(animated_image_plays_in_time) {
+  // Shown 50 ms, 100 ms (0 in the file: at most 10 ms counts as 100 for a GIF) and 2 s, twice.
+  auto image = animated(gif(4, 1, {{0, 0, 4, 1, "RRRR", 1, 5}, {0, 0, 4, 1, "GGGG", 1, 0}, {0, 0, 4, 1, "BBBB", 1, 200}}, 1), 4,
+                        1, SkIRect::MakeWH(4, 1));
+  CHECK(image != nullptr);
+  std::vector<float> rates;
+  image->set_frame_rate_listener([&](float fps) { rates.push_back(fps); });
+  CHECK_EQ(image->repetition_count(), 1);
+  CHECK(!image->running());
+  struct Step { int64_t ms; const char* shown; int64_t next; };
+  int64_t next = 0;
+  auto play = [&](int64_t start, const std::vector<Step>& steps) {
+    for (const Step& s : steps) {
+      CHECK_EQ(drawn(*image, 4, 1, start + s.ms * kMs, next), std::string(s.shown));
+      CHECK_EQ(next, s.next);
+    }
+  };
+  const int64_t start = 5000 * kMs;
+  play(start - 1000 * kMs, {{0, "RRRR", 0}, {500, "RRRR", 0}});  // not started: no next drawing
+  CHECK(image->start());
+  CHECK(!image->start());
+  play(start, {{0, "RRRR", 50}, {49, "RRRR", 1}, {50, "GGGG", 100}, {60, "GGGG", 90}, {150, "BBBB", 2000},
+               {2150, "RRRR", 50}, {2200, "GGGG", 100}, {2300, "BBBB", -1}, {2301, "BBBB", 0}});
+  CHECK(!image->running());
+  CHECK(!image->stop());
+  // Again, from the first image. Hidden for ten seconds, it does not skip: the next image is shown
+  // for its whole duration.
+  CHECK(image->start());
+  play(start + 60000 * kMs, {{0, "RRRR", 50}, {10000, "GGGG", 100}, {10100, "BBBB", 2000}});
+  CHECK(image->stop());
+  play(start + 80000 * kMs, {{0, "BBBB", 0}});
+  // start tells the rate before going back to the first image: after the end, the duration is
+  // SkAnimatedImage::kFinished (-1), which HWUI divides by all the same.
+  CHECK((rates == std::vector<float>{20.0f, 0.0f, -1000.0f, 0.0f}));
+  // Without end, then once.
+  image->set_repetition_count(-1);
+  CHECK(image->start());
+  play(start + 90000 * kMs, {{0, "RRRR", 50}, {50, "GGGG", 100}, {150, "BBBB", 2000}, {2150, "RRRR", 50}, {2200, "GGGG", 100},
+                             {2300, "BBBB", 2000}, {4300, "RRRR", 50}});
+  CHECK(image->stop());
+  image->set_repetition_count(0);
+  CHECK(image->start());
+  play(start + 99000 * kMs, {{0, "RRRR", 50}, {50, "GGGG", 100}, {150, "BBBB", -1}});
+  // Drawn less than a millisecond before the next image, it still asks for a drawing (0: stopped).
+  CHECK(image->start());
+  play(start + 110000 * kMs, {{0, "RRRR", 50}});
+  CHECK_EQ(drawn(*image, 4, 1, start + 110050 * kMs - 1, next), std::string("RRRR"));
+  CHECK_EQ(next, int64_t(1));
+}
+
+TEST(animated_image_properties) {
+  const Bytes file = gif(4, 1, {{0, 0, 4, 1, "RGBW"}, {0, 0, 4, 1, "WWWW"}});
+  int64_t next = 0;
+  auto image = animated(file, 4, 1, SkIRect::MakeWH(4, 1));
+  image->set_mirrored(true);
+  CHECK_EQ(drawn(*image, 4, 1, 0, next), std::string("WBGR"));
+  image->set_mirrored(false);
+  image->set_bounds(SkRect::MakeXYWH(1, 1, 8, 2));  // twice as large, elsewhere
+  CHECK(image->filter_bitmap());  // SkAnimatedImage's default
+  CHECK(image->set_filter_bitmap(false));
+  CHECK(!image->set_filter_bitmap(false));
+  CHECK(!image->filter_bitmap());
+  CHECK_EQ(drawn(*image, 10, 4, 0, next), std::string("...........RRGGBBWW..RRGGBBWW..........."));
+  CHECK(image->set_filter_bitmap(true));
+  CHECK(image->filter_bitmap());
+  auto cropped = animated(file, 4, 1, SkIRect::MakeXYWH(1, 0, 2, 1));
+  CHECK_EQ(drawn(*cropped, 3, 1, 0, next), std::string("GB."));
+  cropped->set_color_filter(SkColorFilters::Blend(SK_ColorRED, SkBlendMode::kSrcIn));
+  CHECK_EQ(drawn(*cropped, 3, 1, 0, next), std::string("RR."));
+  cropped->set_alpha(128);
+  Pixels p(1);
+  auto canvas = SkCanvas::MakeRasterDirect(SkImageInfo::Make(1, 1, kRGBA_8888_SkColorType, kPremul_SkAlphaType), p.data(), 4);
+  cropped->draw(canvas.get(), 0);
+  CHECK_EQ(p[0], 0x80000080u);
+  CHECK_EQ(cropped->alpha(), 128);
+  // Three bitmaps of 4 x 1, four when an image restores the one before; more than the pixels alone.
+  const size_t keep = animated(file, 4, 1, SkIRect::MakeWH(4, 1))->byte_size();
+  const size_t restore = animated(gif(4, 1, {{0, 0, 4, 1, "RGBW"}, {0, 0, 4, 1, "WWWW", 3}}), 4, 1, SkIRect::MakeWH(4, 1))->byte_size();
+  CHECK_EQ(restore - keep, size_t(16));
+  CHECK(animated(file, 4, 1, SkIRect::MakeWH(5, 1)) == nullptr);
+  CHECK(animated(gif(65535, 65535, {{0, 0, 1, 1, "R"}, {0, 0, 1, 1, "G"}}), 1, 1, SkIRect::MakeWH(1, 1)) == nullptr);
+}
+
+// GIFMovie.cpp's composition, which is not that of the other test on the same images: the canvas
+// starts in the background colour of the palette (9, 9, 9) when the first image has no transparent
+// entry, and a cleared rectangle takes the low byte of that colour everywhere, alpha included.
+TEST(animated_image_movie) {
+  const std::vector<GifFrame> frames = {{0, 0, 4, 3, "RRRRRRRRRRRR", 1, 5}, {1, 1, 2, 2, "G..G", 3, 6}, {0, 0, 2, 2, "BBBB", 2, 7},
+                                        {3, 2, 1, 1, "W", 1, 0}, {0, 0, 1, 3, "G.G", 0, 200, false, true}};
+  const Bytes file = gif(4, 3, frames, 0);
+  auto movie = GifMovie::open(file);
+  CHECK(movie != nullptr);
+  CHECK_EQ(movie->width(), 4);
+  CHECK_EQ(movie->height(), 3);
+  CHECK_EQ(movie->duration(), 2180u);
+  CHECK_EQ(movie_at(*movie, 0), std::string("RRRRRRRRRRRR"));
+  CHECK(!movie->set_time(50));  // the last instant of the first image
+  CHECK(movie->set_time(51));
+  CHECK(!movie->set_time(51));
+  CHECK_EQ(movie_at(*movie, 51), std::string("RRRRRGRRRRGR"));
+  CHECK_EQ(movie_at(*movie, 111), std::string("BBRRBBRRRRRR"));
+  CHECK_EQ(movie_at(*movie, 181), std::string("G?RR??RRGRRW"));
+  CHECK_EQ(*movie->bitmap().getAddr32(1, 0), 0x09090909u);
+  CHECK_EQ(movie_at(*movie, 0), std::string("RRRRRRRRRRRR"));  // backwards: from the start
+  CHECK_EQ(movie_at(*movie, uint32_t(-5)), std::string("G?RR??RRGRRW"));  // no later than the duration
+  // The first image leaves the background visible, or nothing when it has a transparent entry.
+  auto small = GifMovie::open(gif(3, 1, {{1, 0, 1, 1, "R"}}));
+  CHECK_EQ(movie_at(*small, 0), std::string("?R?"));
+  CHECK_EQ(*small->bitmap().getAddr32(0, 0), 0xFF090909u);
+  CHECK_EQ(movie_at(*GifMovie::open(gif(3, 1, {{1, 0, 2, 1, ".R"}})), 0), std::string("..R"));
+  // An image that sticks out is cut, where Wuffs makes the canvas larger.
+  auto out = GifMovie::open(gif(2, 1, {{0, 0, 2, 1, "RR"}, {1, 0, 2, 2, "GBWW"}, {5, 0, 1, 1, "W"}}));
+  CHECK_EQ(out->width(), 2);
+  CHECK_EQ(movie_at(*out, 200), std::string("RG"));
+  CHECK_EQ(movie_at(*out, 300), std::string("RG"));
+  // giflib reads the file to its trailer or not at all.
+  for (size_t n = 6; n < file.size(); ++n) {
+    auto cut = GifMovie::open(Bytes(file.begin(), file.begin() + std::ptrdiff_t(n)));
+    CHECK(cut != nullptr);
+    CHECK_EQ(cut->width(), 0);
+    CHECK_EQ(cut->duration(), 0u);
+    CHECK(!cut->bitmap().readyToDraw());
+  }
+  CHECK(GifMovie::open(Bytes(file.begin(), file.begin() + 5)) == nullptr);
+  CHECK(GifMovie::open(sample("image-48x32.webp")) == nullptr);
+  // The sample of FFmpeg: every image as FFmpeg gives it.
+  auto real = GifMovie::open(sample("image-48x32.gif"));
+  CHECK_EQ(real->duration(), 600u);
+  const uint64_t expected[] = {0xae23e8894a5f1e98, 0xae23e8894a5f1e98, 0x1ab3af9ade4e24b1,
+                               0x1ab3af9ade4e24b1, 0x3abbe95f0242042e, 0x3abbe95f0242042e};
+  for (int i = 0; i < 6; ++i) {
+    real->set_time(uint32_t(i * 100 + 50));
+    const auto* p = static_cast<const uint32_t*>(real->bitmap().getPixels());
+    CHECK_EQ(fnv(Pixels(p, p + 48 * 32)), expected[i]);
+  }
+}
+
+TEST(animated_image_hostile_files) {
+  // An image of 65535 x 65535 in a few bytes, then a screen as large around a small one.
+  Bytes huge = gif(4, 4, {{0, 0, 1, 1, "R"}});
+  const size_t descriptor = 13 + 24 + 8;
+  CHECK_EQ(int(huge[descriptor]), 0x2C);
+  for (size_t i = 5; i < 9; ++i) huge[descriptor + i] = 0xFF;
+  CHECK_EQ(GifMovie::open(huge)->width(), 0);
+  auto screen = GifMovie::open(gif(65535, 65535, {{0, 0, 1, 1, "R"}}));
+  CHECK_EQ(screen->width(), 65535);
+  CHECK(!screen->bitmap().readyToDraw());
+  std::mt19937 random(1227);
+  const Bytes file = sample("image-48x32.gif");
+  for (int round = 0; round < 800; ++round) {
+    Bytes b = file;
+    for (int k = 1 + int(random() % 3); k > 0; --k) b[random() % b.size()] = uint8_t(random());
+    if (auto movie = GifMovie::open(b); movie && int64_t(movie->width()) * movie->height() < 1 << 20) {
+      for (uint32_t ms : {0u, 250u, 600u, 100u}) {
+        movie->set_time(ms);
+        movie->bitmap();
+      }
+    }
+    auto image = open(b);
+    if (!image || int64_t(image->size().width) * image->size().height > 1 << 20) continue;
+    const auto size = image->size();
+    auto drawable = AnimatedImage::make(*image, size.width, size.height, SkIRect::MakeWH(size.width, size.height), nullptr,
+                                        nullptr, false);
+    if (!drawable) continue;
+    drawable->start();
+    Pixels p(16);
+    auto canvas = SkCanvas::MakeRasterDirect(SkImageInfo::Make(4, 4, kRGBA_8888_SkColorType, kPremul_SkAlphaType), p.data(), 16);
+    for (int64_t t = 1; t < 12; ++t) drawable->draw(canvas.get(), t * 100000 * kMs);
+  }
 }
