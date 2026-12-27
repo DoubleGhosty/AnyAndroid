@@ -754,10 +754,48 @@ public final class PackageService extends IPackageManager.Stub {
   private static final long MATCH_DIRECT_BOOT_UNAWARE = 0x40000, MATCH_DIRECT_BOOT_AWARE = 0x80000;
   /** PackageManager.MATCH_DISABLED_COMPONENTS, MATCH_DISABLED_UNTIL_USED_COMPONENTS. */
   private static final long MATCH_DISABLED_COMPONENTS = 0x200, MATCH_DISABLED_UNTIL_USED_COMPONENTS = 0x8000;
-  /** The states set by setComponentEnabledSetting, and the application's. */
-  /** By "package/class" for components, by package for applications (theirs and the system's). */
-  private final java.util.Map<String, Integer> componentStates = new java.util.HashMap<>();
-  private final java.util.Map<String, Integer> applicationStates = new java.util.HashMap<>();
+  /**
+   * The states set by setComponentEnabledSetting, by "package/class", and by
+   * setApplicationEnabledSetting, by package. They outlive the process, as in Android's
+   * package-restrictions.xml: GmsCore enables its screens once, when a module is new, and counts on
+   * finding them so ever after. A line of the file is a key, a tabulation and the state.
+   */
+  private final java.util.Map<String, Integer> componentStates = new java.util.TreeMap<>();
+  private final java.util.Map<String, Integer> applicationStates = new java.util.TreeMap<>();
+  private static final File RESTRICTIONS = new File("/data/system/package-restrictions.list");
+
+  {
+    try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(RESTRICTIONS))) {
+      for (String line; (line = r.readLine()) != null; ) {
+        int tab = line.indexOf('\t');
+        if (tab < 0) continue;
+        String key = line.substring(0, tab);
+        (key.indexOf('/') < 0 ? applicationStates : componentStates).put(key, Integer.parseInt(line.substring(tab + 1)));
+      }
+    } catch (java.io.FileNotFoundException e) {
+      // Nothing was ever set.
+    } catch (java.io.IOException | NumberFormatException e) {
+      System.err.println("W/PackageManager: [AnyAndroid] " + RESTRICTIONS + " : " + e);
+    }
+  }
+
+  private void writeRestrictions() {
+    File next = new File(RESTRICTIONS.getPath() + ".new");
+    try (java.io.FileWriter w = new java.io.FileWriter(next)) {
+      for (java.util.Map<String, Integer> states : java.util.Arrays.asList(applicationStates, componentStates)) {
+        for (java.util.Map.Entry<String, Integer> e : states.entrySet()) w.write(e.getKey() + "\t" + e.getValue() + "\n");
+      }
+    } catch (java.io.IOException e) {
+      return;  // no /data/system: the states stay in memory
+    }
+    if (!next.renameTo(RESTRICTIONS)) System.err.println("W/PackageManager: [AnyAndroid] " + RESTRICTIONS + " non écrit");
+  }
+
+  /** A new state, DEFAULT being none; written when it changes something. */
+  private synchronized void setState(java.util.Map<String, Integer> states, String key, int state) {
+    Integer before = state == STATE_DEFAULT ? states.remove(key) : states.put(key, state);
+    if (state != (before == null ? STATE_DEFAULT : before)) writeRestrictions();
+  }
 
   /**
    * PackageUserStateUtils.isEnabled: an explicit state wins; by default the component follows
@@ -835,6 +873,25 @@ public final class PackageService extends IPackageManager.Stub {
    */
   public void setComponentEnabledSetting(ComponentName componentName, int newState, int flags, int userId,
       String callingPackage) {
+    setState(componentStates, checkComponentState(componentName, newState), newState);
+  }
+
+  /** Several at once (PackageManager.ComponentEnabledSetting): all of them, or none if one is refused. */
+  public void setComponentEnabledSettings(List settings, int userId, String callingPackage) {
+    if (settings == null || settings.isEmpty()) throw new IllegalArgumentException("The list of enabled settings is empty");
+    java.util.Map<String, Integer> states = new java.util.LinkedHashMap<>();
+    for (Object setting : settings) {
+      ComponentName name = (ComponentName) Reflect.call(setting, "getComponentName");
+      int state = (Integer) Reflect.call(setting, "getEnabledState");
+      if (states.put(checkComponentState(name, state), state) != null) {
+        throw new IllegalArgumentException("The component " + name + " is duplicated");
+      }
+    }
+    for (java.util.Map.Entry<String, Integer> e : states.entrySet()) setState(componentStates, e.getKey(), e.getValue());
+  }
+
+  /** What setEnabledSettings refuses; the component's key otherwise. */
+  private String checkComponentState(ComponentName componentName, int newState) {
     if (newState != STATE_DEFAULT && newState != STATE_ENABLED && newState != STATE_DISABLED) {
       throw new IllegalArgumentException("Invalid new component state: " + newState);
     }
@@ -845,10 +902,7 @@ public final class PackageService extends IPackageManager.Stub {
     if (!hasComponent(pkgName, className)) {
       throw new IllegalArgumentException("Component class " + className + " does not exist in " + pkgName);
     }
-    String key = pkgName + "/" + className;
-    synchronized (this) {
-      if (newState == STATE_DEFAULT) componentStates.remove(key); else componentStates.put(key, newState);
-    }
+    return pkgName + "/" + className;
   }
 
   /** setEnabledSettings for the application: any of the five states. */
@@ -859,9 +913,7 @@ public final class PackageService extends IPackageManager.Stub {
     }
     enforceEnabledSettingCaller(packageName);
     if (anyPackage(packageName) == null) throw new IllegalArgumentException("Unknown package: " + packageName);
-    synchronized (this) {
-      applicationStates.put(packageName, newState);
-    }
+    setState(applicationStates, packageName, newState);
   }
 
   private void enforceEnabledSettingCaller(String packageName) {
