@@ -986,6 +986,10 @@ SOCKET new_win_socket(int af, int type, int protocol) {
 }
 
 void do_bind(Runtime& rt, NetSocket& s, const Endpoint& e) {
+  // Linux keeps the ports below 1024 for root (CAP_NET_BIND_SERVICE).
+  if (const int port = ntohs(reinterpret_cast<const sockaddr_in*>(&e.ss)->sin_port); port && port < 1024) {
+    throw_errno(rt, "bind", lx::kEACCES);
+  }
   if (bind(s.handle(), reinterpret_cast<const sockaddr*>(&e.ss), e.len) == SOCKET_ERROR) {
     throw_errno(rt, "bind", linux_errno(WSAGetLastError()));
   }

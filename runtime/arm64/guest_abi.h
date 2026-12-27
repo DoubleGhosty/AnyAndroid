@@ -24,7 +24,7 @@ bool guest_indirect_result(std::string_view name);
 struct ByValue {
   uint8_t index = 0, words = 0;
 };
-constexpr uint8_t kMaxByValueWords = 8;
+constexpr uint8_t kMaxByValueWords = 10;
 ByValue guest_by_value(std::string_view name);
 
 // A system call of AArch64 code (SVC #0: the number in X8, the arguments in X0-X5) with the

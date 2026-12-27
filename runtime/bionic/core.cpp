@@ -55,6 +55,8 @@ const Table& table() {
     add_pthread(t);
     add_mman(t);
     add_net(t);
+    add_resolver(t);
+    add_netdb(t);
     add_process(t);
     add_children(t);
     add_signals(t);

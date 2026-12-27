@@ -501,6 +501,17 @@ TEST(arm64_child_processes) {  // ndk_children.c
   });
 }
 
+TEST(arm64_dns_and_hosts) {  // ndk_dns.c
+  with_library("libaa_arm64ndk_dns.so", "dns", [&](const elf::Library& lib) {
+    test::write_hosts(*bionic::process().vfs);
+    std::string failed;  // the functions, with the line of the check
+    for (const char* name : {"names", "texts", "queries", "thread_state", "unnamed_address", "hosts", "services", "dispatch", "addresses"}) {
+      if (const int32_t line = int32_t(call(lib, name))) failed += std::string(name) + " " + std::to_string(line) + " ";
+    }
+    CHECK_EQ(failed, std::string());
+  });
+}
+
 TEST(arm64_whole_signals) {  // ndk_signals.c
   with_library("libaa_arm64ndk_signals.so", "signals", [&](const elf::Library& lib) {
     std::string failed;  // the functions, with the line of the check

@@ -24,6 +24,7 @@ add_library(aa_bionic STATIC
   math.cpp
   math_long.cpp
   net.cpp
+  netdb.cpp
   options.cpp
   paths.cpp
   process.cpp
@@ -32,6 +33,7 @@ add_library(aa_bionic STATIC
   zlib_stream.cpp
   gzfile.cpp
   regex.cpp
+  resolver.cpp
   mman.cpp
   pthread.cpp
   random.cpp
@@ -51,7 +53,7 @@ add_library(aa_bionic STATIC
   users.cpp
   wide.cpp)
 target_link_libraries(aa_bionic PUBLIC aa_elf aa_vfs aa_common)
-target_link_libraries(aa_bionic PRIVATE aa_miniz)
+target_link_libraries(aa_bionic PRIVATE aa_miniz aa_dns)
 if(WIN32)
   target_link_libraries(aa_bionic PRIVATE bcrypt synchronization quadmath ws2_32)
 endif()

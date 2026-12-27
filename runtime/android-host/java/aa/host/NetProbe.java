@@ -95,6 +95,11 @@ public final class NetProbe {
         stats.getMethod("clearThreadStatsTag").invoke(null);
       }
     });
+    check("port réservé", () -> {
+      try (ServerSocket server = new ServerSocket(80, 1, LOOPBACK)) {
+        return "ouvert";
+      }
+    });
     check("délai de lecture", () -> {
       try (ServerSocket server = new ServerSocket(0, 1, LOOPBACK);
            Socket client = new Socket(LOOPBACK, server.getLocalPort());

@@ -94,6 +94,18 @@ int AA_SYSV g_open(const char* path, int flags, unsigned mode) {
 int AA_SYSV g_openat(int dirfd, const char* path, int flags, unsigned mode) {
   return shim<OpenatFn>("openat")(dirfd, path, to_x86_flags(flags), mode);
 }
+// nsdispatch: the callbacks take a va_list, here AAPCS64's, all of its arguments on the "stack" it points to.
+int AA_SYSV g_nsdispatch(void* result, const void* table, const char* database, const char* method, const void* sources,
+                         uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+  if (!database || !method || !sources) return 2;  // NS_UNAVAIL
+  const uint64_t arguments[] = {a0, a1, a2, a3, a4, a5, a6, a7};
+  const struct {
+    const void *stack, *gr_top, *vr_top;
+    int32_t gr_offs, vr_offs;
+  } list{arguments, nullptr, nullptr, 0, 0};
+  return shim<int(AA_SYSV*)(void*, const void*, const void*, const void*, size_t)>("nsdispatch$va")(result, table, sources, &list,
+                                                                                                   sizeof list);
+}
 int AA_SYSV g_spawn_addopen(void* actions, int fd, const char* path, int flags, unsigned mode) {
   return shim<int(AA_SYSV*)(void*, int, const char*, int, unsigned)>("posix_spawn_file_actions_addopen")(
       actions, fd, path, to_x86_flags(flags), mode);
@@ -349,6 +361,7 @@ uintptr_t guest_override(std::string_view name) {
         {"fstatat", f(&g_fstatat)},     {"fstatat64", f(&g_fstatat)},     {"open", f(&g_open)},
         {"open64", f(&g_open)},         {"openat", f(&g_openat)},         {"openat64", f(&g_openat)},
         {"posix_spawn_file_actions_addopen", f(&g_spawn_addopen)},
+        {"nsdispatch", f(&g_nsdispatch)},
         {"__open_2", f(&g_open_2)},     {"__openat_2", f(&g_openat_2)},   {"fcntl", f(&g_fcntl)},
         {"epoll_ctl", f(&g_epoll_ctl)}, {"epoll_wait", f(&g_epoll_wait)}, {"epoll_pwait", f(&g_epoll_pwait)},
         {"epoll_pwait64", f(&g_epoll_pwait)}, {"epoll_pwait2", f(&g_epoll_pwait2)}, {"epoll_pwait2_64", f(&g_epoll_pwait2)},
@@ -378,6 +391,7 @@ bool guest_indirect_result(std::string_view name) { return name == "mallinfo"; }
 ByValue guest_by_value(std::string_view name) {
   // media_status_t (AMediaCodec*, AMediaCodecOnAsyncNotifyCallback /* four pointers */, void*)
   if (name == "AMediaCodec_setAsyncNotifyCallback") return {1, 4};
+  if (name == "ns_msg_getflag") return {0, 10};  // ns_msg
   return {};
 }
 

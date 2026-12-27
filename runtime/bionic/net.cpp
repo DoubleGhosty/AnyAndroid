@@ -23,7 +23,6 @@
 #include <memory>
 #include <mutex>
 #include <span>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -96,6 +95,24 @@ bool hold(int fd, Held& h) {
 
 int wsa_fail(bool sending = false) { return fail(linux_errno(WSAGetLastError(), sending)); }
 
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
+// Whether a datagram socket hears that nobody listens where it sent: on Linux, once it is connected.
+void hear_unreachable(SOCKET s, bool on) {
+  BOOL report = on;
+  DWORD returned = 0;
+  WSAIoctl(s, SIO_UDP_CONNRESET, &report, sizeof report, nullptr, 0, &returned, nullptr, nullptr);
+}
+// The errno of a failed transfer: that of a datagram nobody listens for is ECONNREFUSED on Linux.
+int transfer_fail(const Held& h, int e, bool sending) {
+  if (h.ours && h.ours->type_ == lx::kSockDgram) {
+    if (e == WSAECONNRESET) return fail(lx::kECONNREFUSED);
+    if (e == WSAENOTCONN && sending) return fail(89);  // EDESTADDRREQ
+  }
+  return fail(linux_errno(e, sending));
+}
+
 int install(std::shared_ptr<Socket> sock, int flags) {
   if (flags & kONonblock) {
     u_long on = 1;
@@ -117,6 +134,16 @@ bool to_win(const void* addr, uint32_t len, sockaddr_storage& out, int& out_len)
   out.ss_family = ADDRESS_FAMILY(w);
   out_len = int(len);
   return true;
+}
+// Linux sends what is for 0.0.0.0 or :: to this machine.
+void this_machine(sockaddr_storage& to) {
+  if (to.ss_family == AF_INET) {
+    auto& a = reinterpret_cast<sockaddr_in&>(to).sin_addr;
+    if (a.s_addr == htonl(INADDR_ANY)) a.s_addr = htonl(INADDR_LOOPBACK);
+  } else if (to.ss_family == AF_INET6) {
+    auto& a = reinterpret_cast<sockaddr_in6&>(to).sin6_addr;
+    if (IN6_IS_ADDR_UNSPECIFIED(&a)) a = in6addr_loopback;
+  }
 }
 void to_linux(const sockaddr* sa, int sa_len, void* addr, uint32_t* len) {
   if (!addr || !len) return;
@@ -173,6 +200,7 @@ int AA_SYSV bi_socket(int domain, int type, int protocol) {
   ensure_winsock();
   SOCKET s = ::socket(::aa::linuxnet::win_family(domain), type, protocol);
   if (s == INVALID_SOCKET) return wsa_fail();
+  if (type == lx::kSockDgram) hear_unreachable(s, false);
   return install(std::make_shared<Socket>(s, domain, type, protocol), flags);
 }
 
@@ -183,6 +211,8 @@ int AA_SYSV bi_bind(int fd, const void* addr, uint32_t len) {
   sockaddr_storage ss;
   int n;
   if (!to_win(addr, len, ss, n)) return fail(lx::kEAFNOSUPPORT);
+  // Linux keeps the ports below 1024 for root (CAP_NET_BIND_SERVICE).
+  if (const int port = ntohs(reinterpret_cast<sockaddr_in*>(&ss)->sin_port); port && port < 1024) return fail(kEACCES);
   return ::bind(h.s, reinterpret_cast<sockaddr*>(&ss), n) == SOCKET_ERROR ? wsa_fail() : 0;
 }
 
@@ -193,10 +223,21 @@ int AA_SYSV bi_connect(int fd, const void* addr, uint32_t len) {
   sockaddr_storage ss;
   int n;
   if (!to_win(addr, len, ss, n)) return fail(lx::kEAFNOSUPPORT);
+  const bool datagrams = h.ours && h.ours->type_ == lx::kSockDgram;
+  if (datagrams && ss.ss_family == AF_UNSPEC) {  // no peer any more: Windows' connect to no address
+    ss = {};
+    ss.ss_family = ADDRESS_FAMILY(::aa::linuxnet::win_family(h.ours->family_));
+    n = ss.ss_family == AF_INET ? int(sizeof(sockaddr_in)) : int(sizeof(sockaddr_in6));
+    ::connect(h.s, reinterpret_cast<sockaddr*>(&ss), n);
+    hear_unreachable(h.s, false);
+    return 0;
+  }
+  this_machine(ss);
   if (::connect(h.s, reinterpret_cast<sockaddr*>(&ss), n) == SOCKET_ERROR) {
     int e = WSAGetLastError();
     return fail(e == WSAEWOULDBLOCK ? lx::kEINPROGRESS : linux_errno(e));
   }
+  if (datagrams) hear_unreachable(h.s, true);
   return 0;
 }
 
@@ -262,9 +303,10 @@ int64_t AA_SYSV bi_sendto(int fd, const void* buf, size_t n, int flags, const vo
   sockaddr_storage ss;
   int sl = 0;
   if (addr && !to_win(addr, len, ss, sl)) return fail(lx::kEAFNOSUPPORT);
+  if (addr) this_machine(ss);
   int r = addr ? ::sendto(h.s, static_cast<const char*>(buf), int(n), win_flags(flags), reinterpret_cast<sockaddr*>(&ss), sl)
                : ::send(h.s, static_cast<const char*>(buf), int(n), win_flags(flags));
-  return r == SOCKET_ERROR ? wsa_fail(true) : r;
+  return r == SOCKET_ERROR ? transfer_fail(h, WSAGetLastError(), true) : r;
 }
 int64_t AA_SYSV bi_send(int fd, const void* buf, size_t n, int flags) { return bi_sendto(fd, buf, n, flags, nullptr, 0); }
 
@@ -285,7 +327,7 @@ int64_t AA_SYSV bi_recvfrom(int fd, void* buf, size_t n, int flags, void* addr, 
   if (r == SOCKET_ERROR) {
     int e = WSAGetLastError();
     if (e == WSAEMSGSIZE) return int64_t(n);  // a datagram cut to the buffer, as Linux returns it
-    return fail(linux_errno(e));
+    return transfer_fail(h, e, false);
   }
   if (addr) to_linux(reinterpret_cast<sockaddr*>(&ss), sl, addr, len);
   return r;
@@ -354,10 +396,11 @@ int64_t AA_SYSV bi_sendmsg(int fd, const Msghdr* m, int flags) {
   sockaddr_storage ss;
   int sl = 0;
   if (m->name && !to_win(m->name, m->namelen, ss, sl)) return fail(lx::kEAFNOSUPPORT);
+  if (m->name) this_machine(ss);
   DWORD sent = 0;
   if (WSASendTo(h.s, b.data(), DWORD(b.size()), &sent, DWORD(win_flags(flags)), m->name ? reinterpret_cast<sockaddr*>(&ss) : nullptr,
                 sl, nullptr, nullptr) == SOCKET_ERROR) {
-    return wsa_fail(true);
+    return transfer_fail(h, WSAGetLastError(), true);
   }
   return int64_t(sent);
 }
@@ -407,7 +450,7 @@ int64_t AA_SYSV bi_recvmsg(int fd, Msghdr* m, int flags) {
   if (WSARecvFrom(h.s, b.data(), DWORD(b.size()), &got, &wflags, m->name ? reinterpret_cast<sockaddr*>(&ss) : nullptr,
                   m->name ? &sl : nullptr, nullptr, nullptr) == SOCKET_ERROR) {
     int e = WSAGetLastError();
-    if (e != WSAEMSGSIZE) return fail(linux_errno(e));
+    if (e != WSAEMSGSIZE) return transfer_fail(h, e, false);
     m->flags |= kMsgTrunc;
     for (const auto& w : b) got += w.len;
   }
@@ -848,38 +891,15 @@ static_assert(sizeof(Addrinfo) == 48);
 // The image's /system/etc/hosts: the addresses of `node` of `family` (AF_UNSPEC: both).
 std::vector<sockaddr_storage> hosts_lookup(const std::string& node, int win_family) {
   std::vector<sockaddr_storage> found;
-  std::vector<uint8_t> bytes;
-  if (!process().vfs) return found;
-  bool ok = on_vfs(false, [&](vfs::Vfs& v) {
-    bytes = v.read_file("/system/etc/hosts", 1u << 20);
-    return true;
-  });
-  if (!ok) return found;
-  std::istringstream lines(std::string(bytes.begin(), bytes.end()));
-  std::string line;
-  auto lower = [](std::string s) {
-    for (char& c : s) c = char(std::tolower(uint8_t(c)));
-    return s;
-  };
-  std::string wanted = lower(node);
-  while (std::getline(lines, line)) {
-    if (size_t hash = line.find('#'); hash != std::string::npos) line.resize(hash);
-    std::istringstream words(line);
-    std::string address, name;
-    if (!(words >> address)) continue;
-    bool match = false;
-    while (words >> name) match = match || lower(name) == wanted;
-    if (!match) continue;
+  for (const HostsEntry& e : hosts_entries()) {
+    const int family = ::aa::linuxnet::win_family(e.family);
+    if (win_family != AF_UNSPEC && win_family != family) continue;
+    if (std::none_of(e.names.begin(), e.names.end(), [&](const std::string& name) { return !_stricmp(name.c_str(), node.c_str()); })) continue;
     sockaddr_storage ss{};
-    if ((win_family == AF_UNSPEC || win_family == AF_INET) &&
-        inet_pton(AF_INET, address.c_str(), &reinterpret_cast<sockaddr_in*>(&ss)->sin_addr) == 1) {
-      ss.ss_family = AF_INET;
-      found.push_back(ss);
-    } else if ((win_family == AF_UNSPEC || win_family == AF_INET6) &&
-               inet_pton(AF_INET6, address.c_str(), &reinterpret_cast<sockaddr_in6*>(&ss)->sin6_addr) == 1) {
-      ss.ss_family = AF_INET6;
-      found.push_back(ss);
-    }
+    ss.ss_family = ADDRESS_FAMILY(family);
+    if (family == AF_INET) std::memcpy(&reinterpret_cast<sockaddr_in*>(&ss)->sin_addr, e.address, 4);
+    else std::memcpy(&reinterpret_cast<sockaddr_in6*>(&ss)->sin6_addr, e.address, 16);
+    found.push_back(ss);
   }
   return found;
 }
@@ -975,6 +995,19 @@ int AA_SYSV bi_getnameinfo(const void* addr, uint32_t len, char* host, uint32_t 
   int n;
   if (!to_win(addr, len, ss, n)) return lx::kEaiFamily;
   ensure_winsock();
+  // The names of the hosts file first: Windows' resolver names this machine for a loopback address.
+  if (host && !(flags & 2 /* NI_NUMERICHOST */)) {
+    const uint8_t* address = static_cast<const uint8_t*>(addr) + (ss.ss_family == AF_INET ? 4 : 8);
+    for (const HostsEntry& e : hosts_entries()) {
+      if (e.names.empty() || ::aa::linuxnet::win_family(e.family) != ss.ss_family || std::memcmp(address, e.address, e.family == lx::kAfInet ? 4 : 16)) continue;
+      if (e.names[0].size() >= hostlen) return lx::kEaiMemory;
+      std::memcpy(host, e.names[0].c_str(), e.names[0].size() + 1);
+      host = nullptr;
+      hostlen = 0;
+      if (!serv || !servlen) return 0;
+      break;
+    }
+  }
   int rc = ::getnameinfo(reinterpret_cast<sockaddr*>(&ss), n, host, DWORD(hostlen), serv, DWORD(servlen), flags);
   return rc ? ::aa::linuxnet::linux_eai(rc) : 0;
 }
@@ -993,11 +1026,35 @@ int AA_SYSV bi_inet_pton(int family, const char* src, void* dst) {
   if (wf != AF_INET && wf != AF_INET6) return fail(lx::kEAFNOSUPPORT);
   return ::inet_pton(wf, src, dst);
 }
+// inet_aton (arpa_inet.cpp): one to four numbers, decimal, octal or hexadecimal, the last filling what is left.
+int AA_SYSV bi_inet_aton(const char* s, in_addr* out) {
+  const int saved = error_number();
+  uint64_t parts[4];
+  int count = 0;
+  bool good = false;
+  for (const char* p = s; count < 4;) {
+    char* end;
+    set_errno(0);
+    parts[count++] = parse_integer<uint64_t>(p, &end, 0);
+    if (error_number() || end == p || (*end != '.' && *end)) break;
+    if ((good = !*end)) break;
+    p = end + 1;
+  }
+  set_errno(saved);
+  if (!good) return 0;
+  uint32_t result = 0;
+  for (int i = 0; i < count - 1; ++i) {
+    if (parts[i] > 0xff) return 0;
+    result |= uint32_t(parts[i]) << (24 - 8 * i);
+  }
+  if (parts[count - 1] > (0xffffffffu >> (8 * (count - 1)))) return 0;
+  if (out) out->s_addr = htonl(result | uint32_t(parts[count - 1]));
+  return 1;
+}
 uint32_t AA_SYSV bi_inet_addr(const char* s) {
   in_addr a;
-  return ::inet_pton(AF_INET, s, &a) == 1 ? a.s_addr : 0xffffffffu;
+  return bi_inet_aton(s, &a) ? a.s_addr : 0xffffffffu;
 }
-int AA_SYSV bi_inet_aton(const char* s, in_addr* out) { return ::inet_pton(AF_INET, s, out) == 1; }
 char* AA_SYSV bi_inet_ntoa(in_addr a) {
   thread_local char buf[16];
   ::inet_ntop(AF_INET, &a, buf, sizeof buf);
@@ -1806,7 +1863,7 @@ int64_t socket_read(int fd, void* buf, size_t n) {
   }
   if (is_unix_fd(fd)) return bi_recv(fd, buf, n, 0);  // records and datagrams whole
   int r = ::recv(h.s, static_cast<char*>(buf), int(n), 0);
-  return r == SOCKET_ERROR ? wsa_fail() : r;
+  return r == SOCKET_ERROR ? transfer_fail(h, WSAGetLastError(), false) : r;
 }
 int64_t socket_write(int fd, const void* buf, size_t n) {
   Held h;
@@ -1824,7 +1881,7 @@ int64_t socket_write(int fd, const void* buf, size_t n) {
   }
   if (is_unix_fd(fd)) return bi_send(fd, buf, n, 0);
   int r = ::send(h.s, static_cast<const char*>(buf), int(n), 0);
-  return r == SOCKET_ERROR ? wsa_fail(true) : r;
+  return r == SOCKET_ERROR ? transfer_fail(h, WSAGetLastError(), true) : r;
 }
 
 // readv and writev of a socket: one message, -2 when `fd` is no socket (or a counter).

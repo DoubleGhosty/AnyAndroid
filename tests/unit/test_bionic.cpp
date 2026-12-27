@@ -525,6 +525,19 @@ TEST(bionic_child_processes) {
   CHECK_EQ(failed, std::string());
 }
 
+// The resolver, with a DNS server of the library, and netdb.h (ndk_dns.c).
+TEST(bionic_dns_and_hosts) {
+  Fixture f;
+  f.vfs.mount("/system", vfs::host_mount(f.dir / "system", false));
+  test::write_hosts(f.vfs);
+  elf::Library& lib = f.linker.load("libaa_ndk_dnstest.so");
+  std::string failed;  // the functions, with the line of the check
+  for (const char* name : {"names", "texts", "queries", "thread_state", "unnamed_address", "hosts", "services", "dispatch", "addresses"}) {
+    if (const int line = fn<int(AA_SYSV*)()>(lib, name)()) failed += std::string(name) + " " + std::to_string(line) + " ";
+  }
+  CHECK_EQ(failed, std::string());
+}
+
 TEST(bionic_umask_and_exec) {
   Fixture f;
   elf::Library& lib = f.linker.load("libaa_regextest.so");

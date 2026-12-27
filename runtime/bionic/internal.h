@@ -117,6 +117,15 @@ void add_scan(Table& t);
 void add_pthread(Table& t);
 void add_mman(Table& t);
 void add_net(Table& t);
+void add_resolver(Table& t);
+void add_netdb(Table& t);
+// netdb.cpp: the lines of the image's /system/etc/hosts; `family` is Linux's, the first name the official one.
+struct HostsEntry {
+  int family;
+  uint8_t address[16];
+  std::vector<std::string> names;
+};
+std::vector<HostsEntry> hosts_entries();
 void add_process(Table& t);
 // sched_setscheduler's checks (process.cpp): the errno, or 0.
 int scheduling_error(int policy, int priority);
