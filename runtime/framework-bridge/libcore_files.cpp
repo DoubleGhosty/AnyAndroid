@@ -134,6 +134,10 @@ std::optional<int64_t> map_shared_memory(rt::Runtime& rt, int32_t fd, uint64_t o
   if (!file || !file->host_section()) return std::nullopt;
   if (writable && !(file->prot_mask() & 2)) throw vfs::VfsError{vfs::kEPERM, "mmap"};
   if (!(file->prot_mask() & 1)) throw vfs::VfsError{vfs::kEPERM, "mmap"};
+  // Behind the last page of the file, a read would be a SIGBUS.
+  constexpr uint64_t kPage = 4096;
+  const uint64_t pages = (file->stat().size + kPage - 1) / kPage * kPage;
+  if (offset > pages || length > pages - offset) throw vfs::VfsError{vfs::kENOMEM, "mmap"};
   SYSTEM_INFO si;
   GetSystemInfo(&si);
   uint64_t aligned = offset - offset % si.dwAllocationGranularity, delta = offset - aligned;

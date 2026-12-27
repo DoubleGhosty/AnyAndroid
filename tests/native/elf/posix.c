@@ -653,6 +653,7 @@ int faults(void) {
 // one descriptor share their bytes (a view of one Windows section each), read() sees them, the
 // protection mask only shrinks, and a write mapping is refused once PROT_WRITE is removed.
 extern int memfd_create(const char*, unsigned);
+extern long pwrite(int, const void*, unsigned long, long), lseek(int, long, int);
 extern int ftruncate(int, long);
 extern void* mmap(void*, unsigned long, int, int, int, long);
 extern int munmap(void*, unsigned long);
@@ -682,7 +683,26 @@ int shared_memory(void) {
   munmap((void*)a, 8192);
   munmap((void*)c, 4096);
   if (b[0] != 'A') return 8;  // the other mapping stays
+  // It grows with ftruncate, which leaves its mappings, and with write.
+  if (ftruncate(fd, 1 << 20) != 0) return 15;
+  volatile char* d = mmap(0, 1 << 20, 3, 1, fd, 0);
+  if (d == (void*)-1 || d[0] != 'A' || d[8191] != 'Z' || d[8192] != 0 || d[(1 << 20) - 1] != 0) return 16;
+  if (pwrite(fd, "end", 3, (1 << 20) + 5000) != 3 || lseek(fd, 0, 2) != (1 << 20) + 5003) return 17;
+  d[1] = 'D';
+  if (b[1] != 'D') return 18;
+  // What was cut off reads as zeros.
+  if (ftruncate(fd, 1) != 0 || pread(fd, got, 2, 0) != 1 || got[0] != 'A') return 19;
+  if (ftruncate(fd, 8192) != 0 || pread(fd, got, 1, 8191) != 1 || got[0] != 0 || d[0] != 'A' || d[1] != 0) return 20;
   munmap((void*)b, 8192);
+  munmap((void*)d, 1 << 20);
+  close(fd);
+  // Written without a size first.
+  fd = memfd_create("written", 0);
+  if (pread(fd, got, 1, 0) != 0 || write(fd, "ab", 2) != 2 || write(fd, "cd", 2) != 2 || pread(fd, got, 2, 1) != 2) return 21;
+  if (got[0] != 'b' || got[1] != 'c' || lseek(fd, 0, 1) != 4) return 22;
+  volatile char* e = mmap(0, 4, 1, 1, fd, 0);
+  if (e == (void*)-1 || e[3] != 'd') return 23;
+  munmap((void*)e, 4);
   close(fd);
   // ASharedMemory: its size, the protection mask reduced, then a write mapping refused.
   int s = ASharedMemory_create("aa-ashmem", 4096);

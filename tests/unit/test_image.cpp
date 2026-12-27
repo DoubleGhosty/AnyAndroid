@@ -1800,7 +1800,13 @@ void open_files_scenario(bool posix) {
   v->write_file(d + "prefs.xml", bytes("v1"));
   int32_t old = v->open(d + "prefs.xml", vfs::kO_RDONLY, 0);
   v->write_file(d + "prefs.xml.new", bytes("v2"));
+  // An inode number is the file's, not its name's.
+  const uint64_t before = v->stat(d + "prefs.xml").ino, after = v->stat(d + "prefs.xml.new").ino;
+  CHECK(before != 0 && after != 0 && before != after);
+  CHECK_EQ(v->fstat(old).ino, before);
   v->rename(d + "prefs.xml.new", d + "prefs.xml");
+  CHECK_EQ(v->stat(d + "prefs.xml").ino, after);
+  CHECK_EQ(v->fstat(old).ino, before);
   CHECK_EQ(str(v->read_file(d + "prefs.xml")), std::string("v2"));
   CHECK(!v->exists(d + "prefs.xml.new"));
   CHECK_EQ(pread_all(old), std::string("v1"));
@@ -2006,6 +2012,29 @@ TEST(image_paths_are_read_once) {
 
 // Opening a large file of an image reads its map, not its content (PackageManagerService's scan
 // reads the manifest of each of the image's APKs); a small one is read at once.
+// memfd_create's file: it grows, past what its section reserved as long as nobody else holds that one.
+TEST(vfs_memory_file_grows) {
+  constexpr uint64_t kMiB = 1u << 20;
+  const std::shared_ptr<vfs::OpenFile> file = vfs::shared_memory(0);
+  CHECK(file->host_section() == nullptr);
+  const std::vector<uint8_t> text{'a', 'b', 'c'};
+  std::vector<uint8_t> got(4, 1);
+  CHECK_EQ(file->write(4095, text), size_t(3));
+  CHECK_EQ(file->stat().size, uint64_t(4098));
+  file->truncate(260 * kMiB);
+  CHECK_EQ(file->read(4094, got), size_t(4));
+  CHECK(got == (std::vector<uint8_t>{0, 'a', 'b', 'c'}));
+  CHECK_EQ(file->write(260 * kMiB - 1, text), size_t(3));
+  CHECK_EQ(file->read(260 * kMiB, got), size_t(2));
+  CHECK(got[0] == 'b' && got[1] == 'c');
+  CHECK(file->host_section() != nullptr);
+  file->truncate(261 * kMiB);
+  CHECK_EQ(vfs_errno([&] { file->truncate(uint64_t(1) << 40); }), vfs::kENOSPC);
+  CHECK_EQ(vfs_errno([&] { file->write(UINT64_MAX - 1, text); }), vfs::kENOSPC);
+  CHECK_EQ(file->stat().size, 261 * kMiB);
+  CHECK_EQ(vfs_errno([&] { vfs::shared_memory(4096)->truncate(8192); }), vfs::kEINVAL);
+}
+
 TEST(vfs_opens_large_image_files_on_demand) {
   Ext4Builder img(1024);
   uint32_t sys = img.mkdir(img.root(), "system");

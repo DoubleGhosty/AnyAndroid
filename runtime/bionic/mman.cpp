@@ -334,13 +334,16 @@ int AA_SYSV bi_getpagesize() { return int(kPage); }
 
 }  // namespace
 
-// memfd_create (sized by its first ftruncate) and libandroid's ASharedMemory: shared memory,
+// memfd_create and libandroid's ASharedMemory: shared memory,
 // whose MAP_SHARED mappings share their bytes, also with another process that receives the
 // descriptor.
 int AA_SYSV bi_memfd_create(const char* name, unsigned flags) {
-  (void)name;
+  constexpr size_t kLongestName = 249;
+  if (!name) return fail(kEFAULT);
+  if (strnlen(name, kLongestName + 1) > kLongestName) return fail(kEINVAL);
   const int close_on_exec = flags & 1 ? vfs::kO_CLOEXEC : 0;  // MFD_CLOEXEC; MFD_ALLOW_SEALING: no seals here
-  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(vfs::shared_memory(0), vfs::kO_RDWR | close_on_exec, "/memfd:"); });
+  const std::string path = "/memfd:" + std::string(name) + " (deleted)";
+  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(vfs::shared_memory(0), vfs::kO_RDWR | close_on_exec, path); });
 }
 int AA_SYSV bi_ashared_create(const char* name, size_t size) {
   (void)name;

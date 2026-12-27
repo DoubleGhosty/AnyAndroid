@@ -455,11 +455,20 @@ bool reserved_device_name(std::string_view name) {
   return false;
 }
 
+#ifdef _WIN32
+// A host file's inode number: it follows the file when it is renamed, and another file in its place has another.
+uint64_t host_file_index(const BY_HANDLE_FILE_INFORMATION& info) {
+  return (uint64_t(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+}
+int64_t host_mtime(const BY_HANDLE_FILE_INFORMATION& info) {  // in seconds since the epoch
+  const uint64_t t = (uint64_t(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
+  return int64_t(t - 116444736000000000ull) / 10000000;
+}
+#endif
+
 class HostFile final : public OpenFile {
  public:
-  // `ino`: the inode number the mount's lstat gives the file's path (0: the host's file index).
-  HostFile(void* handle, bool readable, bool writable, uint64_t ino = 0)
-      : h_(handle), readable_(readable), writable_(writable), ino_(ino) {}
+  HostFile(void* handle, bool readable, bool writable) : h_(handle), readable_(readable), writable_(writable) {}
   ~HostFile() override {
 #ifdef _WIN32
     if (h_) CloseHandle(static_cast<HANDLE>(h_));
@@ -471,9 +480,8 @@ class HostFile final : public OpenFile {
     BY_HANDLE_FILE_INFORMATION info;
     if (!GetFileInformationByHandle(static_cast<HANDLE>(h_), &info)) throw VfsError{kEIO, "fstat"};
     v.size = (uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
-    v.ino = ino_ ? ino_ : (uint64_t(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
-    uint64_t t = (uint64_t(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
-    v.mtime = int64_t((t - 116444736000000000ull) / 10000000);
+    v.ino = host_file_index(info);
+    v.mtime = host_mtime(info);
     v.type = NodeType::kFile;
     v.mode = kIfReg | 0660;
     v.uid = v.gid = owner_uid();
@@ -533,7 +541,6 @@ class HostFile final : public OpenFile {
  private:
   void* h_;
   bool readable_, writable_;
-  uint64_t ino_;
 };
 
 // Linux lets a program delete or replace a file that is still open: the name
@@ -755,20 +762,22 @@ class HostMount final : public Mount {
   std::optional<VStat> lstat(const std::string& rel) override {
     if (policy_ && policy_->hidden(rel)) return std::nullopt;
     std::filesystem::path p = host(rel);
-    std::error_code ec;
-    auto st = std::filesystem::symlink_status(p, ec);
-    if (ec || !std::filesystem::exists(st)) return std::nullopt;
-    uint32_t attrs = host_attributes(p);
+#ifdef _WIN32
+    HANDLE h = CreateFileW(p.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return std::nullopt;
+    BY_HANDLE_FILE_INFORMATION info;
+    const bool known = GetFileInformationByHandle(h, &info);
+    CloseHandle(h);
+    if (!known) return std::nullopt;
+    const DWORD attrs = info.dwFileAttributes;
     // Junctions and symbolic links created on the host are never traversed.
-    if (std::filesystem::is_symlink(st) || (attrs & kAttrReparse)) throw VfsError{kEACCES, rel};
+    if (attrs & kAttrReparse) throw VfsError{kEACCES, rel};
     VStat v;
     v.uid = v.gid = owner_uid();
-    auto t = std::filesystem::last_write_time(p, ec);
-    if (!ec) {
-      v.mtime = std::chrono::duration_cast<std::chrono::seconds>(
-                    std::chrono::clock_cast<std::chrono::system_clock>(t).time_since_epoch()).count();
-    }
-    if (std::filesystem::is_directory(st)) {
+    v.mtime = host_mtime(info);
+    v.ino = host_file_index(info);
+    if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
       v.type = NodeType::kDirectory;
       v.mode = kIfDir | (read_only_ ? 0755 : 0771);
       v.nlink = 2;
@@ -785,10 +794,12 @@ class HostMount final : public Mount {
       v.mode = kIfReg | (read_only_ ? 0644 : 0660);
       // chmod a-w: the host's read-only attribute (see chmod).
       if (!read_only_ && (attrs & kAttrReadOnly)) v.mode &= ~0222u;
-      v.size = std::filesystem::file_size(p, ec);
+      v.size = (uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
     }
-    v.ino = std::hash<std::string>{}(rel);
     return v;
+#else
+    return std::nullopt;
+#endif
   }
   std::string readlink(const std::string& rel) override {
     auto st = lstat(rel);
@@ -844,8 +855,7 @@ class HostMount final : public Mount {
       DWORD e = GetLastError();
       throw VfsError{e == ERROR_FILE_EXISTS ? kEEXIST : e == ERROR_ACCESS_DENIED ? kEACCES : kENOENT, rel};
     }
-    // fstat and stat of the path agree on st_ino (lstat below).
-    return std::make_unique<HostFile>(h, acc != kO_WRONLY, acc != kO_RDONLY, std::hash<std::string>{}(rel));
+    return std::make_unique<HostFile>(h, acc != kO_WRONLY, acc != kO_RDONLY);
 #else
     (void)mode;
     throw VfsError{kEIO, rel};
@@ -1150,17 +1160,20 @@ class DevMount final : public Mount {
 };
 
 // Executable too: a compiler maps its code twice, once to write it, once to run it.
-HANDLE new_section(uint64_t size) {
-  return CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, DWORD(size >> 32), DWORD(size), nullptr);
+HANDLE new_section(uint64_t size, DWORD kind = SEC_COMMIT) {
+  return CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE | kind, DWORD(size >> 32), DWORD(size), nullptr);
 }
 
 // Shared memory: a section of the paging file. One view of it, kept, serves read and write;
 // mmap maps the section itself (its own views), so every mapping, in this process or another
-// that received the section, sees the same bytes. Its size is fixed once set (ashmem's, or
-// memfd's first ftruncate; a later one may only keep or reduce the size seen by read and fstat).
+// that received the section, sees the same bytes. The size of ashmem's is fixed: ftruncate only
+// changes what read and fstat see of it. A memfd grows with ftruncate and write: its section reserves
+// kReserved bytes, whose pages are committed when the file reaches them; past that, a larger one takes
+// its place unless it was already mapped or sent.
 class SharedMemoryFile final : public OpenFile {
  public:
-  SharedMemoryFile(HANDLE section, uint64_t size, int32_t prot_mask) : section_(section), size_(size), mask_(prot_mask) {}
+  SharedMemoryFile(HANDLE section, uint64_t size, int32_t prot_mask)
+      : section_(section), size_(size), capacity_(size), mask_(prot_mask), grows_(!section) {}
   ~SharedMemoryFile() override {
     if (view_) UnmapViewOfFile(view_);
     if (section_) CloseHandle(section_);
@@ -1183,6 +1196,8 @@ class SharedMemoryFile final : public OpenFile {
   size_t write(uint64_t offset, std::span<const uint8_t> data) override {
     std::lock_guard<std::mutex> guard(lock_);
     if (!(mask_ & 2)) throw VfsError{kEPERM, "write"};
+    if (data.empty()) return 0;
+    if (grows_ && offset <= UINT64_MAX - data.size() && offset + data.size() > size_) grow(offset + data.size());
     if (offset >= size_ || !view()) throw VfsError{kENOSPC, "write"};
     size_t n = size_t(std::min<uint64_t>(data.size(), size_ - offset));
     std::memcpy(static_cast<uint8_t*>(view_) + offset, data.data(), n);
@@ -1190,34 +1205,64 @@ class SharedMemoryFile final : public OpenFile {
   }
   void truncate(uint64_t size) override {
     std::lock_guard<std::mutex> guard(lock_);
-    if (!section_) {  // memfd: the first ftruncate sizes it
-      if (size == 0) return;
-      section_ = new_section(size);
-      if (!section_) throw VfsError{kENOMEM, "ftruncate"};
-      capacity_ = size_ = size;
-      return;
-    }
-    if (size > capacity_) throw VfsError{kEINVAL, "ftruncate"};  // a section does not grow
+    if (grows_ && size > size_) return grow(size);
+    if (size > capacity_) throw VfsError{kEINVAL, "ftruncate"};
+    // What is cut off reads as zeros if the file grows again.
+    if (grows_ && size < size_ && view()) std::memset(static_cast<uint8_t*>(view_) + size, 0, size_t(size_ - size));
     size_ = size;
   }
-  void* host_section() const override { return section_; }
+  void* host_section() const override {
+    std::lock_guard<std::mutex> guard(lock_);
+    given_ = given_ || section_;
+    return section_;
+  }
   int32_t prot_mask() const override { return mask_; }
   bool set_prot_mask(int32_t mask) override {
     if (mask & ~mask_) return false;  // ashmem: protections are only removed
     mask_ = mask;
     return true;
   }
-  void set_capacity(uint64_t c) { capacity_ = c; }
 
  private:
+  static constexpr uint64_t kReserved = 256u << 20, kPage = 4096;
+
   void* view() {
     if (!view_ && section_) view_ = MapViewOfFile(section_, FILE_MAP_ALL_ACCESS, 0, 0, 0);
     return view_;
   }
-  std::mutex lock_;
+  void grow(uint64_t size) {
+    if (size > uint64_t(INT64_MAX) - kReserved) throw VfsError{kEFBIG, "memfd"};
+    const uint64_t pages = (size + kPage - 1) / kPage * kPage;
+    if (pages > capacity_) {
+      if (section_ && given_) throw VfsError{kENOSPC, "memfd"};
+      const uint64_t capacity = std::max(section_ ? capacity_ * 2 : kReserved, pages);
+      const HANDLE larger = new_section(capacity, SEC_RESERVE);
+      void* const to = larger ? MapViewOfFile(larger, FILE_MAP_ALL_ACCESS, 0, 0, 0) : nullptr;
+      if (!to || (committed_ && !VirtualAlloc(to, size_t(committed_), MEM_COMMIT, PAGE_READWRITE))) {
+        if (to) UnmapViewOfFile(to);
+        if (larger) CloseHandle(larger);
+        throw VfsError{kENOSPC, "memfd"};
+      }
+      if (committed_) std::memcpy(to, view_, size_t(committed_));
+      if (view_) UnmapViewOfFile(view_);
+      if (section_) CloseHandle(section_);
+      section_ = larger, view_ = to, capacity_ = capacity;
+    }
+    if (pages > committed_) {
+      if (!VirtualAlloc(static_cast<uint8_t*>(view_) + committed_, size_t(pages - committed_), MEM_COMMIT, PAGE_READWRITE)) {
+        throw VfsError{kENOSPC, "memfd"};
+      }
+      committed_ = pages;
+    }
+    size_ = size;
+  }
+
+  mutable std::mutex lock_;
   HANDLE section_;
-  uint64_t size_, capacity_ = 0;
+  uint64_t size_, capacity_, committed_ = 0;  // `committed_`: of a file that grows
   int32_t mask_;
+  const bool grows_;
+  mutable bool given_ = false;  // others may hold the section
   void* view_ = nullptr;
 };
 
@@ -1233,15 +1278,11 @@ std::shared_ptr<OpenFile> shared_memory(uint64_t size) {
     section = new_section(size);
     if (!section) throw VfsError{kENOMEM, "shared memory"};
   }
-  auto f = std::make_shared<SharedMemoryFile>(section, size, 7);
-  f->set_capacity(size);
-  return f;
+  return std::make_shared<SharedMemoryFile>(section, size, 7);
 }
 
 std::shared_ptr<OpenFile> wrap_shared_memory(void* section, uint64_t size, int32_t prot_mask) {
-  auto f = std::make_shared<SharedMemoryFile>(static_cast<HANDLE>(section), size, prot_mask);
-  f->set_capacity(size);
-  return f;
+  return std::make_shared<SharedMemoryFile>(static_cast<HANDLE>(section), size, prot_mask);
 }
 
 // --- Host name encoding --------------------------------------------------------------------

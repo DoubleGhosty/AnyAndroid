@@ -106,7 +106,7 @@ class OpenFile {
 
 // An open file for a Windows file handle this process owns (received from another process).
 std::shared_ptr<OpenFile> wrap_host_handle(void* handle, bool readable, bool writable);
-// Shared memory of `size` bytes (0: sized by its first truncate, as memfd_create's), zeroed: a
+// Shared memory of `size` bytes, zeroed (0: a memfd, which grows as it is written or truncated): a
 // Windows section; read and write reach the same bytes as its mappings, in every process.
 std::shared_ptr<OpenFile> shared_memory(uint64_t size);
 // The shared memory of a section this process owns (received from another process).
