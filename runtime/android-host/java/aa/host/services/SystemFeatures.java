@@ -9,7 +9,7 @@ import java.util.List;
 /**
  * The device features AnyAndroid provides (what SystemConfig reads from /etc/permissions on a
  * phone): only those it implements, so that applications do not take a camera or a GPS for
- * granted. The mouse stands in for a touch screen.
+ * granted. The mouse stands in for a touch screen; Wi-Fi is there, turned off (WifiService).
  */
 public final class SystemFeatures {
   private static final List<String> NAMES = names();
@@ -22,6 +22,7 @@ public final class SystemFeatures {
         "android.hardware.screen.landscape",
         "android.hardware.screen.portrait",
         "android.hardware.touchscreen",
+        "android.hardware.wifi",
         "android.software.app_widgets"));
     if (aa.host.webkit.WebViewHost.available()) names.add("android.software.webview");
     return Collections.unmodifiableList(names);

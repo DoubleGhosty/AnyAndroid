@@ -101,6 +101,7 @@ public final class PlatformProbe {
     check("configuration de l'appareil", PlatformProbe::deviceConfiguration);
     check("EGL", PlatformProbe::egl);
     check("réseau", PlatformProbe::network);
+    check("Wi-Fi", PlatformProbe::wifi);
     check("rappel du réseau par défaut", PlatformProbe::defaultNetworkCallback);
     check("économiseur de données", PlatformProbe::dataSaver);
     check("métriques de fenêtre possibles", PlatformProbe::possibleWindowMetrics);
@@ -440,6 +441,24 @@ public final class PlatformProbe {
         + ", validé " + call(caps, "hasCapability", new Class<?>[] {int.class}, 16)
         + ", facturé " + call(cm, "isActiveNetworkMetered")
         + ", interface " + call(lp, "getInterfaceName");
+  }
+
+  /**
+   * WifiManager of a phone whose Wi-Fi is off: its state, an empty connection and scan, a lock
+   * held then released, and CHANGE_WIFI_STATE, which platform-demo does not hold.
+   */
+  static String wifi() throws Exception {
+    Object wm = service("wifi");
+    Object lock = call(wm, "createWifiLock", new Class<?>[] {int.class, String.class}, 3, "aa");
+    call(lock, "acquire");
+    boolean held = (Boolean) call(lock, "isHeld");
+    call(lock, "release");
+    return "état " + call(wm, "getWifiState") + ", activé " + call(wm, "isWifiEnabled")
+        + ", connexion " + call(call(wm, "getConnectionInfo"), "getSSID")
+        + ", résultats " + call(wm, "getScanResults") + ", réseaux " + call(wm, "getConfiguredNetworks")
+        + ", 2,4 GHz " + call(wm, "is24GHzBandSupported") + ", 5 GHz " + call(wm, "is5GHzBandSupported")
+        + ", verrou " + held + " puis " + call(lock, "isHeld")
+        + " ; " + outcome(() -> call(wm, "setWifiEnabled", new Class<?>[] {boolean.class}, true));
   }
 
   /**

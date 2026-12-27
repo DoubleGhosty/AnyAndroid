@@ -104,6 +104,7 @@ public final class SystemServer {
     ServiceManager.addService("appops", appOps);
     ServiceManager.addService("usagestats", new aa.host.services.UsageStatsService(packages, appOps));
     ServiceManager.addService("connectivity", new aa.host.services.ConnectivityService(packages));
+    ServiceManager.addService("wifi", new aa.host.services.WifiService(packages));
     ServiceManager.addService("netstats", new aa.host.services.NetworkStatsService());
     ServiceManager.addService("netpolicy", new aa.host.services.NetworkPolicyService(packages));
     ServiceManager.addService("app_function", new aa.host.services.AppFunctionService(packages));

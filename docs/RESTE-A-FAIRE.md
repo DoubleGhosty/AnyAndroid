@@ -211,7 +211,8 @@ et dav1d. *Effort* : L à XL.
 - Capteurs : absents (`SystemSensorManager`) ; API Sensor de Windows. *M*.
 - Position : seul le fournisseur `passive` existe ; `Windows.Devices.Geolocation`. *M*.
   *Utilisateur* : autorisation de position côté Windows.
-- Bluetooth, Wi-Fi, téléphonie : absents par choix (« appareil sans… »). Priorité basse.
+- Bluetooth, téléphonie : absents par choix (« appareil sans… ») ; Wi-Fi présent mais éteint, sans
+  `wifiscanner` ni Wi-Fi Direct. Priorité basse.
 
 **Intégration Windows.**
 - Presse-papiers : service `clipboard` fait le 22 décembre (e2e `process-clipboard`).
