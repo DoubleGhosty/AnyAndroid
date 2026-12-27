@@ -230,6 +230,11 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
     ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
          ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --probe aa.host.CronetProbe
          --action com.android.settings.action.EXTRA_SETTINGS)
+  # Google's security provider in an ordinary application (ProviderInstaller, as Gmail before its
+  # first HTTPS connection): GmsCore's code and its Conscrypt library run in the application.
+  aa_e2e(process-gms-security-provider CODE 0 MATCH "premier fournisseur : GmsCore_OpenSSL"
+    ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+         ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --probe aa.host.GmsProviderProbe)
   # On the real network (AA_NETWORK_TESTS, off by default: it needs the Internet and Google's
   # servers): the same native engine asks https://www.google.com/generate_204 four times; HTTPS over
   # TCP and TLS, then, learnt from alt-svc, HTTP/3 over QUIC (UDP, IP_MTU_DISCOVER and IP_RECVTOS

@@ -17,6 +17,7 @@
 #include <functional>
 #include <fcntl.h>
 #include <io.h>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -441,14 +442,32 @@ void register_system(rt::NativeRegistry& r) {
     }();
     return names.count(name) != 0;
   };
+  // Whether `path` is that of a library of the platform: <partition>/lib64/... or /apex/<module>/lib64/...
+  static const auto platform_library = [](std::string_view path) {
+    if (path.starts_with("/apex/")) {
+      size_t module_end = path.find('/', 6);
+      if (module_end == std::string_view::npos) return false;
+      path.remove_prefix(module_end);
+    } else {
+      static constexpr std::string_view kPartitions[] = {"/system/system_ext", "/system/product", "/system/vendor",
+                                                         "/system", "/system_ext", "/product", "/vendor", "/odm"};
+      auto partition = std::find_if(std::begin(kPartitions), std::end(kPartitions), [&](std::string_view p) {
+        return path.starts_with(p) && path.substr(p.size()).starts_with("/lib");
+      });
+      if (partition == std::end(kPartitions)) return false;
+      path.remove_prefix(partition->size());
+    }
+    return path.starts_with("/lib64/") || path.starts_with("/lib/");
+  };
   const char* run = "Ljava/lang/Runtime;";
   r.bind(run, "nativeExit", "(I)V", [](Runtime&, NativeArgs& a) -> uint64_t { throw rt::ExitRequest{a.i32(0)}; });
   // Runtime.nativeLoad: libjavacrypto (conscrypt's JNI, compiled into AnyAndroid on BoringSSL)
-  // runs its JNI_OnLoad, which registers NativeCrypto's natives. An application's .so (a path
-  // under /data: its nativeLibraryDir) is loaded by the ELF Linker on the bionic shims (G4,
-  // native_libraries.cpp). The platform's own libraries (libstats_jni, libandroid_runtime...: a
-  // path of the system partitions, or a bare name loaded for the boot class path) have their
-  // natives in the bridge and succeed without effect. A bare name for an application's class
+  // runs its JNI_OnLoad, which registers NativeCrypto's natives. An application's .so (in its
+  // nativeLibraryDir or its APK, under /data or, for an application of the image, in /product/app,
+  // /system/priv-app...) is loaded by the ELF Linker on the bionic shims (G4,
+  // native_libraries.cpp). The platform's own libraries (libstats_jni, libandroid_runtime...: in
+  // the lib64 of a partition or of an APEX, or a bare name loaded for the boot class path) have
+  // their natives in the bridge and succeed without effect. A bare name for an application's class
   // loader comes from Runtime.loadLibrary0 when findLibrary found nothing: dlopen then only
   // reaches the public libraries of /system/etc/public.libraries.txt (the NDK's, which the bionic
   // shims and the bridge serve), and fails for any other ("library not found"). The result is
@@ -464,7 +483,7 @@ void register_system(rt::NativeRegistry& r) {
            if (!boot && !name.empty() && name.find('/') == std::string::npos && !public_library(name)) {
              return rt.new_string_utf8("dlopen failed: library \"" + name + "\" not found");
            }
-           if (!name.starts_with("/data/")) return kNull;
+           if (name.find('/') == std::string::npos || platform_library(name)) return kNull;
            std::string error = load_native_library(rt, name);
            return error.empty() ? kNull : rt.new_string_utf8(error);
          }, S::kPartial, "bibliothèques x86_64 sur les shims bionic (G4) ; un seul espace de noms");
