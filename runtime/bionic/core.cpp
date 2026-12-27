@@ -92,10 +92,25 @@ std::string_view basename(std::string_view name) {
 
 Process& process() { return state(); }
 
+namespace {
+std::mutex g_abort_lock;
+std::string g_abort_message;  // android_set_abort_message's
+}  // namespace
+
+void set_abort_message(const char* message) {
+  std::lock_guard<std::mutex> lock(g_abort_lock);
+  if (g_abort_message.empty() && message) g_abort_message = message;
+}
+
 void attach(Process p) {
   state() = std::move(p);
+  {
+    std::lock_guard<std::mutex> lock(g_abort_lock);
+    g_abort_message.clear();
+  }
   seed_environment();
   forget_registered();
+  forget_loggers();
   watch_library_faults();
 }
 
@@ -364,12 +379,7 @@ int AA_SYSV bi_malloc_info(int, void* file) {
 int64_t AA_SYSV bi_malloc_backtrace(void*, uintptr_t*, size_t) { return 0; }
 
 // android_set_abort_message: the message abort() reports (bionic keeps the first one).
-std::mutex g_abort_lock;
-std::string g_abort_message;
-void AA_SYSV bi_set_abort_message(const char* msg) {
-  std::lock_guard<std::mutex> lock(g_abort_lock);
-  if (g_abort_message.empty() && msg) g_abort_message = msg;
-}
+void AA_SYSV bi_set_abort_message(const char* msg) { set_abort_message(msg); }
 [[noreturn]] void AA_SYSV bi_abort() {
   raise_abort();  // SIGABRT's handler, if any (bionic's abort raises it first)
   std::string message;

@@ -70,7 +70,8 @@ std::string failures(std::initializer_list<const char*> names, Call call) {
 }
 inline const std::initializer_list<const char*> kPlatformChecks = {
     "mount_tables", "nothing_kept",     "file_keys",      "watched_files", "crash_details", "allocator_options",
-    "properties",   "heap_walk",        "several_messages", "thread_storage", "stack_guards", "system_calls"};  // ndk_platform.c
+    "properties",   "heap_walk",        "several_messages", "thread_storage", "stack_guards", "system_calls",
+    "log_lines"};  // ndk_platform.c
 inline const std::initializer_list<const char*> kUnwindChecks = {"stack_traces", "walks", "callbacks", "exceptions",
                                                                  "rethrown",     "forced", "described_code"};  // ndk_unwind.c
 // The properties that ndk_platform.c expects.
@@ -78,6 +79,11 @@ inline void give_properties(bionic::Process& p) {
   p.property = [](const std::string& key) -> std::optional<std::string> {
     if (key == "ro.aa.first") return "one";
     if (key == "ro.build.version.sdk") return "37";
+    if (key == "persist.log.tag.quiet") return "W";
+    if (key == "log.tag.quiet") return "V";
+    if (key == "log.tag.chatty") return "d";
+    if (key == "log.tag.none") return "false";
+    if (key == "log.tag.odd") return "x";
     return std::nullopt;
   };
   p.property_names = [] { return std::vector<std::string>{"ro.aa.first", "ro.build.version.sdk"}; };

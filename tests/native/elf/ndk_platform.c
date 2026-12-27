@@ -437,3 +437,91 @@ int system_calls(void) {
 #endif
   return 0;
 }
+
+struct log_message {  // __android_log_message
+  size_t size;
+  int32_t buffer, priority;
+  const char *tag, *file;
+  uint32_t line;
+  const char* message;
+};
+extern void __android_log_set_logger(void (*)(const struct log_message*)), __android_log_write_log_message(struct log_message*);
+extern void __android_log_logd_logger(const struct log_message*), __android_log_stderr_logger(const struct log_message*);
+extern void __android_log_logd_logger_with_timestamp(const struct log_message*, const long*);
+extern void __android_log_set_default_tag(const char*), __android_log_set_aborter(void (*)(const char*)), __android_log_call_aborter(const char*);
+extern int32_t __android_log_set_minimum_priority(int32_t), __android_log_get_minimum_priority(void);
+extern int __android_log_write(int, const char*, const char*), __android_log_print(int, const char*, const char*, ...);
+extern int __android_log_buf_write(int, int, const char*, const char*), __android_log_buf_print(int, int, const char*, const char*, ...);
+extern int __android_log_is_loggable(int, const char*, int), __android_log_is_loggable_len(int, const char*, size_t, int);
+extern void __android_log_assert(const char*, const char*, const char*, ...) __attribute__((noreturn));
+enum { DEFAULT = 1, VERBOSE, DEBUG, INFO, WARN, ERROR, FATAL, SILENT };
+
+static struct log_message g_line;
+static char g_line_text[1200], g_line_tag[32], g_aborted[64];
+static int g_lines;
+static void copy(char* to, const char* from, size_t size) {
+  size_t i = 0;
+  for (; from[i] && i + 1 < size; ++i) to[i] = from[i];
+  to[i] = 0;
+}
+static void keep_line(const struct log_message* m) {
+  g_line = *m;
+  copy(g_line_text, m->message, sizeof g_line_text);
+  copy(g_line_tag, m->tag, sizeof g_line_tag);
+  ++g_lines;
+  errno = EBADF;  // not seen by the caller
+}
+static void keep_abort(const char* message) { copy(g_aborted, message, sizeof g_aborted); }
+
+// The application's logger gets every line, whatever wrote it; the properties log.tag... (child_program.h) and the
+// minimum priority decide which ones there are.
+int log_lines(void) {
+  char wide[1101];
+  __android_log_set_logger(keep_line);
+  g_lines = 0;
+  errno = 0;
+  CHECK(__android_log_print(INFO, "a", "%d-%s", 7, "x") == 1 && g_lines == 1 && g_line.size == sizeof g_line);
+  CHECK(!strcmp(g_line_text, "7-x") && !strcmp(g_line_tag, "a") && g_line.priority == INFO && !g_line.buffer && !g_line.file && !g_line.line);
+  CHECK(!errno);
+  CHECK(__android_log_buf_write(4, ERROR, "b", "crash") == 1 && g_lines == 2 && g_line.buffer == 4 && !strcmp(g_line_text, "crash"));
+  CHECK(__android_log_buf_print(2 /* events: not a text buffer */, ERROR, "b", "%d", 1) == 1 && g_lines == 2);
+  memset(wide, 'w', 1100);
+  wide[1100] = 0;
+  CHECK(__android_log_print(INFO, "a", "%s", wide) == 1 && strlen(g_line_text) == 1023);  // LOG_BUF_SIZE
+  CHECK(__android_log_write(INFO, "a", wide) == 1 && strlen(g_line_text) == 1100);
+  __android_log_set_default_tag("by default");
+  CHECK(__android_log_write(INFO, 0, "untagged") == 1 && !strcmp(g_line_tag, "by default"));
+  // The properties: persist.log.tag.quiet=W, log.tag.quiet=V, log.tag.chatty=d, log.tag.none=false, log.tag.odd=x.
+  g_lines = 0;
+  CHECK(__android_log_write(INFO, "quiet", "no") == -1 && __android_log_write(WARN, "quiet", "yes") == 1 && g_lines == 1);
+  CHECK(__android_log_is_loggable(DEBUG, "chatty", INFO) && !__android_log_is_loggable(VERBOSE, "chatty", VERBOSE));
+  CHECK(!__android_log_is_loggable(FATAL, "none", VERBOSE) && __android_log_is_loggable(SILENT, "none", VERBOSE));
+  CHECK(__android_log_is_loggable(INFO, "odd", INFO) && !__android_log_is_loggable(DEBUG, "odd", INFO));
+  CHECK(!__android_log_is_loggable_len(INFO, "quiet-not", 5, VERBOSE) && __android_log_is_loggable_len(INFO, "quiet-not", 9, VERBOSE));
+  // The minimum priority: the lower of it and the properties'; a message written directly is not filtered.
+  CHECK(__android_log_get_minimum_priority() == DEFAULT && __android_log_set_minimum_priority(ERROR) == DEFAULT);
+  CHECK(__android_log_write(WARN, "a", "no") == -1 && __android_log_write(ERROR, "a", "yes") == 1);
+  CHECK(__android_log_write(WARN, "quiet", "yes") == 1 && __android_log_write(INFO, "quiet", "no") == -1);
+  struct log_message m = {sizeof m, 0x7fffffff /* LOG_ID_DEFAULT */, DEBUG, 0, "here.c", 12, "direct"};
+  g_lines = 0;
+  __android_log_write_log_message(&m);
+  CHECK(g_lines == 1 && !strcmp(g_line_tag, "by default") && !strcmp(g_line_text, "direct") && g_line.line == 12 && !strcmp(g_line.file, "here.c"));
+  CHECK(__android_log_set_minimum_priority(DEFAULT) == ERROR);
+  __android_log_set_aborter(keep_abort);
+  __android_log_call_aborter("kept");
+  CHECK(!strcmp(g_aborted, "kept"));
+  // The platform's own loggers.
+  const long when[2] = {1, 2};
+  __android_log_set_logger(__android_log_stderr_logger);
+  __android_log_write_log_message(&m);
+  __android_log_set_logger(__android_log_logd_logger);
+  CHECK(__android_log_write(INFO, "a", "to the log") == 1);
+  __android_log_logd_logger_with_timestamp(&m, when);
+  return 0;
+}
+
+// The assertion goes to the log, to the aborter, which returns here, then ends the process.
+void failed_assertion(void) {
+  __android_log_set_aborter(keep_abort);
+  __android_log_assert("rate == 100%d", "a", 0);
+}

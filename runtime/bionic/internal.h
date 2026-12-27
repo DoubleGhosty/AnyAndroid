@@ -100,6 +100,10 @@ struct Tm {
 };
 std::string format_date(const char* format, const Tm& t);
 void add_log(Table& t);
+// core.cpp: android_set_abort_message.
+void set_abort_message(const char* message);
+// log.cpp: the logger, the aborter and the minimum priority that the process before had set.
+void forget_loggers();
 // log.cpp: a message of the shims themselves in the application's log (priority as android/log.h).
 void shim_log(int priority, const char* tag, std::string message);
 void add_dl(Table& t);

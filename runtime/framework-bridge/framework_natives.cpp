@@ -65,42 +65,19 @@ std::optional<std::string> property(const std::string& key);
 void register_log_clock_trace(rt::NativeRegistry& r) {
   const char* log = "Landroid/util/Log;";
   r.bind(log, "println_native", "(IILjava/lang/String;Ljava/lang/String;)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    constexpr int32_t kLogIdMax = 8, kEPERM = 1;
+    if (a.h(3) == kNull) rt.throw_new("Ljava/lang/NullPointerException;", "println needs a message");
+    if (a.i32(0) < 0 || a.i32(0) >= kLogIdMax) rt.throw_new("Ljava/lang/NullPointerException;", "bad bufID");
     static const char levels[] = "??VDIWEA";
     int32_t prio = a.i32(1);
-    char level = prio >= 0 && prio < 8 ? levels[prio] : '?';
     std::string tag = a.h(2) ? rt.string_utf8(a.h(2)) : "";
-    std::string msg = a.h(3) ? rt.string_utf8(a.h(3)) : "";
-    std::string line = std::string(1, level) + "/" + tag + ": " + msg + "\n";
-    aa::log::write_standard(2, line);
-    return rt::ret_int(int32_t(line.size()));
+    if (!bionic::log_is_loggable(prio, tag, 2 /* ANDROID_LOG_VERBOSE */, property)) return rt::ret_int(-kEPERM);
+    char level = prio >= 0 && prio < 8 ? levels[prio] : '?';
+    aa::log::write_standard(2, std::string(1, level) + "/" + tag + ": " + rt.string_utf8(a.h(3)) + "\n");
+    return rt::ret_int(1);
   }, S::kPartial, "journal écrit sur la sortie d'erreur (format logcat)");
-  // __android_log_is_loggable (liblog/properties.cpp): log.tag.<TAG>, then persist.log.tag.<TAG>, then
-  // the global log.tag and persist.log.tag; the first letter of the value is the lowest priority
-  // logged (V D I W E F A; S suppresses everything); INFO by default.
   r.bind(log, "isLoggable", "(Ljava/lang/String;I)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    std::string tag = a.h(0) ? rt.string_utf8(a.h(0)) : "";
-    int32_t prio = a.i32(1);
-    auto level = [](const std::optional<std::string>& v) -> int {
-      if (!v || v->empty()) return -1;
-      switch (std::toupper(static_cast<unsigned char>((*v)[0]))) {
-        case 'V': return 2;
-        case 'D': return 3;
-        case 'I': return 4;
-        case 'W': return 5;
-        case 'E': return 6;
-        case 'F': case 'A': return 7;
-        case 'S': return 8;
-        default: return -1;
-      }
-    };
-    int min = -1;
-    for (const std::string& key : {"log.tag." + tag, "persist.log.tag." + tag, std::string("log.tag"),
-                                   std::string("persist.log.tag")}) {
-      min = level(property(key));
-      if (min >= 0) break;
-    }
-    if (min < 0) min = 4;
-    return rt::ret_bool(prio >= min);
+    return rt::ret_bool(a.h(0) != kNull && bionic::log_is_loggable(a.i32(1), rt.string_utf8(a.h(0)), 4 /* ANDROID_LOG_INFO */, property));
   });
   r.bind(log, "logger_entry_max_payload_native", "()I", [](Runtime&, NativeArgs&) -> uint64_t { return 4068; });
 
@@ -771,7 +748,16 @@ void register_process_binder(rt::NativeRegistry& r) {
   r.bind(proc, "getProcessGroup", "(I)I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(1); });
   // Process.setArgV0: the process's name for native code (__progname of the bionic shims).
   r.bind(proc, "setArgV0Native", "(Ljava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    if (a.h(0) != kNull) bionic::set_program_name(rt.string_utf8(a.h(0)));
+    if (a.h(0) == kNull) return 0;
+    std::string name = rt.string_utf8(a.h(0));
+    bionic::set_program_name(name);
+    // Zygote's SetThreadName, which has named the process before: its 15 last characters (the first ones without a dot
+    // or with an '@') are the tag of the native lines that have none.
+    if (name.size() > 15) {
+      const bool end = name.find('.') != std::string::npos && name.find('@') == std::string::npos;
+      name = end ? name.substr(name.size() - 15) : name.substr(0, 15);
+    }
+    bionic::set_default_log_tag(name);
     return 0;
   });
   r.bind(proc, "getUidForName", "(Ljava/lang/String;)I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(-1); });

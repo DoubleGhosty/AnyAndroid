@@ -572,9 +572,25 @@ TEST(bionic_platform_functions) {
   test::give_properties(bionic::process());
   elf::Library& lib = f.linker.load("libaa_ndk_platformtest.so");
   const auto call = [&](const char* name) { return fn<int(AA_SYSV*)()>(lib, name)(); };
-  CHECK_EQ(test::failures(test::kPlatformChecks, call), std::string());
+  std::string failures;
+  const std::vector<std::string> writes = stderr_writes([&] { failures = test::failures(test::kPlatformChecks, call); });
+  CHECK_EQ(failures, std::string());
+  // log_lines: one line to the standard error, as logcat's; then two to the log.
+  CHECK(!writes.empty());
+  const std::string& line = writes.back();
+  CHECK(line.size() > 18 && line[2] == '-' && line[5] == ' ' && line[8] == ':' && line[14] == '.' && line[18] == ' ');
+  CHECK(line.ends_with(" D by default: here.c:12 direct\n"));
+  CHECK(f.logs.size() >= 2);
+  CHECK_EQ(f.logs[f.logs.size() - 2].message, std::string("to the log"));
+  CHECK_EQ(f.logs.back().tag + " " + f.logs.back().message, std::string("by default direct"));
+  f.logs.clear();
+  const std::string assertion = f.fatal_message([&] { fn<void(AA_SYSV*)()>(lib, "failed_assertion")(); });
+  CHECK_EQ(assertion, std::string("Abort message: 'Assertion failed: rate == 100%d'\nExtra crash detail: screen: 'home'\nExtra crash detail: user: 'anonymous'"));
+  CHECK_EQ(f.logs.size(), size_t(1));
+  CHECK_EQ(f.logs[0].priority, 7);
+  bionic::attach(bionic::Process(bionic::process()));  // another process: neither an abort message nor crash details yet
   const std::string report = f.fatal_message([&] { fn<void(AA_SYSV*)()>(lib, "crash")(); });
-  CHECK(report.find("'it stops here'\nExtra crash detail: screen: 'home'\nExtra crash detail: user: 'anonymous'") != std::string::npos);
+  CHECK_EQ(report, std::string("Abort message: 'it stops here'"));
 }
 
 TEST(bionic_unwinder) {

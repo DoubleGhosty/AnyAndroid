@@ -675,6 +675,13 @@ ne compte plus aucun symbole absent de `libc` sur 1454, contre 778 le 25 décemb
 - `libz` (27 décembre) : tout ce que le NDK offre. Copie d'un flux en cours, dictionnaires relus, en-têtes gzip lus et
   écrits (`inflateGetHeader`, `deflateSetHeader`), reprise après des données abîmées (`inflateSync`), `inflateBack`,
   sommes de contrôle combinées. Tests `bionic_zlib_copies_headers_and_details` et `arm64_zlib_scanf_and_regex`.
+- Résolveurs IFUNC (27 décembre) : une bibliothèque qui choisit ses fonctions selon le processeur plantait au chargement
+  dans les deux architectures. Tests `elf_runs_ifunc_resolvers` et `arm64_runs_ifunc_resolvers`.
+- `liblog` (27 décembre) : tout ce que le NDK offre. Le journal qu'une application installe reçoit toutes ses lignes natives,
+  `__android_log_assert` passe par sa fonction d'arrêt, les propriétés `log.tag` et la priorité minimale décident aussi
+  bien pour le natif que pour `android.util.Log`. Les lignes de Java ne passent pas par le journal de l'application.
+- Attente interrompue (27 décembre) : `waitpid`, `waitid` et `poll` pouvaient rendre EINTR alors que ce qu'ils attendaient
+  venait d'arriver (la fin d'un enfant et son SIGCHLD). Ils regardent une dernière fois, comme le noyau.
 - Fautes du code arm64 (27 décembre) : une mauvaise adresse, une page protégée, une instruction refusée, un atomique mal
   aligné ou un débordement de pile deviennent le signal de Linux, avec les registres exacts et la trame qu'un
   gestionnaire peut lire et modifier (`si_addr`, `ucontext_t`, `sigaltstack`). Avant, le processus finissait. Sans

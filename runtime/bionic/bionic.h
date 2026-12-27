@@ -208,6 +208,12 @@ struct Process {
 // The process's name as native code sees it (__progname, getprogname): "app_process64" until
 // the runtime names the process (Process.setArgV0, as zygote renames argv[0] for an app).
 void set_program_name(std::string_view name);
+// The tag of the log lines without one (__android_log_set_default_tag): zygote gives the application's.
+void set_default_log_tag(const std::string& tag);
+// __android_log_is_loggable: whether a line of `priority` (android/log.h) is logged, from the log.tag properties of
+// its tag (empty: the default one), the process's minimum priority, else `default_priority`.
+bool log_is_loggable(int priority, std::string_view tag, int default_priority,
+                     const std::function<std::optional<std::string>(const std::string&)>& property);
 
 // umask(2): the process's file mode creation mask (077 at start, as zygote leaves it to an
 // application), replaced by `mask`; the previous one. Remembered only: the VFS decides its permissions.
