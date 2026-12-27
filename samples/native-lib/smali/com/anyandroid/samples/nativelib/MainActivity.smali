@@ -4,9 +4,12 @@
 #     static { System.loadLibrary("native"); }
 #     private static native int add(int a, int b);             // RegisterNatives (JNI_OnLoad)
 #     private static native String stringFromJNI(int value);   // Java_..._stringFromJNI
+#     @CriticalNative                                          // neither JNIEnv nor class
+#     private static native long critical(long a, int b, long c, float d, double e, int f, int g, int h, long i, int j);
 #
 #     @Override protected void onCreate(Bundle state) {
 #       super.onCreate(state);
+#       critical(10000000000L, -2, 3, 0.5f, 0.25, 4, 5, 6, 20000000000L, -7);
 #       TextView text = new TextView(this);
 #       text.setText(stringFromJNI(add(40, 2)));
 #       setContentView(text);
@@ -36,9 +39,31 @@
 .method private static native stringFromJNI(I)Ljava/lang/String;
 .end method
 
+.method private static native critical(JIJFDIIIJI)J
+    .annotation build Ldalvik/annotation/optimization/CriticalNative;
+    .end annotation
+.end method
+
+.method private callCritical()V
+    .registers 15
+    const-wide v0, 0x2540be400L
+    const/4 v2, -0x2
+    const-wide/16 v3, 0x3
+    const/high16 v5, 0x3f000000
+    const-wide/high16 v6, 0x3fd0000000000000L
+    const/4 v8, 0x4
+    const/4 v9, 0x5
+    const/4 v10, 0x6
+    const-wide v11, 0x4a817c800L
+    const/4 v13, -0x7
+    invoke-static/range {v0 .. v13}, Lcom/anyandroid/samples/nativelib/MainActivity;->critical(JIJFDIIIJI)J
+    return-void
+.end method
+
 .method protected onCreate(Landroid/os/Bundle;)V
     .registers 5
     invoke-super {p0, p1}, Landroid/app/Activity;->onCreate(Landroid/os/Bundle;)V
+    invoke-direct {p0}, Lcom/anyandroid/samples/nativelib/MainActivity;->callCritical()V
     new-instance v0, Landroid/widget/TextView;
     invoke-direct {v0, p0}, Landroid/widget/TextView;-><init>(Landroid/content/Context;)V
     const/16 v1, 0x28

@@ -293,7 +293,13 @@ class MethodAssembler {
           } else if (d == ".packed-switch" || d == ".sparse-switch" || d == ".array-data") {
             i = parse_payload(i);
           } else if (d == ".annotation") {
+            const size_t start = i;
             while (i < body_.size() && body_[i].text != ".end annotation") ++i;
+            // A marker (@CriticalNative) is written; one with elements is left out.
+            if (words.size() == 3 && i == start + 1) {
+              const uint8_t visibility = words[1] == "build" ? 0 : words[1] == "runtime" ? 1 : 2;
+              m_.annotations.emplace_back(visibility, words[2]);
+            }
           } else if (d == ".line") {
             if (words.size() != 2) throw Error(".line attend un numéro de ligne");
             Item it{Item::Kind::kPosition};

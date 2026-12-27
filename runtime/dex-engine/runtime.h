@@ -236,6 +236,8 @@ struct Method {
   uint64_t profile_instructions = 0;
   // JNI implementation registered with RegisterNatives (System V ABI).
   void* jni_fn = nullptr;
+  // @CriticalNative, once known (-1 before its first call): its function takes neither the JNIEnv nor the class.
+  int8_t critical_native = -1;
   // Method of a proxy class: the interface method it implements
   // (ArtMethod::GetInterfaceMethodIfProxy).
   Method* interface_method = nullptr;

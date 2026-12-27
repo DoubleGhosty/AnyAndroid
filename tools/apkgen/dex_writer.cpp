@@ -137,6 +137,7 @@ std::vector<uint8_t> write_dex(const std::vector<ClassDef>& classes) {
     for (const auto* list : {&c.direct_methods, &c.virtual_methods}) {
       for (const MethodDef& m : *list) {
         add_method({c.descriptor, m.name, m.signature});
+        for (const auto& [visibility, type] : m.annotations) add_type(type);
         for (const Fixup& fx : m.fixups) {
           switch (fx.kind) {
             case dex::IndexKind::kString: string_set.insert(fx.ref); break;
@@ -479,6 +480,60 @@ std::vector<uint8_t> write_dex(const std::vector<ClassDef>& classes) {
   }
   if (encoded_count) map_items.push_back({0x2005, encoded_count, first_encoded});
 
+  // Annotations of the methods (without elements): the items, each method's set, each class's directory.
+  std::map<std::pair<uint8_t, std::string>, uint32_t> annotation_off;
+  uint32_t first_annotation = 0;
+  std::vector<std::pair<const ClassDef*, std::map<uint32_t, const MethodDef*>>> annotated;
+  for (const ClassDef* c : order) {
+    std::map<uint32_t, const MethodDef*> of_class;  // by method index, as the directory lists them
+    for (const auto* list : {&c->direct_methods, &c->virtual_methods}) {
+      for (const MethodDef& m : *list) {
+        if (m.annotations.empty()) continue;
+        of_class[method_idx.at({c->descriptor, m.name, m.signature})] = &m;
+        for (const auto& a : m.annotations) {
+          if (annotation_off.count(a)) continue;
+          if (annotation_off.empty()) first_annotation = uint32_t(w.size());
+          annotation_off[a] = uint32_t(w.size());
+          w.u8(a.first);
+          w.uleb128(type_idx.at(a.second));
+          w.uleb128(0);  // no elements
+        }
+      }
+    }
+    if (!of_class.empty()) annotated.emplace_back(c, std::move(of_class));
+  }
+  if (!annotation_off.empty()) map_items.push_back({0x2004, uint32_t(annotation_off.size()), first_annotation});
+  std::map<const MethodDef*, uint32_t> annotation_set_off;
+  uint32_t first_set = 0;
+  for (const auto& [c, of_class] : annotated) {
+    for (const auto& [index, m] : of_class) {
+      std::map<uint32_t, uint32_t> by_type;  // a set is sorted by type index
+      for (const auto& a : m->annotations) by_type[type_idx.at(a.second)] = annotation_off.at(a);
+      w.align(4);
+      if (annotation_set_off.empty()) first_set = uint32_t(w.size());
+      annotation_set_off[m] = uint32_t(w.size());
+      w.u32(uint32_t(by_type.size()));
+      for (const auto& [type, off] : by_type) w.u32(off);
+    }
+  }
+  if (!annotation_set_off.empty()) map_items.push_back({0x1003, uint32_t(annotation_set_off.size()), first_set});
+  std::map<const ClassDef*, uint32_t> annotations_directory_off;
+  uint32_t first_directory = 0;
+  for (const auto& [c, of_class] : annotated) {
+    w.align(4);
+    if (annotations_directory_off.empty()) first_directory = uint32_t(w.size());
+    annotations_directory_off[c] = uint32_t(w.size());
+    w.u32(0);  // the class's own annotations
+    w.u32(0);  // fields
+    w.u32(uint32_t(of_class.size()));
+    w.u32(0);  // parameters
+    for (const auto& [index, m] : of_class) {
+      w.u32(index);
+      w.u32(annotation_set_off.at(m));
+    }
+  }
+  if (!annotated.empty()) map_items.push_back({0x2006, uint32_t(annotated.size()), first_directory});
+
   // Map list.
   w.align(4);
   uint32_t map_off = uint32_t(w.size());
@@ -530,7 +585,7 @@ std::vector<uint8_t> write_dex(const std::vector<ClassDef>& classes) {
     w.patch_u32(base + 8, c->super.empty() ? dex::kNoIndex : type_idx.at(c->super));
     w.patch_u32(base + 12, interfaces_off[c]);
     w.patch_u32(base + 16, c->source_file.empty() ? dex::kNoIndex : string_idx.at(c->source_file));
-    w.patch_u32(base + 20, 0);
+    w.patch_u32(base + 20, annotations_directory_off.count(c) ? annotations_directory_off[c] : 0);
     w.patch_u32(base + 24, class_data_off.count(c) ? class_data_off[c] : 0);
     w.patch_u32(base + 28, static_values_off.count(c) ? static_values_off[c] : 0);
   }

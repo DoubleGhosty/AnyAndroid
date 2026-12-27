@@ -5,6 +5,7 @@
 // They must not use C++ exceptions (no unwind data for sysv_abi on MinGW).
 
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <string>
 
@@ -46,6 +47,18 @@ const char* kJniTest = R"SMALI(
 .method public static native callBoom()I
 .end method
 .method public static native unregistered()V
+.end method
+.method public static native critical(JIJFDIIIJI)J
+    .annotation build Ldalvik/annotation/optimization/CriticalNative;
+    .end annotation
+.end method
+.method public static native fast(JI)J
+    .annotation build Ldalvik/annotation/optimization/FastNative;
+    .end annotation
+.end method
+.method public static native markedWithReference([I)I
+    .annotation build Ldalvik/annotation/optimization/CriticalNative;
+    .end annotation
 .end method
 
 .method public static twice(I)I
@@ -98,6 +111,13 @@ JNI_ABI jdouble native_mix(JNIEnv*, jclass, jint a, jlong b, jfloat c, jdouble d
                            jdouble i, jfloat j, jlong k) {
   return double(a) + double(b) + double(c) + d + e + f + g + h + i + double(j) + double(k);
 }
+
+// @CriticalNative: the arguments alone, the seventh and eighth integers on the stack.
+JNI_ABI jlong native_critical(jlong a, jint b, jlong c, jfloat d, jdouble e, jint f, jint g, jint h, jlong i, jint j) {
+  return a + b * 10 + c * 100 + jlong(d * 2) + jlong(e * 4) + f * 1000 + g * 10000 + h * 100000 + i + jlong(j) * 1000000;
+}
+
+JNI_ABI jlong native_fast(JNIEnv* env, jclass cls, jlong a, jint b) { return env && cls ? a + b : -1; }
 
 JNI_ABI jstring native_greet(JNIEnv* env, jobject self, jstring name) {
   const JNINativeInterface* f = env->functions;
@@ -174,8 +194,11 @@ struct JniVm {
         {"sum", "([I)I", reinterpret_cast<void*>(native_sum)},
         {"bump", "()I", reinterpret_cast<void*>(native_bump)},
         {"callBoom", "()I", reinterpret_cast<void*>(native_call_boom)},
+        {"critical", "(JIJFDIIIJI)J", reinterpret_cast<void*>(native_critical)},
+        {"fast", "(JI)J", reinterpret_cast<void*>(native_fast)},
+        {"markedWithReference", "([I)I", reinterpret_cast<void*>(native_sum)},
     };
-    registered = env->functions->RegisterNatives(env, cls, methods, 7);
+    registered = env->functions->RegisterNatives(env, cls, methods, jint(std::size(methods)));
   }
   ~JniVm() {
     scope.reset();
@@ -222,6 +245,29 @@ TEST(jni_stack_arguments_and_floats) {
   double d;
   std::memcpy(&d, &r, 8);
   CHECK(d == 10000000021.9375);
+}
+
+TEST(jni_critical_natives) {
+  // android.annotation @CriticalNative: neither the JNIEnv nor the class; @FastNative: as any other.
+  JniVm vm;
+  CHECK_EQ(vm.registered, JNI_OK);
+  std::vector<uint32_t> args;
+  auto wide = [&](uint64_t v) { for (uint32_t x : w64(v)) args.push_back(x); };
+  wide(10000000000ull);
+  args.push_back(uint32_t(-2));
+  wide(3);
+  args.push_back(fbits(0.5f));
+  wide(dbits(0.25));
+  for (uint32_t x : {4u, 5u, 6u}) args.push_back(x);
+  wide(20000000000ull);
+  args.push_back(uint32_t(-7));
+  for (int k = 0; k < 2; ++k) CHECK_EQ(int64_t(vm.call("critical", "(JIJFDIIIJI)J", args)), int64_t(29993654282));
+  CHECK_EQ(int64_t(vm.call("fast", "(JI)J", {40, 0, 2})), int64_t(42));
+  // Marked, but with an array: not a critical native.
+  rt::Handle array = vm.rt->new_array("[I", 2);
+  const int32_t values[2] = {30, 12};
+  std::memcpy(vm.rt->array(array, "int[]").data.data(), values, sizeof values);
+  CHECK_EQ(int32_t(vm.call("markedWithReference", "([I)I", {array})), 42);
 }
 
 TEST(jni_callbacks_strings_and_fields) {

@@ -50,6 +50,8 @@ struct MethodDef {
   std::vector<uint16_t> insns;
   std::vector<Fixup> fixups;
   std::vector<TryDef> tries;
+  // Annotations without elements: DexFile's visibility (0 build, 1 runtime, 2 system) and type.
+  std::vector<std::pair<uint8_t, std::string>> annotations;
   // Positions (.line): code unit address and source line, in ascending
   // address order, written as the method's debug_info_item.
   std::vector<std::pair<uint32_t, uint32_t>> positions;

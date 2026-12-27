@@ -1201,6 +1201,19 @@ R sysv_dispatch(Runtime& rt, void* fn, const uint64_t* r, const double* f, const
   return sysv_dispatch<uint64_t>(rt, fn, ints, fps, stack);
 }
 
+// ART's GetNativeMethodAnnotationAccessFlags: @CriticalNative, kept in the DEX file for the runtime
+// alone (build visibility). Such a method is static, not synchronized and has only primitives in its
+// signature (the JNI compiler refuses any other); any other method is called as usual. @FastNative
+// changes nothing here: only the thread's state differs.
+bool is_critical_native(Method& m) {
+  if (m.critical_native < 0) {
+    m.critical_native = m.is_static() && !(m.access & dex::kAccSynchronized) &&
+                        m.signature.find_first_of("L[") == std::string::npos &&
+                        m.annotations().annotations.find("Ldalvik/annotation/optimization/CriticalNative;", 0) != nullptr;
+  }
+  return m.critical_native != 0;
+}
+
 }  // namespace
 
 uint64_t Runtime::invoke_jni(Method* m, const uint32_t* args, uint32_t nargs) {
@@ -1226,9 +1239,12 @@ uint64_t Runtime::invoke_jni(Method* m, const uint32_t* args, uint32_t nargs) {
     if (nf < 8) fpbits[nf++] = bits;
     else stack.push_back(bits);
   };
-  push_int(reinterpret_cast<uint64_t>(&env->env));
   uint32_t i = 0;
-  if (m->is_static()) {
+  const bool critical = is_critical_native(*m);
+  if (!critical) push_int(reinterpret_cast<uint64_t>(&env->env));
+  if (critical) {
+    // The arguments alone.
+  } else if (m->is_static()) {
     Handle cls = class_mirror(m->owner);
     t->jni_locals.push_back(cls);
     push_int(cls);

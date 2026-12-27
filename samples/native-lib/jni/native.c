@@ -111,6 +111,15 @@ static unsigned char direct_bytes[16] = {0x12, 0x34, 0x56, 0x78};
 
 static jint add(JNIEnv* env, jclass cls, jint a, jint b) { return a + b; }
 
+// @CriticalNative: neither the JNIEnv nor the class; on x86_64 the last two integers are on the stack.
+int64_t Java_com_anyandroid_samples_nativelib_MainActivity_critical(int64_t a, jint b, int64_t c, float d, double e, jint f,
+                                                                    jint g, jint h, int64_t i, jint j) {
+  int64_t r = a + b * 10 + c * 100 + (int64_t)(d * 2) + (int64_t)(e * 4) + f * 1000 + g * 10000 + h * 100000 + i +
+              (int64_t)j * 1000000;
+  __android_log_print(ANDROID_LOG_INFO, "native-lib", "@CriticalNative : %lld", (long long)r);
+  return r;
+}
+
 static __thread int calls;
 
 jstring Java_com_anyandroid_samples_nativelib_MainActivity_stringFromJNI(JNIEnv* env, jclass cls, jint value) {
