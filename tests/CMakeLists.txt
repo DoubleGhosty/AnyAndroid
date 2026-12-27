@@ -693,6 +693,14 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-media-mp3 CODE 0 GOLDEN host-media-mp3.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${mp3_push} ${S}/hello-dex.apk aa.host.Mp3Probe)
+      # MediaPlayer on the same files (Mp3Probe.run): their duration (the table's 21 frames), and played to
+      # the end, at 500 ms, those of the sine: without LAME's tag, 548. What reaches the output is in
+      # process-sound.
+      aa_e2e(process-media-player-mp3 CODE 0 GOLDEN process-media-player-mp3.txt
+        UNORDERED "com[.]android[.]providers[.]media"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR}
+             --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX} ${mp3_push}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.Mp3Probe)
       # Ogg and WAV (OggWavProbe): MediaExtractor on Vorbis and Opus files and on two sounds of the system
       # image (formats, samples, seekTo in its three modes), broken ones, then MediaCodec's
       # c2.android.vorbis.decoder: 22050 samples of the 440 Hz sine, 4512 and 11053 of the image's

@@ -1,0 +1,18 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+processus attaché : com.android.providers.media.module (un autre processus Windows : true)
+application : com.android.providers.media.MediaApplication
+MediaPlayer sine440-cbr48.mp3 : durée 549 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-cbr48.mp3, position : 0 ms puis 548 ms sur 549
+MediaPlayer sine440-vbr-xing.mp3 : durée 549 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-vbr-xing.mp3, position : 0 ms puis 500 ms sur 549
+MediaPlayer sine440-info-id3.mp3 : durée 549 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-info-id3.mp3, position : 0 ms puis 500 ms sur 549
+MediaPlayer trois-trames.mp3 : java.io.IOException: Prepare failed.: status=0x1
+boucle principale quittée

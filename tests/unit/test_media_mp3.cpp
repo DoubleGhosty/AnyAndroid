@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "framework-bridge/media_codec_mf.h"
+#include "framework-bridge/media_decoder.h"
 #include "framework-bridge/media_extractor.h"
 #include "framework-bridge/media_mp3.h"
 #include "test.h"
@@ -531,4 +532,71 @@ TEST(media_mp3_decoder_errors) {
   CHECK_EQ(out.size(), size_t(1));
   decoder->flush();
   CHECK(!decoder->queue(Bytes(400), 0, 0, out, &error));
+}
+
+// What MediaPlayer and SoundPool play (media_decoder.h): the extractor's track through the codec.
+TEST(media_mp3_player) {
+  bridge::media::DecodedAudio sound;
+  std::string error;
+  struct Case {
+    const char* file;
+    size_t frames;
+    int64_t duration_us;  // the table's frames, or the size over the bit rate
+  };
+  for (const Case& c : {Case{"sine440-info-id3.mp3", 22050, 21 * 1152 * int64_t(1000000) / 44100}, Case{"sine440-vbr-xing.mp3", 22050, 21 * 1152 * int64_t(1000000) / 44100},
+                        Case{"sine440-mpeg2-16k.mp3", 8000, 16 * 576 * int64_t(1000000) / 16000}, Case{"sine440-cbr48.mp3", 24192, 3291 * 8000 / 48}}) {
+    CHECK(bridge::media::decode(read_file(c.file), sound, &error));
+    CHECK_EQ(sound.mime, std::string("audio/mpeg"));
+    CHECK_EQ(sound.frames(), c.frames);
+    CHECK_EQ(sound.duration_us.value_or(-1), c.duration_us);
+    auto x = open(read_file(c.file));
+    CHECK(x->select_track(0));
+    auto decoder = Decoder::create(config_of(x->container().tracks[0].format), nullptr);
+    const Decoded d = play(*x, *decoder);
+    CHECK_EQ(int32_t(sound.sample_rate), d.rate);
+    CHECK_EQ(int32_t(sound.channels), d.channels);
+    CHECK(sound.pcm == d.pcm);
+  }
+  // No silence is left at either end: the first and last periods are as loud as the others.
+  CHECK(bridge::media::decode(read_file("sine440-info-id3.mp3"), sound, &error));
+  for (size_t from : {size_t(0), size_t(22050 - 101)}) {
+    int peak = 0;
+    for (size_t i = from; i < from + 101; ++i) peak = std::max(peak, std::abs(int(sound.pcm[2 * i])));
+    CHECK(peak > 2500);  // of 2751
+  }
+
+  // As before: bytes in front of the first frame or between two, a last frame cut.
+  const Bytes cbr = read_file("sine440-cbr48.mp3");
+  CHECK(bridge::media::decode(Bytes{0xff, 0xe0, 0, 0} + Bytes(500, 0x55) + cbr, sound, &error));
+  CHECK_EQ(sound.frames(), size_t(24192));
+  CHECK(bridge::media::decode(Bytes(cbr.begin(), cbr.begin() + kCbr[8]) + Bytes(500, 0x55) + Bytes(cbr.begin() + kCbr[8], cbr.end()), sound, &error));
+  CHECK_EQ(sound.frames(), size_t(24192));
+  CHECK(bridge::media::decode(Bytes(cbr.begin(), cbr.end() - 10), sound, &error));
+  CHECK_EQ(sound.frames(), size_t(24192 - 1152));
+  // MP3Extractor asks for four frames in a row, 128 KiB at most behind the tags.
+  CHECK(bridge::media::decode(Bytes(cbr.begin(), cbr.begin() + kCbr[4]), sound, &error));
+  CHECK_EQ(sound.frames(), size_t(4 * 1152));
+  CHECK(!bridge::media::decode(Bytes(cbr.begin(), cbr.begin() + kCbr[3]), sound, &error));
+  CHECK(!bridge::media::decode(Bytes{0xff, 0xe0, 0, 0} + Bytes(130 * 1024, 0x55) + cbr, sound, &error));
+  // Not sound.
+  for (const Bytes& bytes : {Bytes(), Bytes(3), Bytes(100000), Bytes(100000, 0xff), ascii("pas un son"), id3(3, Bytes(50))}) {
+    error.clear();
+    CHECK(!bridge::media::decode(bytes, sound, &error));
+    CHECK(!error.empty());
+  }
+  // Damaged anywhere: some sound or an error, and an end.
+  const auto start = std::chrono::steady_clock::now();
+  std::mt19937 random(441);
+  int played = 0;
+  for (int round = 0; round < 1000; ++round) {
+    Bytes file = read_file(round % 2 ? "sine440-info-id3.mp3" : "sine440-vbr-xing.mp3");
+    for (int i = 0; i < 1 + round % 13; ++i) file[random() % file.size()] = uint8_t(random());
+    const bool ok = bridge::media::decode(file, sound, &error);
+    played += ok;
+    if (ok) CHECK(sound.frames() <= (file.size() / 24 + 2) * 1152);
+  }
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+  std::printf("  %d fichiers abîmés joués, %lld ms\n", played, static_cast<long long>(ms));
+  CHECK(played > 800);
+  CHECK(ms < 20000);
 }

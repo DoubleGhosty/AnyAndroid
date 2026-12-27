@@ -19,7 +19,7 @@ import java.util.Random;
  * pushed to /data/local/tmp (half a second of a 440 Hz sine each; how they were made and what is
  * known of them: tests/unit/test_media_mp3.cpp): their formats, samples and seeks, files that are not
  * MP3, the codec's description, and the sound an application gets by the two classes. Media
- * Foundation has no part in it.
+ * Foundation has no part in it. Then MediaPlayer on the same files (e2e process-media-player-mp3).
  */
 public final class Mp3Probe {
   private Mp3Probe() {}
@@ -143,6 +143,15 @@ public final class Mp3Probe {
     sound[0] = mono;
     return formats + ", " + times.size() + " tampons, pts " + times.get(0) + ", " + times.get(1) + "…, fin " + outputDone + ", " + mono.length / 2
         + " échantillons par canal, tonalité " + MediaCodecProbe.tone(Arrays.copyOf(mono, Math.min(mono.length, rate / 2)), rate) + " Hz";
+  }
+
+  /** In an application's process, once its activity is in the foreground (ProcessLauncher --probe). */
+  public static Object run(Object application) throws Exception {
+    for (String file : FILES) Mp4Probe.play(file);
+    // Three frames are not enough for MP3Extractor to know them for MP3.
+    Mp4Probe.write("trois-trames.mp3", Arrays.copyOf(MediaExtractorProbe.readAll(DIRECTORY + FILES[0]), 470));
+    MediaExtractorProbe.play(DIRECTORY + "trois-trames.mp3");
+    return null;
   }
 
   public static void main(String[] args) throws Exception {
