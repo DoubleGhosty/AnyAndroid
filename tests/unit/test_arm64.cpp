@@ -553,6 +553,9 @@ TEST(arm64_zlib_scanf_and_regex) {
   with_library("libaa_arm64compress.so", "zlib", [&](const elf::Library& lib) {
     CHECK_EQ(int32_t(call(lib, "gzip_streams")), 0);
     CHECK_EQ(int32_t(call(lib, "written_streams")), 0);
+    CHECK_EQ(int32_t(call(lib, "copied_streams")), 0);
+    CHECK_EQ(int32_t(call(lib, "gzip_headers")), 0);
+    CHECK_EQ(int32_t(call(lib, "stream_details")), 0);
     CHECK_EQ(int32_t(call(lib, "gzip_files", {data})), 0);
     CHECK_EQ(int32_t(call(lib, "stream_scanf", {data})), 0);
   });

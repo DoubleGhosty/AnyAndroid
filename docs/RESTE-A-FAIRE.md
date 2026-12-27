@@ -81,9 +81,11 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 **Bibliothèques NDK de la plateforme.**
 - *Mesure* : `tools/dev/ndk_coverage.py` compare les symboles des vraies bibliothèques de l'image aux
   nôtres (une bibliothèque dont un symbole manque ne se charge pas). Le 27 décembre : `libm` 286/286,
-  `libaaudio` 89/89, `libOpenSLES` 56/56, `libc` 1454/1454, `liblog` 18/56, `libdl` 6/12, `libz` 60/99,
+  `libaaudio` 89/89, `libOpenSLES` 56/56, `libc` 1454/1454, `libz` 97/99, `liblog` 18/56, `libdl` 6/12,
   `libandroid` 215/459, `libmediandk` 237/379, GLES 2/3 409/846 ; rien pour `libvulkan`, `libbinder_ndk`,
-  `libcamera2ndk`, `libamidi` et `libsync`.
+  `libcamera2ndk`, `libamidi` et `libsync`. L'image exporte aussi des symboles que le NDK n'offre pas aux
+  applications (marqués `systemapi` ou `llndk` dans les fichiers `.map.txt` d'AOSP) : les deux qui manquent à `libz`,
+  37 des 38 de `liblog`.
 - *Manque à `libc`* : aucun symbole, mais `fork`, `popen` et `system` échouent (pas de shell, pas de copie d'un
   processus), et `exec` ne marche que dans un programme lancé seul. Des fichiers : dates d'accès et
   fractions de seconde, droit d'exécution, vrais verrous `fcntl` et `FileChannel.lock`.

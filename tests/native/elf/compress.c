@@ -53,6 +53,42 @@ extern int gzeof(gzFile);
 extern int gzdirect(gzFile);
 extern const char* gzerror(gzFile, int*);
 extern int gzclose(gzFile);
+typedef struct {
+  int text; unsigned long time; int xflags, os;
+  uint8_t* extra; unsigned extra_len, extra_max;
+  uint8_t* name; unsigned name_max;
+  uint8_t* comment; unsigned comm_max;
+  int hcrc, done;
+} gz_header;
+extern int inflateCopy(z_stream*, z_stream*);
+extern int deflateCopy(z_stream*, z_stream*);
+extern int inflateGetDictionary(z_stream*, uint8_t*, unsigned*);
+extern int deflateGetDictionary(z_stream*, uint8_t*, unsigned*);
+extern int inflateReset(z_stream*);
+extern int inflateResetKeep(z_stream*);
+extern int inflateSync(z_stream*);
+extern int inflateSyncPoint(z_stream*);
+extern int inflatePrime(z_stream*, int, int);
+extern int inflateValidate(z_stream*, int);
+extern int inflateUndermine(z_stream*, int);
+extern long inflateMark(z_stream*);
+extern int inflateGetHeader(z_stream*, gz_header*);
+extern int deflateSetHeader(z_stream*, gz_header*);
+extern int deflatePending(z_stream*, unsigned*, int*);
+extern int deflatePrime(z_stream*, int, int);
+extern int deflateTune(z_stream*, int, int, int, int);
+extern int inflateBackInit_(z_stream*, int, uint8_t*, const char*, int);
+extern int inflateBack(z_stream*, unsigned (*)(void*, const uint8_t**), void*, int (*)(void*, uint8_t*, unsigned), void*);
+extern int inflateBackEnd(z_stream*);
+extern unsigned long crc32_combine(unsigned long, unsigned long, long);
+extern unsigned long crc32_combine_gen(long);
+extern unsigned long crc32_combine_op(unsigned long, unsigned long, unsigned long);
+extern unsigned long adler32_combine(unsigned long, unsigned long, long);
+extern int compress2_z(uint8_t*, size_t*, const uint8_t*, size_t, int);
+extern int uncompress_z(uint8_t*, size_t*, const uint8_t*, size_t);
+extern unsigned long zlibCompileFlags(void);
+extern const char* const z_errmsg[10];
+extern const char deflate_copyright[], inflate_copyright[];
 extern FILE* fopen(const char*, const char*);
 extern int fclose(FILE*);
 extern size_t fread(void*, size_t, size_t, FILE*);
@@ -70,6 +106,7 @@ extern int strcmp(const char*, const char*);
 extern size_t strlen(const char*);
 extern char* strstr(const char*, const char*);
 extern void free(void*);
+extern void* memset(void*, int, size_t);
 
 enum { Z_NO_FLUSH, Z_PARTIAL_FLUSH, Z_SYNC_FLUSH, Z_FULL_FLUSH, Z_FINISH };
 enum { Z_OK = 0, Z_STREAM_END = 1, Z_NEED_DICT = 2, Z_STREAM_ERROR = -2, Z_DATA_ERROR = -3, Z_BUF_ERROR = -5, Z_VERSION_ERROR = -6 };
@@ -231,6 +268,220 @@ int written_streams(void) {
   if (uncompress(g_back, &back, g_packed, size) != Z_BUF_ERROR || back != 1000) return 121;
   back = sizeof g_back;
   if (uncompress(g_back, &back, g_packed, size / 2) != Z_DATA_ERROR) return 122;
+  return 0;
+}
+
+static uint8_t g_other[200000];
+
+// Copies in the middle of a stream: the two go on alone, to the same end.
+int copied_streams(void) {
+  make_data(3);
+  static const int kBits[] = {15, -15, 31, 10};
+  for (int k = 0; k < 4; ++k) {
+    const int code = 1 + k * 20;
+    z_stream a = {0}, b = {0};
+    if (deflateInit2_(&a, 6, 8, kBits[k], 8, 0, VERSION) != Z_OK) return code;
+    a.next_in = g_data, a.avail_in = 90000, a.next_out = g_packed, a.avail_out = sizeof g_packed;
+    if (deflate(&a, Z_NO_FLUSH) != Z_OK || deflateCopy(&b, &a) != Z_OK) return code + 1;
+    const unsigned long start = a.total_out;
+    memcpy(g_other, g_packed, start);
+    b.next_out = g_other + start;
+    a.avail_in = b.avail_in = sizeof g_data - 90000;
+    if (b.next_in != g_data + 90000 || b.total_in != 90000) return code + 2;
+    if (deflate(&a, Z_FINISH) != Z_STREAM_END || deflateEnd(&a) != Z_OK) return code + 3;
+    if (deflate(&b, Z_FINISH) != Z_STREAM_END || deflateEnd(&b) != Z_OK) return code + 4;
+    if (a.total_out != b.total_out || a.adler != b.adler || memcmp(g_packed, g_other, a.total_out) != 0) return code + 5;
+    z_stream c = {0}, d = {0};
+    if (inflateInit2_(&c, kBits[k], VERSION) != Z_OK) return code + 6;
+    c.next_in = g_packed, c.avail_in = (unsigned)a.total_out, c.next_out = g_back, c.avail_out = 50001;
+    if (inflate(&c, Z_NO_FLUSH) != Z_OK || c.total_out != 50001 || inflateCopy(&d, &c) != Z_OK) return code + 7;
+    memcpy(g_other, g_back, 50001);
+    d.next_out = g_other + 50001;
+    c.avail_out = d.avail_out = sizeof g_back - 50001;
+    if (inflate(&c, Z_FINISH) != Z_STREAM_END || inflateEnd(&c) != Z_OK) return code + 8;
+    if (inflate(&d, Z_FINISH) != Z_STREAM_END || inflateEnd(&d) != Z_OK) return code + 9;
+    if (c.total_out != sizeof g_data || d.total_out != sizeof g_data || d.adler != c.adler) return code + 10;
+    if (memcmp(g_back, g_data, sizeof g_data) != 0 || memcmp(g_other, g_data, sizeof g_data) != 0) return code + 11;
+  }
+  z_stream none = {0};
+  if (deflateCopy(&none, &none) != Z_STREAM_ERROR || inflateCopy(&none, 0) != Z_STREAM_ERROR) return 90;
+  return 0;
+}
+
+// The gzip header's fields, written and read back, whole and byte by byte; and those of zlib's member.
+int gzip_headers(void) {
+  uint8_t extra[8], name[16], comment[8];
+  gz_header h = {0};
+  h.extra = extra, h.extra_max = sizeof extra, h.name = name, h.name_max = sizeof name;
+  h.comment = comment, h.comm_max = sizeof comment;
+  z_stream z = {0};
+  if (inflateInit2_(&z, 47, VERSION) != Z_OK || inflateGetHeader(&z, &h) != Z_OK || h.done != 0) return 1;
+  z.next_out = g_back, z.avail_out = sizeof g_back;
+  int r = Z_OK;
+  for (unsigned i = 0; i < sizeof kGzip && r == Z_OK; ++i) {
+    z.next_in = kGzip + i, z.avail_in = 1;
+    r = inflate(&z, Z_NO_FLUSH);
+  }
+  if (r != Z_STREAM_END || !is_text(g_back) || h.done != 1) return 2;
+  if (h.text || h.time || h.xflags != 2 || h.os != 3 || !h.hcrc) return 3;
+  if (h.extra_len != 5 || memcmp(extra, "AA\x01\x00!", 5) != 0 || strcmp((char*)name, "nom.txt") != 0) return 4;
+  if (memcmp(comment, "commenta", 8) != 0) return 5;  // what fits of "commentaire"
+
+  gz_header w = {0};
+  w.text = 1, w.time = 0x6950abcdul, w.os = 255, w.hcrc = 1;
+  w.extra = (uint8_t*)"suppl\0ment", w.extra_len = 11, w.name = (uint8_t*)"données.bin", w.comment = (uint8_t*)"";
+  z_stream d = {0};
+  if (deflateInit2_(&d, 9, 8, 31, 8, 0, VERSION) != Z_OK || deflateSetHeader(&d, &w) != Z_OK) return 10;
+  if (deflateBound(&d, 100) < 100 + 18 + 13 + 13 + 1 + 2) return 11;
+  d.next_in = (uint8_t*)kPhrase, d.avail_in = 34, d.next_out = g_packed, d.avail_out = sizeof g_packed;
+  if (deflate(&d, Z_FINISH) != Z_STREAM_END || deflateEnd(&d) != Z_OK || g_packed[3] != 31) return 12;
+  if (inflateReset(&z) != Z_OK) return 13;
+  memset(&h, 0, sizeof h);
+  h.extra = extra, h.extra_max = 3, h.name = name, h.name_max = sizeof name;
+  if (inflateGetHeader(&z, &h) != Z_OK) return 14;
+  z.next_in = g_packed, z.avail_in = (unsigned)d.total_out, z.next_out = g_back, z.avail_out = sizeof g_back;
+  if (inflate(&z, Z_NO_FLUSH) != Z_STREAM_END || z.total_out != 34 || memcmp(g_back, kPhrase, 34) != 0) return 15;
+  if (h.done != 1 || h.text != 1 || h.time != 0x6950abcdul || h.os != 255 || h.xflags != 2 || !h.hcrc) return 16;
+  if (h.extra_len != 11 || memcmp(extra, "sup\x00!", 5) != 0 || strcmp((char*)name, "données.bin") != 0) return 17;
+
+  // Without the optional fields, their pointers become null; of a zlib stream, done is -1.
+  if (deflateInit2_(&d, 1, 8, 31, 8, 0, VERSION) != Z_OK) return 20;
+  d.next_in = (uint8_t*)kPhrase, d.avail_in = 34, d.next_out = g_packed, d.avail_out = sizeof g_packed;
+  if (deflate(&d, Z_FINISH) != Z_STREAM_END || deflateEnd(&d) != Z_OK) return 21;
+  if (inflateReset(&z) != Z_OK || inflateGetHeader(&z, &h) != Z_OK) return 22;
+  z.next_in = g_packed, z.avail_in = (unsigned)d.total_out, z.next_out = g_back, z.avail_out = sizeof g_back;
+  if (inflate(&z, Z_NO_FLUSH) != Z_STREAM_END || h.done != 1 || h.extra || h.name || h.comment || h.hcrc || h.xflags != 4) return 23;
+  unsigned long size = sizeof g_packed;
+  if (compress(g_packed, &size, g_data, 1000) != Z_OK || inflateReset(&z) != Z_OK || inflateGetHeader(&z, &h) != Z_OK) return 24;
+  z.next_in = g_packed, z.avail_in = (unsigned)size, z.next_out = g_back, z.avail_out = sizeof g_back;
+  if (inflate(&z, Z_NO_FLUSH) != Z_STREAM_END || h.done != -1 || inflateEnd(&z) != Z_OK) return 25;
+  // Of a gzip stream only.
+  if (inflateInit2_(&z, 15, VERSION) != Z_OK || inflateGetHeader(&z, &h) != Z_STREAM_ERROR) return 26;
+  inflateEnd(&z);
+  if (deflateInit2_(&z, 1, 8, 15, 8, 0, VERSION) != Z_OK || deflateSetHeader(&z, &w) != Z_STREAM_ERROR) return 27;
+  deflateEnd(&z);
+  return 0;
+}
+
+struct source { const uint8_t* at; size_t left, step; };
+static unsigned give(void* context, const uint8_t** next) {
+  struct source* s = context;
+  const size_t n = s->left < s->step ? s->left : s->step;
+  *next = s->at;
+  s->at += n, s->left -= n;
+  return (unsigned)n;
+}
+struct sink { uint8_t* to; size_t size, limit; };
+static int take(void* context, uint8_t* data, unsigned n) {
+  struct sink* s = context;
+  if (s->size + n > s->limit) return 1;
+  memcpy(s->to + s->size, data, n);
+  s->size += n;
+  return 0;
+}
+
+// Bits in front of a raw stream, damaged data passed over, dictionaries read back, inflateBack, checks combined.
+int stream_details(void) {
+  make_data(4);
+  z_stream d = {0}, i = {0};
+  unsigned bytes = 9, size = 0;
+  int bits = 9;
+  if (deflateInit2_(&d, 6, 8, -15, 8, 0, VERSION) != Z_OK || deflateTune(&d, 8, 16, 128, 4) != Z_OK) return 1;
+  if (deflatePrime(&d, 5, 0x1fff5) != Z_OK || deflatePending(&d, &bytes, &bits) != Z_OK || bytes != 0 || bits != 5) return 2;
+  if (deflatePrime(&d, 17, 0) != Z_BUF_ERROR) return 3;
+  d.next_in = g_data, d.avail_in = 60000, d.next_out = g_packed, d.avail_out = 100;
+  if (deflate(&d, Z_FINISH) != Z_OK || deflatePending(&d, &bytes, 0) != Z_OK || bytes < 1000) return 4;
+  d.avail_out = sizeof g_packed - 100;
+  if (deflate(&d, Z_FINISH) != Z_STREAM_END || deflatePending(&d, &bytes, &bits) != Z_OK || bytes || bits) return 5;
+  if ((g_packed[0] & 31) != 0x15 || deflateEnd(&d) != Z_OK) return 6;
+  if (inflateInit2_(&i, -15, VERSION) != Z_OK || inflatePrime(&i, 3, g_packed[0] >> 5) != Z_OK) return 7;
+  i.next_in = g_packed + 1, i.avail_in = (unsigned)d.total_out - 1, i.next_out = g_back, i.avail_out = sizeof g_back;
+  if (inflate(&i, Z_FINISH) != Z_STREAM_END || i.total_out != 60000 || memcmp(g_back, g_data, 60000) != 0) return 8;
+  if (inflateMark(&i) != -65536 || inflateUndermine(&i, 1) != Z_DATA_ERROR) return 9;
+
+  // The last 32 KB, read back from both sides; inflateResetKeep keeps them.
+  if (inflateGetDictionary(&i, g_other, &size) != Z_OK || size != 32768 || memcmp(g_other, g_data + 60000 - 32768, size) != 0) return 10;
+  if (inflateResetKeep(&i) != Z_OK || inflateGetDictionary(&i, 0, &size) != Z_OK || size != 32768) return 11;
+  if (inflateReset(&i) != Z_OK || inflateGetDictionary(&i, 0, &size) != Z_OK || size != 0 || inflateEnd(&i) != Z_OK) return 12;
+  if (deflateInit2_(&d, 6, 8, 15, 8, 0, VERSION) != Z_OK) return 13;
+  d.next_in = g_data, d.avail_in = 1000, d.next_out = g_packed, d.avail_out = sizeof g_packed;
+  if (deflate(&d, Z_NO_FLUSH) != Z_OK || deflateGetDictionary(&d, g_other, &size) != Z_OK) return 14;
+  if (size != 1000 || memcmp(g_other, g_data, 1000) != 0) return 15;
+  d.avail_in = 99000;
+  if (deflate(&d, Z_NO_FLUSH) != Z_OK || deflateGetDictionary(&d, g_other, &size) != Z_OK) return 16;
+  if (size != 32768 || memcmp(g_other, g_data + 100000 - 32768, size) != 0) return 17;
+
+  // A full flush in the middle: after damage, inflateSync goes on from there.
+  if (deflate(&d, Z_FULL_FLUSH) != Z_OK) return 20;
+  const unsigned long middle = d.total_out;
+  d.avail_in = 50000;
+  if (deflate(&d, Z_FINISH) != Z_STREAM_END || deflateEnd(&d) != Z_OK) return 21;
+  if (memcmp(g_packed + middle - 4, "\x00\x00\xff\xff", 4) != 0) return 22;
+  if (inflateInit2_(&i, 15, VERSION) != Z_OK) return 23;
+  i.next_in = g_packed, i.avail_in = (unsigned)middle - 4, i.next_out = g_back, i.avail_out = sizeof g_back;
+  if (inflate(&i, Z_SYNC_FLUSH) != Z_OK || i.total_out != 100000 || inflateSyncPoint(&i) != 1) return 24;
+  if (inflateReset(&i) != Z_OK || inflateSyncPoint(&i) != 0) return 25;
+  memcpy(g_other, g_packed, d.total_out);
+  for (int k = 0; k < 40; ++k) g_other[2 + k] = 0xff;  // a block type that does not exist
+  i.next_in = g_other, i.avail_in = (unsigned)d.total_out, i.next_out = g_back, i.avail_out = sizeof g_back;
+  if (inflate(&i, Z_NO_FLUSH) != Z_DATA_ERROR || inflate(&i, Z_NO_FLUSH) != Z_DATA_ERROR) return 26;
+  int r = inflateSync(&i);
+  // Random data may hold the marker too: the true one is then further on.
+  while (r == Z_OK && i.total_in < middle) r = inflateSync(&i);
+  if (r != Z_OK || i.total_in != middle) return 27;
+  i.next_out = g_back, i.avail_out = sizeof g_back;
+  if (inflate(&i, Z_NO_FLUSH) != Z_STREAM_END || memcmp(g_back, g_data + 100000, 50000) != 0 || i.avail_out != sizeof g_back - 50000) return 28;
+  if (inflateReset(&i) != Z_OK) return 29;
+  i.next_in = (const uint8_t*)"rien ici", i.avail_in = 8;
+  if (inflateSync(&i) != Z_DATA_ERROR || i.avail_in != 0 || inflateSync(&i) != Z_BUF_ERROR || inflateEnd(&i) != Z_OK) return 30;
+
+  // inflateValidate(0): the check value at the end says nothing.
+  unsigned long whole = sizeof g_packed, back = sizeof g_back;
+  if (compress(g_packed, &whole, g_data, 5000) != Z_OK) return 31;
+  g_packed[whole - 1] ^= 1;
+  if (uncompress(g_back, &back, g_packed, whole) != Z_DATA_ERROR) return 32;
+  if (inflateInit2_(&i, 15, VERSION) != Z_OK || inflateValidate(&i, 0) != Z_OK) return 33;
+  i.next_in = g_packed, i.avail_in = (unsigned)whole, i.next_out = g_back, i.avail_out = sizeof g_back;
+  if (inflate(&i, Z_NO_FLUSH) != Z_STREAM_END || i.total_out != 5000 || inflateEnd(&i) != Z_OK) return 34;
+
+  // inflateBack: two sizes of window, the input by pieces, what follows the stream given back.
+  static uint8_t window[32768];
+  for (int w = 9; w <= 15; w += 6) {
+    if (deflateInit2_(&d, 6, 8, -w, 8, 0, VERSION) != Z_OK) return 40;
+    d.next_in = g_data, d.avail_in = 100000, d.next_out = g_packed, d.avail_out = sizeof g_packed;
+    if (deflate(&d, Z_FINISH) != Z_STREAM_END || deflateEnd(&d) != Z_OK) return 41;
+    memcpy(g_packed + d.total_out, "suite", 5);
+    z_stream b = {0};
+    if (inflateBackInit_(&b, w, window, VERSION) != Z_OK) return 42;
+    struct source from = {g_packed + 10, d.total_out - 10 + 5, 1000};
+    struct sink to = {g_back, 0, sizeof g_back};
+    b.next_in = g_packed, b.avail_in = 10;
+    if (inflateBack(&b, give, &from, take, &to) != Z_STREAM_END || to.size != 100000) return 43;
+    if (memcmp(g_back, g_data, 100000) != 0) return 44;
+    if (b.avail_in + from.left != 5 || memcmp(b.next_in, "suite", b.avail_in) != 0) return 45;
+    // The end of the input, then of the output.
+    from = (struct source){g_packed, d.total_out / 2, 777}, to.size = 0, b.next_in = 0;
+    if (inflateBack(&b, give, &from, take, &to) != Z_BUF_ERROR || b.next_in || to.size < 30000 || memcmp(g_back, g_data, to.size) != 0) return 46;
+    from = (struct source){g_packed, d.total_out, 777}, to.size = 0, to.limit = 60000, b.next_in = 0;
+    if (inflateBack(&b, give, &from, take, &to) != Z_BUF_ERROR || !b.next_in || to.size > 60000) return 47;
+    from = (struct source){(const uint8_t*)"\xff\xff\xff", 3, 3}, b.next_in = 0;
+    if (inflateBack(&b, give, &from, take, &to) != Z_DATA_ERROR || !b.msg) return 48;
+    if (inflateBackEnd(&b) != Z_OK || inflateBackEnd(&b) != Z_STREAM_ERROR) return 49;
+  }
+
+  // Checks of two blocks joined.
+  for (unsigned n = 0; n <= 150000; n = n * 7 + 1) {
+    const unsigned rest = sizeof g_data - n;
+    const unsigned long c1 = crc32(0, g_data, n), c2 = crc32(0, g_data + n, rest), all = crc32(0, g_data, sizeof g_data);
+    if (crc32_combine(c1, c2, rest) != all || crc32_combine_op(c1, c2, crc32_combine_gen(rest)) != all) return 50;
+    if (adler32_combine(adler32(1, g_data, n), adler32(1, g_data + n, rest), rest) != adler32(1, g_data, sizeof g_data)) return 51;
+  }
+  if (crc32_combine_gen(-1) != 0 || crc32_combine(1, 2, -1) != 0 || adler32_combine(1, 2, -1) != 0xffffffffu) return 52;
+  size_t packed = sizeof g_packed, unpacked = sizeof g_back;
+  if (compress2_z(g_packed, &packed, g_data, sizeof g_data, 9) != Z_OK) return 53;
+  if (uncompress_z(g_back, &unpacked, g_packed, packed) != Z_OK || unpacked != sizeof g_data) return 54;
+  if (zlibCompileFlags() != 0xa9 || strcmp(z_errmsg[0], "need dictionary") != 0 || strcmp(z_errmsg[5], "data error") != 0) return 55;
+  if (!strstr(deflate_copyright, "deflate 1.3") || !strstr(inflate_copyright, "inflate 1.3")) return 56;
   return 0;
 }
 

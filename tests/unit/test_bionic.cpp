@@ -378,6 +378,16 @@ TEST(bionic_shared_memory_holds_code) {
   }
   CHECK(unmap(writable, 8192) == 0 && unmap(runnable, 8192) == 0);
 }
+
+// The rest of libz: streams copied half way, the gzip header's fields (zlib's own member's too), bits in
+// front of a raw stream, dictionaries read back, damaged data passed over, inflateBack, checks combined.
+TEST(bionic_zlib_copies_headers_and_details) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_compresstest.so");
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "copied_streams")(), 0);
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "gzip_headers")(), 0);
+  CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "stream_details")(), 0);
+}
 TEST(bionic_scanf_on_streams) {
   Fixture f;
   elf::Library& lib = f.linker.load("libaa_compresstest.so");

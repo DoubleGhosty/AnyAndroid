@@ -672,6 +672,9 @@ ne compte plus aucun symbole absent de `libc` sur 1454, contre 778 le 25 décemb
 - `longjmp` en arm64 (27 décembre) : quitter une fonction que la libc a appelée (comparateur de `qsort`, gestionnaire de
   signal) continuait dans le mauvais traducteur et finissait le processus. Le masque de signaux de `sigsetjmp`, ignoré en
   arm64, est rendu.
+- `libz` (27 décembre) : tout ce que le NDK offre. Copie d'un flux en cours, dictionnaires relus, en-têtes gzip lus et
+  écrits (`inflateGetHeader`, `deflateSetHeader`), reprise après des données abîmées (`inflateSync`), `inflateBack`,
+  sommes de contrôle combinées. Tests `bionic_zlib_copies_headers_and_details` et `arm64_zlib_scanf_and_regex`.
 - Fautes du code arm64 (27 décembre) : une mauvaise adresse, une page protégée, une instruction refusée, un atomique mal
   aligné ou un débordement de pile deviennent le signal de Linux, avec les registres exacts et la trame qu'un
   gestionnaire peut lire et modifier (`si_addr`, `ucontext_t`, `sigaltstack`). Avant, le processus finissait. Sans
