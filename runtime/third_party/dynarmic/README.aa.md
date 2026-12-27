@@ -17,7 +17,9 @@ natives `lib/arm64-v8a` des applications ([ADR-013](../../../docs/adr/ADR-013-bi
     avant un accès le reste même si le bloc l'écrit de nouveau plus loin ;
   - `src/dynarmic/ir/opt/dead_code_elimination_pass.cpp` : forme `keep_reads`, une lecture dont la
     valeur ne sert pas est gardée, car elle peut fauter ;
-  - `src/dynarmic/ir/opt/passes.h`, `src/dynarmic/backend/x64/a64_interface.cpp` : leur emploi.
+  - `src/dynarmic/ir/opt/passes.h`, `src/dynarmic/backend/x64/a64_interface.cpp` : leur emploi ;
+  et `src/dynarmic/backend/x64/emit_x64_memory.h` : une lecture ordonnée (LDAR, LDXR) d'au plus 64 bits est
+  une lecture ordinaire, pas un `LOCK XADD`, qui coûte plus et faute sur une page en lecture seule.
 - **Dépendances** (sous-modules au même commit, sans leurs tests, exemples ni documentation) :
   - `externals/fmt` : fmt `7b273fbb541c7c9058800bc613f4291274b2d26e` (MIT) ;
   - `externals/mcl` : mcl 0.1.14, `5fc4beaf331037649b10625736b41365defb4f50` (0BSD) ;

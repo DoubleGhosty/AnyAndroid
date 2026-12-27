@@ -201,34 +201,17 @@ template<>
 
 template<std::size_t bitsize>
 const void* EmitReadMemoryMov(BlockOfCode& code, int value_idx, const Xbyak::RegExp& addr, bool ordered) {
-    if (ordered) {
-        if constexpr (bitsize != 128) {
-            code.xor_(Xbyak::Reg32{value_idx}, Xbyak::Reg32{value_idx});
-        } else {
-            code.xor_(eax, eax);
-            code.xor_(ebx, ebx);
-            code.xor_(ecx, ecx);
-            code.xor_(edx, edx);
-        }
+    // AnyAndroid: up to 64 bits, an ordered load is a plain one (the original's is LOCK XADD). Every ordered store is
+    // a full barrier (XCHG, LOCK CMPXCHG, or MFENCE after a callback), which is all LDAR needs of a TSO processor;
+    // and a load that writes would fault on a page that can only be read.
+    if (ordered && bitsize == 128) {
+        code.xor_(eax, eax);
+        code.xor_(ebx, ebx);
+        code.xor_(ecx, ecx);
+        code.xor_(edx, edx);
 
         const void* fastmem_location = code.getCurr();
         switch (bitsize) {
-        case 8:
-            code.lock();
-            code.xadd(code.byte[addr], Xbyak::Reg32{value_idx}.cvt8());
-            break;
-        case 16:
-            code.lock();
-            code.xadd(word[addr], Xbyak::Reg16{value_idx});
-            break;
-        case 32:
-            code.lock();
-            code.xadd(dword[addr], Xbyak::Reg32{value_idx});
-            break;
-        case 64:
-            code.lock();
-            code.xadd(qword[addr], Xbyak::Reg64{value_idx});
-            break;
         case 128:
             code.lock();
             code.cmpxchg16b(xword[addr]);

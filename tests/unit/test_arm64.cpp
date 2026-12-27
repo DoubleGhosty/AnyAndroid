@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -257,6 +258,71 @@ TEST(arm64_atomics_and_host_pointers) {
   CHECK_EQ(exclusive, kThreads * kEach);
   CHECK_EQ(lse, kThreads * kEach);
   CHECK_EQ(cas, int(kThreads * kEach));
+  threads.clear();
+
+  // The other sizes; a pair is written whole.
+  alignas(4) uint8_t bytes[4] = {};
+  alignas(4) uint16_t halves[2] = {};
+  alignas(16) long long pair[2] = {};
+  std::atomic<uint64_t> torn{0};
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([&] {
+      call(*lib, "add_small", {reinterpret_cast<uintptr_t>(bytes), reinterpret_cast<uintptr_t>(halves), kEach});
+      torn += call(*lib, "add_pair", {reinterpret_cast<uintptr_t>(pair), kEach});
+    });
+  }
+  for (std::thread& t : threads) t.join();
+  threads.clear();
+  for (const uint8_t b : bytes) CHECK_EQ(int(b), int(uint8_t(kThreads * kEach / 4)));
+  for (const uint16_t h : halves) CHECK_EQ(int(h), int(uint16_t(kThreads * kEach / 2)));
+  CHECK_EQ(pair[0], kThreads * kEach);
+  CHECK_EQ(pair[1], kThreads * kEach);
+  CHECK_EQ(torn.load(), uint64_t(0));
+
+  // Sequential consistency between two threads, which must have run at the same time for it to say anything.
+  for (const char* side : {"store_then_load", "exchange_then_load"}) {
+    constexpr int kRounds = 300000;
+    int together = 0, passed = 0;
+    for (int attempt = 0; attempt < 50 && together < kRounds; ++attempt) {
+      struct alignas(64) Word {
+        int value = 0;
+      } words[2], first[2];
+      std::vector<int> seen[2] = {std::vector<int>(kRounds), std::vector<int>(kRounds)};
+      std::atomic<int> ready{0};
+      for (int t = 0; t < 2; ++t) {
+        threads.emplace_back([&, t] {
+          const auto run = [&](Word& mine, Word& other, int rounds) {
+            call(*lib, side, {reinterpret_cast<uintptr_t>(&mine), reinterpret_cast<uintptr_t>(&other),
+                              reinterpret_cast<uintptr_t>(seen[t].data()), uint64_t(rounds)});
+          };
+          run(first[t], first[t], 100);  // the translation is made
+          ++ready;
+          while (ready < 2) YieldProcessor();
+          run(words[t], words[1 - t], kRounds);
+        });
+      }
+      for (std::thread& t : threads) t.join();
+      threads.clear();
+      // Round i of one side read j: round j + 1 of the other stored after that load, so its own load sees i.
+      for (int i = 1; i <= kRounds; ++i) {
+        const int j = seen[0][size_t(i - 1)];
+        together += j > 0 && j < kRounds;
+        passed += j < kRounds && seen[1][size_t(j)] < i;
+      }
+    }
+    CHECK(together >= kRounds);
+    CHECK_EQ(passed, 0);
+  }
+
+  // Ordered loads from a page that can only be read.
+  auto* page = static_cast<long long*>(VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+  CHECK(page != nullptr);
+  page[0] = 3;
+  page[1] = 50;
+  DWORD before;
+  CHECK(VirtualProtect(page, 4096, PAGE_READONLY, &before));
+  for (int i = 0; i < 3; ++i) CHECK_EQ(call(*lib, "ordered_loads", {reinterpret_cast<uintptr_t>(page)}), uint64_t(3 * 6 + 50));
+  VirtualFree(page, 0, MEM_RELEASE);
 
   alignas(16) long long v[6] = {7, 0xFF, 5, 0, 1, 2};
   CHECK_EQ(call(*lib, "lse_misc", {reinterpret_cast<uintptr_t>(v)}), uint64_t(7 + 0xFF + 5 + 1 + 2));

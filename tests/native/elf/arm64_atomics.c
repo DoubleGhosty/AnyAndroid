@@ -27,6 +27,54 @@ void add_cas(int* counter, long n) {
   }
 }
 
+// The other sizes of exclusive accesses: bytes and half-words next to each other in one word, and pairs.
+void add_small(unsigned char* bytes, unsigned short* halves, long n) {
+  for (long i = 0; i < n; ++i) {
+    __atomic_fetch_add(&bytes[i & 3], 1, __ATOMIC_SEQ_CST);
+    __atomic_fetch_add(&halves[i & 1], 1, __ATOMIC_SEQ_CST);
+  }
+}
+// The number of times a pair was read whose halves differ.
+long add_pair(long* pair, long n) {
+  long torn = 0;
+  for (long i = 0; i < n; ++i) {
+    long low, high;
+    int failed;
+    do {
+      __asm__ volatile("ldaxp %0, %1, [%2]" : "=&r"(low), "=&r"(high) : "r"(pair) : "memory");
+      __asm__ volatile("stlxp %w0, %1, %2, [%3]" : "=&r"(failed) : "r"(low + 1), "r"(high + 1), "r"(pair) : "memory");
+    } while (failed);
+    torn += low != high;
+  }
+  return torn;
+}
+
+// Store buffering: each side writes the round to its word (STLR), then reads the other's (LDAR). Of two rounds, one
+// at least sees the other: a load does not pass the store before it.
+void store_then_load(int* mine, const int* other, int* seen, int n) {
+  for (int i = 1; i <= n; ++i) {
+    __atomic_store_n(mine, i, __ATOMIC_SEQ_CST);
+    seen[i - 1] = __atomic_load_n(other, __ATOMIC_SEQ_CST);
+  }
+}
+// The same with an exclusive store, whose STLXR orders as STLR does.
+void exchange_then_load(int* mine, const int* other, int* seen, int n) {
+  for (int i = 1; i <= n; ++i) {
+    __atomic_exchange_n(mine, i, __ATOMIC_SEQ_CST);
+    seen[i - 1] = __atomic_load_n(other, __ATOMIC_SEQ_CST);
+  }
+}
+
+// Ordered and exclusive loads only read: they work where nothing can be written.
+long ordered_loads(const long* p) {
+  long sum = __atomic_load_n(p, __ATOMIC_SEQ_CST) + __atomic_load_n((const int*)p, __ATOMIC_ACQUIRE) +
+             __atomic_load_n((const short*)p, __ATOMIC_ACQUIRE) + __atomic_load_n((const char*)p, __ATOMIC_ACQUIRE);
+  long a, b, c;
+  __asm__ volatile("ldaxr %0, [%1]\n clrex" : "=r"(a) : "r"(p) : "memory");
+  __asm__ volatile("ldaxp %0, %1, [%2]\n clrex" : "=&r"(b), "=&r"(c) : "r"(p) : "memory");
+  return sum + a + b + c;
+}
+
 long lse_misc(long* v) {
   long r = 0, old;
   long big = 100, mask = 0xF0;

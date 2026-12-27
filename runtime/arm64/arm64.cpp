@@ -52,14 +52,9 @@ struct Access {
 extern "C" {
 void aa_arm64_memory();
 void aa_arm64_memory_end();
+void aa_arm64_exchange16();
 void aa_arm64_memory_fault();
 void aa_arm64_exchange16_fault();
-#define AA_ACCESSES(n)                                                                          \
-  __attribute__((sysv_abi)) Access aa_arm64_load##n(uint64_t at, void* to);                      \
-  __attribute__((sysv_abi)) Access aa_arm64_store##n(uint64_t at, const void* from);             \
-  __attribute__((sysv_abi)) Access aa_arm64_exchange##n(uint64_t at, void* expected, const void* value);
-AA_ACCESSES(1) AA_ACCESSES(2) AA_ACCESSES(4) AA_ACCESSES(8) AA_ACCESSES(16)
-#undef AA_ACCESSES
 }
 
 namespace aa::arm64 {
@@ -496,32 +491,45 @@ T load(uint64_t at) {
 // What Access::fault says (on_exception).
 enum : uint64_t { kDone = 0, kRefused = 1, kMisaligned = 2, kPageError = 3 };
 
+// The functions of memory.S, called without declaring them: a call of a System V function would save the ten XMM
+// registers this ABI keeps around each access, which costs more than the access.
+#define AA_ACCESS(name, second, third)                                                                  \
+  __asm__ volatile("call " name : "=a"(a.fault), "=d"(a.value) : "D"(at), "S"(second), "1"(third) \
+                   : "rcx", "r8", "xmm0", "cc", "memory")
+
 template <size_t kSize>
 Access load_at(uint64_t at, void* to) {
-  if constexpr (kSize == 1) return aa_arm64_load1(at, to);
-  if constexpr (kSize == 2) return aa_arm64_load2(at, to);
-  if constexpr (kSize == 4) return aa_arm64_load4(at, to);
-  if constexpr (kSize == 8) return aa_arm64_load8(at, to);
-  if constexpr (kSize == 16) return aa_arm64_load16(at, to);
+  Access a;
+  if constexpr (kSize == 1) AA_ACCESS("aa_arm64_load1", to, uint64_t(0));
+  if constexpr (kSize == 2) AA_ACCESS("aa_arm64_load2", to, uint64_t(0));
+  if constexpr (kSize == 4) AA_ACCESS("aa_arm64_load4", to, uint64_t(0));
+  if constexpr (kSize == 8) AA_ACCESS("aa_arm64_load8", to, uint64_t(0));
+  if constexpr (kSize == 16) AA_ACCESS("aa_arm64_load16", to, uint64_t(0));
+  return a;
 }
 template <size_t kSize>
 Access store_at(uint64_t at, const void* from) {
-  if constexpr (kSize == 1) return aa_arm64_store1(at, from);
-  if constexpr (kSize == 2) return aa_arm64_store2(at, from);
-  if constexpr (kSize == 4) return aa_arm64_store4(at, from);
-  if constexpr (kSize == 8) return aa_arm64_store8(at, from);
-  if constexpr (kSize == 16) return aa_arm64_store16(at, from);
+  Access a;
+  if constexpr (kSize == 1) AA_ACCESS("aa_arm64_store1", from, uint64_t(0));
+  if constexpr (kSize == 2) AA_ACCESS("aa_arm64_store2", from, uint64_t(0));
+  if constexpr (kSize == 4) AA_ACCESS("aa_arm64_store4", from, uint64_t(0));
+  if constexpr (kSize == 8) AA_ACCESS("aa_arm64_store8", from, uint64_t(0));
+  if constexpr (kSize == 16) AA_ACCESS("aa_arm64_store16", from, uint64_t(0));
+  return a;
 }
 // A sequentially consistent compare-and-exchange (LOCK CMPXCHG; of 16 bytes too, which every x86-64 CPU Windows
 // runs on has). `expected` becomes what the memory held.
 template <size_t kSize>
 Access exchange_at(uint64_t at, void* expected, const void* value) {
-  if constexpr (kSize == 1) return aa_arm64_exchange1(at, expected, value);
-  if constexpr (kSize == 2) return aa_arm64_exchange2(at, expected, value);
-  if constexpr (kSize == 4) return aa_arm64_exchange4(at, expected, value);
-  if constexpr (kSize == 8) return aa_arm64_exchange8(at, expected, value);
-  if constexpr (kSize == 16) return aa_arm64_exchange16(at, expected, value);
+  Access a;
+  if constexpr (kSize == 1) AA_ACCESS("aa_arm64_exchange1", expected, value);
+  if constexpr (kSize == 2) AA_ACCESS("aa_arm64_exchange2", expected, value);
+  if constexpr (kSize == 4) AA_ACCESS("aa_arm64_exchange4", expected, value);
+  if constexpr (kSize == 8) AA_ACCESS("aa_arm64_exchange8", expected, value);
+  if constexpr (kSize == 16) AA_ACCESS("aa_arm64_exchange16", expected, value);
+  return a;
 }
+#undef AA_ACCESS
 
 constexpr int kSigIll = 4, kSigTrap = 5, kSigBus = 7, kSigSegv = 11;
 
@@ -676,8 +684,10 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
     jit_->SetFpsr(s.second);
   }
 
-  // Memory: the host's, at the same address. An access the processor refuses stops the code at its instruction
-  // (HaltReason::MemoryAbort: the registers as they were before it) and becomes a signal (stop).
+  // Memory: the host's, at the same address. The translated code reads and writes it itself; an access the processor
+  // refuses comes here (dynarmic's handler of the exception), and that instruction's next ones too. If it is refused
+  // again, it stops the code at its instruction (HaltReason::MemoryAbort: the registers as they were before it) and
+  // becomes a signal (stop).
   std::uint8_t MemoryRead8(Dynarmic::A64::VAddr vaddr) override { return read<uint8_t>(vaddr); }
   std::uint16_t MemoryRead16(Dynarmic::A64::VAddr vaddr) override { return read<uint16_t>(vaddr); }
   std::uint32_t MemoryRead32(Dynarmic::A64::VAddr vaddr) override { return read<uint32_t>(vaddr); }
@@ -1047,6 +1057,13 @@ Translator::Translator(Thread& thread, uint64_t* tpidr_el0) : thread_(thread), t
   config.global_monitor = &monitor();
   config.processor_id = processor_;
   config.check_halt_on_memory_access = true;  // an access that faults is the last thing the code does
+  config.fastmem_pointer = 0;  // guest addresses are the host's
+  config.fastmem_address_space_bits = 64;
+  // LDXR notes the value and STXR is a LOCK CMPXCHG with it, as QEMU does: no lock shared by every thread. A store
+  // of another thread that puts the same value back goes unseen, which a compare-and-swap does not see either.
+  config.fastmem_exclusive_access = true;
+  config.unsafe_optimizations = true;  // for this one only
+  config.optimizations |= Dynarmic::OptimizationFlag::Unsafe_IgnoreGlobalMonitor;
   jit_ = std::make_unique<Dynarmic::A64::Jit>(config);
 }
 

@@ -38,15 +38,18 @@ interface A64, hôte x86-64, Windows pris en charge, mode utilisateur seulement)
    d'imbrication** (invité → hôte → invité), les Jit finis gardés en réserve.
 5. **TLS** : `TPIDR_EL0` vers un bloc de contrôle de fil à la disposition de bionic arm64 (garde de
    pile à `[TPIDR + 40]`, TLS statique à 64), un bloc par fil.
-6. **Atomiques et mémoire** : un moniteur exclusif global ; `MemoryWriteExclusive*` réalisé par un
-   CAS de l'hôte (la valeur par défaut de dynarmic échoue toujours : LDXR/STXR bouclerait) ; les
-   atomiques LSE non annoncées (`getauxval(AT_HWCAP)`), traitées par repli sinon ; le modèle TSO de
-   l'hôte couvre LDAR/STLR.
+6. **Atomiques et mémoire** : LDXR retient l'adresse et la valeur lue, STXR est un `LOCK CMPXCHG` avec
+   cette valeur, sans verrou commun aux fils (le choix de QEMU). Limite connue : si un autre fil a remis
+   la même valeur entre les deux, STXR réussit, là où un vrai processeur le refuserait ; un
+   compare-et-échange ne voit pas non plus la différence. Les atomiques LSE ne sont pas annoncées
+   (`getauxval(AT_HWCAP)`) et passent par repli sinon. LDAR est une lecture ordinaire et STLR une
+   barrière entière (`XCHG`) : le modèle TSO de l'hôte couvre le reste.
 7. **Code modifié** : `IC IVAU`, `mprotect`/`mmap` exécutables, `munmap` invalident les traductions
    des Jit de tous les fils.
-8. **Fautes et signaux** : chaque accès de l'invité à la mémoire passe par `memory.S`, dont les
-   instructions sont connues du gestionnaire d'exceptions : une adresse refusée y devient un résultat,
-   pas une exception qui traverserait le Jit. Le bloc s'arrête alors avec des registres exacts
+8. **Fautes et signaux** : le code traduit accède directement à la mémoire. À la première faute d'une
+   instruction, le gestionnaire d'exceptions de dynarmic la refait par `memory.S`, dont les instructions
+   sont connues du nôtre : une adresse refusée y devient un résultat, pas une exception qui traverserait
+   le Jit. Cette instruction passe ensuite toujours par là. Le bloc s'arrête alors avec des registres exacts
    (dynarmic modifié, voir son `README.aa.md`) et le gestionnaire de l'invité reçoit la trame que
    Linux écrit sur sa pile (`signal_frame.cpp` : `siginfo_t`, `ucontext_t`, ESR) ; ce qu'il y change
    est repris. Sans gestionnaire, le processus finit avec les lignes de `debuggerd`. Un signal envoyé
