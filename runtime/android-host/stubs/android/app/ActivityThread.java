@@ -12,6 +12,10 @@ public final class ActivityThread {
     return null;
   }
 
+  public static String currentProcessName() {
+    return null;
+  }
+
   public static Application currentApplication() {
     return null;
   }

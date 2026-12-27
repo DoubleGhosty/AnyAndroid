@@ -77,11 +77,16 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
         } catch (InterruptedException e) {
           return;
         }
-        System.err.println("piles des fils (" + System.nanoTime() / 1000000 + " ms) :");
+        // One write per process: they share the error output.
+        StringBuilder all = new StringBuilder("piles des fils (" + System.nanoTime() / 1000000 + " ms, processus "
+            + ActivityThread.currentProcessName() + ") :\n");
         for (java.util.Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
-          System.err.println("pile de « " + e.getKey().getName() + " » (" + e.getKey().getState() + ") :");
-          for (StackTraceElement f : e.getValue()) System.err.println("    at " + f);
+          all.append("pile de « ").append(e.getKey().getName()).append(" » (").append(e.getKey().getState()).append(") :\n");
+          for (StackTraceElement f : e.getValue()) all.append("    at ").append(f).append('\n');
         }
+        byte[] bytes = all.append("fin des piles\n").toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        System.err.write(bytes, 0, bytes.length);
+        System.err.flush();
         wait = every;
       } while (every > 0);
     }, "AnyAndroid-stacks");
