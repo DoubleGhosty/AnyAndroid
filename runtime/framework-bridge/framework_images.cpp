@@ -1263,10 +1263,14 @@ void register_bitmap(rt::NativeRegistry& r) {
       std::lock_guard<std::mutex> guard(src->lock);
       copy->copy_from(*src);
     }
-    if (copy->config != a.i32(2)) {  // bitmapCopyTo
+    // Config.HARDWARE, a texture of the GPU: windows are drawn in software here, and a software
+    // canvas refuses such bitmaps. ARGB_8888, as the decoders give for it.
+    constexpr int32_t kArgb8888 = 5, kHardware = 7;
+    const int32_t config = a.i32(2) == kHardware ? kArgb8888 : a.i32(2);
+    if (copy->config != config) {  // bitmapCopyTo
       const auto before = copy->pixels;
       const SkPixmap from = copy->pixmap();
-      copy->config = a.i32(2);
+      copy->config = config;
       if (copy->config == kRgb565) copy->has_alpha = false;
       if (loses_colors(copy->config)) {
         copy->allocate();
@@ -1277,6 +1281,28 @@ void register_bitmap(rt::NativeRegistry& r) {
     int64_t h = img_tables().bitmaps.add(std::move(copy));
     return create_bitmap_object(rt, h, src->width, src->height, src->density, true, kNull, kNull);
   });
+
+  // HardwareRenderer.createHardwareBitmap (Bitmap.createBitmap of a Picture with HARDWARE, icons of
+  // Settings and of the launchers): the render node drawn on a transparent bitmap, immutable.
+  r.bind("Landroid/graphics/HardwareRenderer;", "nCreateHardwareBitmap", "(JII)Landroid/graphics/Bitmap;",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           const int32_t width = a.i32(2), height = a.i32(3);
+           if (width <= 0 || height <= 0) return kNull;
+           auto state = std::make_shared<BitmapState>();
+           state->width = width;
+           state->height = height;
+           state->config = 5;  // ARGB_8888
+           state->has_alpha = true;
+           state->is_mutable = false;
+           state->color_space = SkColorSpace::MakeSRGB();
+           state->allocate();
+           if (auto canvas = SkCanvas::MakeRasterDirect(state->pixmap().info(), state->pixmap().writable_addr(),
+                                                        state->pixmap().rowBytes())) {
+             draw_render_node(a.i64(0), canvas.get());
+           }
+           return create_bitmap_object(rt, img_tables().bitmaps.add(std::move(state)), width, height, 0, true, kNull,
+                                       kNull);
+         }, rt::ApiStatus::kPartial, "dessinée en ARGB_8888, sans tampon de carte graphique");
 
   // The same Config, immutable (Bitmap.asShared and the bitmaps of HardwareBuffers use it).
   r.bind(bm, "nativeCopyPreserveInternalConfig", "(J)Landroid/graphics/Bitmap;", [](Runtime& rt, NativeArgs& a) -> uint64_t {

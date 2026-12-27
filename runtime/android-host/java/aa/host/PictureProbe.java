@@ -59,6 +59,17 @@ public final class PictureProbe {
     large.drawPicture(picture, new Rect(0, 0, 40, 20));
     System.out.println("agrandie : " + pixels(bitmap, 2, 2, 5, 19, 23, 19, 25, 1, 39, 1));
 
+    // Bitmaps of Config.HARDWARE, as Settings and the launchers make their icons' shapes: usable on any canvas here.
+    Object hardware = Enum.valueOf(Bitmap.Config.class, "HARDWARE");
+    Bitmap rendered = (Bitmap) Reflect.callStatic(Bitmap.class, "createBitmap", picture, 40, 20, hardware);
+    Bitmap copied = (Bitmap) Reflect.call(bitmap, "copy", hardware, false);
+    Bitmap target = blank();
+    Reflect.call(new Canvas(target), "drawBitmap", rendered, 0f, 0f, null);
+    Reflect.call(new Canvas(target), "drawBitmap", copied, 30f, 0f, null);
+    System.out.println("matérielle : " + rendered.getWidth() + "x" + rendered.getHeight() + ", modifiable "
+        + Reflect.call(rendered, "isMutable") + ", " + pixels(rendered, 2, 2, 19, 19, 21, 1, 39, 19) + ", dessinée "
+        + pixels(target, 2, 2, 21, 1, 31, 1, 39, 1));
+
     // Recorded again: the copy keeps the first drawing. drawn() ends a recording that was left open.
     picture.beginRecording(8, 8).drawColor(0xff00ff00);
     System.out.println("refaite : " + picture.getWidth() + "x" + picture.getHeight() + ", " + drawn(picture) + ", copie " + drawn(copy));
