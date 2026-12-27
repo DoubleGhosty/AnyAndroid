@@ -46,8 +46,8 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 - *Effort* : M. *Utilisateur* : non.
 
 **Fautes et signaux de l'invité.**
-- *Manque* : une faute de l'invité dans un rappel termine le processus. Pas de gestionnaire de
-  signal de l'invité, pas d'exception C++ qui traverse des cadres de l'hôte, pas de
+- *Manque* : une faute de l'invité ARM64 termine le processus (ses signaux envoyés sont délivrés, et
+  `siglongjmp` en sort, depuis le 27 décembre). Pas d'exception C++ qui traverse des cadres de l'hôte, pas de
   `sigaltstack`, en x86_64 aussi. Les fautes des bibliothèques x86_64 sont faites depuis le 22 décembre, les
   minuteries (`timer_create`, `alarm`) dans les deux architectures depuis le 26. Aucun signal ne vient d'un autre
   processus (ADR-009, « Écarts restants »).
@@ -81,12 +81,12 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 
 **Bibliothèques NDK de la plateforme.**
 - *Mesure* : `tools/dev/ndk_coverage.py` compare les symboles des vraies bibliothèques de l'image aux
-  nôtres (une bibliothèque dont un symbole manque ne se charge pas). Le 26 décembre : `libm` 286/286,
-  `libaaudio` 89/89, `libOpenSLES` 56/56, `libc` 1243/1454, `liblog` 18/56, `libdl` 6/12, `libz` 60/99,
+  nôtres (une bibliothèque dont un symbole manque ne se charge pas). Le 27 décembre : `libm` 286/286,
+  `libaaudio` 89/89, `libOpenSLES` 56/56, `libc` 1454/1454, `liblog` 18/56, `libdl` 6/12, `libz` 60/99,
   `libandroid` 215/459, `libmediandk` 237/379, GLES 2/3 409/846 ; rien pour `libvulkan`, `libbinder_ndk`,
   `libcamera2ndk`, `libamidi` et `libsync`.
-- *Manque à `libc`*, par familles : attributs de `posix_spawn`, `wait4` et `waitid`, `pidfd`, `inotify`,
-  `netdb` et résolveur, `backtrace`. Des fichiers : dates d'accès et
+- *Manque à `libc`* : aucun symbole, mais `fork`, `popen` et `system` échouent (pas de shell, pas de copie d'un
+  processus), et `exec` ne marche que dans un programme lancé seul. Des fichiers : dates d'accès et
   fractions de seconde, droit d'exécution, vrais verrous `fcntl` et `FileChannel.lock`.
 - *Manque au son natif* : enregistrement (`AudioRecord`, permission `RECORD_AUDIO`), sources URI, descripteur et
   `AndroidBufferQueue` d'OpenSL ES, effets, `AcquireJavaProxy`, vitesse sans changement de hauteur, liste des

@@ -252,14 +252,14 @@ Pièges connus :
   `platform/external/skia/+/refs/heads/main/src/core/...`. Range-les dans un dossier de travail
   hors du dépôt.
 
-## 8. Où en est le projet (26 décembre 2026)
+## 8. Où en est le projet (27 décembre 2026)
 
-Cette section dit l'état **vérifié** au 26 décembre. Le détail
+Cette section dit l'état **vérifié** au 27 décembre. Le détail
 des preuves est dans [STATUS.md](STATUS.md), la liste longue de ce qui manque dans
 [RESTE-A-FAIRE.md](RESTE-A-FAIRE.md). L'ancien relevé d'octobre suit au §8.6.
 
 **Pour reprendre**, dans cet ordre :
-1. **Finir `libc`** : 211 symboles absents, par familles dans RESTE-A-FAIRE §2.1 ; puis `libdl`, `liblog`, `libz`,
+1. **Finir les bibliothèques NDK** : `libc` et `libm` n'ont plus de symbole absent ; restent `libdl`, `liblog`, `libz`,
    `libjnigraphics`, `libandroid`. Modèles : `runtime/bionic/calendar.cpp` (code d'après la source de bionic) et
    `tests/native/elf/ndk_time.c` (test compilé pour les deux architectures). Mesure : `tools/dev/ndk_coverage.py`.
 2. **Fin des plantages** : dialogue d'une application qui plante sans cesse, processus « mauvais » (`AppErrors`).
