@@ -1521,6 +1521,12 @@ quit"
                --input "after-frames 1\nsettle 5000\ntap 200 230\nsettle 4000\ntext abc 42\nsettle 2500\nkey DEL\nsettle 1500\ntap 60 320\nsettle 3000\nquit"
                ${browser2}
                --data "data:text/html,<body style='margin:0%3Bfont-size:30px'><input id=i style='font-size:30px%3Bwidth:300px%3Bdisplay:block'><button style='font-size:30px%3Bdisplay:block' onclick='t.textContent=\"[\"+i.value+\"]\"%3Bdocument.body.style.background=\"%23336633\"%3Bconsole.log(\"clic\",1+1)'>OK</button><h1 id=t>vide</h1></body>")
+        # Before the first WebView: the suffix of the data directory is accepted, then refused.
+        aa_e2e(process-webview-setup CODE 0
+          MATCH "suffixe accepté, agent true, fournisseur HostFactoryProvider, ensuite Can't set data directory suffix: WebView already initialized ; Can't disable WebView: WebView already initialized"
+          ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --probe aa.host.WebViewSetupProbe)
+        set_tests_properties(e2e-process-webview-setup PROPERTIES ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
         set_tests_properties(e2e-process-webview-page e2e-process-webview-input PROPERTIES
           FIXTURES_REQUIRED gsi-apps ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
         # ADR-011 P4: on a device with the WebView, the provider of the ":remote" process asks

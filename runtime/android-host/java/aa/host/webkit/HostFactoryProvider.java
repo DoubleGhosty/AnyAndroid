@@ -14,6 +14,12 @@ import android.webkit.WebViewProvider;
 public final class HostFactoryProvider implements WebViewFactoryProvider, WebViewFactoryProvider.Statics {
   private HostCookieManager cookies;
 
+  /** WebViewFactory.CHROMIUM_WEBVIEW_FACTORY_METHOD, called once per process. */
+  public static WebViewFactoryProvider create(android.webkit.WebViewDelegate delegate) {
+    WebViewHost.nativeInit(delegate.getDataDirectorySuffix());
+    return new HostFactoryProvider();
+  }
+
   public WebViewProvider createWebView(WebView webView, WebView.PrivateAccess privateAccess) {
     return new HostWebView(webView, privateAccess);
   }

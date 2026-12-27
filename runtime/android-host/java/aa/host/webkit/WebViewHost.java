@@ -51,16 +51,20 @@ public final class WebViewHost {
   }
 
   /**
-   * Before ActivityThread.main: the provider WebViewFactory.getProvider returns. As there, none
-   * for the privileged processes (WebViewFactory refuses root, system, phone, nfc and bluetooth).
+   * Before ActivityThread.main: WebViewFactory.getProvider, on the first WebView, will create this
+   * provider ({@link #providerClass}). It refuses the privileged processes itself.
    */
   public static void install() {
     if (!available()) return;
     int appId = ((Integer) Reflect.callStatic(Reflect.type("android.os.Process"), "myUid")) % 100000;
     if (appId == 0 || appId == 1000 || appId == 1001 || appId == 1002 || appId == 1027) return;
-    nativeInit();
-    Reflect.setStatic(Reflect.type("android.webkit.WebViewFactory"), "sProviderInstance", new HostFactoryProvider());
+    nativeInstall();
     Launcher.log("WebView : WebView2 " + version);
+  }
+
+  /** What WebViewFactory.getProviderClass answers: a class with a static create(WebViewDelegate). */
+  static Class<?> providerClass() {
+    return HostFactoryProvider.class;
   }
 
   /** The user agent of Android's WebView, with the Chromium version of WebView2. */
@@ -157,7 +161,9 @@ public final class WebViewHost {
   }
 
   static native String nativeBrowserVersion();
-  static native void nativeInit();
+  static native void nativeInit(String suffix);
+
+  private static native void nativeInstall();
   static native int nativeCreate(int width, int height, float scale);
   static native void nativeDestroy(int view);
   static native void nativeResize(int view, int width, int height);

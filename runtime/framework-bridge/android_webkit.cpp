@@ -1,6 +1,7 @@
 // Natives of aa.host.webkit.WebViewHost: the application's WebViewFactoryProvider (host DEX)
 // over the WebView2 host of runtime/webview (ADR-010). Every call only queues work for the
 // WebView2 thread, except nativeGetCookies and nativeNextEvent, which wait with the GIL released.
+#include <atomic>
 #include <cstring>
 
 #include "framework-bridge/internal.h"
@@ -38,14 +39,34 @@ void register_android_webkit(rt::NativeRegistry& r) {
     std::string v = webview::browser_version();
     return v.empty() ? kNull : rt.new_string_utf8(v);
   });
+  // WebViewFactory.getProviderClass: the class of the host's provider instead of that of the
+  // WebView package. getProvider keeps its own checks (privileged processes, disableWebView) and
+  // creates it when the application first needs it: until then, WebView.setDataDirectorySuffix is
+  // accepted, as on a phone.
+  static std::atomic<bool> installed{false};
+  r.bind(c, "nativeInstall", "()V", [](Runtime&, NativeArgs&) -> uint64_t {
+    installed = true;
+    return 0;
+  });
+  r.intrinsic("Landroid/webkit/WebViewFactory;", "getProviderClass", "()Ljava/lang/Class;",
+              [](Runtime& rt, NativeArgs&) -> uint64_t {
+                if (!installed) {
+                  const rt::Frame& f = rt.current_thread()->frames.back();
+                  return rt.invoke_bytecode(f.method, f.regs, f.nregs);
+                }
+                return rt.call_static("Laa/host/webkit/WebViewHost;", "providerClass", "()Ljava/lang/Class;", {});
+              }, "WebView de l'hôte, sur WebView2 (ADR-010)");
   // The browser's data: beside the application's data in its host area, which the application
-  // does not see (Chromium's own files), or the default folder of WebView2 without a sandbox.
-  r.bind(c, "nativeInit", "()V", [](Runtime&, NativeArgs&) -> uint64_t {
+  // does not see (Chromium's own files), or the default folder of WebView2 without a sandbox. A
+  // process that sets a suffix has its own, as its app_webview_<suffix> on a phone.
+  r.bind(c, "nativeInit", "(Ljava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    const std::string suffix = utf8(rt, a.h(0));
     auto& vfs = libcore_config().vfs;
     std::filesystem::path area = vfs ? vfs->host_area() : std::filesystem::path();
     std::string dir;
     if (!area.empty()) {
-      std::u8string u = (area / "webview2").u8string();
+      const std::string name = suffix.empty() ? "webview2" : "webview2_" + suffix;
+      std::u8string u = (area / std::u8string(name.begin(), name.end())).u8string();
       dir.assign(u.begin(), u.end());
     }
     webview::set_user_data_dir(dir);
