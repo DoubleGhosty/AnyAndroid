@@ -246,7 +246,8 @@ Pièges connus :
   chaîne d'exceptions. C'est la boucle de travail de G3 : lancer, lire le premier
   `UnsatisfiedLinkError` ou la première exception, l'implémenter fidèlement, relancer.
 - Processus figé : `AA_STACKS_AFTER_MS=45000` écrit au bout de ce délai la pile Java de chaque fil
-  sur la sortie d'erreur (`ProcessLauncher.dumpStacksLater`).
+  sur la sortie d'erreur (`ProcessLauncher.dumpStacksLater`), puis toutes les `AA_STACKS_EVERY_MS` ; un
+  relevé entier par processus, à son nom, clos par « fin des piles ».
 - Sources d'AOSP : `curl -sS "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/<chemin>?format=TEXT" | base64 -d`
   (HWUI : `libs/hwui/...`, JNI graphique : `libs/hwui/jni/...`) ; Skia :
   `platform/external/skia/+/refs/heads/main/src/core/...`. Range-les dans un dossier de travail
@@ -333,10 +334,12 @@ test automatique.
 
 Rien ici ne doit être annoncé comme « fait » sans un essai.
 
-- **Play Store** : parcourir le catalogue, télécharger, installer. Jamais essayé. La session connectée
-  n'a pas été rouverte depuis les changements du 23 décembre (permissions, EGL visible).
+- **Play Store** : deux applications installées à la main le 27 décembre (Gemini, Google Tasks). Pas essayés :
+  une mise à jour, une désinstallation, un achat. Aucun e2e : il faudrait un compte.
+- **Gemini** : charge son contenu, mais un lancement a vu toutes ses requêtes expirer. Cause probable et suite :
+  RESTE-A-FAIRE §2.2. Pas vérifié : une réponse à un message. La voix ne peut pas marcher (pas de micro).
 - **Un message FCM reçu**, critère de sortie de G5 : jamais essayé (projet Firebase nécessaire).
-- **Gmail, Maps, YouTube** : jamais lancés.
+- **Maps, YouTube** : jamais lancés. **Gmail** : la liste des messages s'affiche (27 décembre, à la main) ; rien d'autre.
 - **Clic sur une notification Windows** : le code envoie le `contentIntent`, personne n'a cliqué.
 - **Gallery2** : ses deux tests couvrent les photos. Jamais essayés : une vidéo, l'éditeur (`FilterShowActivity`,
   RenderScript), le partage, la suppression, un album de centaines de photos, une photo de plus de 12 Mpx.
@@ -573,8 +576,8 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 Le détail, l'effort estimé et les risques de chaque sujet sont dans [RESTE-A-FAIRE.md](RESTE-A-FAIRE.md)
 §2 et §4. **L'ordre du travail est celui d'ici**, pas celui de son §3, plus ancien.
 
-**Avec le propriétaire** (compte ou projet Firebase) : installer une application depuis le Play Store ;
-recevoir un message FCM (critère de sortie de G5) ; Gmail.
+**Avec le propriétaire** (compte ou projet Firebase) : recevoir un message FCM (critère de sortie de G5) ;
+revoir Gemini après la correction de RESTE-A-FAIRE §2.2.
 
 **Décisions du propriétaire** : licence du projet, lanceur et installateur, isolation par AppContainer,
 rendu matériel des vues (`TextureView`), ARM 32 bits, téléchargement d'ANGLE.

@@ -130,8 +130,9 @@ optimisé. *Effort* : L.
 ### 2.2 G5 : services Google (52 %)
 
 **Le Play Store installe des applications.**
-- *État* : connecté à un compte le 22 décembre, à la main (M3 de l'ADR-012). Le catalogue, le
-  téléchargement et l'installation n'ont pas été essayés.
+- *État* : connecté à un compte le 22 décembre, à la main (M3 de l'ADR-012). Le 27 décembre, avec le
+  propriétaire et à la main, Gemini et Google Tasks installés depuis le Play Store ; Tasks s'affiche,
+  Gemini charge son contenu, mais pas à chaque lancement (sujet suivant). Aucun e2e ne refait ce parcours.
 - *Fait le 22 décembre* : les sessions et l'installation d'un APK local (e2e `process-install`). Le texte
   qui suit est l'analyse d'origine.
 - *Manquait* : `PackageInstallerService` ne faisait pas les sessions (« Not done: sessions
@@ -145,6 +146,27 @@ optimisé. *Effort* : L.
   d'exemple installe un APK local par session. Ensuite seulement le Play Store.
 - *Effort* : L, puis M pour le parcours du Play Store. *Utilisateur* : non pour les sessions ;
   oui pour l'essai du Play Store (compte, réseau).
+
+**Gemini ne se connecte pas à chaque lancement.** Cause probable trouvée le 27 décembre, ni reproduite ni
+corrigée.
+- *Vu* : même version, même profil ; un lancement où toutes les requêtes expirent, les suivants normaux.
+  Dans le lancement raté, la vérification d'éligibilité du compte ne se termine jamais. Elle attend, avant la
+  première ligne qui manque au journal, trois questions posées ensemble et sans délai :
+  `AccountManager.getAccountsByTypeAndFeatures` (`service_uca`, `service_usm`, `service_hgp`).
+- *Hypothèse* : chaque question lie le service d'authentification de GmsCore
+  (`AccountService.FeatureSession`), et `ActiveServices` relâche son verrou entre les étapes, là où AOSP garde celui d'AMS du début à la fin :
+  `bringUp` note le service créé avant d'envoyer `scheduleCreateService` (la préparation du paquet est entre
+  les deux), donc un autre fil peut envoyer `scheduleBindService` avant, et ActivityThread ignore ce
+  message ; `bindService` peut aussi s'attacher à un service qu'`unbindService` est en train d'arrêter. Dans
+  les deux cas `connected` n'arrive jamais, et la question reste sans réponse.
+- *Vu aussi en relisant* : `Session.bind` écrit `bound` après le retour de `bindService` ; une réponse
+  arrivée avant laisse la connexion ouverte.
+- *Écarté* : l'écran Gemini de l'application Google de l'image, sans compte, ne pose pas ces questions
+  (quatre lancements complets, tous normaux) : il ne peut pas servir à reproduire la panne.
+- *Comment* : d'abord un test qui échoue (`accounts-demo` : plusieurs `getAccountsByTypeAndFeatures`
+  simultanés, répétés, avec un délai) ; puis un seul verrou pour chaque opération d'`ActiveServices`,
+  envois vers les processus compris, les connexions locales prévenues après, dans l'ordre. *Effort* : S à M. *Utilisateur* : pour
+  l'essai final de Gemini.
 
 **Test en échec : `e2e-process-gmscore-add-account-single-process`.** Le sélecteur de compte
 s'ouvre au lieu de l'écran d'ajout, et cela arrive aussi avec l'ancien code. Hypothèse à
@@ -167,8 +189,8 @@ partie du streaming) **resteront refusées**. Ce qu'il reste à faire : faire to
 honnêtement (`__progname` lui est déjà fourni) et dire dans le README quel verdict on obtient.
 *Utilisateur* : l'enregistrement officiel de l'identifiant GSF auprès de Google est sa décision.
 
-**Applications Google : Gmail, Maps, YouTube, jamais essayées.** Gmail est sans doute le plus
-proche (WebView, comptes, synchronisation). Maps demande OpenGL ES. YouTube demande MediaCodec
+**Applications Google : Maps et YouTube jamais essayées.** Gmail montre les messages du compte (27 décembre,
+à la main avec le propriétaire ; ni envoi ni pièce jointe essayés). Maps demande OpenGL ES. YouTube demande MediaCodec
 (H.264, VP9 ou AV1) et la vidéo sur `Surface`. *Effort* : M par application, sans compter GL et
 les codecs. *Utilisateur* : APK venus de l'image GMS ou fournis par lui, et un compte.
 
