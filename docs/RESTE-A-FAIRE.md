@@ -82,7 +82,7 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 - *Mesure* : `tools/dev/ndk_coverage.py` compare les symboles des vraies bibliothèques de l'image aux
   nôtres (une bibliothèque dont un symbole manque ne se charge pas). Le 27 décembre : `libm` 286/286,
   `libaaudio` 89/89, `libOpenSLES` 56/56, `libc` 1454/1454, `libz` 97/99, `liblog` 19/56, `libdl` 12/12,
-  `libjnigraphics` 3/39, `libandroid` 215/459, `libmediandk` 237/379, GLES 2/3 409/846 ; rien pour `libvulkan`, `libbinder_ndk`,
+  `libjnigraphics` 3/39, `libandroid` 285/459, `libmediandk` 237/379, GLES 2/3 409/846 ; rien pour `libvulkan`, `libbinder_ndk`,
   `libcamera2ndk`, `libamidi` et `libsync`. L'image exporte aussi des symboles que le NDK n'offre pas aux
   applications (marqués `systemapi` ou `llndk` dans les fichiers `.map.txt` d'AOSP) : les deux qui manquent à `libz`
   et les 37 qui manquent à `liblog`.
@@ -95,7 +95,7 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 - *Manque* : `libjnigraphics` ne gère que les `Bitmap` ARGB_8888. `libandroid` a
   `ALooper`, `ANativeWindow`, `ANativeActivity`, `AInputQueue`, `AAssetManager`, `AConfiguration`,
   `AChoreographer` et `ASensorManager` (sans capteur) depuis le 24 décembre ; il lui manque
-  `AHardwareBuffer`, `ASurfaceControl`, `AFont`, `APerformanceHint`… `libmediandk` a
+  `AHardwareBuffer`, `ASurfaceControl`, `AFont`… `libmediandk` a
   `AMediaFormat`, `AMediaCodec` et `AMediaExtractor` depuis le même jour, et la sortie vers une `Surface` depuis le
   25 décembre ; il lui manque les encodeurs, `AMediaMuxer`, `AMediaCrypto`, `AMediaDrm` et `AImageReader`. Relevé du
   24 décembre : CameraX, Mapbox, OpenCV et WebRTC se chargent ; il manque `libdataloader.so` à une

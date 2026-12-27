@@ -1,9 +1,9 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 27 décembre 2026.* `main` compte 196 suites (`ctest`, configuration complète) et 417
-tests unitaires. **Dernière campagne complète : 27 décembre (1387 s), 195 suites sur 196** ; la dernière,
-`e2e-framework-demo`, attendait un ancien code de retour de `Log.i` : référence corrigée, puis verte trois
-fois, sans autre changement. Ce qui marche, ce qui n'est pas testé et les défauts connus :
+*Mis à jour le 27 décembre 2026.* `main` compte 205 suites (`ctest`, configuration complète) et 425
+tests unitaires. **Dernière campagne complète : 27 décembre au soir (1355 s), 204 suites sur 205** ; la
+dernière, `e2e-host-probe`, écrit la liste des services, où manquaient les deux nouveaux (`usagestats` et
+`wifi`) : référence corrigée, puis verte trois fois, sans autre changement. Ce qui marche, ce qui n'est pas testé et les défauts connus :
 [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
@@ -742,6 +742,27 @@ l'activité fautive et relance celle d'en dessous dans un nouveau processus, ave
 quand le plantage vide la pile. Preuves : e2e `process-crash`, `-single-process`, `-on-resume`,
 `-second-screen` et `-state`, trois passages chacun. Non faits : le dialogue d'une application qui plante sans cesse,
 les processus « mauvais » que les diffusions ne relancent plus.
+
+**Des applications installées depuis le Play Store** (27 décembre, à la main avec le propriétaire). Gemini et Google
+Tasks se sont installées depuis le magasin ; Tasks s'affiche, Gmail montre les messages du compte, Gemini charge son
+contenu, sauf un lancement dont toutes les requêtes ont expiré (cause probable : RESTE-A-FAIRE §2.2). Aucun e2e ne
+refait ces parcours, qui demandent un compte. Ce que ces essais ont fait ajouter ou corriger, avec ses preuves :
+- *installation* : applications en plusieurs APK (`process-install-splits`) ; signatures v1 vérifiées, refus d'un autre
+  signataire, d'un retour en arrière ou d'un APK modifié (`process-install-signatures`) ; dates d'installation. Non
+  faits : modules isolés, désinstallation, mise à jour des paquets de l'image ;
+- *paquets et activités* : l'état des composants survit au redémarrage (sans e2e : 379 états écrits au premier
+  lancement du magasin) ; `startActivities` (`process-start-activities`) ;
+- *services* : `usagestats` (aucune statistique tenue), `wifi` (présent, éteint), périphériques audio (le haut-parleur
+  seul, pas de microphone) (`host-services`, `host-platform`) ; les modules partagés de GmsCore, dont Cronet, dans
+  toute application (`process-gms-modules`) ;
+- *JNI* : méthodes `@CriticalNative` ; Java lit la mémoire d'une bibliothèque native à son adresse réelle, là où elle
+  est projetée (`jni_critical_natives`, `libcore_memory_at_real_addresses`, `process-native-lib` et sa version arm64) ;
+- *dessin* : `Picture`, `PathIterator`, contours de texte, régions, bitmaps partagées entre processus et de
+  configuration HARDWARE, axes des polices variables (`host-picture`, `host-drawing`) ; `RenderEffect` est créé mais
+  sans effet, car les fenêtres sont dessinées en logiciel ;
+- *`libandroid`* : 285 fonctions sur 459 (215 le matin) : performance, santé du système, température, choix du réseau
+  et requêtes DNS (`bionic_android_functions`, `arm64_android_functions`, `ndk_network.c`, `host-net`) ;
+- *`/proc`* : `/proc/self/status` et `Process.readProcFile`.
 
 **Premier plan du Play Store et lignes de journal** (26 décembre). Le Play Store plantait en arrière-plan à côté de
 GmsCore : son service au premier plan de type `systemExempted` était refusé. La liste d'exemption d'énergie du système
