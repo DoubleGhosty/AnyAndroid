@@ -1993,6 +1993,15 @@ void mount_application(Vfs& vfs, const LayoutOptions& o) {
   vfs.mount("/data/data/" + o.package, host_mount(app / "data", false));
   vfs.mount("/data/user/0/" + o.package, host_mount(app / "data", false));
   vfs.mount("/data/user_de/0/" + o.package, host_mount(app / "data_de", false));
+  // The code Google Play services shares with every application (Chimera's modules: Dynamite's
+  // loader, Cronet, maps), which their class loaders open in the service's device-protected
+  // directory: the only files there that others may read. Nothing else of it is visible here.
+  const std::string gms = "com.google.android.gms";
+  if (o.package != gms && (vfs.exists("/product/priv-app/PrebuiltGmsCore") ||
+                           vfs.exists("/system/product/priv-app/PrebuiltGmsCore"))) {
+    vfs.mount("/data/user_de/0/" + gms + "/app_chimera",
+              host_mount(o.data_root / encode_host_name(gms) / "data_de" / "app_chimera", true));
+  }
   vfs.packages_root_ = app / "packages";
   vfs.mount("/data/local/tmp", host_mount(app / "tmp", false));
   // State of the local system services (settings), per application like the rest.
