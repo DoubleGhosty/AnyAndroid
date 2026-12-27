@@ -1934,6 +1934,9 @@ int cmd_elf_exec(const Args& a) {
   std::vector<uint8_t> exe;
   try {
     exe = v->read_file(path, 512u << 20);
+  } catch (const vfs::VfsError&) {
+    aa::log::print_error("CANNOT LINK EXECUTABLE \"%s\": unable to open file \"%s\"\n", argv[0].c_str(), path.c_str());
+    return 1;
   } catch (const std::exception& e) {
     aa::log::print_error("CANNOT LINK EXECUTABLE \"%s\": %s\n", argv[0].c_str(), e.what());
     return 1;
@@ -1949,7 +1952,7 @@ int cmd_elf_exec(const Args& a) {
         auto read = [&](const std::string& p) -> std::vector<uint8_t> {
           try {
             return v->read_file(p, 256u << 20);
-          } catch (const std::exception&) {
+          } catch (const vfs::VfsError&) {  // not there: the next directory
             return {};
           }
         };
