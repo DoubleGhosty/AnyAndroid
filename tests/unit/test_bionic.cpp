@@ -7,6 +7,7 @@
 // abort end in the fatal handler: those calls run on a thread of their own that the handler ends.
 #include <fcntl.h>
 #include <io.h>
+#include <winsock2.h>
 #include <windows.h>
 
 #include <atomic>
@@ -29,6 +30,7 @@
 #include "elf/elf_loader.h"
 #include "child_program.h"
 #include "dl_process.h"
+#include "network_process.h"
 #include "test.h"
 #include "tzdata.h"
 #include "vfs/vfs.h"
@@ -567,6 +569,12 @@ TEST(bionic_dns_and_hosts) {
     if (const int line = fn<int(AA_SYSV*)()>(lib, name)()) failed += std::string(name) + " " + std::to_string(line) + " ";
   }
   CHECK_EQ(failed, std::string());
+}
+
+TEST(bionic_network_functions) {  // ndk_network.c
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_ndk_networktest.so");
+  CHECK_EQ(test::network_failures([&](const char* name) { return fn<int(AA_SYSV*)()>(lib, name)(); }), std::string());
 }
 
 // At the same address, in turn, a library without __cfi_check and one whose __cfi_check counts its calls: what a thread

@@ -76,6 +76,7 @@ const Table& table() {
     add_looper(t);
     add_sensor(t);
     add_performance(t);
+    add_multinetwork(t);
     add_choreographer(t);
     add_wide(t);
     add_iconv(t);

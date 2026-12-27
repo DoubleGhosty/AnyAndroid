@@ -88,6 +88,13 @@ class OpenFile {
   // The Windows socket behind this open file (a socket, or a pipe end made of one), -1 for any
   // other file: what the bionic shims send to and receive from.
   virtual intptr_t host_socket() const { return -1; }
+  // What a socket was made with, Linux's numbers (0: the protocol of its type); none for any other
+  // file, the pipes and event descriptors that have a Windows socket behind them included.
+  struct SocketKind {
+    int32_t domain, type, protocol;
+  };
+  virtual std::optional<SocketKind> socket_kind() const { return std::nullopt; }
+  std::atomic<bool> tagged{false};  // a socket in netd's map of tagged ones (TrafficStats.tagSocket)
   // The Windows file handle behind this open file (a file of the host's sandbox), nullptr for any
   // other: what another process receives, duplicated (ADR-011, a descriptor in a Parcel).
   virtual void* host_handle() const { return nullptr; }

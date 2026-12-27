@@ -13,8 +13,10 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "bionic/bionic.h"
@@ -190,6 +192,17 @@ uint32_t signal_self();
 // The caller's signal mask, which a thread it makes starts with.
 uint64_t signal_mask();
 void set_signal_mask(uint64_t mask);
+// A thread of the shims' own that no signal is delivered to.
+template <typename F>
+std::thread quiet_thread(F f) {
+  return std::thread([f = std::move(f)]() mutable {
+    set_signal_mask(~uint64_t(0));
+    f();
+  });
+}
+// net.cpp: a stream descriptor, closed by exec, whose other end is the Winsock socket `peer`, which the caller owns
+// and closes; -1 with errno.
+int loopback_descriptor(uintptr_t& peer);
 // signalfd (net.cpp): told, from any thread, that the pending signals may have changed; whether one of
 // `wanted` is pending; one taken for the caller, its siginfo_t (128 bytes) written, 0 without one.
 struct SignalWatcher {
@@ -206,6 +219,7 @@ void add_jnigraphics(Table& t);
 void add_looper(Table& t);
 void add_sensor(Table& t);
 void add_performance(Table& t);
+void add_multinetwork(Table& t);
 void add_choreographer(Table& t);
 // looper.cpp: the calling thread's ALooper (null when it has none), and `work` run on the thread of
 // a looper once the monotonic clock reaches `due` (nanoseconds; 0: at once), as a message or a

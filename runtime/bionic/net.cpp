@@ -4,8 +4,8 @@
 // vfs::OpenFile::host_socket). Calls that wait (connect, accept, recv, poll...) run without the
 // process's lock. bionic's structures are converted where Winsock's differ (AF_INET6 is 10,
 // SOL_SOCKET 1, the SO_* options, struct linger, timeouts as struct timeval, addrinfo's layout).
-// Without the INTERNET permission socket() fails with EACCES and getaddrinfo with EAI_NODATA,
-// as Android's netd refuses them. Names are looked up in the image's /system/etc/hosts first,
+// Without the INTERNET permission socket() fails with EPERM and getaddrinfo with EAI_NODATA,
+// as Android's netd client refuses them. Names are looked up in the image's /system/etc/hosts first,
 // then by Windows' resolver, as the libcore does.
 // pipe and pipe2 make a pair of loopback sockets (Windows has no pipe that WSAPoll waits on), as
 // the libcore's pipes and OpenJDK's Windows PipeImpl. AF_UNIX sockets are the libcore's
@@ -68,6 +68,9 @@ class Socket final : public vfs::OpenFile {
   void truncate(uint64_t) override { throw vfs::VfsError{kEINVAL, "ftruncate"}; }
   bool seekable() const override { return false; }
   intptr_t host_socket() const override { return intptr_t(handle_); }
+  std::optional<SocketKind> socket_kind() const override {
+    return pipe_ ? std::nullopt : std::optional(SocketKind{family_, type_, protocol_});
+  }
 
   const int family_, type_, protocol_;  // Linux values
   const bool pipe_;
@@ -196,7 +199,7 @@ int AA_SYSV bi_socket(int domain, int type, int protocol) {
     return close_on_exec(int(unix_result(ux().socket(type, flags & kONonblock))), flags);
   }
   if (domain != lx::kAfInet && domain != lx::kAfInet6) return fail(lx::kEAFNOSUPPORT);
-  if (!process().internet) return fail(kEACCES);
+  if (!process().internet) return fail(kEPERM);
   if (type != lx::kSockStream && type != lx::kSockDgram && type != lx::kSockRaw) return fail(lx::kEPROTONOSUPPORT);
   ensure_winsock();
   SOCKET s = ::socket(::aa::linuxnet::win_family(domain), type, protocol);
@@ -551,6 +554,7 @@ int32_t linux_pmtud(DWORD win_mode) {
 int AA_SYSV bi_setsockopt(int fd, int level, int option, const void* value, uint32_t len) {
   Held h;
   if (!hold(fd, h)) return -1;
+  if (!h.file->socket_kind()) return fail(kENOTSOCK_);
   if (level == lx::kSolSocket && (option == lx::kSoRcvtimeo || option == lx::kSoSndtimeo)) {
     if (len < 16) return fail(kEINVAL);
     int64_t tv[2];
@@ -619,17 +623,15 @@ int AA_SYSV bi_getsockopt(int fd, int level, int option, void* value, uint32_t* 
       default: break;  // the others through the loopback socket
     }
   }
+  const auto kind = h.file->socket_kind();
+  if (!kind) return fail(kENOTSOCK_);
   if (level == lx::kSolSocket) {
     switch (option) {
-      case lx::kSoType: {
-        int t = 0, n = sizeof t;
-        if (h.ours) return put_int(h.ours->type_);
-        getsockopt(h.s, SOL_SOCKET, SO_TYPE, reinterpret_cast<char*>(&t), &n);
-        return put_int(t);
-      }
-      case lx::kSoDomain: return put_int(h.ours ? h.ours->family_ : lx::kAfInet);
+      case lx::kSoType: return put_int(kind->type);
+      case lx::kSoDomain: return put_int(kind->domain);
       case lx::kSoProtocol:
-        return put_int(h.ours && h.ours->protocol_ ? h.ours->protocol_ : (h.ours && h.ours->type_ == lx::kSockDgram ? IPPROTO_UDP : IPPROTO_TCP));
+        if (kind->protocol || kind->domain == lx::kAfUnix) return put_int(kind->protocol);
+        return put_int(kind->type == lx::kSockDgram ? IPPROTO_UDP : IPPROTO_TCP);
       case lx::kSoError: {
         int e = 0, n = sizeof e;
         getsockopt(h.s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&e), &n);
@@ -1732,14 +1734,6 @@ int AA_SYSV bi_pidfd_send_signal(int pidfd, int sig, const int32_t* info, unsign
   return reinterpret_cast<int(AA_SYSV*)(int, int)>(lookup("kill"))(pid, sig);
 }
 
-// android_res_nquery, android_res_nsend, android_res_nresult, android_res_cancel (android/multinetwork.h,
-// API 29): DNS queries on a given network, through netd, which this process does not have; they fail
-// with -ENOSYS (the libraries that use them fall back to getaddrinfo).
-int AA_SYSV bi_res_nquery(uint64_t, const char*, int, int, uint32_t) { return -kENOSYS; }
-int AA_SYSV bi_res_nsend(uint64_t, const uint8_t*, size_t, uint32_t) { return -kENOSYS; }
-int AA_SYSV bi_res_nresult(int, int*, uint8_t*, size_t) { return -kENOSYS; }
-void AA_SYSV bi_res_cancel(int) {}
-
 // __cmsg_nxthdr (CMSG_NXTHDR): the control message after `cmsg` in msg's buffer, or nullptr.
 // bionic's LP64 struct msghdr has msg_control at 32 and msg_controllen at 40; a cmsghdr starts
 // with its size_t cmsg_len, and messages are aligned on 8 bytes.
@@ -1992,6 +1986,15 @@ int64_t socket_vector(int fd, const void* iov, int count, bool write) {
   return write ? bi_sendmsg(fd, &m, 0) : bi_recvmsg(fd, &m, 0);
 }
 
+int loopback_descriptor(uintptr_t& peer) {
+  SOCKET s[2];
+  if (!loopback_pair(lx::kSockStream, s)) return wsa_fail();
+  const int fd = install(std::make_shared<Socket>(s[0], lx::kAfUnix, lx::kSockStream, 0), vfs::kO_CLOEXEC);
+  if (fd < 0) closesocket(s[1]);
+  else peer = s[1];
+  return fd;
+}
+
 void add_net(Table& t) {
   t["getifaddrs"] = addr(&bi_getifaddrs);
   t["freeifaddrs"] = addr(&bi_freeifaddrs);
@@ -2012,10 +2015,6 @@ void add_net(Table& t) {
   t["timerfd_create"] = addr(&bi_timerfd_create);
   t["timerfd_settime"] = addr(&bi_timerfd_settime);
   t["timerfd_gettime"] = addr(&bi_timerfd_gettime);
-  t["android_res_nquery"] = addr(&bi_res_nquery);
-  t["android_res_nsend"] = addr(&bi_res_nsend);
-  t["android_res_nresult"] = addr(&bi_res_nresult);
-  t["android_res_cancel"] = addr(&bi_res_cancel);
   t["__cmsg_nxthdr"] = addr(&bi_cmsg_nxthdr);
   t["epoll_create"] = addr(&bi_epoll_create);
   t["epoll_create1"] = addr(&bi_epoll_create1);

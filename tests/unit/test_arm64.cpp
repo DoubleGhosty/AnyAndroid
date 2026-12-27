@@ -5,6 +5,7 @@
 // bionic's shims go through trampolines (AAPCS64 to System V, variadic calls, va_list, doubles).
 // A3: the host calls guest functions back (qsort, pthread_create), nested; __thread variables
 // (TLSDESC) and the stack guard (TPIDR_EL0).
+#include <winsock2.h>
 #include <windows.h>
 
 #include <algorithm>
@@ -26,6 +27,7 @@
 #include "child_program.h"
 #include "dl_process.h"
 #include "linked_group.h"
+#include "network_process.h"
 #include "test.h"
 #include "tzdata.h"
 #include "vfs/vfs.h"
@@ -599,6 +601,12 @@ TEST(arm64_platform_functions) {  // ndk_platform.c
 TEST(arm64_android_functions) {  // ndk_android.c
   with_library("libaa_arm64ndk_android.so", "android", [&](const elf::Library& lib) {
     CHECK_EQ(test::failures(test::kAndroidChecks, [&](const char* name) { return int(int32_t(call(lib, name))); }), std::string());
+  });
+}
+
+TEST(arm64_network_functions) {  // ndk_network.c
+  with_library("libaa_arm64ndk_network.so", "network", [&](const elf::Library& lib) {
+    CHECK_EQ(test::network_failures([&](const char* name) { return int(int32_t(call(lib, name))); }), std::string());
   });
 }
 

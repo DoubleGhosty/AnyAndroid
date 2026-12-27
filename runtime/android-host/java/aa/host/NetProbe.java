@@ -1,5 +1,11 @@
 package aa.host;
 
+import android.net.ConnectivityManager;
+import android.net.DnsResolver;
+import android.net.Network;
+import android.os.CancellationSignal;
+import android.os.Looper;
+import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructIfaddrs;
@@ -25,6 +31,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Self-test of libcore's sockets (G2) on AOSP's real libcore, through java.net as an application
@@ -166,6 +174,49 @@ public final class NetProbe {
           + ", adresse matérielle " + lo.getHardwareAddress() + ", par adresse " + NetworkInterface.getByInetAddress(LOOPBACK).getName()
           + ", inconnue " + NetworkInterface.getByName("aa0");
     });
+    check("réseau choisi", () -> {
+      Network known = Network.fromNetworkHandle(100L << 32 | 0xcafed00dL);
+      Network unknown = Network.fromNetworkHandle(7L << 32 | 0xcafed00dL);
+      String socket = "prise " + onNetwork(known) + ", ailleurs " + onNetwork(unknown);
+      Class<?> utils = Class.forName("android.net.NetworkUtils");  // ConnectivityManager needs an application
+      Network before = ConnectivityManager.getProcessDefaultNetwork();
+      Object refused = Reflect.callStatic(utils, "bindProcessToNetworkHandle", unknown.getNetworkHandle());
+      Object chosen = Reflect.callStatic(utils, "bindProcessToNetworkHandle", known.getNetworkHandle());
+      Network during = ConnectivityManager.getProcessDefaultNetwork();
+      Object back = Reflect.callStatic(utils, "bindProcessToNetworkHandle", 0L);
+      return socket + " ; processus " + before + ", inconnu " + refused + ", " + chosen + " " + during + ", rendu " + back + " "
+          + ConnectivityManager.getProcessDefaultNetwork() + ", noms " + Reflect.callStatic(utils, "getDnsNetwork");
+    });
+    check("requêtes DNS brutes", () -> {
+      // The answers come through the main thread's MessageQueue, as in an application.
+      Thread main = new Thread(() -> {
+        Looper.prepareMainLooper();
+        Reflect.callStatic(Looper.class, "loop");
+      });
+      main.setDaemon(true);
+      main.start();
+      while (Looper.getMainLooper() == null) Thread.sleep(1);
+      DnsResolver resolver = DnsResolver.getInstance();
+      char[] label = new char[64];
+      Arrays.fill(label, 'g');
+      CancellationSignal signal = new CancellationSignal();
+      signal.cancel();
+      int[] calls = new int[1];
+      resolver.rawQuery(null, new byte[10], 0, Runnable::run, signal, new DnsResolver.Callback<byte[]>() {
+        @Override
+        public void onAnswer(byte[] answer, int rcode) {
+          calls[0]++;
+        }
+
+        @Override
+        public void onError(DnsResolver.DnsException error) {
+          calls[0]++;
+        }
+      });
+      return "message mal formé : " + dns(c -> resolver.rawQuery(null, new byte[10], 0, Runnable::run, null, c)) + " ; trop long : "
+          + dns(c -> resolver.rawQuery(null, new byte[5000], 0, Runnable::run, null, c)) + " ; nom trop long : "
+          + dns(c -> resolver.rawQuery(null, new String(label), 1, 1, 0, Runnable::run, null, c)) + " ; annulée : " + calls[0] + " appel";
+    });
     check("sendmsg et recvmsg", () -> {
       FileDescriptor fd = Os.socket(OsConstants.AF_INET, OsConstants.SOCK_DGRAM, 0);
       try {
@@ -201,6 +252,37 @@ public final class NetProbe {
             + new String(small, StandardCharsets.UTF_8);
       }
     });
+  }
+
+  static String onNetwork(Network network) throws Exception {
+    try (Socket socket = new Socket()) {
+      network.bindSocket(socket);
+      return "acceptée";
+    } catch (SocketException e) {
+      return e.getMessage();
+    }
+  }
+
+  /** What `start` answers to its callback: the code and the number of bytes, or the error. */
+  static String dns(java.util.function.Consumer<DnsResolver.Callback<byte[]>> start) throws Exception {
+    String[] result = {"sans réponse"};
+    CountDownLatch done = new CountDownLatch(1);
+    start.accept(new DnsResolver.Callback<byte[]>() {
+      @Override
+      public void onAnswer(byte[] answer, int rcode) {
+        result[0] = "code " + rcode + ", " + answer.length + " octets";
+        done.countDown();
+      }
+
+      @Override
+      public void onError(DnsResolver.DnsException error) {
+        ErrnoException cause = (ErrnoException) error.getCause();
+        result[0] = "erreur " + error.code + ", " + cause.getMessage();
+        done.countDown();
+      }
+    });
+    done.await(20, TimeUnit.SECONDS);
+    return result[0];
   }
 
   // A server thread answers each line in upper case; the client half-closes and sees the end.

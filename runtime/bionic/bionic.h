@@ -161,8 +161,8 @@ struct Process {
   // Runs `work` (a VFS access) under the lock that guards the VFS for the rest of the process
   // (in a runtime: the GIL, which native code runs without; rt::NativeAccess). Default: none.
   std::function<void(const std::function<void()>& work)> locked;
-  // android.permission.INTERNET: without it socket(AF_INET, AF_INET6) fails with EACCES and
-  // getaddrinfo with EAI_NODATA, as on Android.
+  // android.permission.INTERNET: without it socket(AF_INET, AF_INET6) fails with EPERM
+  // (netdClientSocket) and getaddrinfo with EAI_NODATA, as on Android.
   bool internet = true;
   // The application's uid (getuid, geteuid; getgid as its own group), and the environment the
   // process starts with (environ, getenv): Android's, as the libcore sees it.
@@ -175,6 +175,8 @@ struct Process {
   // The network interfaces (getifaddrs, if_nametoindex, if_indextoname), the same list as the
   // libcore's NetworkInterface. Default: lo alone (127.0.0.1 and ::1).
   std::function<std::vector<NetInterface>()> interfaces;
+  // The name servers android_res_nsend asks, as Linux sockaddr bytes. Default: those of Windows' interfaces.
+  std::function<std::vector<std::vector<uint8_t>>()> name_servers;
   // libandroid's ALooper on the threads' Java Loopers: the MessageQueue of the calling thread (0
   // when it has none), and `work` run on the thread of a queue from its MessageQueue.nativePollOnce,
   // as Looper::pollOnce runs the callbacks of watched descriptors (without the runtime's lock,

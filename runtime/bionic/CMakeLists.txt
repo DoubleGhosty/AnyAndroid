@@ -24,6 +24,7 @@ add_library(aa_bionic STATIC
   looper.cpp
   math.cpp
   math_long.cpp
+  multinetwork.cpp
   net.cpp
   netdb.cpp
   options.cpp
@@ -60,5 +61,5 @@ add_library(aa_bionic STATIC
 target_link_libraries(aa_bionic PUBLIC aa_elf aa_vfs aa_common)
 target_link_libraries(aa_bionic PRIVATE aa_miniz aa_dns)
 if(WIN32)
-  target_link_libraries(aa_bionic PRIVATE bcrypt synchronization quadmath ws2_32)
+  target_link_libraries(aa_bionic PRIVATE bcrypt iphlpapi synchronization quadmath ws2_32)
 endif()

@@ -1008,45 +1008,89 @@ void register_process_binder(rt::NativeRegistry& r) {
   r.bind("Lcom/android/internal/os/BinderInternal;", "handleGc", "()V", noop);
 }
 
-// --- android.net.NetworkUtils (libframework-connectivity-jni) ---------------------------------------
+// --- android.net.NetworkUtils (libframework-connectivity-jni) and TrafficStats' tags -----------------
 
-// The network the process is bound to (libnetd_client's netIdForProcess, as a net_handle_t): 0
-// while unbound, which NetworkUtils.getBoundNetworkForProcess reports as no network.
-std::atomic<int64_t> g_process_network{0};
+// As their JNI does on a phone, they call libandroid's functions (bionic/multinetwork.cpp): Java and
+// native code share the process's network and the tags of its sockets.
+template <typename R, typename... A>
+R ndk(Runtime& rt, const char* function, A... args) {
+  attach_native_libraries(rt);
+  return reinterpret_cast<R(AA_SYSV*)(A...)>(bionic::lookup(function))(args...);
+}
 
-// The one network netd knows here: the connectivity service's Ethernet (ConnectivityService.NET_ID).
-constexpr int64_t kNetId = 100;
+constexpr size_t kMaxDnsMessage = 8 * 1024;  // MAXPACKETSIZE
 
-// The netId of a net_handle_t (Network.getNetworkHandle: netId << 32 | 0xcafed00d; 0 for none), or
-// -1 when it is no handle.
-int64_t net_id_of(int64_t handle) {
-  if (handle == 0) return 0;
-  if ((uint64_t(handle) & 0xffffffffu) != 0xcafed00du) return -1;
-  return int64_t(uint64_t(handle) >> 32);
+// The FileDescriptor of a descriptor that was closed (jniSetFileDescriptorOfFD, -1).
+void close_descriptor(Runtime& rt, rt::Handle java_fd) {
+  rt.object(java_fd)->fields.at(find_field(rt.class_of(java_fd), "descriptor", "I")->slot) = ~0u;
 }
 
 void register_network_utils(rt::NativeRegistry& r) {
   const char* nu = "Landroid/net/NetworkUtils;";
-  // android_net_utils_getBoundNetworkHandleForProcess: getNetworkForProcess().
-  r.bind(nu, "getBoundNetworkHandleForProcess", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
-    return rt::ret_long(g_process_network.load());
+  r.bind(nu, "getBoundNetworkHandleForProcess", "()J", [](Runtime& rt, NativeArgs&) -> uint64_t {
+    uint64_t network = 0;
+    ndk<int>(rt, "android_getprocnetwork", &network);
+    return rt::ret_long(int64_t(network));
   });
-  // android_setprocnetwork: the connectivity service's network (or 0, to unbind); netd refuses a
-  // network it does not know.
-  r.bind(nu, "bindProcessToNetworkHandle", "(J)Z", [](Runtime&, NativeArgs& a) -> uint64_t {
-    int64_t id = net_id_of(a.i64(0));
-    if (id != 0 && id != kNetId) return rt::ret_bool(false);
-    g_process_network.store(a.i64(0));
-    return rt::ret_bool(true);
+  r.bind(nu, "bindProcessToNetworkHandle", "(J)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_bool(ndk<int>(rt, "android_setprocnetwork", uint64_t(a.i64(0))) == 0);
   }, S::kPartial, "un seul réseau (l'Ethernet du service connectivity), sans netd");
-  // android_net_utils_bindSocketToNetworkHandle (libnetd_client's setNetworkForSocket): 0, or
-  // -ENONET for a network netd does not know (FwmarkServer); the socket's traffic takes the one
-  // network either way.
+  // 0 or -1: Network.bindSocket takes -1 for an errno.
   r.bind(nu, "bindSocketToNetworkHandle", "(Ljava/io/FileDescriptor;J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (a.h(0) == kNull) rt.throw_npe({});
-    int64_t id = net_id_of(a.i64(1));
-    return rt::ret_int(id == 0 || id == kNetId ? 0 : -64 /* ENONET */);
+    return rt::ret_int(ndk<int>(rt, "android_setsocknetwork", uint64_t(a.i64(1)), fd_of(rt, a.h(0))));
   }, S::kPartial, "un seul réseau (l'Ethernet du service connectivity), sans netd");
+  // It throws the errno -1 whatever the failure: the original keeps the result of a comparison.
+  r.bind(nu, "getDnsNetwork", "()Landroid/net/Network;", [](Runtime& rt, NativeArgs&) -> uint64_t {
+    uint64_t network = 0;
+    if (ndk<int>(rt, "android_getprocdns", &network) < 0) throw_errno(rt, "getDnsNetwork", -1);
+    return rt.call_static("Landroid/net/Network;", "fromNetworkHandle", "(J)Landroid/net/Network;",
+                          {uint32_t(network), uint32_t(network >> 32)});
+  });
+  // Raw DNS queries (android.net.DnsResolver): a descriptor that is readable once the answer is there.
+  r.bind(nu, "resNetworkQuery", "(JLjava/lang/String;III)Ljava/io/FileDescriptor;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(2) == kNull) rt.throw_npe({});
+    const std::string name = rt.string_utf8(a.h(2));
+    const int fd = ndk<int>(rt, "android_res_nquery", uint64_t(a.i64(0)), name.c_str(), a.i32(3), a.i32(4), uint32_t(a.i32(5)));
+    if (fd < 0) throw_errno(rt, "resNetworkQuery", -fd);
+    return rt::ret_obj(new_file_descriptor(rt, fd));
+  }, S::kPartial, "serveurs DNS de Windows, sans cache ni DNS privé");
+  r.bind(nu, "resNetworkSend", "(J[BII)Ljava/io/FileDescriptor;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(2) == kNull) rt.throw_npe({});
+    const auto& data = rt.array(a.h(2), "byte[]").data;
+    std::vector<uint8_t> message(size_t(std::max(a.i32(3), 0)));  // zeros where the array is shorter
+    std::memcpy(message.data(), data.data(), std::min(message.size(), data.size()));
+    const int fd = ndk<int>(rt, "android_res_nsend", uint64_t(a.i64(0)), static_cast<const uint8_t*>(message.data()),
+                            message.size(), uint32_t(a.i32(4)));
+    if (fd < 0) throw_errno(rt, "resNetworkSend", -fd);
+    return rt::ret_obj(new_file_descriptor(rt, fd));
+  }, S::kPartial, "serveurs DNS de Windows, sans cache ni DNS privé");
+  r.bind(nu, "resNetworkResult", "(Ljava/io/FileDescriptor;)Landroid/net/DnsResolver$DnsResponse;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(0) == kNull) rt.throw_npe({});
+    const int32_t fd = fd_of(rt, a.h(0));
+    std::vector<uint8_t> answer(kMaxDnsMessage);
+    int code = 0, size = 0;
+    attach_native_libraries(rt);
+    rt.run_blocking([&] { size = ndk<int>(rt, "android_res_nresult", fd, &code, answer.data(), answer.size()); });
+    close_descriptor(rt, a.h(0));
+    if (size < 0) throw_errno(rt, "resNetworkResult", -size);
+    const rt::Handle bytes = rt.new_array("[B", size);
+    std::memcpy(rt.array(bytes, "byte[]").data.data(), answer.data(), size_t(size));
+    return rt::ret_obj(construct(rt, "Landroid/net/DnsResolver$DnsResponse;", "([BI)V", {bytes, uint32_t(code)}));
+  });
+  r.bind(nu, "resNetworkCancel", "(Ljava/io/FileDescriptor;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(0) == kNull) rt.throw_npe({});
+    ndk<void>(rt, "android_res_cancel", fd_of(rt, a.h(0)));
+    close_descriptor(rt, a.h(0));
+    return 0;
+  });
+  const char* stats = "Landroid/net/TrafficStats;";
+  r.bind(stats, "native_tagSocketFd", "(Ljava/io/FileDescriptor;II)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_int(ndk<int>(rt, "android_tag_socket_with_uid", fd_of(rt, a.h(0)), uint32_t(a.i32(1)), uint32_t(a.i32(2))));
+  }, S::kPartial, "étiquette acceptée, octets non comptés par étiquette");
+  r.bind(stats, "native_untagSocketFd", "(Ljava/io/FileDescriptor;)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_int(ndk<int>(rt, "android_untag_socket", fd_of(rt, a.h(0))));
+  }, S::kPartial, "étiquette acceptée, octets non comptés par étiquette");
   r.bind(nu, "bindProcessToNetworkForHostResolution", "(I)Z", [](Runtime&, NativeArgs& a) -> uint64_t {
     return rt::ret_bool(a.i32(0) == 0);
   }, S::kPartial, "aucun réseau de netd : seul le retrait de la liaison (0) réussit");

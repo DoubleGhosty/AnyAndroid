@@ -126,6 +126,9 @@ class NetSocket final : public vfs::OpenFile {
 
   SOCKET handle() const { return handle_; }
   intptr_t host_socket() const override { return intptr_t(handle_); }
+  std::optional<SocketKind> socket_kind() const override {
+    return pipe == Pipe::kNone ? std::optional(SocketKind{family, type, protocol}) : std::nullopt;
+  }
 
   const int32_t family, type, protocol;  // Linux values
   // The Winsock family: AF_INET for an AF_INET6 socket of a host without
@@ -162,7 +165,6 @@ class NetSocket final : public vfs::OpenFile {
   uint64_t tx_bytes = 0, rx_bytes = 0;
   // Whether the connected peer is a loopback address (-1: not known yet), for the traffic count.
   std::atomic<int> loopback_peer{-1};
-  std::atomic<bool> tagged{false};  // in netd's cookie tag map (TrafficStats.tagSocket)
   std::deque<Passed> inbox, outbox;
 
  private:
@@ -255,14 +257,6 @@ std::shared_ptr<NetSocket> socket_arg(Runtime& rt, Handle java_fd, const char* f
   auto s = socket_of(fd);
   if (!s || s->pipe != NetSocket::Pipe::kNone) throw_errno(rt, function, lx::kENOTSOCK);
   return s;
-}
-
-// The same without an exception, for the natives that return the errno.
-std::shared_ptr<NetSocket> socket_to_tag(int32_t fd, int32_t& err) {
-  auto s = socket_of(fd);
-  if (s && s->pipe == NetSocket::Pipe::kNone) return s;
-  err = fd < 0 || (fd > 2 && !libcore_vfs().is_open(fd)) ? lx::kEBADF : lx::kENOTSOCK;
-  return nullptr;
 }
 
 // The Linux errno of a failed I/O on `s`: a pipe whose other end is closed
@@ -1053,7 +1047,7 @@ struct PollEntry {
   int32_t fd = -1;
   int16_t events = 0;
   int16_t revents = 0;
-  std::shared_ptr<NetSocket> sock;
+  std::shared_ptr<vfs::OpenFile> sock;  // a socket, a pipe or an event descriptor, native code's included
 };
 
 // What each descriptor number is now: a socket polled by WSAPoll, another
@@ -1063,12 +1057,14 @@ void resolve_poll(std::vector<PollEntry>& entries) {
     e.sock = nullptr;
     e.revents = 0;
     if (e.fd < 0) continue;
-    if (auto s = socket_of(e.fd)) {
-      e.sock = std::move(s);
-    } else if (e.fd <= 2 || libcore_vfs().is_open(e.fd)) {
-      e.revents = int16_t(e.events & (lx::kPollIn | lx::kPollOut | lx::kPollRdnorm | lx::kPollWrnorm));
-    } else {
+    if (e.fd > 2 && !libcore_vfs().is_open(e.fd)) {
       e.revents = lx::kPollNval;
+      continue;
+    }
+    if (e.fd > 2) e.sock = libcore_vfs().open_file(e.fd);
+    if (!e.sock || e.sock->host_socket() < 0) {
+      e.sock = nullptr;
+      e.revents = int16_t(e.events & (lx::kPollIn | lx::kPollOut | lx::kPollRdnorm | lx::kPollWrnorm));
     }
   }
 }
@@ -1085,7 +1081,7 @@ int poll_once(std::vector<PollEntry>& entries, int timeout_ms) {
       continue;
     }
     WSAPOLLFD p{};
-    p.fd = e.sock->handle();
+    p.fd = SOCKET(e.sock->host_socket());
     p.events = to_wsa_events(e.events);
     fds.push_back(p);
     which.push_back(i);
@@ -1096,7 +1092,8 @@ int poll_once(std::vector<PollEntry>& entries, int timeout_ms) {
   for (size_t k = 0; k < fds.size(); ++k) {
     PollEntry& e = entries[which[k]];
     e.revents = from_wsa_events(fds[k].revents, e.events);
-    if (!e.revents && e.sock->connecting && pending_error(e.sock->handle()) != 0) {
+    const auto* own = dynamic_cast<const NetSocket*>(e.sock.get());
+    if (!e.revents && own && own->connecting && pending_error(own->handle()) != 0) {
       e.revents = int16_t((e.events & lx::kPollOut) | lx::kPollErr | lx::kPollHup);
     }
     if (e.revents) ++ready;
@@ -2679,7 +2676,7 @@ void register_nio_net(rt::NativeRegistry& r) {
   }
   r.bind(net, "socket0", "(ZZZZ)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     bool prefer6 = a.i32(0) != 0, stream = a.i32(1) != 0, reuse = a.i32(2) != 0;
-    if (!libcore_config().internet) throw_socket_error(rt, lx::kEACCES);
+    if (!libcore_config().internet) throw_socket_error(rt, lx::kEPERM);  // netdClientSocket
     int af = prefer6 && ipv6_available() ? AF_INET6 : AF_INET;
     SOCKET h = new_win_socket(af, stream ? SOCK_STREAM : SOCK_DGRAM, 0);
     int32_t fd = -1, err = h == INVALID_SOCKET ? linux_errno(WSAGetLastError()) : 0;
@@ -2698,25 +2695,6 @@ void register_nio_net(rt::NativeRegistry& r) {
     if (err) throw_socket_error(rt, err);
     return rt::ret_int(fd);
   }, S::kPartial, "AF_INET et AF_INET6 (TCP, UDP) sur Winsock");
-  // TrafficStats' SocketTagger, which every process attaches (RuntimeInit.commonInit): the checks
-  // of netd's BpfHandler::tagSocket and untagSocket, 0 or minus the errno. The bytes counted for
-  // the process are not split by tag.
-  constexpr const char* kTrafficStats = "Landroid/net/TrafficStats;";
-  r.bind(kTrafficStats, "native_tagSocketFd", "(Ljava/io/FileDescriptor;II)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    int32_t err = 0;
-    const auto s = socket_to_tag(fd_of(rt, a.h(0)), err);
-    if (!s) return rt::ret_int(-err);
-    if (s->family != lx::kAfInet && s->family != lx::kAfInet6) return rt::ret_int(-lx::kEAFNOSUPPORT);
-    if (s->type != lx::kSockStream && s->type != lx::kSockDgram) return rt::ret_int(-lx::kEPROTONOSUPPORT);
-    s->tagged = true;
-    return rt::ret_int(0);
-  }, S::kPartial, "étiquette acceptée, octets non comptés par étiquette");
-  r.bind(kTrafficStats, "native_untagSocketFd", "(Ljava/io/FileDescriptor;)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    int32_t err = 0;
-    const auto s = socket_to_tag(fd_of(rt, a.h(0)), err);
-    if (!s) return rt::ret_int(-err);
-    return rt::ret_int(s->tagged.exchange(false) ? 0 : -lx::kENOENT);
-  }, S::kPartial, "étiquette acceptée, octets non comptés par étiquette");
   r.bind(net, "bind0", "(Ljava/io/FileDescriptor;ZZLjava/net/InetAddress;I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     int32_t fd = -1;
     auto s = nio_socket(rt, a.h(0), fd);
@@ -3944,7 +3922,7 @@ void register_libcore_net(rt::NativeRegistry& r) {
     }
     int af = win_family(domain);
     if (af < 0 || af == AF_UNSPEC) throw_errno(rt, "socket", lx::kEAFNOSUPPORT);  // netlink, packet
-    if (!libcore_config().internet) throw_errno(rt, "socket", lx::kEACCES);
+    if (!libcore_config().internet) throw_errno(rt, "socket", lx::kEPERM);  // netdClientSocket
     if (base == lx::kSockRaw) throw_errno(rt, "socket", lx::kEPERM);  // no CAP_NET_RAW for applications
     if (base != lx::kSockStream && base != lx::kSockDgram) throw_errno(rt, "socket", lx::kESOCKTNOSUPPORT);
     int wtype = base == lx::kSockStream ? SOCK_STREAM : SOCK_DGRAM;

@@ -129,7 +129,7 @@ aa_elf_test_lib(libaa_compresstest.so SOURCES compress.c DEPENDS ${system_libs}
 aa_elf_test_lib(libaa_regextest.so SOURCES regex.c DEPENDS ${system_libs}
   OPTIONS -fstack-protector-strong -Wl,--no-as-needed ${system_libs})
 # The rest of libm: long double, complex numbers, fenv.h.
-foreach(lib libc stdio time threads misc users files signals children dl dns platform android unwind)
+foreach(lib libc stdio time threads misc users files signals children dl dns platform android network unwind)
   set(tables)
   if(lib STREQUAL "unwind")
     set(tables -fexceptions)  # landing pads for the cleanups
@@ -222,7 +222,7 @@ foreach(source arm64_abi.c arm64_faults.c ifunc.c)
 endforeach()
 # The checks of libz, scanf, regex.h and libm again, called through the translator.
 set(arm_libc)
-foreach(lib compress regex ndk_math ndk_libc ndk_stdio ndk_time ndk_threads ndk_misc ndk_users ndk_files ndk_signals ndk_children ndk_dl ndk_dns ndk_platform ndk_android ndk_unwind)
+foreach(lib compress regex ndk_math ndk_libc ndk_stdio ndk_time ndk_threads ndk_misc ndk_users ndk_files ndk_signals ndk_children ndk_dl ndk_dns ndk_platform ndk_android ndk_network ndk_unwind)
   set(tables)
   if(lib STREQUAL "ndk_unwind")
     set(tables -fexceptions)

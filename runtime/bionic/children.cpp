@@ -126,15 +126,6 @@ void relay_in(HANDLE pipe, int fd, HANDLE process) {
   }
 }
 
-// A thread of the shims' own that no signal is delivered to.
-template <typename F>
-std::thread quiet_thread(F f) {
-  return std::thread([f = std::move(f)]() mutable {
-    set_signal_mask(~uint64_t(0));
-    f();
-  });
-}
-
 HANDLE inheritable(HANDLE h) {
   HANDLE copy = nullptr;
   if (!h || h == INVALID_HANDLE_VALUE) return nullptr;

@@ -354,7 +354,7 @@ int cronet_imports(const char* base) {
   double x = nan("");
   if (x == x) return 31;
   android_fdsan_exchange_owner_tag(3, 0, 1);  // no effect: fdsan is off
-  if (android_res_nquery(0, "example.com", 1, 1, 0) != -38) return 32;  // -ENOSYS: no netd
+  if (android_res_nquery(1, "example.com", 1, 1, 0) != -64) return 32;  // -ENONET: no network handle
   uint8_t cpus = 1;
   if (sched_setaffinity(0, 1, &cpus)) return 33;
   cpus = 0;
