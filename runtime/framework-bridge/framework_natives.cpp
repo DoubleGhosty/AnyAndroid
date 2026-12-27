@@ -738,6 +738,72 @@ Handle local_service_manager(Runtime& rt) {
   return h;
 }
 
+// android_util_Process.cpp parseProcLineArray: the fields of `text` from `at` on, each described by
+// a mode of `format` (Process.PROC_*): its terminator, whether it is in parentheses or quotes, and
+// where its value goes. False when the text ends before the fields. `text` changes as there: the
+// bytes of a string that cannot be printed become '?'.
+bool parse_proc_fields(Runtime& rt, std::string& text, size_t at, Handle format, Handle strings, Handle longs, Handle floats) {
+  constexpr int32_t kTerm = 0xff, kCombine = 0x100, kParens = 0x200, kQuotes = 0x400, kChar = 0x800, kOutString = 0x1000,
+                    kOutLong = 0x2000, kOutFloat = 0x4000;
+  auto length = [&](Handle h, const char* what) { return h == kNull ? 0u : rt.array(h, what).length; };
+  const uint32_t string_count = length(strings, "String[]"), long_count = length(longs, "long[]"),
+                 float_count = length(floats, "float[]");
+  std::vector<int32_t> modes(rt.array(format, "int[]").length);
+  if (!modes.empty()) std::memcpy(modes.data(), rt.array(format, "int[]").data.data(), modes.size() * 4);
+  const size_t end_of_text = text.size();
+  uint32_t out = 0;
+  size_t i = at;
+  for (int32_t mode : modes) {
+    if (mode & kParens) {
+      ++i;
+    } else if (mode & kQuotes) {
+      if (i < end_of_text && text[i] == '"') {
+        ++i;
+      } else {
+        mode &= ~kQuotes;
+      }
+    }
+    const char term = char(mode & kTerm);
+    const size_t start = i;
+    if (i >= end_of_text) return false;
+    size_t end = std::string::npos;
+    if (mode & (kParens | kQuotes)) {
+      const char close = mode & kParens ? ')' : '"';
+      while (i < end_of_text && text[i] != close) ++i;
+      end = i++;
+    }
+    while (i < end_of_text && text[i] != term) ++i;
+    if (end == std::string::npos) end = i;
+    if (i < end_of_text) {
+      ++i;
+      if (mode & kCombine) {
+        while (i < end_of_text && text[i] == term) ++i;
+      }
+    }
+    if (!(mode & (kOutFloat | kOutLong | kOutString))) continue;
+    // As a C string: up to its first NUL.
+    std::string field = text.substr(start, end - start);
+    if ((mode & kOutFloat) && out < float_count) {
+      const float v = std::strtof(field.c_str(), nullptr);
+      std::memcpy(rt.array(floats, "float[]").data.data() + size_t(out) * 4, &v, 4);
+    }
+    if ((mode & kOutLong) && out < long_count) {
+      const int64_t v = mode & kChar ? int64_t(field.empty() ? 0 : field[0]) : std::strtoll(field.c_str(), nullptr, 10);
+      std::memcpy(rt.array(longs, "long[]").data.data() + size_t(out) * 8, &v, 8);
+    }
+    if ((mode & kOutString) && out < string_count) {
+      for (char& c : field) {
+        if (c < 0x20 || c > 0x7e) c = '?';
+      }
+      text.replace(start, field.size(), field);
+      const Handle s = rt.new_string_utf8(field);
+      std::memcpy(rt.array(strings, "String[]").data.data() + size_t(out) * 4, &s, 4);
+    }
+    ++out;
+  }
+  return true;
+}
+
 void register_process_binder(rt::NativeRegistry& r) {
   const char* proc = "Landroid/os/Process;";
   r.bind(proc, "getElapsedCpuTime", "()J", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_long(process_cpu_millis()); });
@@ -830,6 +896,30 @@ void register_process_binder(rt::NativeRegistry& r) {
     }
     std::memcpy(rt.array(a.h(2), "long[]").data.data(), sizes.data(), sizes.size() * sizeof(int64_t));
     return 0;
+  });
+  // The fields of a whole file (/proc/<pid>/stat, oom_score_adj...); false when it cannot be read.
+  r.bind(proc, "readProcFile", "(Ljava/lang/String;[I[Ljava/lang/String;[J[F)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(0) == kNull || a.h(1) == kNull) rt.throw_npe({});
+    std::string text;
+    try {
+      const std::vector<uint8_t> bytes = libcore_vfs().read_file(rt.string_utf8(a.h(0)), uint64_t(64) << 20);
+      text.assign(bytes.begin(), bytes.end());
+    } catch (const vfs::VfsError&) {
+      return 0;
+    }
+    return parse_proc_fields(rt, text, 0, a.h(1), a.h(2), a.h(3), a.h(4)) ? 1 : 0;
+  });
+  r.bind(proc, "parseProcLine", "([BII[I[Ljava/lang/String;[J[F)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(0) == kNull || a.h(3) == kNull) rt.throw_npe({});
+    const int32_t start = a.i32(1), end = a.i32(2);
+    if (start < 0 || end < start || uint32_t(end) > rt.array(a.h(0), "byte[]").length) {
+      rt.throw_new("Ljava/lang/ArrayIndexOutOfBoundsException;", "parseProcLine : de " + std::to_string(start) + " à " + std::to_string(end));
+    }
+    const uint8_t* line = rt.array(a.h(0), "byte[]").data.data();
+    std::string text(line, line + end);
+    const bool all = parse_proc_fields(rt, text, size_t(start), a.h(3), a.h(4), a.h(5), a.h(6));
+    if (end > 0) std::memcpy(rt.array(a.h(0), "byte[]").data.data(), text.data(), size_t(end));
+    return all ? 1 : 0;
   });
   // Signals: only the process's own death (Process.killProcess(myPid())) has an effect.
   auto send = [](Runtime&, NativeArgs& a) -> uint64_t {

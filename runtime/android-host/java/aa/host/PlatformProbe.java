@@ -93,6 +93,7 @@ public final class PlatformProbe {
     check("capteurs", PlatformProbe::sensors);
     check("DRM", PlatformProbe::drm);
     check("mémoire", PlatformProbe::memory);
+    check("état du processus", PlatformProbe::processStatus);
     check("batterie", PlatformProbe::battery);
     check("signatures", PlatformProbe::signatures);
     check("composants d'un paquet", PlatformProbe::components);
@@ -550,6 +551,42 @@ public final class PlatformProbe {
     java.util.Map<?, ?> devices = (java.util.Map<?, ?>) call(usb, "getDeviceList");
     return "total " + total + ", libre " + free + ", données de l'application " + call(own, "getDataBytes")
         + ", autre uid " + other + ", périphériques USB " + devices.size() + ", accessoires " + call(usb, "getAccessoryList");
+  }
+
+  /** /proc/self/status by java.io and by Process, what ActivityThread logs after a collection, and proc lines. */
+  static String processStatus() throws Exception {
+    List<String> keys = new ArrayList<>();
+    String name = null, pid = null;
+    try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/self/status"))) {
+      for (String line; (line = r.readLine()) != null; ) {
+        String[] part = line.split(":\\s*", 2);
+        keys.add(part[0]);
+        if (part[0].equals("Name")) name = part[1];
+        if (part[0].equals("Pid")) pid = part[1];
+      }
+    }
+    Object mine = stat("android.os.Process", "myPid", new Class<?>[0]);
+    String util = "com.android.internal.os.ProcfsMemoryUtil";
+    Object shot = stat(util, "readMemorySnapshotFromProcfs", new Class<?>[0]);
+    java.lang.reflect.Field rss = shot.getClass().getDeclaredField("rssInKilobytes"), uid = shot.getClass().getDeclaredField("uid");
+    rss.setAccessible(true);
+    uid.setAccessible(true);
+    stat("com.android.internal.os.logging.MetricsLoggerWrapper", "logPostGcMemorySnapshot", new Class<?>[0]);
+    // A line of /proc/<pid>/stat: the number, the name in parentheses, the state's letter, a run of spaces.
+    byte[] line = "42 (un nom) S   7 1.5".getBytes("US-ASCII");
+    String[] strings = new String[5];
+    long[] longs = new long[5];
+    float[] floats = new float[5];
+    Class<?>[] types = {byte[].class, int.class, int.class, int[].class, String[].class, long[].class, float[].class};
+    int[] format = {0x20 | 0x2000, 0x20 | 0x200 | 0x1000, 0x20 | 0x100 | 0x800 | 0x2000, 0x20 | 0x2000, 0x20 | 0x4000};
+    Object all = stat("android.os.Process", "parseProcLine", types, line, 0, line.length, format, strings, longs, floats);
+    Object more = stat("android.os.Process", "parseProcLine", types, line, 0, line.length, new int[] {0x20, 0x20, 0x20, 0x20 | 0x100, 0x20, 0x20, 0x20},
+        null, null, null);
+    Object absent = stat("android.os.Process", "readProcFile", new Class<?>[] {String.class, int[].class, String[].class,
+        long[].class, float[].class}, "/proc/1/stat", format, strings, longs, floats);
+    return keys + ", nom " + name + ", pid juste " + String.valueOf(mine).equals(pid) + ", résident positif " + (rss.getInt(shot) > 0)
+        + ", uid " + uid.getInt(shot) + " ; ligne " + all + " " + longs[0] + " « " + strings[1] + " » " + (char) longs[2] + " " + longs[3]
+        + " " + floats[4] + ", trop de champs " + more + ", autre processus " + absent;
   }
 
   static String memory() throws Exception {
