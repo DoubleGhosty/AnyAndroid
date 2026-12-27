@@ -28,6 +28,7 @@ class Vfs;
 }
 namespace aa::elf {
 class Linker;
+struct LibraryFile;
 }
 
 namespace aa::bionic {
@@ -140,6 +141,8 @@ struct GuestSignals {
   bool (*handle)(HandlerRun& run) = nullptr;
   // The stack pointer of the thread's AArch64 code, 0 without any.
   uint64_t (*stack_pointer)() = nullptr;
+  // Where the function of the host that this code has called returns to (X30), 0 without any.
+  uint64_t (*return_address)() = nullptr;
 };
 void set_guest_signals(const GuestSignals& guest);
 // Delivers the signals pending for the calling thread, unless it is in translated code (running).
@@ -239,6 +242,11 @@ int64_t system_call(int64_t number, const uint64_t args[6], bool arm64, uintptr_
 // Whether `name` is one of the libraries the shims stand for (libc.so, libm.so, libdl.so,
 // liblog.so and libz.so, by DT_NEEDED name or path): the Linker satisfies such a dependency with the host.
 bool is_system_library(std::string_view name);
+// What an elf::Linker opens: the library at `path`, none when there is no file.
+elf::LibraryFile library_file(vfs::Vfs& v, const std::string& path);  // elf/elf_loader.h
+// The application's targetSdkVersion (0: the platform's own), which some functions follow; also Android's default.
+void set_target_sdk(int version);
+int target_sdk();
 
 // The arguments a printf format takes, by their type, in their order (that of their numbers with
 // "%1$d"): what a caller with another va_list must convert (arm64).

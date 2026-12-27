@@ -1,6 +1,6 @@
 // Libraries linked together (tests/unit/linked_group.h), one source built several times. ROOT needs LEFT and RIGHT,
 // which need each other; ALONE uses ROOT's symbol without naming it. PROVIDER has two versions of one function, and
-// the USERs were linked against older or newer forms of it. Expected results are bionic's (linker.cpp, linker_soinfo.cpp).
+// the USERs were linked against older or newer forms of it. CFI and COUNTER are ndk_dl.c's. Expected results are bionic's (linker.cpp, linker_soinfo.cpp).
 extern int same(void);
 extern int root_value(void);
 extern void note(char who);
@@ -42,6 +42,13 @@ __asm__(".symver answer_two, answer@@TWO");
 int only_two(void) { return 22; }
 #elif defined(USER)
 int user_answer(void) { return answer(); }
+#elif defined(CFI)  // built with -fsanitize=cfi-icall between libraries
+typedef int (*function)(void);
+static int other_type(double d) { return (int)d + 1; }
+int (*const wrong)(double) = other_type;
+int right(void) { return 6; }
+int call_it(function f) { return f(); }
+int call_wrong(void) { return call_it((function)wrong); }
 #elif defined(COUNTER)
 static int value;
 int add_one(void) { return ++value; }

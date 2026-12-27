@@ -23,6 +23,7 @@
 #include "elf/elf_loader.h"
 #include "elf/elf_tls.h"
 #include "child_program.h"
+#include "dl_process.h"
 #include "linked_group.h"
 #include "test.h"
 #include "tzdata.h"
@@ -514,6 +515,12 @@ TEST(arm64_dns_and_hosts) {  // ndk_dns.c
     }
     CHECK_EQ(failed, std::string());
   });
+}
+
+TEST(arm64_dynamic_libraries) {  // ndk_dl.c
+  arm64::install();
+  test::check_dl("libaa_arm64ndk_dl.so", "libaa_arm64linkcounter.so", &arm64_lib,
+                 [](const elf::Library& lib, const char* name) { return int(int32_t(call(lib, name))); });
 }
 
 TEST(arm64_platform_functions) {  // ndk_platform.c

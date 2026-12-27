@@ -1949,19 +1949,10 @@ int cmd_elf_exec(const Args& a) {
   if (!lib_dir.empty() && lib_dir != dirs[0]) dirs.push_back(lib_dir);
   elf::Linker linker(
       [&](const std::string& name) -> elf::LibraryFile {
-        auto read = [&](const std::string& p) -> elf::LibraryFile {
-          try {
-            const std::string real = v->resolve(p);
-            return {v->read_file(real, 256u << 20), real};
-          } catch (const vfs::VfsError&) {  // not there: the next directory
-            return {};
-          }
-        };
-        if (name == path) return {exe, path};
-        if (name.find('/') != std::string::npos) return read(name);
+        if (name.find('/') != std::string::npos) return bionic::library_file(*v, name);
         for (const std::string& d : dirs) {
-          elf::LibraryFile file = read(d + "/" + name);
-          if (!file.bytes.empty()) return file;
+          elf::LibraryFile file = bionic::library_file(*v, d + "/" + name);
+          if (file.read) return file;
         }
         return {};
       },

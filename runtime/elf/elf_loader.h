@@ -95,10 +95,17 @@ struct AArch64Translator {
 void set_aarch64_translator(const AArch64Translator* translator);
 const AArch64Translator* aarch64_translator();
 
+// Memory its caller has reserved, for libraries put there one after the other (android_dlopen_ext): what is left of it.
+struct ReservedSpace {
+  void* address = nullptr;
+  size_t size = 0;
+  bool required = false;  // when it is too small: refuse the library rather than put it elsewhere
+};
+
 class Library {
  public:
   // Maps `file` (its bytes are copied); `name` is its path, used in messages. Nothing of it can be used before link().
-  static std::unique_ptr<Library> map(std::span<const uint8_t> file, std::string name);
+  static std::unique_ptr<Library> map(std::span<const uint8_t> file, std::string name, ReservedSpace* space = nullptr);
   // Relocates it: its symbols are looked up in `scope`, in order, then among the host's exports.
   void link(std::span<Library* const> scope, const ImportResolver& host);
   // Both, for a library without dependencies: `host` gives the symbols it does not define.
@@ -151,7 +158,7 @@ class Library {
   void read_versions(uint64_t definitions, uint64_t definition_count, uint64_t needs, uint64_t need_count);
   void protect(bool code);
 
-  std::string name_, soname_;
+  std::string name_, soname_, id_;
   std::vector<std::string> needed_;
   void* mapping_ = nullptr;
   uintptr_t base_ = 0;       // load bias: address = base_ + p_vaddr
@@ -177,6 +184,7 @@ class Library {
   bool initialized_ = false, finalized_ = false;
   bool aarch64_ = false;
   bool symbolic_ = false, global_ = false, rtld_global_ = false;
+  bool reserved_ = false;  // in memory its caller reserved
   std::vector<std::unique_ptr<std::pair<uint64_t, uint64_t>>> tls_descriptors_;  // TlsIndex of each TLSDESC
   size_t tls_module_ = 0;  // ELF TLS module id (elf_tls.h), 0 without PT_TLS
   const void* phdr_ = nullptr;
@@ -190,13 +198,18 @@ class Library {
   bool constructed_ = false;
 };
 
-// A file the Linker opens: its bytes (none: not found) and its real path, which tells a library from another of the
-// same name ("<apk>!/<entry>" inside a zip); without a path, the name asked for stands for it.
+// A file the Linker opens.
 struct LibraryFile {
   LibraryFile() = default;
   LibraryFile(std::vector<uint8_t> data, std::string real_path = {}) : bytes(std::move(data)), path(std::move(real_path)) {}
-  std::vector<uint8_t> bytes;
-  std::string path;
+  // What tells a file from another, whatever its name: its real path, its inode, and where the library starts in it.
+  static std::string id_of(const std::string& path, uint64_t inode, uint64_t offset) {
+    return path + "#" + std::to_string(inode) + "+" + std::to_string(offset);
+  }
+  std::vector<uint8_t> bytes;                  // none, and no `read`: not found
+  std::function<std::vector<uint8_t>()> read;  // gives them when the library is not loaded yet
+  std::string path;                            // its real path, "<apk>!/<entry>" inside a zip; none: the name asked for
+  std::string id;                              // id_of; none: the path
 };
 
 // The libraries of a process (one of bionic's linker namespaces): loads a library and its DT_NEEDED dependencies (found
@@ -218,6 +231,12 @@ class Linker {
     bool global = false;       // RTLD_GLOBAL: also for the dependencies loaded with it
     bool loaded_only = false;  // RTLD_NOLOAD
     bool program = false;      // the program itself, whose symbols every library sees
+    // android_dlopen_ext's, for the library itself; `recursive`: `space` and `linked` also for those loaded with it.
+    Opener open;               // in place of the Linker's
+    bool force = false;        // even if its file is loaded already
+    ReservedSpace space;
+    bool recursive = false;
+    std::function<void(const Library&)> linked;  // called once it is relocated, before its initializers; may throw
   };
   // dlopen: the library `name`, its dependencies and their initializers. Throws LoadError with dlerror()'s message; what
   // was mapped for it is then gone.
@@ -225,6 +244,9 @@ class Linker {
   Library& load(const std::string& name) { return load(name, Options()); }
   // dlsym on a loaded library: its symbol, else its dependencies' (breadth first).
   void* symbol(Library& lib, std::string_view name, const char* version = nullptr);
+  // dlsym(RTLD_DEFAULT), or RTLD_NEXT with `next`, for code of the library `caller` (null: of none): the libraries loaded
+  // with RTLD_GLOBAL (`all`: every one, for old applications), then the group that the caller was loaded with.
+  void* symbol(const Library* caller, bool next, bool all, std::string_view name, const char* version = nullptr);
   // The library loaded under this DT_SONAME, or from this path when there is a '/' in it.
   Library* find_loaded(std::string_view name) const;
   // The library mapping `address` (dladdr), or nullptr.

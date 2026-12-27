@@ -347,5 +347,9 @@ AA_SYSV void* tls_get_addr(const TlsIndex* index) {
   if (const TlsListener created = g_tls_created) created(block, static_cast<uint8_t*>(block) + m.mem_size);
   return static_cast<uint8_t*>(block) + index->offset;
 }
+void* tls_block(size_t module) {
+  const std::vector<void*>& blocks = t_blocks.by_module;
+  return module && module <= blocks.size() ? blocks[module - 1] : nullptr;
+}
 
 }  // namespace aa::elf

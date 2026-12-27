@@ -55,6 +55,7 @@ const Table& table() {
     add_kernel(t);
     add_calendar(t);
     add_log(t);
+    add_cfi(t);
     add_dl(t);
     add_scan(t);
     add_pthread(t);
@@ -122,6 +123,8 @@ void* lookup(std::string_view name) {
 
 bool is_system_library(std::string_view name) {
   std::string_view base = basename(name);
+  // A path elsewhere: a library of the application, whatever its name.
+  if (name.starts_with("/") && !name.starts_with("/system") && !name.starts_with("/apex/") && !name.starts_with("/vendor/")) return false;
   // The NDK's platform libraries are always there on a phone: a .so that names them loads, and an
   // import the shims do not provide fails as bionic reports it ("cannot locate symbol").
   // libstdc++.so: bionic's minimal C++ runtime, which an NDK library may still name; what it

@@ -142,8 +142,9 @@ struct LinkedGroup {
     CHECK_EQ(&linker.load("/link/" + file("counter")), &one);
     CHECK_EQ(opened, 3);
     CHECK_EQ(&linker.load("/two/" + file("counter")), &two);
+    CHECK_EQ(opened, 4);  // what is at a path may have changed
     CHECK_EQ(&linker.load(file("counter")), &one);  // by DT_SONAME: the first loaded
-    CHECK_EQ(opened, 3);
+    CHECK_EQ(opened, 4);
     CHECK_EQ(linker.libraries().size(), size_t(2));
     CHECK(linker.find_loaded("/three/" + file("counter")) == nullptr);
   }

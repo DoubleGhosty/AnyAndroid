@@ -660,6 +660,7 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
   // Runs `fn` from `sp` until it returns to the sentinel, or leaves by a longjmp (Thread::leave).
   void run(uintptr_t fn, uint64_t sp, GuestRegs& r);
   uint64_t sp() const { return jit_->GetSP(); }
+  uint64_t return_address() const { return jit_->GetRegister(30); }
   uint64_t first_sp() const { return first_sp_; }  // of the function it runs
   // The call of a host function it waits for, null when there is none.
   HostCall* host_call() const { return host_call_ && host_call_->frame ? host_call_ : nullptr; }
@@ -953,6 +954,7 @@ class Thread {
     if (below) below->set_state(state);
   }
   bool entered() const { return depth_ > 0; }
+  uint64_t return_address() const { return depth_ ? translators_[depth_ - 1]->return_address() : 0; }
   uint64_t sp() const { return depth_ ? translators_[depth_ - 1]->sp() : reinterpret_cast<uintptr_t>(stack_) + kStackSize; }
   // The end of the process by a fault nothing handles.
   [[noreturn]] static void die(const bionic::Fault& f, const GuestState& s);
@@ -1416,6 +1418,7 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* e) {
 }
 
 bool in_guest() { return t_thread && t_thread->running(); }
+uint64_t guest_return_address() { return t_thread ? t_thread->return_address() : 0; }
 uint64_t guest_sp() { return t_thread && t_thread->entered() ? t_thread->sp() : 0; }
 bool run_guest_handler(bionic::HandlerRun& run) {
   if (!guest_code(uintptr_t(run.handler))) return false;
@@ -1501,7 +1504,7 @@ void set_jni_signature(const char* (*signature)(uint64_t method)) {
 void install() {
   static const elf::AArch64Translator translator = [] {
     AddVectoredExceptionHandler(1, on_exception);
-    bionic::set_guest_signals({&in_guest, &run_guest_handler, &guest_sp});
+    bionic::set_guest_signals({&in_guest, &run_guest_handler, &guest_sp, &guest_return_address});
     elf::AArch64Translator t;
     t.run = &call;
     t.import = &import_symbol;

@@ -72,6 +72,8 @@ struct TlsIndex {
   uint64_t module, offset;
 };
 AA_SYSV void* tls_get_addr(const TlsIndex* index);
+// The calling thread's block of `module`, or nullptr while it has none.
+void* tls_block(size_t module);
 // The calling thread's blocks (begin, end, module), and their end (pthread_exit).
 void for_each_tls_block(const std::function<void(void*, void*, size_t)>& f);
 void free_tls_blocks();

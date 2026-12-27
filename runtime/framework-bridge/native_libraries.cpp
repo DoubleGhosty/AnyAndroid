@@ -54,19 +54,33 @@ std::string dir_of(const std::string& path) {
 // opens it: the entry must be stored without compression at a page-aligned offset (zipalign -p),
 // otherwise it is not found. Android loads the libraries of an APK in place so (an application
 // with extractNativeLibs="false", GmsCore's Chimera modules).
-std::vector<uint8_t> open_library_in_zip(vfs::Vfs& v, const std::string& path) {
-  size_t bang = path.find("!/");
-  std::vector<uint8_t> zip;
-  try {
-    zip = v.read_file(path.substr(0, bang), 1u << 30);
-  } catch (const std::exception&) {
-    return {};
-  }
-  auto archive = apk::ZipArchive::open(std::move(zip));
-  if (!archive) return {};
+elf::LibraryFile library_in_zip(vfs::Vfs& v, const std::string& path) {
+  const size_t bang = path.find("!/");
+  const std::string zip = v.resolve(path.substr(0, bang));
+  const int32_t fd = v.open(zip, vfs::kO_RDONLY, 0);
+  const std::shared_ptr<vfs::OpenFile> file = v.open_file(fd);
+  v.close(fd);
+  const vfs::VStat st = file->stat();
+  std::shared_ptr<apk::ZipArchive> archive = apk::ZipArchive::open(st.size, [file](uint64_t offset, std::span<uint8_t> out) {
+    for (size_t done = 0; done < out.size();) {
+      const size_t n = file->read(offset + done, out.subspan(done));
+      if (!n) throw std::runtime_error("archive tronquée");
+      done += n;
+    }
+  });
   const apk::ZipEntry* entry = archive->find(path.substr(bang + 2));
   if (!entry || entry->method != 0 || entry->data_offset % 4096 != 0) return {};
-  return archive->read(*entry);
+  elf::LibraryFile library;
+  library.path = zip + path.substr(bang);
+  library.id = elf::LibraryFile::id_of(zip, st.ino, entry->data_offset);
+  library.read = [archive, entry]() -> std::vector<uint8_t> {
+    try {
+      return archive->read(*entry);
+    } catch (const vfs::VfsError&) {
+      return {};
+    }
+  };
+  return library;
 }
 
 // A library: a path of the VFS, or a DT_NEEDED name searched in the known directories.
@@ -74,11 +88,7 @@ elf::LibraryFile open_library(const std::string& name) {
   vfs::Vfs& v = libcore_vfs();
   auto read = [&](const std::string& path) -> elf::LibraryFile {
     try {
-      if (const size_t bang = path.find("!/"); bang != std::string::npos) {
-        return {open_library_in_zip(v, path), v.resolve(path.substr(0, bang)) + path.substr(bang)};
-      }
-      const std::string real = v.resolve(path);
-      return {v.read_file(real, 256u << 20), real};
+      return path.find("!/") != std::string::npos ? library_in_zip(v, path) : bionic::library_file(v, path);
     } catch (const vfs::VfsError&) {  // absent: the next directory, then "library not found"
       return {};
     } catch (const std::exception&) {
@@ -88,7 +98,7 @@ elf::LibraryFile open_library(const std::string& name) {
   if (name.find('/') != std::string::npos) return read(name);
   for (const std::string& d : libraries().dirs) {
     elf::LibraryFile file = read(d + "/" + name);
-    if (!file.bytes.empty()) return file;
+    if (file.read) return file;
   }
   return {};
 }

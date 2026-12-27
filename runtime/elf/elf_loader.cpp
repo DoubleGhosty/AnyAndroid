@@ -230,6 +230,11 @@ struct Library::Unlinked {
 
 Library::Library() = default;
 
+// Pages of zeros in the place of those there, inside memory that VirtualAlloc reserved.
+static bool fresh_pages(void* at, size_t size, DWORD protection) {
+  return VirtualFree(at, size, MEM_DECOMMIT) && VirtualAlloc(at, size, MEM_COMMIT, protection);
+}
+
 // The address of `size` bytes at `vaddr`, inside the mapping.
 uintptr_t Library::in_map(uint64_t vaddr, uint64_t size) const {
   const uintptr_t from = start(), to = from + size_, a = base_ + uintptr_t(vaddr);
@@ -335,7 +340,7 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
   return lib;
 }
 
-std::unique_ptr<Library> Library::map(std::span<const uint8_t> file, std::string name) {
+std::unique_ptr<Library> Library::map(std::span<const uint8_t> file, std::string name, ReservedSpace* space) {
   FileView f{file, name};
   Parsed p = parse(f);
   std::unique_ptr<Library> lib(new Library());
@@ -366,7 +371,20 @@ std::unique_ptr<Library> Library::map(std::span<const uint8_t> file, std::string
   if (!dyn) fail(name, "pas de segment PT_DYNAMIC");
   lib->size_ = size_t(hi - lo);
   lib->min_vaddr_ = uintptr_t(lo);
-  lib->mapping_ = VirtualAlloc(nullptr, lib->size_, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+  if (space && lib->size_ <= space->size) {  // the pages of an mmap(PROT_NONE), as a rule
+    if (reinterpret_cast<uintptr_t>(space->address) % kPage || !fresh_pages(space->address, lib->size_, PAGE_READWRITE)) {
+      refuse("couldn't map \"" + name + "\" segment 0: Invalid argument");
+    }
+    lib->mapping_ = space->address;
+    lib->reserved_ = true;
+    space->address = static_cast<uint8_t*>(space->address) + lib->size_;
+    space->size -= lib->size_;
+  } else if (space && space->required) {
+    refuse("reserved address space " + std::to_string(lib->size_ - space->size) + " smaller than " + std::to_string(lib->size_) +
+           " bytes needed for \"" + name + "\"");
+  } else {
+    lib->mapping_ = VirtualAlloc(nullptr, lib->size_, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+  }
   if (!lib->mapping_) fail(name, "mémoire insuffisante pour projeter " + std::to_string(lib->size_) + " octets");
   lib->base_ = reinterpret_cast<uintptr_t>(lib->mapping_) - uintptr_t(lo);
   const uintptr_t base = lib->base_;
@@ -719,7 +737,11 @@ Library::~Library() {
     }
   }
   if (tls_module_) unregister_tls_module(tls_module_);
-  if (mapping_) VirtualFree(mapping_, 0, MEM_RELEASE);
+  if (reserved_) {
+    fresh_pages(mapping_, size_, PAGE_NOACCESS);
+  } else if (mapping_) {
+    VirtualFree(mapping_, 0, MEM_RELEASE);
+  }
 }
 
 void Library::run_finalizers() {
@@ -896,6 +918,28 @@ void* Linker::symbol(Library& lib, std::string_view name, const char* version) {
   return nullptr;
 }
 
+void* Linker::symbol(const Library* caller, bool next, bool all, std::string_view name, const char* version) {
+  if (next && !caller) return nullptr;
+  bool skip = next;
+  for (const auto& l : libraries_) {
+    if (skip) {
+      skip = l.get() != caller;
+    } else if (all || l->rtld_global()) {
+      if (void* p = l->symbol(name, version)) return p;
+    }
+  }
+  if (!caller || !caller->root_) return nullptr;
+  skip = next;
+  for (Library* l : breadth_first(*caller->root_)) {
+    if (skip) {
+      skip = l != caller;
+    } else if (void* p = l->symbol(name, version)) {
+      return p;
+    }
+  }
+  return nullptr;
+}
+
 // Maps the library and what it needs that is not there yet, breadth first (find_libraries, step 1).
 Library& Linker::map_all(const std::string& name, const Options& options) {
   struct Task {
@@ -904,12 +948,21 @@ Library& Linker::map_all(const std::string& name, const Options& options) {
   };
   std::vector<Task> tasks{{name, nullptr}};
   Library* root = nullptr;
+  ReservedSpace space = options.space;
   for (size_t i = 0; i < tasks.size(); ++i) {
     const Task task = tasks[i];
-    Library* lib = find_loaded(task.name);
+    // By its DT_SONAME; a path is always opened, as what is there may have changed.
+    Library* lib = task.name.find('/') == std::string::npos ? find_loaded(task.name) : nullptr;
     if (!lib) {
-      LibraryFile file = open_(task.name);
-      if (file.bytes.empty()) {
+      LibraryFile file = task.needed_by || !options.open ? open_(task.name) : options.open(task.name);
+      if (file.path.empty()) file.path = task.name;
+      if (file.id.empty()) file.id = file.path;
+      if (task.needed_by || !options.force) {
+        const auto same = std::find_if(libraries_.begin(), libraries_.end(), [&](const auto& l) { return l->id_ == file.id; });
+        if (same != libraries_.end()) lib = same->get();
+      }
+      if (!lib && file.bytes.empty() && file.read) file.bytes = file.read();
+      if (!lib && file.bytes.empty()) {
         std::string what = "library \"" + task.name + "\" not found";
         if (task.needed_by && options.program && task.needed_by == root) {
           what += ": needed by main executable";
@@ -918,14 +971,11 @@ Library& Linker::map_all(const std::string& name, const Options& options) {
         }
         refuse(what);
       }
-      if (file.path.empty()) file.path = task.name;
-      for (const auto& l : libraries_) {  // the same file under another name
-        if (l->name() == file.path) lib = l.get();
-      }
       if (!lib) {
         if (options.loaded_only) refuse("library \"" + name + "\" wasn't loaded and RTLD_NOLOAD prevented it");
-        libraries_.push_back(Library::map(file.bytes, file.path));
+        libraries_.push_back(Library::map(file.bytes, file.path, options.recursive || !task.needed_by ? &space : nullptr));
         lib = libraries_.back().get();
+        lib->id_ = std::move(file.id);
         if (options.global || options.program) lib->rtld_global_ = true;
         if (options.program && !task.needed_by) lib->global_ = true;
         for (const std::string& n : lib->needed()) {
@@ -965,6 +1015,7 @@ Library& Linker::load(const std::string& name, const Options& options) {
       if (!l->unlinked_) continue;
       l->root_ = root;
       l->link(scope, host_);
+      if (options.linked && (options.recursive || l == root)) options.linked(*l);
     }
   } catch (...) {
     libraries_.resize(before);

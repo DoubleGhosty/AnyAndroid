@@ -715,13 +715,17 @@ void register_vm(rt::NativeRegistry& r) {
   r.bind(vm, "getTargetHeapUtilization", "()F", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_float(0.75f); });
   auto noop = [](Runtime&, NativeArgs&) -> uint64_t { return 0; };
   for (const auto& [name, sig] : std::initializer_list<std::pair<const char*, const char*>>{
-           {"nativeSetTargetHeapUtilization", "(F)V"}, {"setTargetSdkVersionNative", "(I)V"},
+           {"nativeSetTargetHeapUtilization", "(F)V"},
            {"clearGrowthLimit", "()V"}, {"clampGrowthLimit", "()V"}, {"trimHeap", "()V"},
            {"registerNativeAllocation", "(J)V"}, {"registerNativeFree", "(J)V"}, {"requestHeapTrim", "()V"},
            {"setHiddenApiExemptions", "([Ljava/lang/String;)V"},
            {"setHiddenApiAccessLogSamplingRate", "(I)V"}, {"registerSensitiveThread", "()V"}}) {
     r.bind(vm, name, sig, noop, S::kStub, "sans objet pour AnyAndroid");
   }
+  r.bind(vm, "setTargetSdkVersionNative", "(I)V", [](Runtime&, NativeArgs& a) -> uint64_t {
+    bionic::set_target_sdk(a.i32(1));
+    return 0;
+  });
   r.bind("Llibcore/util/NativeAllocationRegistry;", "applyFreeFunction", "(JJ)V", [](Runtime&, NativeArgs& a) -> uint64_t {
     std::function<void(int64_t)> fn;
     {

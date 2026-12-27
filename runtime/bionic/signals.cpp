@@ -995,6 +995,7 @@ void watch_library_faults() {
 }
 
 bool called_by_aarch64() { return g_guest.stack_pointer && g_guest.stack_pointer() != 0; }
+uintptr_t aarch64_return_address() { return g_guest.return_address ? uintptr_t(g_guest.return_address()) : 0; }
 
 int32_t segv_code(uint64_t address) {
   MEMORY_BASIC_INFORMATION mbi{};

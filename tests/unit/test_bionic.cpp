@@ -28,6 +28,7 @@
 #include "common/log.h"
 #include "elf/elf_loader.h"
 #include "child_program.h"
+#include "dl_process.h"
 #include "test.h"
 #include "tzdata.h"
 #include "vfs/vfs.h"
@@ -108,7 +109,7 @@ struct Fixture {
 };
 
 template <typename F>
-F fn(elf::Library& lib, const char* name) {
+F fn(const elf::Library& lib, const char* name) {
   void* p = lib.symbol(name);
   CHECK(p != nullptr);
   return reinterpret_cast<F>(p);
@@ -145,6 +146,7 @@ TEST(bionic_loads_an_ndk_library_against_the_shims) {
     CHECK(bionic::is_system_library(std::string("/system/lib64/") + name));
   }
   CHECK(!bionic::is_system_library("libnative.so"));
+  CHECK(!bionic::is_system_library("/data/app/x/lib/arm64/libz.so"));  // its own copy
   CHECK(!bionic::is_system_library("libcrypto.so"));
   CHECK(bionic::lookup("inflate") != nullptr);  // libz.so
   CHECK(bionic::lookup("environ") != nullptr);
@@ -565,6 +567,11 @@ TEST(bionic_dns_and_hosts) {
     if (const int line = fn<int(AA_SYSV*)()>(lib, name)()) failed += std::string(name) + " " + std::to_string(line) + " ";
   }
   CHECK_EQ(failed, std::string());
+}
+
+TEST(bionic_dynamic_libraries) {  // ndk_dl.c
+  test::check_dl("libaa_ndk_dltest.so", "libaa_linkcounter.so", &read_lib,
+                 [](const elf::Library& lib, const char* name) { return fn<int(AA_SYSV*)()>(lib, name)(); });
 }
 
 TEST(bionic_platform_functions) {

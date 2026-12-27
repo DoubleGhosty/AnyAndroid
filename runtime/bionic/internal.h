@@ -106,11 +106,14 @@ void set_abort_message(const char* message);
 void forget_loggers();
 // log.cpp: a message of the shims themselves in the application's log (priority as android/log.h).
 void shim_log(int priority, const char* tag, std::string message);
+void add_cfi(Table& t);
 void add_dl(Table& t);
 // signals.cpp: from now on a fault of an x86_64 library is a signal, or the end of the process.
 void watch_library_faults();
 // signals.cpp: whether AArch64 code called the host on this thread.
 bool called_by_aarch64();
+// signals.cpp: where the function of the host that AArch64 code called on this thread returns to, 0 without such code.
+uintptr_t aarch64_return_address();
 // dl.cpp: the library whose image holds `address` and the offset there, "libfoo.so+0x1234 (symbol+16)"; empty for
 // no library. Without the process's lock: for a crash report.
 std::string code_place(uint64_t address);
