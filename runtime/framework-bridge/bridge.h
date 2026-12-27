@@ -269,8 +269,9 @@ struct DecodedPng {
   std::vector<uint32_t> pixels;
 };
 bool decode_png_pixels(const uint8_t* data, size_t size, DecodedPng& out);
-// JPEG, WebP, GIF, BMP, ICO and HEIF (image_codecs.cpp): the first frame, straight 0xAARRGGBB,
-// and the MIME type BitmapFactory reports.
+// JPEG, BMP, ICO and HEIF (image_codecs.cpp): the first frame, straight 0xAARRGGBB, and the MIME
+// type BitmapFactory reports. GIF and WebP work too where Windows has a codec, but the framework
+// reads them with Android's own decoders (image_animation.h).
 struct DecodedImage {
   uint32_t width = 0, height = 0;
   std::vector<uint32_t> pixels;

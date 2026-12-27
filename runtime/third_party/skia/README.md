@@ -13,15 +13,21 @@ Moteur 2D de HWUI : AnyAndroid dessine les vues avec le même code qu'Android
   HWUI). `aa-config/` est propre au projet : `SkUserConfig.h` (charge la configuration d'Android
   et donne `SK_ALWAYS_INLINE` à GCC sous Windows), les deux en-têtes d'Android que cette
   configuration appelle (`android/log.h` pour `SK_ABORT`, `cutils/trace.h` pour la trace système,
-  jamais active) et l'implémentation de `__android_log_assert`.
+  jamais active) et `aa_skia_android.cpp`, qui donne `__android_log_assert` et `SkLogVAList` : les messages de
+  Skia vont au journal du projet, une ligne à la fois, à la place de `src/ports/SkLog_win.cpp`, qui
+  écrit sur la sortie d'erreur et n'est pas repris.
 - **Sous-ensemble** : le rendu CPU seulement. Unités de traduction : les listes `gn/*.gni` de Skia
   pour le cœur (`skia_core_sources`), les effets, filtres de couleur et d'image, SkSL (effets
   d'exécution), les opérations sur chemins, les utilitaires, le port FreeType
-  (`SkFontHost_FreeType`, `SkFontMgr_custom` et sa variante vide, celle de HWUI), la mémoire, le
-  journal et les fichiers de Windows, skcms, et la chaîne de rendu Haswell (`SkOpts_hsw.cpp`).
-  Pas de GPU (Ganesh, Graphite), de codecs, d'encodeurs, de PDF, de SVG ni d'XPS. En-têtes : la
+  (`SkFontHost_FreeType`, `SkFontMgr_custom` et sa variante vide, celle de HWUI), la mémoire et les
+  fichiers de Windows, skcms, et la chaîne de rendu Haswell (`SkOpts_hsw.cpp`). Des codecs,
+  `SkCodec` et `SkAndroidCodec` avec le WebP (`SkWebpCodec`, sur [libwebp](../libwebp/README.md)) et le GIF
+  (`SkWuffsCodec`, sur [Wuffs](../wuffs/README.md)), `SkAnimatedImage`, et l'encodeur WebP (`SkWebpEncoderImpl`,
+  `SkICC`). Ni PNG, ni JPEG, ni HEIF, ni AVIF, ni BMP, ni ICO, ni DNG : le projet les lit autrement
+  (`framework-bridge/image_codecs.cpp`) ou pas du tout. Pas de GPU (Ganesh, Graphite), de PDF, de SVG ni
+  d'XPS. En-têtes : la
   fermeture de ces unités (`g++ -MM`), rien d'autre. Liste compilée : [sources.cmake](sources.cmake).
-- **Construction** : bibliothèque statique `aa_skia` (C++20), avec le FreeType du projet.
+- **Construction** : bibliothèque statique `aa_skia` (C++20), avec le FreeType, la libwebp et le Wuffs du projet.
   `SkOpts_hsw.cpp` est compilé pour Haswell et choisi à l'exécution ; GCC n'alignant pas la pile à
   32 octets sous Windows (bogue 54412), ses déplacements AVX alignés sont assemblés en déplacements
   non alignés (`-Wa,-muse-unaligned-vector-move`). Comme dans Android, skcms garde ses

@@ -43,3 +43,21 @@ images : ImageDecoder, données illisibles : IOException
 images : ImageDecoder, PNG vers 66x34 : 66x34
 images : WebP 5x3, entier, par 2 et par 3 : 5x3 #FF336699, 3x2, 2x1
 images : WebP 5x3, orientation 6 : ImageDecoder 3x5 #FF336699, BitmapFactory 5x3
+images : GIF entier : 48x32 C6E72A50 image/gif, alpha false, ImageDecoder 48x32 C6E72A50
+images : GIF, tailles échantillonnées (1 2 3 5 7 100) : 48x32 24x16 16x11 10x6 7x5 1x1
+images : GIF, ImageDecoder vers 20x10 et 100x90 : 20x10, 100x90
+images : GIF coupé, BitmapFactory : 48x32, début identique true, dernier pixel #00000000
+images : GIF coupé, ImageDecoder : DecodeException (Input was incomplete.)
+images : image partielle, erreur 2
+images : GIF coupé, ImageDecoder qui accepte : 48x32
+images : GIF coupé dans son en-tête : DecodeException (Input was incomplete.)
+images : WebP entier : 64x48 D16B9E7D image/webp, alpha false, ImageDecoder 64x48 D16B9E7D
+images : WebP, tailles échantillonnées (1 2 3 5 7 100) : 64x48 32x24 21x16 13x10 9x7 1x1
+images : WebP, ImageDecoder vers 20x10 et 100x90 : 20x10, 100x90
+images : WebP coupé, BitmapFactory : 64x48, début identique true, dernier pixel #00000000
+images : WebP coupé, ImageDecoder : DecodeException (Input was incomplete.)
+images : image partielle, erreur 2
+images : WebP coupé, ImageDecoder qui accepte : 64x48
+images : WebP coupé dans son en-tête : DecodeException (Failed to create image decoder with message 'unimplemented'Input contained an error.)
+images : région d'un WebP : 20x20, identique true, impaire 21x21, par 2 10x10, au bord 10x10 #00000000 true
+images : région d'un GIF : IOException (Image format not supported)

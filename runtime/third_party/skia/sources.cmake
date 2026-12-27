@@ -2,6 +2,7 @@
 set(AA_SKIA_SOURCES
   modules/skcms/skcms.cc
   modules/skcms/src/skcms_TransformBaseline.cc
+  src/android/SkAnimatedImage.cpp
   src/base/SkArenaAlloc.cpp
   src/base/SkBase64.cpp
   src/base/SkBezierCurves.cpp
@@ -30,6 +31,26 @@ set(AA_SKIA_SOURCES
   src/capture/SkCapture.cpp
   src/capture/SkCaptureCanvas.cpp
   src/capture/SkCaptureManager.cpp
+  src/codec/SkAndroidCodec.cpp
+  src/codec/SkAndroidCodecAdapter.cpp
+  src/codec/SkCodec.cpp
+  src/codec/SkCodecColorProfile.cpp
+  src/codec/SkColorPalette.cpp
+  src/codec/SkEncodedInfo.cpp
+  src/codec/SkExif.cpp
+  src/codec/SkGainmapInfo.cpp
+  src/codec/SkHdrAgtm.cpp
+  src/codec/SkHdrAgtmParse.cpp
+  src/codec/SkHdrMetadata.cpp
+  src/codec/SkMaskSwizzler.cpp
+  src/codec/SkParseEncodedOrigin.cpp
+  src/codec/SkPixmapUtils.cpp
+  src/codec/SkSampledCodec.cpp
+  src/codec/SkSampler.cpp
+  src/codec/SkSwizzler.cpp
+  src/codec/SkTiffUtility.cpp
+  src/codec/SkWebpCodec.cpp
+  src/codec/SkWuffsCodec.cpp
   src/core/SkAAClip.cpp
   src/core/SkATrace.cpp
   src/core/SkAlphaRuns.cpp
@@ -274,6 +295,9 @@ set(AA_SKIA_SOURCES
   src/effects/imagefilters/SkPictureImageFilter.cpp
   src/effects/imagefilters/SkRuntimeImageFilter.cpp
   src/effects/imagefilters/SkShaderImageFilter.cpp
+  src/encode/SkEncoder.cpp
+  src/encode/SkICC.cpp
+  src/encode/SkWebpEncoderImpl.cpp
   src/image/SkImage.cpp
   src/image/SkImage_Base.cpp
   src/image/SkImage_Lazy.cpp
@@ -326,7 +350,6 @@ set(AA_SKIA_SOURCES
   src/ports/SkFontMgr_custom.cpp
   src/ports/SkFontMgr_custom_empty.cpp
   src/ports/SkGlobalInitialization_default.cpp
-  src/ports/SkLog_win.cpp
   src/ports/SkMemory_malloc.cpp
   src/ports/SkOSFile_stdio.cpp
   src/ports/SkOSFile_win.cpp

@@ -11,6 +11,7 @@ add_library(aa_bridge STATIC
   framework_fonts.cpp
   framework_graphics.cpp
   framework_images.cpp
+  image_animation.cpp
   image_codecs.cpp
   framework_debug.cpp
   framework_jar.cpp

@@ -32,6 +32,9 @@ public final class Bitmap {
   public int getDensity() {
     throw new RuntimeException("stub");
   }
+  public void getPixels(int[] pixels, int offset, int stride, int x, int y, int width, int height) {
+    throw new RuntimeException("stub");
+  }
   public int getPixel(int x, int y) {
     throw new RuntimeException("stub");
   }

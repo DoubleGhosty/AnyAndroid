@@ -246,7 +246,8 @@ Repris sans modification dans `runtime/third_party`, chacun avec sa licence :
 reste hors du dépôt), [miniz](runtime/third_party/miniz/README.md) (MIT),
 [FreeType](runtime/third_party/freetype/README.md) (FTL),
 [HarfBuzz](runtime/third_party/harfbuzz/README.md) (Old MIT),
-[Skia](runtime/third_party/skia/README.md) (BSD), [SQLite](runtime/third_party/sqlite/README.md)
+[Skia](runtime/third_party/skia/README.md) (BSD), [libwebp](runtime/third_party/libwebp/README.md)
+(BSD), [Wuffs](runtime/third_party/wuffs/README.md) (Apache 2.0), [SQLite](runtime/third_party/sqlite/README.md)
 (domaine public), [Expat](runtime/third_party/expat/README.md) (MIT),
 [Tremolo](runtime/third_party/tremolo/README.md) (BSD),
 le [résolveur DNS de bionic](runtime/third_party/bionic-dns/README.md) (ISC, BSD),

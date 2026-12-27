@@ -13,6 +13,17 @@ public final class ImageDecoder implements AutoCloseable {
     }
   }
 
+  public static final class DecodeException extends java.io.IOException {
+    DecodeException() {}
+    public int getError() {
+      throw new RuntimeException("stub");
+    }
+  }
+
+  public interface OnPartialImageListener {
+    boolean onPartialImage(DecodeException exception);
+  }
+
   public interface OnHeaderDecodedListener {
     void onHeaderDecoded(ImageDecoder decoder, ImageInfo info, Source source);
   }
@@ -46,6 +57,9 @@ public final class ImageDecoder implements AutoCloseable {
     throw new RuntimeException("stub");
   }
   public void setAllocationLimit(long maxSizeBytes) {
+    throw new RuntimeException("stub");
+  }
+  public void setOnPartialImageListener(OnPartialImageListener listener) {
     throw new RuntimeException("stub");
   }
   public void setPostProcessor(PostProcessor postProcessor) {

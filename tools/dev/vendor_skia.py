@@ -8,9 +8,10 @@ import os
 import shutil
 import sys
 
-# Variants that Android's build does not use (AVX-512, skcms' AVX paths).
+# Variants that Android's build does not use (AVX-512, skcms' AVX paths), and the messages on
+# stderr (aa-config/aa_skia_android.cpp sends them to the project's log).
 SKIP = {"src/opts/SkOpts_skx.cpp", "modules/skcms/src/skcms_TransformHsw.cc",
-        "modules/skcms/src/skcms_TransformSkx.cc"}
+        "modules/skcms/src/skcms_TransformSkx.cc", "src/ports/SkLog_win.cpp"}
 HSW = "src/opts/SkOpts_hsw.cpp"
 
 src, files, headers, dest = sys.argv[1:5]

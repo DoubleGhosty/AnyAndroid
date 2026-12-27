@@ -31,6 +31,7 @@ add_executable(aa_unit_tests
   unit/test_media_ogg_wav.cpp
   unit/test_media_opus.cpp
   unit/test_media_mkv.cpp
+  unit/test_image_animation.cpp
   unit/test_mediandk.cpp
   unit/test_native_audio.cpp
   unit/test_elf.cpp
@@ -491,9 +492,13 @@ if(AA_LIBCORE_DIR)
       # The three image decoders of the real framework (ImagesProbe): BitmapFactory (bounds,
       # inSampleSize, inBitmap, densities, a descriptor read twice), BitmapRegionDecoder (regions
       # inside, across the edge and outside, into an inBitmap) and ImageDecoder (target size, crop,
-      # the eight EXIF orientations, PostProcessor, allocation limit).
+      # the eight EXIF orientations, PostProcessor, allocation limit); GIF and WebP by Skia's
+      # decoders: sizes, regions, cut files and OnPartialImageListener.
+      set(image_push --push ${E}/data/media/image-48x32.gif=/data/local/tmp/image-48x32.gif
+          --push ${E}/data/media/image-64x48.webp=/data/local/tmp/image-64x48.webp)
       aa_e2e(host-images CODE 0 GOLDEN host-images.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${image_push}
              ${S}/hello-dex.apk aa.host.ImagesProbe)
       # J3: the platform's services and natives as an application reaches them (PlatformProbe, run
       # in platform-demo's process once its activity is in the foreground): ShortcutManager,

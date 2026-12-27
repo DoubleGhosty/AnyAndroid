@@ -11,13 +11,18 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.Arrays;
+import java.util.zip.CRC32;
 
 /**
  * The three image decoders of the real framework (e2e host-images): BitmapFactory,
  * BitmapRegionDecoder and ImageDecoder, on a PNG and a JPEG that Bitmap.compress writes here.
  * Sizes and sampling, inBitmap, densities, a file descriptor read twice, regions inside and across
- * the edge of the image, target size, crop, EXIF orientation and post-processing. The PNG's
+ * the edge of the image, target size, crop, EXIF orientation and post-processing; then a GIF and a
+ * WebP, whole, reduced and cut. The PNG's
  * colours are exact; the JPEG's are compared within 6 levels. One line per check.
  */
 public final class ImagesProbe {
@@ -162,7 +167,6 @@ public final class ImagesProbe {
     factory(original, png, jpeg);
     regions(png, jpeg);
     imageDecoder(png, encode(quarters(64, 48), Bitmap.CompressFormat.JPEG));
-    // By the WebP codec of Windows, which comes with Windows 10 and 11 but not with Windows Server.
     check("WebP 5x3, entier, par 2 et par 3", () -> {
       byte[] webp = webp(5, 3, 0xFF336699, false);
       Bitmap b = decode(webp, null);
@@ -175,6 +179,73 @@ public final class ImagesProbe {
       return "ImageDecoder " + size(b) + String.format(" #%08X", b.getPixel(2, 4)) + ", BitmapFactory "
           + size(decode(webp, null));
     });
+    gifAndWebp(file("image-48x32.gif"), file("image-64x48.webp"));
+  }
+
+  private static byte[] file(String name) throws Throwable {
+    return Files.readAllBytes(Paths.get("/data/local/tmp/" + name));
+  }
+
+  /** The CRC-32 of the colours, in the order of getPixels, A R G B. */
+  private static String crc(Bitmap b) {
+    int[] colors = new int[b.getWidth() * b.getHeight()];
+    b.getPixels(colors, 0, b.getWidth(), 0, 0, b.getWidth(), b.getHeight());
+    ByteBuffer bytes = ByteBuffer.allocate(4 * colors.length);
+    for (int c : colors) bytes.putInt(c);
+    CRC32 crc = new CRC32();
+    crc.update(bytes.array());
+    return size(b) + String.format(" %08X", crc.getValue());
+  }
+
+  /**
+   * The GIF and the WebP of tests/unit/test_image_animation.cpp, through Skia's decoders. The two
+   * CRC of the whole pictures are known: C6E72A50 by FFmpeg 9.0.2, D16B9E7D by Pillow 12.2.0.
+   */
+  private static void gifAndWebp(byte[] gif, byte[] webp) {
+    byte[][] both = {gif, webp};
+    String[] names = {"GIF", "WebP"};
+    for (int i = 0; i < 2; i++) {
+      byte[] data = both[i];
+      byte[] cut = Arrays.copyOf(data, i == 0 ? 1100 : data.length * 3 / 4);
+      check(names[i] + " entier", () -> {
+        BitmapFactory.Options o = options(1);
+        Bitmap b = decode(data, o);
+        return crc(b) + " " + o.outMimeType + ", alpha " + b.hasAlpha() + ", ImageDecoder "
+            + crc(ImageDecoder.decodeBitmap(ImageDecoder.createSource(data), (d, info, s) -> d.setMutableRequired(true)));
+      });
+      check(names[i] + ", tailles échantillonnées (1 2 3 5 7 100)", () -> {
+        StringBuilder s = new StringBuilder();
+        for (int sample : new int[] {1, 2, 3, 5, 7, 100}) s.append(' ').append(size(decode(data, options(sample))));
+        return s.substring(1);
+      });
+      check(names[i] + ", ImageDecoder vers 20x10 et 100x90", () -> size(ImageDecoder.decodeBitmap(
+          ImageDecoder.createSource(data), (d, info, s) -> d.setTargetSize(20, 10))) + ", " + size(ImageDecoder.decodeBitmap(
+          ImageDecoder.createSource(data), (d, info, s) -> d.setTargetSize(100, 90))));
+      check(names[i] + " coupé, BitmapFactory", () -> {
+        Bitmap b = decode(cut, null);
+        return size(b) + ", début identique " + (b.getPixel(5, 1) == decode(data, null).getPixel(5, 1)) + ", dernier pixel "
+            + String.format("#%08X", b.getPixel(b.getWidth() - 1, b.getHeight() - 1));
+      });
+      check(names[i] + " coupé, ImageDecoder", () -> size(ImageDecoder.decodeBitmap(ImageDecoder.createSource(cut))));
+      check(names[i] + " coupé, ImageDecoder qui accepte", () -> size(ImageDecoder.decodeBitmap(
+          ImageDecoder.createSource(cut), (d, info, s) -> d.setOnPartialImageListener(e -> {
+            System.out.println("images : image partielle, erreur " + e.getError());
+            return true;
+          }))));
+      check(names[i] + " coupé dans son en-tête", () -> decode(Arrays.copyOf(data, 9), null) + ", "
+          + size(ImageDecoder.decodeBitmap(ImageDecoder.createSource(Arrays.copyOf(data, 9)))));
+    }
+    check("région d'un WebP", () -> {
+      BitmapRegionDecoder d = BitmapRegionDecoder.newInstance(webp, 0, webp.length);
+      Bitmap whole = decode(webp, null);
+      Bitmap even = d.decodeRegion(new Rect(10, 6, 30, 26), null), odd = d.decodeRegion(new Rect(11, 7, 31, 27), null);
+      Bitmap edge = d.decodeRegion(new Rect(-4, -2, 6, 8), null);
+      return size(even) + ", identique " + (even.getPixel(9, 9) == whole.getPixel(19, 15)) + ", impaire " + size(odd)
+          + ", par 2 " + size(d.decodeRegion(new Rect(10, 6, 30, 26), options(2))) + ", au bord " + size(edge) + " "
+          + String.format("#%08X", edge.getPixel(3, 5)) + " " + (edge.getPixel(8, 5) == whole.getPixel(4, 3));
+    });
+    check("région d'un GIF", () -> size(BitmapRegionDecoder.newInstance(gif, 0, gif.length)
+        .decodeRegion(new Rect(0, 0, 4, 4), null)));
   }
 
   private static void factory(Bitmap original, byte[] png, byte[] jpeg) {

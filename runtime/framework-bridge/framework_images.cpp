@@ -9,6 +9,8 @@
 // - Native handles live in bounded handle tables (handles.h):
 //   0x110B (Bitmap), 0x110C (NinePatch chunk), 0x110D (ImageDecoder),
 //   0x1141 (BitmapRegionDecoder).
+// - GIF and WebP: Skia's decoders, as Android (image_animation.h); JPEG, BMP, ICO and HEIF: the
+//   platform's (image_codecs.cpp).
 // - The three decoders (BitmapFactory, BitmapRegionDecoder, ImageDecoder) share Skia's sizes and
 //   sampling (SkAndroidCodec, SkSampledCodec) and draw the remaining scale as HWUI does.
 #include "framework-bridge/internal.h"
@@ -28,6 +30,7 @@
 #include "dex-engine/jni.h"
 
 #include "framework-bridge/handles.h"
+#include "framework-bridge/image_animation.h"
 #include "framework-bridge/native_memory.h"
 #include "framework-bridge/skia_bridge.h"
 #include "include/core/SkBitmap.h"
@@ -91,6 +94,9 @@ struct PngDecoded {
   float outline_radius = 0.0f;
   int32_t outline_alpha = 0;
   std::string mime = "image/png";  // another format: decode_with_platform_codec
+  // A GIF or a WebP: `pixels` stays empty, each reading decodes what it asks for (decode_whole,
+  // decode_drawn, decode_region).
+  std::shared_ptr<EncodedImage> codec;
 };
 
 static uint8_t paeth(int a, int b, int c) {
@@ -162,7 +168,7 @@ int32_t exif_orientation(const uint8_t* tiff, size_t size) {
   return 1;
 }
 
-// The EXIF data of a JPEG (its APP1 segment) or of a WebP (its EXIF chunk).
+// The EXIF data of a JPEG (its APP1 segment); a WebP's is read by its codec.
 int32_t encoded_origin(const uint8_t* data, size_t size, const std::string& mime) {
   static const uint8_t kExif[6] = {'E', 'x', 'i', 'f', 0, 0};
   auto tiff = [&](size_t at, size_t length) {
@@ -179,23 +185,27 @@ int32_t encoded_origin(const uint8_t* data, size_t size, const std::string& mime
       if (marker == 0xE1 && length >= 8 && std::memcmp(data + at + 4, kExif, 6) == 0) return tiff(at + 4, length - 2);
       at += 2 + length;
     }
-  } else if (mime == "image/webp") {
-    for (size_t at = 12; at + 8 <= size;) {
-      const size_t length = size_t(data[at + 4]) | (size_t(data[at + 5]) << 8) | (size_t(data[at + 6]) << 16) |
-                            (size_t(data[at + 7]) << 24);
-      if (length > size - at - 8) break;
-      if (std::memcmp(data + at, "EXIF", 4) == 0) return tiff(at + 8, length);
-      at += 8 + length + (length & 1);
-    }
   }
   return 1;
 }
 
 // `bounds_only`: the size, the MIME type and the nine-patch chunks, without the pixels.
-bool decode_png(const uint8_t* data, size_t size, PngDecoded& out, bool bounds_only = false) {
+// `why`: SkCodec's reason for a refusal; only GIF and WebP tell a cut file from a wrong one.
+bool decode_png(const uint8_t* data, size_t size, PngDecoded& out, bool bounds_only = false,
+                CodecResult* why = nullptr) {
+  if (EncodedImage::recognizes(data, size)) {
+    out.codec = EncodedImage::open(data, size, why);
+    if (!out.codec) return false;
+    out.width = uint32_t(out.codec->size().width), out.height = uint32_t(out.codec->size().height);
+    out.mime = out.codec->mime();
+    out.opaque = out.codec->opaque();
+    out.origin = out.codec->origin();
+    return true;
+  }
   static const uint8_t kMagic[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
   if (size < 8 || std::memcmp(data, kMagic, 8) != 0) {
     // The other formats of SkCodec, by the platform's codecs.
+    if (why) *why = CodecResult::kUnimplemented;
     DecodedImage image;
     if (!decode_with_platform_codec(data, size, image, bounds_only)) return false;
     out.width = image.width, out.height = image.height;
@@ -206,6 +216,7 @@ bool decode_png(const uint8_t* data, size_t size, PngDecoded& out, bool bounds_o
     out.origin = encoded_origin(data, size, out.mime);
     return true;
   }
+  if (why) *why = CodecResult::kInvalidInput;
 
   size_t off = 8;
   uint32_t width = 0, height = 0;
@@ -1415,9 +1426,9 @@ int32_t native_reduction(const PngDecoded& d, int32_t& sample) {
 Size sampled_size(const PngDecoded& d, int32_t sample) {
   Size size{int32_t(d.width), int32_t(d.height)};
   if (sample <= 1) return size;
-  if (d.mime == "image/webp") {  // SkWebpCodec::onGetScaledDimensions: libwebp scales
-    auto scaled = [&](int32_t v) { return std::max(1, int32_t(std::floor(1.0f / float(sample) * float(v) + 0.5f))); };
-    return {scaled(size.w), scaled(size.h)};
+  if (d.codec) {
+    const EncodedImage::Size reduced = d.codec->sampled_size(sample);
+    return {reduced.width, reduced.height};
   }
   const int32_t n = native_reduction(d, sample);
   return {sampled_dimension((size.w + n - 1) / n, sample), sampled_dimension((size.h + n - 1) / n, sample)};
@@ -1430,7 +1441,10 @@ int32_t sample_size_for(const PngDecoded& d, Size& size) {
   auto smaller = [](const Size& a, const Size& b) { return a.w < b.w || a.h < b.h; };
   if (size == whole) return 1;
   if (smaller(whole, size)) return size = whole, 1;
-  if (d.mime == "image/webp") return 1;
+  if (d.codec) {
+    const EncodedImage::Size decoded = d.codec->size_to_decode({size.w, size.h});
+    return size = {decoded.width, decoded.height}, 1;  // the size alone tells the codec what to do
+  }
   int32_t sample = std::min(whole.w / size.w, whole.h / size.h);
   Size computed = sampled_size(d, sample);
   if (computed == size) return sample;
@@ -1498,14 +1512,12 @@ SkMatrix origin_matrix(int32_t origin, float w, float h) {
   }
 }
 
-// Draws decoded colours into the whole bitmap through `matrix`, bilinear and in place of what it
-// held (doDecode and ImageDecoder::decode: SkBlendMode::kSrc, SkFilterMode::kLinear).
-void draw_colors(BitmapState& b, const std::vector<uint32_t>& colors, Size size, const SkMatrix& matrix) {
+// Draws decoded pixels (premultiplied, or opaque when the bitmap is) into the whole bitmap through
+// `matrix`, bilinear and in place of what it held (doDecode and ImageDecoder::decode:
+// SkBlendMode::kSrc, SkFilterMode::kLinear).
+void draw_decoded(BitmapState& b, const std::vector<uint32_t>& source, Size size, const SkMatrix& matrix) {
   const SkAlphaType alpha = b.has_alpha ? kPremul_SkAlphaType : kOpaque_SkAlphaType;
   const SkImageInfo from = SkImageInfo::Make(size.w, size.h, kN32_SkColorType, alpha, SkColorSpace::MakeSRGB());
-  std::vector<uint32_t> source(colors.size());
-  SkPixmap(color_info(size.w, size.h), colors.data(), size_t(size.w) * 4)
-      .readPixels(from, source.data(), size_t(size.w) * 4, 0, 0);
   const SkImageInfo to = from.makeWH(b.width, b.height);
   const bool direct = !b.has_alpha || b.is_premultiplied;
   std::vector<uint32_t> drawn(direct ? 0 : size_t(b.width) * size_t(b.height));
@@ -1525,9 +1537,57 @@ void draw_colors(BitmapState& b, const std::vector<uint32_t>& colors, Size size,
   }
 }
 
+// Whether a codec left an image to show (complete, or up to where the file is cut or wrong).
+bool partly_decoded(CodecResult r) {
+  return r == CodecResult::kSuccess || r == CodecResult::kIncompleteInput || r == CodecResult::kErrorInInput;
+}
+
+// Bitmap::computeAllocationSize: no bitmap takes more than INT32_MAX bytes.
+bool allocatable(Size size) { return int64_t(size.w) * size.h <= INT32_MAX / 4; }
+
+// The first image decoded at `size`, that of the bitmap, straight into it.
+CodecResult decode_whole(const PngDecoded& d, int32_t sample, Size size, BitmapState& b) {
+  if (d.codec) {
+    return d.codec->decode(0, {size.w, size.h},
+                           b.is_premultiplied ? EncodedImage::Alpha::kPremultiplied : EncodedImage::Alpha::kUnpremultiplied,
+                           b.pixels->data.data(), size_t(size.w) * 4);
+  }
+  const std::vector<uint32_t> colors = sampled_pixels(d, 0, 0, sample, size);
+  write_colors(b, 0, 0, size.w, size.h, colors.data(), size_t(size.w));
+  return CodecResult::kSuccess;
+}
+
+// The first image decoded at `size`, then drawn into the bitmap through `matrix`.
+CodecResult decode_drawn(const PngDecoded& d, int32_t sample, Size size, BitmapState& b, const SkMatrix& matrix) {
+  std::vector<uint32_t> source(size_t(size.w) * size_t(size.h));
+  CodecResult result = CodecResult::kSuccess;
+  if (d.codec) {
+    result = d.codec->decode(0, {size.w, size.h}, EncodedImage::Alpha::kPremultiplied, source.data(), size_t(size.w) * 4);
+    if (!partly_decoded(result)) return result;
+  } else {
+    const std::vector<uint32_t> colors = sampled_pixels(d, 0, 0, sample, size);
+    const SkAlphaType alpha = b.has_alpha ? kPremul_SkAlphaType : kOpaque_SkAlphaType;
+    SkPixmap(color_info(size.w, size.h), colors.data(), size_t(size.w) * 4)
+        .readPixels(SkImageInfo::Make(size.w, size.h, kN32_SkColorType, alpha, SkColorSpace::MakeSRGB()), source.data(),
+                    size_t(size.w) * 4, 0, 0);
+  }
+  draw_decoded(b, source, size, matrix);
+  return result;
+}
+
 // -----------------------------------------------------------------------------
 // ImageDecoder Natives
 // -----------------------------------------------------------------------------
+
+// ImageDecoder.cpp's throw_exception, with ImageDecoder$DecodeException's error codes.
+constexpr int32_t kSourceIncomplete = 2, kSourceMalformedData = 3;
+[[noreturn]] void throw_decode_exception(Runtime& rt, int32_t error, const std::string& message, Handle source) {
+  rt::GlobalRef keep_source(rt, source);
+  rt::GlobalRef text(rt, rt.new_string_utf8(message));
+  throw rt::JavaThrow{construct(rt, "Landroid/graphics/ImageDecoder$DecodeException;",
+                                "(ILjava/lang/String;Ljava/lang/Throwable;Landroid/graphics/ImageDecoder$Source;)V",
+                                {uint32_t(error), text.get(), kNull, source})};
+}
 
 Handle build_decoder_instance(Runtime& rt, std::shared_ptr<ImageDecoderState> dec) {
   int64_t handle = img_tables().decoders.add(dec);
@@ -1608,7 +1668,13 @@ Handle image_decoder_bitmap(Runtime& rt, const std::shared_ptr<ImageDecoderState
     out = {right - left, bottom - top};
   }
   const uint64_t bytes = uint64_t(out.w) * uint64_t(out.h) * 4;
-  if (bytes > uint64_t(INT32_MAX)) illegal_state("Could not scale to target size!");  // computeAllocationSize
+  const std::string dimensions = std::to_string(out.w) + " x " + std::to_string(out.h);
+  if (allocation_limit != 0 && !allocatable(out)) {
+    rt.throw_new("Ljava/io/IOException;", "Error calculating bitmap allocation size with dimensions " + dimensions);
+  }
+  if (!allocatable(out)) {
+    rt.throw_new("Ljava/lang/OutOfMemoryError;", "OOM allocating Bitmap with dimensions " + dimensions);
+  }
   if (allocation_limit > 0 && bytes > uint64_t(allocation_limit)) {
     rt.throw_new("Ljava/io/IOException;", "Size (" + std::to_string(bytes) + ") exceeds allocation limit (" +
                                               std::to_string(allocation_limit) + ")");
@@ -1618,14 +1684,26 @@ Handle image_decoder_bitmap(Runtime& rt, const std::shared_ptr<ImageDecoderState
   state->has_alpha = !d.opaque;
   state->is_premultiplied = !(flags & kUnpremultiplied);
   state->allocate();
-  const std::vector<uint32_t> colors = sampled_pixels(d, 0, 0, sample, decoded);
+  CodecResult decoding;
   if (scale || d.origin != 1 || crop != kNull) {
     SkMatrix matrix = SkMatrix::Translate(float(-left), float(-top));
     matrix.preConcat(origin_matrix(d.origin, float(target.w), float(target.h)));
     if (scale) matrix.preScale(float(upright.w) / float(decoded.w), float(upright.h) / float(decoded.h));
-    draw_colors(*state, colors, decoded, matrix);
+    decoding = decode_drawn(d, sample, decoded, *state, matrix);
   } else {
-    write_colors(*state, 0, 0, out.w, out.h, colors.data(), size_t(out.w));
+    decoding = decode_whole(d, sample, decoded, *state);
+  }
+  if (!partly_decoded(decoding)) {
+    rt.throw_new("Ljava/io/IOException;", std::string("getPixels failed with error ") + codec_result_text(decoding));
+  }
+  if (decoding != CodecResult::kSuccess) {
+    // The application's OnPartialImageListener takes the image as it is, or this throws.
+    rt::Object* o = rt.object(java_decoder);
+    rt::Method* method = o->klass->declared_method("onPartialImage", "(ILjava/lang/Throwable;)V");
+    const uint32_t args[] = {
+        java_decoder, uint32_t(decoding == CodecResult::kIncompleteInput ? kSourceIncomplete : kSourceMalformedData),
+        kNull};
+    rt.invoke(method, args, 3);
   }
   const bool post_process = (flags & kPostProcess) != 0;
   Handle chunk = kNull, insets = kNull;
@@ -1661,6 +1739,19 @@ Handle image_decoder_bitmap(Runtime& rt, const std::shared_ptr<ImageDecoderState
   return result;
 }
 
+// native_create.
+Handle new_image_decoder(Runtime& rt, const uint8_t* data, size_t size, Handle source) {
+  auto dec = std::make_shared<ImageDecoderState>();
+  CodecResult why = CodecResult::kInvalidInput;
+  if (!decode_png(data, size, dec->decoded, false, &why)) {
+    if (why == CodecResult::kIncompleteInput) throw_decode_exception(rt, kSourceIncomplete, "", source);
+    throw_decode_exception(rt, kSourceMalformedData,
+                           std::string("Failed to create image decoder with message '") + codec_result_text(why) + "'",
+                           source);
+  }
+  return build_decoder_instance(rt, dec);
+}
+
 void register_image_decoder(rt::NativeRegistry& r) {
   const char* id = "Landroid/graphics/ImageDecoder;";
 
@@ -1676,11 +1767,7 @@ void register_image_decoder(rt::NativeRegistry& r) {
            if (!bytes) {
              rt.throw_new("Ljava/io/IOException;", "nativeAsset invalide ou introuvable");
            }
-           auto dec = std::make_shared<ImageDecoderState>();
-           if (!decode_png(bytes->data(), bytes->size(), dec->decoded)) {
-             rt.throw_new("Ljava/io/IOException;", "décodage PNG échoué depuis nativeAsset");
-           }
-           return build_decoder_instance(rt, dec);
+           return new_image_decoder(rt, bytes->data(), bytes->size(), a.h(3));
          });
 
   r.bind(id, "nCreate", "([BIIZLandroid/graphics/ImageDecoder$Source;)Landroid/graphics/ImageDecoder;",
@@ -1691,11 +1778,7 @@ void register_image_decoder(rt::NativeRegistry& r) {
            if (offset < 0 || length < 0 || size_t(offset + length) > arr.data.size()) {
              rt.throw_new("Ljava/lang/ArrayIndexOutOfBoundsException;", "nCreate byte[]");
            }
-           auto dec = std::make_shared<ImageDecoderState>();
-           if (!decode_png(arr.data.data() + offset, size_t(length), dec->decoded)) {
-             rt.throw_new("Ljava/io/IOException;", "décodage PNG échoué depuis byte[]");
-           }
-           return build_decoder_instance(rt, dec);
+           return new_image_decoder(rt, arr.data.data() + offset, size_t(length), a.h(4));
          });
 
   r.bind(id, "nCreate", "(Ljava/nio/ByteBuffer;IIZLandroid/graphics/ImageDecoder$Source;)Landroid/graphics/ImageDecoder;",
@@ -1712,11 +1795,7 @@ void register_image_decoder(rt::NativeRegistry& r) {
                              (uint64_t(buf.fields.at(addr_f->slot + 1)) << 32);
              if (addr != 0) {
                auto span = native_span(rt, int64_t(addr) + pos, size_t(limit - pos));
-               auto dec = std::make_shared<ImageDecoderState>();
-               if (!decode_png(span.data(), span.size(), dec->decoded)) {
-                 rt.throw_new("Ljava/io/IOException;", "décodage PNG direct buffer échoué");
-               }
-               return build_decoder_instance(rt, dec);
+               return new_image_decoder(rt, span.data(), span.size(), a.h(4));
              }
            }
            rt.throw_new("Ljava/io/IOException;", "ByteBuffer non supporté pour ImageDecoder");
@@ -1731,11 +1810,7 @@ void register_image_decoder(rt::NativeRegistry& r) {
            data.resize(size_t(len));
            size_t read_bytes = read_fd(fd, std::span<uint8_t>(data));
            data.resize(read_bytes);
-           auto dec = std::make_shared<ImageDecoderState>();
-           if (!decode_png(data.data(), data.size(), dec->decoded)) {
-             rt.throw_new("Ljava/io/IOException;", "décodage PNG fd échoué");
-           }
-           return build_decoder_instance(rt, dec);
+           return new_image_decoder(rt, data.data(), data.size(), a.h(4));
          });
 
   r.bind(id, "nCreate", "(Ljava/io/InputStream;[BZLandroid/graphics/ImageDecoder$Source;)Landroid/graphics/ImageDecoder;",
@@ -1750,11 +1825,7 @@ void register_image_decoder(rt::NativeRegistry& r) {
              if (h_asset != 0) {
                const auto* bytes = asset_data(h_asset);
                if (bytes) {
-                 auto dec = std::make_shared<ImageDecoderState>();
-                 if (!decode_png(bytes->data(), bytes->size(), dec->decoded)) {
-                   rt.throw_new("Ljava/io/IOException;", "décodage PNG AssetInputStream échoué");
-                 }
-                 return build_decoder_instance(rt, dec);
+                 return new_image_decoder(rt, bytes->data(), bytes->size(), a.h(3));
                }
              }
            }
@@ -1769,11 +1840,7 @@ void register_image_decoder(rt::NativeRegistry& r) {
              auto& arr = rt.array(temp_arr, "byte[]");
              all_bytes.insert(all_bytes.end(), arr.data.data(), arr.data.data() + count);
            }
-           auto dec = std::make_shared<ImageDecoderState>();
-           if (!decode_png(all_bytes.data(), all_bytes.size(), dec->decoded)) {
-             rt.throw_new("Ljava/io/IOException;", "décodage PNG InputStream échoué");
-           }
-           return build_decoder_instance(rt, dec);
+           return new_image_decoder(rt, all_bytes.data(), all_bytes.size(), a.h(3));
          });
 
   r.bind(id, "nDecodeBitmap",
@@ -1794,8 +1861,8 @@ void register_image_decoder(rt::NativeRegistry& r) {
 }
 
 // --- BitmapFactory (BitmapFactory.cpp, doDecode) --------------------------------------------
-// PNG by our decoder, JPEG, WebP, GIF, BMP, ICO and HEIF by the platform's (image_codecs.cpp);
-// any other format decodes to null, as doDecode returns
+// PNG by our decoder, GIF and WebP by Skia's, JPEG, BMP, ICO and HEIF by the platform's
+// (image_codecs.cpp); any other format decodes to null, as doDecode returns
 // for an image no codec recognizes. Options: inJustDecodeBounds, inSampleSize, inScaled with
 // inDensity, inTargetDensity and inScreenDensity, inMutable, inPremultiplied, inBitmap; out* fields
 // as doDecode sets them. The pixels are always ARGB_8888 (inPreferredConfig is not honoured) and
@@ -1916,7 +1983,7 @@ uint64_t decode_bitmap(Runtime& rt, const uint8_t* data, size_t size, Handle pad
   if (bounds_only) return kNull;
   Size out = decoded;
   if (scale != 1.0f) out = {int32_t(float(out.w) * scale + 0.5f), int32_t(float(out.h) * scale + 0.5f)};
-  if (out.w <= 0 || out.h <= 0) return kNull;
+  if (out.w <= 0 || out.h <= 0 || !allocatable(decoded) || !allocatable(out)) return kNull;
   std::vector<uint8_t> chunk = dec.nptc_chunk;
   if (dec.has_nptc) {
     if (scale != 1.0f) scale_nine_patch(chunk, scale, out.w, out.h);
@@ -1953,14 +2020,13 @@ uint64_t decode_bitmap(Runtime& rt, const uint8_t* data, size_t size, Handle pad
       bm->is_mutable = is_mutable;
       bm->nine_patch_chunk = chunk;
     }
-    const std::vector<uint32_t> colors = sampled_pixels(dec, 0, 0, sample, decoded);
-    if (out == decoded) {
-      write_colors(*bm, 0, 0, out.w, out.h, colors.data(), size_t(out.w));
-    } else {
-      draw_colors(*bm, colors, decoded,
-                  SkMatrix::Scale(float(out.w) / float(decoded.w), float(out.h) / float(decoded.h)));
-    }
+    const CodecResult result =
+        out == decoded ? decode_whole(dec, sample, decoded, *bm)
+                       : decode_drawn(dec, sample, decoded, *bm,
+                                      SkMatrix::Scale(float(out.w) / float(decoded.w), float(out.h) / float(decoded.h)));
     ++bm->generation_id;
+    // "codec->getAndroidPixels() failed.": a cut file gives its beginning, a wrong one nothing.
+    if (result != CodecResult::kSuccess && result != CodecResult::kIncompleteInput) return kNull;
   }
   if (reused != kNull) {
     reinit_bitmap(rt, reused, out, premultiplied);
@@ -2059,8 +2125,9 @@ void register_bitmap_factory(rt::NativeRegistry& r) {
 }
 
 // --- BitmapRegionDecoder (BitmapRegionDecoder.cpp of HWUI and of Skia's client_utils) --------
-// The whole image is decoded once, at the creation, and its regions are taken from it. Same
-// options as BitmapFactory, whose inScaled does not apply here.
+// The whole image is decoded once, at the creation, and its regions are taken from it; a WebP
+// region is decoded alone, when it is asked for. Same options as BitmapFactory, whose inScaled does
+// not apply here.
 
 Handle new_region_decoder(Runtime& rt, const std::vector<uint8_t>& data) {
   auto state = std::make_shared<RegionDecoderState>();
@@ -2091,17 +2158,42 @@ uint64_t decode_region(Runtime& rt, const PngDecoded& d, int32_t x, int32_t y, S
   const Size subset{std::min(int32_t(d.width) - left, desired.w - out_x),
                     std::min(int32_t(d.height) - top, desired.h - out_y)};
   if (subset.w <= 0 || subset.h <= 0) return kNull;
-  const bool whole = subset == Size{int32_t(d.width), int32_t(d.height)};
-  const Size scaled = whole ? sampled_size(d, sample)
-                            : Size{sampled_dimension(subset.w, sample), sampled_dimension(subset.h, sample)};
-  const Size out{scaled.w + out_x / sample + (desired.w - out_x - subset.w) / sample,
-                 scaled.h + out_y / sample + (desired.h - out_y - subset.h) / sample};
-  const std::vector<uint32_t> inside = sampled_pixels(d, left, top, sample, scaled);
-  std::vector<uint32_t> colors(size_t(out.w) * size_t(out.h), 0);
-  for (int32_t row = 0; row < scaled.h; ++row) {
-    std::copy_n(inside.data() + size_t(row) * size_t(scaled.w), size_t(scaled.w),
-                colors.data() + size_t(row + out_y / sample) * size_t(out.w) + size_t(out_x / sample));
+  std::vector<uint32_t> pixels;
+  Size out;
+  SkImageInfo info;
+  if (d.codec) {
+    // A WebP region starts on an even column and an even row: libwebp reads no other, and the
+    // result is that much wider and higher.
+    EncodedImage::Rect region{left, top, left + subset.w, top + subset.h};
+    if (!d.codec->readable_region(region)) return kNull;
+    const EncodedImage::Size scaled = d.codec->sampled_region_size(sample, region);
+    out = {scaled.width + out_x / sample + std::max(0, desired.w - out_x - (region.right - region.left)) / sample,
+           scaled.height + out_y / sample + std::max(0, desired.h - out_y - (region.bottom - region.top)) / sample};
+    if (!allocatable(out)) return kNull;
+    pixels.assign(size_t(out.w) * size_t(out.h), 0);
+    const CodecResult result = d.codec->decode_region(
+        region, scaled, premultiplied ? EncodedImage::Alpha::kPremultiplied : EncodedImage::Alpha::kUnpremultiplied,
+        pixels.data() + size_t(out_y / sample) * size_t(out.w) + size_t(out_x / sample), size_t(out.w) * 4);
+    if (!partly_decoded(result)) return kNull;
+    info = SkImageInfo::Make(out.w, out.h, kN32_SkColorType,
+                             d.opaque ? kOpaque_SkAlphaType : premultiplied ? kPremul_SkAlphaType : kUnpremul_SkAlphaType,
+                             SkColorSpace::MakeSRGB());
+  } else {
+    const bool whole = subset == Size{int32_t(d.width), int32_t(d.height)};
+    const Size scaled = whole ? sampled_size(d, sample)
+                              : Size{sampled_dimension(subset.w, sample), sampled_dimension(subset.h, sample)};
+    out = {scaled.w + out_x / sample + (desired.w - out_x - subset.w) / sample,
+           scaled.h + out_y / sample + (desired.h - out_y - subset.h) / sample};
+    if (!allocatable(out)) return kNull;
+    const std::vector<uint32_t> inside = sampled_pixels(d, left, top, sample, scaled);
+    pixels.assign(size_t(out.w) * size_t(out.h), 0);
+    for (int32_t row = 0; row < scaled.h; ++row) {
+      std::copy_n(inside.data() + size_t(row) * size_t(scaled.w), size_t(scaled.w),
+                  pixels.data() + size_t(row + out_y / sample) * size_t(out.w) + size_t(out_x / sample));
+    }
+    info = color_info(out.w, out.h);
   }
+  const SkPixmap result(info, pixels.data(), size_t(out.w) * 4);
   set_outputs(rt, options, out, d.mime);
 
   Handle reused = opt_object(rt, options, "inBitmap", "Landroid/graphics/Bitmap;");
@@ -2115,7 +2207,9 @@ uint64_t decode_region(Runtime& rt, const PngDecoded& d, int32_t x, int32_t y, S
       kept = {bm->width, bm->height};
       bm->has_alpha = !d.opaque;
       bm->is_premultiplied = premultiplied;
-      write_colors(*bm, 0, 0, std::min(out.w, kept.w), std::min(out.h, kept.h), colors.data(), size_t(out.w));
+      const SkPixmap to = bm->pixmap();
+      result.readPixels(to.info().makeWH(std::min(out.w, kept.w), std::min(out.h, kept.h)), to.writable_addr(),
+                        to.rowBytes());
       ++bm->generation_id;
     }
     reinit_bitmap(rt, reused, kept, premultiplied);
@@ -2127,7 +2221,7 @@ uint64_t decode_region(Runtime& rt, const PngDecoded& d, int32_t x, int32_t y, S
   bm->is_premultiplied = premultiplied;
   bm->is_mutable = true;  // nativeDecodeRegion never calls setImmutable
   bm->allocate();
-  write_colors(*bm, 0, 0, out.w, out.h, colors.data(), size_t(out.w));
+  result.readPixels(bm->pixmap());
   return create_bitmap_object(rt, img_tables().bitmaps.add(std::move(bm)), out.w, out.h, -1, premultiplied, kNull,
                               kNull);
 }
@@ -2177,6 +2271,15 @@ bool decode_png_pixels(const uint8_t* data, size_t size, DecodedPng& out) {
   if (!decode_png(data, size, decoded)) return false;
   out.width = decoded.width;
   out.height = decoded.height;
+  if (decoded.codec) {  // the first image of a GIF or of a WebP
+    if (!allocatable({int32_t(out.width), int32_t(out.height)})) return false;
+    decoded.pixels.resize(size_t(out.width) * size_t(out.height));
+    if (decoded.codec->decode(0, decoded.codec->size(), EncodedImage::Alpha::kUnpremultiplied, decoded.pixels.data(),
+                              size_t(out.width) * 4) != CodecResult::kSuccess) {
+      return false;
+    }
+    for (uint32_t& c : decoded.pixels) c = (c & 0xFF00FF00u) | ((c & 0xFFu) << 16) | ((c >> 16) & 0xFFu);
+  }
   out.pixels = std::move(decoded.pixels);
   return true;
 }
