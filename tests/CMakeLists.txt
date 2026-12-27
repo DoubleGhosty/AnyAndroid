@@ -936,6 +936,15 @@ if(AA_LIBCORE_DIR)
              --push ${S}/split-demo-x86_64.apk=/sdcard/install-more/abi.apk
              --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/installer-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.installer --probe aa.host.InstallProbe)
+      # What an installation refuses: an older version, another signer, no signature any more, an APK
+      # altered since it was signed. The version of the same signer is installed.
+      set(each /sdcard/install-each)
+      aa_e2e(process-install-signatures CODE 0 GOLDEN process-install-signatures.txt
+        ARGS exec --push ${S}/signed-demo-v2.apk=${each}/1.apk --push ${S}/signed-demo-v1.apk=${each}/2.apk
+             --push ${S}/signed-demo-other.apk=${each}/3.apk --push ${S}/signed-demo-v3-unsigned.apk=${each}/4.apk
+             --push ${S}/signed-demo-altered.apk=${each}/5.apk --push ${S}/signed-demo-v3.apk=${each}/6.apk
+             --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/installer-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.installer --probe aa.host.InstallChecksProbe)
       # ADR-013 A5: a real application whose native code exists only for arm64-v8a, MuPDF viewer
       # (F-Droid, com.artifex.mupdf.viewer.app 1.28.5a, versionCode 270; libmupdf_java.so for
       # arm64-v8a, armeabi-v7a and x86, no x86_64), given as AA_MUPDF_APK (outside the repository,

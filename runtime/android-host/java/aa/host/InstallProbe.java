@@ -20,7 +20,7 @@ import java.lang.reflect.Method;
 public final class InstallProbe {
   private InstallProbe() {}
 
-  private static final String ACTION = "aa.host.INSTALL_STATUS";
+  static final String ACTION = "aa.host.INSTALL_STATUS";
   private static final java.util.List<String> events = new java.util.ArrayList<>();
   private static boolean inherited;
 
@@ -101,7 +101,7 @@ public final class InstallProbe {
     return Boolean.FALSE;  // the run goes on: the status, then the installed application
   }
 
-  private static java.util.List<File> apks(String dir) {
+  static java.util.List<File> apks(String dir) {
     File[] files = new File(dir).listFiles();
     java.util.List<File> out = new java.util.ArrayList<>();
     if (files != null) for (File f : files) if (f.getName().endsWith(".apk")) out.add(f);
@@ -110,7 +110,7 @@ public final class InstallProbe {
   }
 
   /** A session of these APKs; `inherit`: the installed package it completes, or null. */
-  private static void install(Object app, java.util.List<File> apks, String inherit) throws Exception {
+  static void install(Object app, java.util.List<File> apks, String inherit) throws Exception {
     Object pm = Reflect.call(app, "getPackageManager");
     Object installer = Reflect.call(pm, "getPackageInstaller");
     Class<?> paramsClass = Class.forName("android.content.pm.PackageInstaller$SessionParams");

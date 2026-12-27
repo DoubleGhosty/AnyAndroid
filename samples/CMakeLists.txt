@@ -188,6 +188,42 @@ add_custom_command(OUTPUT ${AA_SAMPLES_DIR}/gms-profile.apks
   VERBATIM)
 list(APPEND outputs ${AA_SAMPLES_DIR}/gms-profile.apks)
 
+# signed-demo: three versions of an application signed (scheme v1, by the JDK's jarsigner) by one
+# signer, the third by another one too, and altered after it was signed. The keys are made by the
+# build: they sign nothing else.
+if(AA_ANDROID_HOST)
+  get_filename_component(jdk ${Java_JAVAC_EXECUTABLE} DIRECTORY)
+  foreach(signer one two)
+    set(key_${signer} ${CMAKE_CURRENT_BINARY_DIR}/signer-${signer}.p12)
+    add_custom_command(OUTPUT ${key_${signer}}
+      COMMAND ${jdk}/keytool -genkeypair -keystore ${key_${signer}} -storetype PKCS12 -storepass anyandroid
+              -alias ${signer} -dname CN=${signer} -keyalg RSA -keysize 2048 -validity 36500
+      COMMENT "keytool : signer-${signer}.p12"
+      VERBATIM)
+  endforeach()
+  foreach(v 1 2 3)
+    aa_sample(signed-demo-v${v}-unsigned DIR signed-demo/v${v})
+  endforeach()
+  function(aa_signed name version signer)
+    set(out ${AA_SAMPLES_DIR}/${name}.apk)
+    add_custom_command(OUTPUT ${out}
+      COMMAND ${jdk}/jarsigner -keystore ${key_${signer}} -storepass anyandroid -sigalg SHA256withRSA -digestalg SHA-256
+              -signedjar ${out} ${AA_SAMPLES_DIR}/signed-demo-v${version}-unsigned.apk ${signer}
+      ${ARGN}
+      DEPENDS ${key_${signer}} ${AA_SAMPLES_DIR}/signed-demo-v${version}-unsigned.apk
+              ${CMAKE_CURRENT_SOURCE_DIR}/signed-demo/altered/assets/note.txt
+      COMMENT "jarsigner : ${name}.apk"
+      VERBATIM)
+    set(outputs ${outputs} ${out} PARENT_SCOPE)
+  endfunction()
+  foreach(v 1 2 3)
+    aa_signed(signed-demo-v${v} ${v} one)
+  endforeach()
+  aa_signed(signed-demo-other 3 two)
+  aa_signed(signed-demo-altered 3 one COMMAND ${Java_JAR_EXECUTABLE} --update --file ${AA_SAMPLES_DIR}/signed-demo-altered.apk
+            -C ${CMAKE_CURRENT_SOURCE_DIR}/signed-demo/altered assets/note.txt)
+endif()
+
 # Malformed archives derived from basic-activity.apk (robustness tests).
 foreach(kind truncated bad-crc traversal duplicate bomb bad-manifest bad-dex)
   set(out ${AA_SAMPLES_DIR}/malformed-${kind}.apk)

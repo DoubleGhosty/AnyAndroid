@@ -13,6 +13,7 @@ add_library(aa_bridge STATIC
   framework_images.cpp
   image_codecs.cpp
   framework_debug.cpp
+  framework_jar.cpp
   framework_drm.cpp
   framework_input.cpp
   framework_packages.cpp

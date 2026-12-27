@@ -387,6 +387,8 @@ void register_framework_input(rt::NativeRegistry& r);
 void register_framework_packages(rt::NativeRegistry& r);
 // android.os.Debug memory natives on the host's memory (framework_debug.cpp).
 void register_framework_debug(rt::NativeRegistry& r);
+// StrictJarFile, for v1 signatures (framework_jar.cpp).
+void register_framework_jar(rt::NativeRegistry& r);
 // android.drm.DrmManagerClient without DRM engine (framework_drm.cpp).
 void register_framework_drm(rt::NativeRegistry& r);
 // SystemSensorManager on a device without sensors (framework_sensors.cpp).

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Version 1 de l'application que process-install-signatures installe, met à jour ou voit refusée. Sa
+     cible (28) accepte une signature v1, celle de jarsigner. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.anyandroid.samples.signed"
+    android:versionCode="1"
+    android:versionName="1.0">
+  <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="28"/>
+  <application android:label="Application signée" android:hasCode="false"/>
+</manifest>
