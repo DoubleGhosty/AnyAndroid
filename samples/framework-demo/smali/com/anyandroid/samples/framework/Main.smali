@@ -1,7 +1,7 @@
 # Équivalent Java : chaque section sollicite une classe de framework.jar et
 # renvoie une chaîne ; un échec est affiché sans interrompre les suivantes.
 #
-#   log         : 26                        (Log.i, écrit sur la sortie d'erreur)
+#   log         : 1                         (Log.i, écrit sur la sortie d'erreur)
 #   textutils   : a, b true                 (TextUtils.join, isEmpty)
 #   bundle      : v 3 2                     (Bundle)
 #   collections : 1 sept 1                  (ArrayMap, SparseArray)
