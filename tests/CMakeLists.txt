@@ -30,6 +30,7 @@ add_executable(aa_unit_tests
   unit/test_media_mp3.cpp
   unit/test_media_ogg_wav.cpp
   unit/test_media_opus.cpp
+  unit/test_media_mkv.cpp
   unit/test_mediandk.cpp
   unit/test_native_audio.cpp
   unit/test_elf.cpp
@@ -641,7 +642,8 @@ if(AA_LIBCORE_DIR)
       # with an offset), a MediaDataSource (closed at release), a heap buffer with an offset, and
       # the JNI's exceptions.
       # (The probe writes the M4A, ADTS and H.264 files from its bytes.)
-      set(media_push --push ${E}/data/media/testsrc2-sine440.mp4=/data/local/tmp/testsrc2-sine440.mp4)
+      set(media_push --push ${E}/data/media/testsrc2-sine440.mp4=/data/local/tmp/testsrc2-sine440.mp4
+                     --push ${E}/data/media/testsrc2-sine440.mkv=/data/local/tmp/testsrc2-sine440.mkv)
       aa_e2e(host-media-extractor CODE 0 GOLDEN host-media-extractor.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${media_push} ${S}/hello-dex.apk aa.host.MediaExtractorProbe)
@@ -741,11 +743,31 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${flac_push} ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
              --probe aa.host.FlacProbe)
-      # MediaPlayer on AAC files (an M4A, an ADTS stream, an MP4 whose pictures have no surface and
+      # Matroska and WebM (MatroskaProbe): MediaExtractor on H.264 with AAC, VP9 (10 bits, HDR) with Opus,
+      # HEVC, and Opus, Vorbis, FLAC and MP3 alone (formats, samples, seekTo in its three modes for each
+      # track), files cut or broken, then the sounds through MediaCodec: 24648, 14994... samples of the
+      # 440 Hz sine. The numbers are ffprobe's and those of tests/unit/test_media_mkv.cpp. Media Foundation is
+      # not involved: never skipped.
+      set(mkv_push)
+      foreach(f testsrc2-sine440.mkv testsrc2-vp9-opus.webm testsrc2-hevc.mkv sine440-opus.webm sine440-vorbis-live.webm
+                sine440-flac.mka sine440-mp3.mka)
+        list(APPEND mkv_push --push ${E}/data/media/${f}=/data/local/tmp/${f})
+      endforeach()
+      aa_e2e(host-media-matroska CODE 0 GOLDEN host-media-matroska.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${mkv_push} ${S}/hello-dex.apk aa.host.MatroskaProbe)
+      # MediaPlayer on the sounds, and on the VP9 file, whose pictures no codec decodes, from platform-demo
+      # in the foreground (MatroskaProbe.run).
+      aa_e2e(process-media-player-matroska CODE 0 GOLDEN process-media-player-matroska.txt
+        UNORDERED "com[.]android[.]providers[.]media"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${mkv_push} ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
+             --probe aa.host.MatroskaProbe)
+      # MediaPlayer on AAC files (an M4A, an ADTS stream, an MP4 and the same in Matroska, whose pictures have no surface and
       # last longer than its sound), from platform-demo in the foreground (MediaExtractorProbe.run):
       # prepared through the extractor and MediaCodec's AAC decoder, their duration, played to the end. Skipped without Media
       # Foundation.
-      aa_e2e(process-media-player-aac CODE 0 MATCH "MediaPlayer sine440-mono-44k.m4a : durée 232 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true\nMediaPlayer sine440-mono-44k.aac : durée 232 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true\nMediaPlayer testsrc2-sine440.mp4 : durée 500 ms, pistes 1 und, 2 und, en lecture après start true, lue jusqu'au bout true"
+      aa_e2e(process-media-player-aac CODE 0 MATCH "MediaPlayer sine440-mono-44k.m4a : durée 232 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true\nMediaPlayer sine440-mono-44k.aac : durée 232 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true\nMediaPlayer testsrc2-sine440.mp4 : durée 500 ms, pistes 1 und, 2 und, en lecture après start true, lue jusqu'au bout true\nMediaPlayer testsrc2-sine440.mkv : durée 500 ms, pistes 1 und, 2 und, en lecture après start true, lue jusqu'au bout true"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${media_push} ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
              --probe aa.host.MediaExtractorProbe)

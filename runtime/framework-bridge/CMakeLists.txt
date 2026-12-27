@@ -50,6 +50,8 @@ add_library(aa_bridge STATIC
   media_flac_frame.cpp
   media_flac_extractor.cpp
   media_flac_decoder.cpp
+  media_matroska.cpp
+  media_matroska_extractor.cpp
   media_mp3_extractor.cpp
   media_mp3_decoder.cpp
   media_ogg_extractor.cpp

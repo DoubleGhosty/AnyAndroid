@@ -43,6 +43,8 @@ public final class MediaExtractorProbe {
   static final int ALL_CODECS = 1;
 
   static final String MP4 = "/data/local/tmp/testsrc2-sine440.mp4";
+  /** The same samples in Matroska (see MatroskaProbe). */
+  static final String MKV = "/data/local/tmp/testsrc2-sine440.mkv";
   static final String M4A = "/data/local/tmp/sine440-mono-44k.m4a";
   static final String ADTS = "/data/local/tmp/sine440-mono-44k.aac";
   static final String H264 = "/data/local/tmp/testsrc2-80x60.h264";
@@ -427,7 +429,7 @@ public final class MediaExtractorProbe {
     x.release();
     String s = formats + ", " + outputs + " sorties, dernier pts " + lastPts;
     if (format.getString("mime").startsWith("video/")) return s + ", CRC-32 de la première image " + crc(first, first.length);
-    return s + ", " + pcm.size() / 2 + " échantillons, tonalité " + MediaCodecProbe.tone(pcm.toByteArray(), 44100) + " Hz";
+    return s + ", " + pcm.size() / 2 + " échantillons, tonalité " + MediaCodecProbe.tone(pcm.toByteArray(), format.getInteger("sample-rate")) + " Hz";
   }
 
   static void decode() throws Exception {
@@ -437,6 +439,8 @@ public final class MediaExtractorProbe {
     }
     MediaCodecProbe.check("MP4 piste 0 → MediaCodec", () -> decodeTrack(MP4, 0));
     MediaCodecProbe.check("MP4 piste 1 → MediaCodec", () -> decodeTrack(MP4, 1));
+    MediaCodecProbe.check("Matroska piste 0 → MediaCodec", () -> decodeTrack(MKV, 0));
+    MediaCodecProbe.check("Matroska piste 1 → MediaCodec", () -> decodeTrack(MKV, 1));
     MediaCodecProbe.check("ADTS → MediaCodec", () -> decodeTrack(ADTS, 0));
   }
 
@@ -452,7 +456,7 @@ public final class MediaExtractorProbe {
       System.out.println("[SKIP] Media Foundation absente ou sans décodeur AAC ou H.264");
       return null;
     }
-    for (String path : new String[] {M4A, ADTS, MP4}) {
+    for (String path : new String[] {M4A, ADTS, MP4, MKV}) {
       play(path);
     }
     return null;

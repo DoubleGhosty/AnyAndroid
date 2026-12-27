@@ -1,6 +1,6 @@
 #pragma once
 // What the tests of the media files share (test_media_gapless.cpp, test_media_fragments.cpp,
-// test_media_flac.cpp): reading a file through an Extractor, its sound through a Decoder or through
+// test_media_flac.cpp, test_media_mkv.cpp...): reading a file through an Extractor, its sound through a Decoder or through
 // libmediandk, the boxes of an MP4, and a measure of the 440 Hz sine the samples hold.
 #include <algorithm>
 #include <chrono>

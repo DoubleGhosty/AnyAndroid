@@ -28,7 +28,7 @@
 // elsewhere than behind its sync code.
 // Neither checks the MD5 of the sound; flac_md5_matches does.
 //
-// Not done: FLAC in Ogg, in MP4 (fLaC) and in Matroska.
+// Not done: FLAC in Ogg and in MP4 (fLaC).
 #include <array>
 #include <cstdint>
 #include <memory>

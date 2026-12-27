@@ -1,8 +1,8 @@
 #pragma once
 // The containers behind android.media.MediaExtractor (framework_media_extractor.cpp) and the AAC
 // files of MediaPlayer: what libstagefright's MPEG4Extractor (MP4, M4A, 3GP, MOV), AACExtractor
-// (ADTS), MP3Extractor, OggExtractor, WAVExtractor and FLACExtractor give NuMediaExtractor at android-17.0.0_r1, and
-// NuMediaExtractor's choice of the next sample among the selected tracks.
+// (ADTS), MP3Extractor, OggExtractor, WAVExtractor, FLACExtractor and MatroskaExtractor give
+// NuMediaExtractor at android-17.0.0_r1, and NuMediaExtractor's choice of the next sample among the selected tracks.
 //
 // - MP4: the moov's tracks (tkhd, edts/elst, mdhd, stsd, stts, ctts, stsc, stsz/stz2, stco/co64,
 //   stss), in file order, with MPEG4Extractor's format keys as convertMetaDataToMessage turns
@@ -17,7 +17,7 @@
 //   sidx): see media_fragments.h.
 // - ADTS: the frames without their header, 1024 samples each, as AACExtractor reads them.
 // - MP3: see media_mp3.h. Ogg (Vorbis, Opus): see media_ogg.h. WAV: see media_wav.h. FLAC: see
-//   media_flac.h.
+//   media_flac.h. Matroska and WebM: see media_matroska.h.
 //
 // Not done: encrypted tracks (encv, enca, CENC), Vorbis in MP4,
 // the program_config_element of an AudioSpecificConfig without channel configuration, timed
@@ -25,7 +25,7 @@
 // application/octet-stream, samples as stored, where MPEG4Extractor also knows mp4v, s263, samr,
 // sawb, Opus, fLaC, av01, vp09...), the colr box's color keys, HEVC's HDR
 // keys and its range extensions profiles, iTunes metadata (udta/meta) but iTunSMPB, and the other
-// extractors (Matroska, MPEG-2 TS).
+// extractors (MPEG-2 TS).
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -89,7 +89,7 @@ struct Sample {
   uint32_t size = 0;
   int64_t time_us = 0;  // presentation time (kKeyTime)
   bool sync = true;
-  // Its bytes, when they are not `size` ones in a row at `offset` (Ogg, WAV, fragments, FLAC).
+  // Its bytes, when they are not `size` ones in a row at `offset` (Ogg, WAV, fragments, FLAC, Matroska).
   std::shared_ptr<const std::vector<uint8_t>> bytes;
 };
 
@@ -98,6 +98,7 @@ class OggStream;  // media_ogg.h
 class WavStream;  // media_wav.h
 class FragmentStream;  // media_fragments.h
 class FlacStream;  // media_flac.h
+class MatroskaStream;  // media_matroska.h
 
 // Where the reading of an MP3 track stands (MP3Source).
 struct Mp3Cursor {
@@ -172,11 +173,42 @@ struct FragmentCursor {
   uint64_t base = 0, data = 0;  // of the offsets; where the last trun's samples end
 };
 
+// Where the reading of a Matroska track stands (BlockIterator's and MatroskaSource's members).
+struct MatroskaCursor {
+  struct Frame {
+    uint64_t offset = 0;
+    uint32_t size = 0;
+  };
+  struct Block {
+    uint64_t track = 0;
+    int64_t time_us = 0;
+    bool key = false;
+    std::vector<Frame> frames;
+  };
+  struct Position {
+    uint64_t cluster = 0;          // its offset; 0: before the first one
+    uint64_t at = 0, end = 0;      // the next element in it, and where it ends at the latest
+    bool open_ended = false;       // of unknown size
+    std::optional<uint64_t> time;  // its Timestamp
+    bool over = false;
+    uint64_t loaded = 0;           // the last cluster libwebm would know of
+  };
+  Position position;
+  std::optional<Block> next;  // the block a seek led to
+  Block block;                // the one being given out, and its next frame
+  size_t frame = 0;
+  // MP3: what is left of a frame of the file, the time of the next one of MP3, and what they look like.
+  std::vector<uint8_t> bytes;
+  size_t used = 0;
+  int64_t mp3_time_us = 0;
+  uint32_t mp3_header = 0;
+};
+
 struct Track {
   std::string mime;
   Format format;                 // getTrackFormat
   bool format_valid = true;      // false: convertMetaDataToMessage fails (getTrackFormat throws)
-  std::vector<Sample> samples;   // in decoding order; none for MP3, Ogg, WAV, FLAC and fragments
+  std::vector<Sample> samples;   // in decoding order; none for MP3, Ogg, WAV, FLAC, Matroska and fragments
   uint32_t nal_length_size = 0;  // H.264, HEVC: length-prefixed NAL units to convert; 0: as stored
   // Seeking. MP4: the samples by composition time (SampleTable's mSampleTimeEntries), in the
   // media timescale, and the sync samples (none: every sample is one); the elst's shifts.
@@ -199,10 +231,12 @@ struct Track {
   std::shared_ptr<const WavStream> wav;  // WAV: likewise
   std::shared_ptr<const FragmentStream> fragments;  // fragmented MP4: likewise
   std::shared_ptr<const FlacStream> flac;  // FLAC: likewise
+  std::shared_ptr<const MatroskaStream> matroska;  // Matroska: likewise
 };
 
 struct Container {
-  Format format;  // getFileFormat: its mime (video/mp4, audio/mp4, audio/aac-adts, audio/mpeg, audio/ogg, audio/x-wav, audio/flac)
+  Format format;  // getFileFormat: its mime (video/mp4, audio/mp4, audio/aac-adts, audio/mpeg, audio/ogg, audio/x-wav, audio/flac,
+                  // video/x-matroska, video/webm)
   // The rest of the file's metadata, Ogg's comments (title, artist, albumart, loop...), MP4's duration:
   // NuMediaExtractor::getFileFormat leaves it out, and so does MediaExtractor.
   Format metadata;
@@ -216,7 +250,7 @@ struct Container {
 // goes through them all). An MP4's table is cut there, and MediaPlayer's decoding ends there.
 constexpr uint32_t kMaxEmptySamples = 1 << 20;
 
-// Parses an MP4, ADTS, MP3, Ogg, WAV or FLAC source. False with the reason (French) when no extractor takes it or
+// Parses an MP4, ADTS, MP3, Ogg, WAV, FLAC or Matroska source. False with the reason (French) when no extractor takes it or
 // it is broken (MediaExtractorFactory finds none: "Failed to instantiate extractor.").
 bool open_container(ByteSource& source, Container& out, std::string* error);
 
@@ -241,7 +275,8 @@ class Extractor {
   const Container& container() const { return container_; }
   ByteSource& source() { return *source_; }
   size_t track_count() const { return container_.tracks.size(); }
-  // False for an index out of range, or a fragmented track whose first fragment cannot be read;
+  // False for an index out of range, or a track that cannot start: the first fragment cannot be read, a
+  // Matroska one has no frame of MP3 or no size of its NAL units;
   // a selected track starts again from its beginning.
   bool select_track(size_t index);
   bool unselect_track(size_t index);
@@ -263,7 +298,8 @@ class Extractor {
     int64_t wav_position = 0;  // WAV: likewise
     FragmentCursor fragment;   // fragmented MP4: likewise
     FlacCursor flac;       // FLAC: likewise
-    Sample frame;          // MP3, Ogg, WAV, fragments, FLAC: instead of the head
+    MatroskaCursor matroska;   // Matroska: likewise
+    Sample frame;          // all of these: instead of the head
     Status final = Status::kOk;
   };
   void fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode);

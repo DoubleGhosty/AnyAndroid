@@ -19,8 +19,10 @@
 #include <utility>
 #include <vector>
 
+#include "framework-bridge/media_csd.h"
 #include "framework-bridge/media_flac.h"
 #include "framework-bridge/media_fragments.h"
+#include "framework-bridge/media_matroska.h"
 #include "framework-bridge/media_mp3.h"
 #include "framework-bridge/media_ogg.h"
 #include "framework-bridge/media_wav.h"
@@ -114,29 +116,6 @@ int64_t ticks_to_us(int64_t ticks, uint32_t timescale) { return scale_signed(tic
 
 namespace {
 
-// --- Bit reader (ABitReader) -------------------------------------------------------------------
-
-class BitReader {
- public:
-  explicit BitReader(std::span<const uint8_t> data) : data_(data) {}
-  size_t left() const { return pos_ >= data_.size() * 8 ? 0 : data_.size() * 8 - pos_; }
-  uint32_t get(size_t n) {
-    uint32_t v = 0;
-    for (size_t i = 0; i < n; ++i) {
-      uint32_t bit = 0;
-      if (pos_ < data_.size() * 8) bit = (data_[pos_ / 8] >> (7 - pos_ % 8)) & 1;
-      ++pos_;
-      v = v << 1 | bit;
-    }
-    return v;
-  }
-  void skip(size_t n) { pos_ += n; }
-
- private:
-  std::span<const uint8_t> data_;
-  size_t pos_ = 0;
-};
-
 // --- ESDS (media/module/esds/ESDS.cpp) ---------------------------------------------------------
 
 struct Esds {
@@ -191,9 +170,6 @@ Esds parse_esds(std::span<const uint8_t> d) {
   e.ok = true;
   return e;
 }
-
-// reassembleESDS's fixed DecoderConfigDescriptor values: what a csd-0 alone becomes.
-constexpr uint32_t kReassembledEsdsBitrate = 0xfa00;
 
 // parseAacProfileFromCsd: MediaCodecInfo.CodecProfileLevel.AACObject* of the object type.
 std::optional<int32_t> aac_profile_from_csd(const std::vector<uint8_t>& csd) {
@@ -308,6 +284,31 @@ bool hvcc_csd(const std::vector<uint8_t>& hvcc, std::vector<uint8_t>& csd) {
   }
   return true;
 }
+
+}  // namespace
+
+bool set_avc_config(const std::vector<uint8_t>& avcc, Format& f) {
+  std::vector<uint8_t> sps, pps;
+  if (!split_avcc(avcc, sps, pps)) return false;
+  avc_profile_level(avcc, f);
+  f.set_buffer("csd-0", std::move(sps));
+  f.set_buffer("csd-1", std::move(pps));
+  return true;
+}
+
+bool set_hevc_config(const std::vector<uint8_t>& hvcc, Format& f) {
+  std::vector<uint8_t> csd;
+  if (!hvcc_csd(hvcc, csd)) return false;
+  f.set_buffer("csd-0", std::move(csd));
+  hevc_profile_level(hvcc, f);
+  return true;
+}
+
+void set_aac_profile(const std::vector<uint8_t>& csd, Format& f) {
+  if (const auto profile = aac_profile_from_csd(csd)) f.set_int32("profile", *profile);
+}
+
+namespace {
 
 // --- MP4 ---------------------------------------------------------------------------------------
 
@@ -1012,26 +1013,13 @@ void Mp4Parser::finish_track() {
     }
   }
   if (!t.avcc.empty()) {
-    std::vector<uint8_t> sps, pps;
-    if (split_avcc(t.avcc, sps, pps)) {
-      avc_profile_level(t.avcc, f);
-      f.set_buffer("csd-0", std::move(sps));
-      f.set_buffer("csd-1", std::move(pps));
-    } else {
-      track.format_valid = false;  // BAD_VALUE
-    }
+    if (!set_avc_config(t.avcc, f)) track.format_valid = false;  // BAD_VALUE
   } else if (!t.hvcc.empty() && t.mime == "video/hevc") {
-    std::vector<uint8_t> csd;
-    if (hvcc_csd(t.hvcc, csd)) {
-      f.set_buffer("csd-0", std::move(csd));
-      hevc_profile_level(t.hvcc, f);
-    } else {
-      track.format_valid = false;
-    }
+    if (!set_hevc_config(t.hvcc, f)) track.format_valid = false;
   } else if (t.has_esds && t.mime == "audio/mp4a-latm") {
     Esds esds = parse_esds(t.esds);
     if (esds.ok) {
-      if (auto p = aac_profile_from_csd(esds.csd)) f.set_int32("profile", *p);
+      set_aac_profile(esds.csd, f);
       f.set_buffer("csd-0", esds.csd);
     } else {
       track.format_valid = false;
@@ -1207,7 +1195,7 @@ bool open_adts(ByteSource& source, uint64_t offset, Container& out, std::string*
   f.set_int32("channel-count", int32_t(channel));
   f.set_int32("sample-rate", int32_t(rate));
   f.set_int32("aac-profile", int32_t(profile + 1));
-  if (auto p = aac_profile_from_csd(csd)) f.set_int32("profile", *p);
+  set_aac_profile(csd, f);
   f.set_buffer("csd-0", std::move(csd));
   out.tracks.push_back(std::move(track));
   out.format.set_string("mime", "audio/aac-adts");
@@ -1229,6 +1217,10 @@ bool open_container(ByteSource& source, Container& out, std::string* error) {
   if (n >= 4 && std::memcmp(head, "OggS", 4) == 0) {
     out.extractor = "OggExtractor";
     return open_ogg(source, out, error);
+  }
+  if (n >= 4 && be32(head) == 0x1a45dfa3) {
+    out.extractor = "MatroskaExtractor";
+    return open_matroska(source, out, error);
   }
   if (n == sizeof head && is_wav(head)) {
     out.extractor = "WAVExtractor";
@@ -1402,6 +1394,7 @@ bool Extractor::select_track(size_t index) {
   s.track = index;
   if (const auto& mp3 = container_.tracks[index].mp3) s.cursor = mp3->start();
   if (const auto& fragments = container_.tracks[index].fragments; fragments && !fragments->start(*source_, s.fragment)) return false;
+  if (const auto& matroska = container_.tracks[index].matroska; matroska && !matroska->start(*source_, s.matroska)) return false;
   selected_.push_back(std::move(s));
   return true;
 }
@@ -1445,6 +1438,13 @@ void Extractor::fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode) {
     if (!seek && (s.final != Status::kOk || s.has_head)) return;
     s.has_head = t.flac->read(*source_, s.flac, seek ? time_us : -1, s.frame) == FlacStream::Status::kOk;
     s.final = s.has_head ? Status::kOk : Status::kEndOfStream;
+    return;
+  }
+  if (t.matroska) {
+    if (!seek && (s.final != Status::kOk || s.has_head)) return;
+    const MatroskaStream::Status status = t.matroska->read(*source_, s.matroska, seek ? time_us : -1, s.frame);
+    s.has_head = status == MatroskaStream::Status::kOk;
+    s.final = s.has_head ? Status::kOk : status == MatroskaStream::Status::kError ? Status::kError : Status::kEndOfStream;
     return;
   }
   if (t.fragments) {
@@ -1506,7 +1506,7 @@ void Extractor::fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode) {
 
 const Sample& Extractor::head(const Selected& s) const {
   const Track& t = container_.tracks[s.track];
-  return t.mp3 || t.ogg || t.wav || t.fragments || t.flac ? s.frame : t.samples[s.head];
+  return t.mp3 || t.ogg || t.wav || t.fragments || t.flac || t.matroska ? s.frame : t.samples[s.head];
 }
 
 int64_t Extractor::fetch_all(bool seek, int64_t time_us, SeekMode mode, Status* status) {

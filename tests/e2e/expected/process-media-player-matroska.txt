@@ -1,0 +1,21 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+processus attaché : com.android.providers.media.module (un autre processus Windows : true)
+application : com.android.providers.media.MediaApplication
+MediaPlayer sine440-opus.webm : durée 508 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-opus.webm, position : 0 ms puis 513 ms sur 508
+MediaPlayer sine440-vorbis-live.webm : durée 0 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-vorbis-live.webm, position : 0 ms puis 500 ms sur 0
+MediaPlayer sine440-flac.mka : durée 340 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-flac.mka, position : 0 ms puis 340 ms sur 340
+MediaPlayer sine440-mp3.mka : durée 548 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-mp3.mka, position : 0 ms puis 548 ms sur 548
+MediaPlayer testsrc2-vp9-opus.webm : durée 608 ms, pistes 1 und, 2 fra, en lecture après start true, lue jusqu'au bout true
+MediaPlayer testsrc2-vp9-opus.webm, position : 0 ms puis 608 ms sur 608
+boucle principale quittée

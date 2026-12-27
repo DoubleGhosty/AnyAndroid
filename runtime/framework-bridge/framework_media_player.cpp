@@ -7,8 +7,9 @@
 //   MediaDataSource read through its readAt) keeps the file: IDLE (or ERROR) to INITIALIZED; one
 //   that cannot be opened gives the IOException of process_media_player_call
 //   ("setDataSourceFD failed.: status=0x80000000").
-// - prepare / prepareAsync read a video file's tracks (MP4), or decode an audio file (WAV, Ogg
-//   Vorbis and Opus, MP3, FLAC, and AAC in MP4/M4A or ADTS with Media Foundation's decoder): MEDIA_SET_VIDEO_SIZE
+// - prepare / prepareAsync read a video file's tracks (MP4, Matroska, WebM), or decode an audio file
+//   (WAV, Ogg, MP3, FLAC, Matroska, WebM, MP4/M4A and ADTS; Vorbis, Opus, MP3, FLAC and PCM, and AAC with
+//   Media Foundation's decoder): MEDIA_SET_VIDEO_SIZE
 //   ((0, 0) for an audio file) then MEDIA_PREPARED; a format it cannot decode is
 //   MEDIA_ERROR (MEDIA_ERROR_UNKNOWN, ERROR_UNSUPPORTED), which a synchronous prepare turns into
 //   "Prepare failed.: status=0x1".
