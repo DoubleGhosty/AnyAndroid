@@ -480,8 +480,8 @@ par défaut des flux et aucun `IRingtonePlayer` (pas de SystemUI). Preuves : e2e
 (une vraie alarme Ogg de l'image, `Alarm_Beep_02.ogg` : 250 ms, `seekTo(100)`, lecture jusqu'à la
 fin ; un fichier qui n'est pas du son : `onError(1, -1010)`), lancé trois fois ;
 `process-deskclock-timer-expired` : **la sonnerie de DeskClock joue** à l'expiration du minuteur
-(sa sonnerie Ogg de `res/raw`, en boucle), lancé trois fois. Non faits : MP3, AAC, Opus, FLAC,
-vidéo, sous-titres, flux réseau, DRM, vitesse de lecture ; décodage entier à la préparation.
+(sa sonnerie Ogg de `res/raw`, en boucle), lancé trois fois. Non faits : Opus,
+sous-titres, flux réseau, DRM, vitesse de lecture ; décodage entier à la préparation.
 
 **Son : `SoundPool`** (10 décembre), d'après `media/jni/soundpool` (SoundManager, Sound,
 StreamManager, Stream) : `load` lit le fichier puis le décode sur un fil à part (au plus 1 Mo de
@@ -504,8 +504,8 @@ modification) : une trame sans ses données principales joue en silence, le reta
 compression les fichiers multimédias des `assets` (liste `kNoCompressExt` d'aapt), ce qu'exige
 `AssetManager.openFd`. Preuve : e2e `process-sound` (un MP3 des assets de l'exemple, 1 s à 440 Hz
 fait par ffmpeg et versionné en hexadécimal : `openFd`, `prepare`, 1044 ms joués jusqu'au bout),
-lancé trois fois. Non faits : retard et remplissage de l'encodeur de la balise LAME, Opus,
-FLAC (l'AAC est fait depuis le 23 décembre, voir `MediaExtractor` plus bas).
+lancé trois fois. Non faits : retard et remplissage de l'encodeur de la balise LAME, Opus
+(l'AAC est fait depuis le 23 décembre, le FLAC depuis le 26, voir `MediaExtractor` plus bas).
 
 **Codecs : `MediaCodec` sur Media Foundation** (23 décembre). `MediaCodecList` liste
 `c2.android.aac.decoder` (`audio/mp4a-latm`) et `c2.android.avc.decoder` (`video/avc`), avec
@@ -569,11 +569,11 @@ exceptions), `host-media-extractor-decode` (`MediaExtractor` → `MediaCodec` co
 application : première image CRC-32 26f85dc8, égal à `host-media-codec` ; AAC à 440 Hz) et
 `process-media-player-aac` (`MediaPlayer` dans le processus de platform-demo : M4A, ADTS et MP4
 préparés, lus jusqu'au bout ; 232 ms, et 500 pour le MP4, dont les images durent plus que le son). Avec `AA_NO_MEDIA_FOUNDATION=1`, les deux derniers sont
-sautés et `host-media-extractor` passe. Non faits : MP4 fragmenté (`moof`), pistes chiffrées
+sautés et `host-media-extractor` passe. Non faits : pistes chiffrées
 (`getSampleCryptoInfo` : faux), sources http, `MediaCas`, Vorbis dans MP4, autres entrées
 d'échantillons (`mp4v`, `samr`, Opus, FLAC, AV1, VP9… rendues `application/octet-stream`), clés
-de couleur (`colr`) et HDR, autres extracteurs (FLAC, Matroska, MPEG-2 TS) ; dans
-`MediaPlayer`, le retard et le remplissage de l'encodeur ne sont pas retirés.
+de couleur (`colr`) et HDR, autres extracteurs (Matroska, MPEG-2 TS) ; dans
+`MediaPlayer`, le retard et le remplissage LAME d'un MP3 ne sont pas retirés.
 
 **MP3 dans `MediaExtractor` et `MediaCodec`** (25 décembre). `media_mp3_extractor.cpp` reprend
 `MP3Extractor` (resynchronisation sur quatre trames, balises ID3v2 sautées, tables Xing/Info et VBRI,
@@ -585,8 +585,7 @@ Preuve : tests `media_mp3_*` et `mediandk_mp3` (positions et durées de `ffprobe
 la sinusoïde d'origine retrouvée à 0,001 échantillon près ; 1 500 fichiers abîmés et 1 500 tampons
 hostiles sans plantage), avec et sans Media Foundation, et e2e `host-media-mp3` (vrais
 `MediaExtractor`, `MediaCodecList` et `MediaCodec`), lancé trois fois. Non faits : décodeurs des
-couches I et II (la piste est annoncée, sans codec), retrait des délais de l'encodeur pour l'AAC, qu'AOSP
-fait aussi. Non vérifiés : un VBRI d'un vrai encodeur (celui des tests est construit à la main), la
+couches I et II (la piste est annoncée, sans codec). Non vérifiés : un VBRI d'un vrai encodeur (celui des tests est construit à la main), la
 comparaison avec un appareil.
 
 **Ogg et WAV dans `MediaExtractor`, Vorbis et PCM dans `MediaCodec`** (26 décembre). `media_ogg_extractor.cpp`
@@ -600,6 +599,17 @@ pour `Effect_Tick.ogg` et `Alarm_Beep_02.ogg` de l'image, 2 000 pour chacun des 
 trois passages chacun. Non faits : décodeur Opus (`MediaPlayer` refuse le fichier), A-law, µ-law et MS-GSM (refusés à
 l'ouverture, AOSP les ouvre), `channel-mask` dans le format de sortie, `pcm-encoding` flottant des autres
 décodeurs. Non vérifiés : comparaison avec un téléphone, une vraie `.so` qui lit de l'Ogg par `libmediandk`.
+
+**Délais AAC, MP4 fragmenté et FLAC** (26 décembre). `media_gapless.h` reprend `SkipCutBuffer` : le silence de
+l'encodeur AAC, donné par la liste d'édition ou `iTunSMPB`, est retiré par `MediaCodec` et `MediaPlayer`.
+`media_fragments.cpp` reprend la lecture des `moof` de `MPEG4Extractor` (`trex`, `tfhd`, `trun`, `sidx`) ; comme AOSP, il
+ignore `tfdt`, et `seekTo` va au début sans `sidx`. `media_flac_*.cpp` est un décodeur écrit d'après la RFC 9639, derrière
+`FLACExtractor` (piste `audio/raw` 16 bits, recherche à l'échantillon exact) et `c2.android.flac.decoder` (16 bits ou
+flottant). Preuves : 72 tests unitaires `media`, e2e `host-media-gapless`, `host-media-fragments`, `host-media-flac`,
+`process-media-player-mp4` et `process-media-player-flac`, trois passages chacun ; PCM FLAC identique à celui de FFmpeg.
+Écart connu : une trame FLAC au CRC faux devient du silence et la lecture continue ; d'après la source, la piste finit là
+sur Android 17, et le codec rend des tampons vides jusqu'à `flush`. Non faits : fragments chiffrés, FLAC dans Ogg, MP4 et
+Matroska, délai LAME dans `MediaPlayer`. Non vérifié : comparaison avec un appareil.
 
 **Son des bibliothèques natives : OpenSL ES et AAudio** (25 décembre). `libOpenSLES.so` (56 symboles) et
 `libaaudio.so` (89) sont complètes à l'édition de liens : 0 absent selon `tools/dev/ndk_coverage.py`, pour les `.so`

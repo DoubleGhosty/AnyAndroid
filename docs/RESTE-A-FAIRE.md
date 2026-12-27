@@ -191,12 +191,12 @@ Restent : un vrai jeu (critère de GL3), les images EGL, `TextureView` (décisio
 
 **Codecs média.** `MediaCodec` décode AAC et H.264 sur Media Foundation depuis le 23 décembre
 (`framework_media_codec.cpp`, `media_codec_mf.cpp`, e2e `host-media-codec`), et MP3 sans elle depuis le
-25 décembre, Vorbis et PCM depuis le 26 ; `MediaPlayer` lit WAV, Ogg Vorbis, MP3 et AAC ; `MediaExtractor` lit MP4,
-M4A, ADTS, MP3, Ogg (Vorbis, Opus) et WAV (e2e `host-media-extractor*`, `host-media-mp3`, `host-media-ogg-wav`,
+25 décembre, Vorbis, FLAC et PCM depuis le 26 ; `MediaPlayer` lit WAV, Ogg Vorbis, MP3, AAC et FLAC ; `MediaExtractor` lit MP4
+(fragmenté aussi), M4A, ADTS, MP3, Ogg (Vorbis, Opus), WAV et FLAC (e2e `host-media-extractor*`, `host-media-mp3`, `host-media-ogg-wav`,
 `process-media-player-*`). La sortie vidéo sur une `Surface` est faite depuis le 25 décembre (e2e `process-video*`,
 `process-native-video*`), celle de `MediaPlayer` et de `VideoView` aussi (e2e `process-video-view`,
-`process-media-player-video`). Restent : le MP4 fragmenté et les autres conteneurs, la vitesse de lecture et les
-sous-titres de `MediaPlayer`, ses flux réseau, les encodeurs, Opus, FLAC, VP8/VP9,
+`process-media-player-video`). Restent : Matroska et MPEG-2 TS, la vitesse de lecture et les
+sous-titres de `MediaPlayer`, ses flux réseau, les encodeurs, Opus, VP8/VP9,
 AV1, HEVC, `VolumeShaper`, les effets. *Comment* : Media Foundation de Windows, ou libopus, libvpx
 et dav1d. *Effort* : L à XL.
 

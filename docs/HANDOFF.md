@@ -265,8 +265,8 @@ des preuves est dans [STATUS.md](STATUS.md), la liste longue de ce qui manque da
 2. **Fin des plantages** : dialogue d'une application qui plante sans cesse, processus « mauvais » (`AppErrors`).
 3. Les points 6, 8, 9 et 10 du §9.
 
-Pour un deuxième agent, des sujets indépendants : délais de l'encodeur AAC, MP4 fragmenté, extracteurs FLAC,
-Matroska et TS, décodeur Opus.
+Pour un deuxième agent, des sujets indépendants : trames FLAC abîmées (écart noté dans STATUS), délai LAME dans
+`MediaPlayer`, décodeur Opus, extracteurs Matroska et TS.
 
 ### 8.1 Ce qui marche
 
@@ -554,8 +554,9 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    25 décembre, puis la vidéo de `MediaPlayer` et de `VideoView` (`file_player.cpp`).
 6. **G4** : le reste de `libc` (§8, « Pour reprendre »), signaux de l'invité ARM64, `libandroid` complète, versions de
    symboles ELF, état AF_UNIX entre processus.
-7. **Média** : MP4 fragmenté, extracteurs FLAC, Matroska et TS (MP3, Ogg et WAV sont faits), décodeur Opus
-   (l'extraction est faite), retrait des délais de l'encodeur AAC, encodeurs ; dans `MediaPlayer`, vitesse de lecture, sous-titres et flux réseau.
+7. **Média** : extracteurs Matroska et TS (MP3, Ogg, WAV, FLAC et MP4 fragmenté sont faits), décodeur Opus
+   (l'extraction est faite), fragments chiffrés, encodeurs ; dans `MediaPlayer`, délai LAME des MP3, décodage au fil de
+   l'eau, vitesse de lecture, sous-titres et flux réseau.
 8. **Intégration** : saisie composée (TSF), actions et icônes des notifications, plusieurs fenêtres.
 9. **Permissions** : défaut 9 du §8.5, rôles et octrois par défaut des paquets de l'image, écran de
    réglage des permissions d'une application.
