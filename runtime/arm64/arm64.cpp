@@ -12,9 +12,11 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
-#include <deque>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,6 +33,10 @@
 #include <dynarmic/interface/exclusive_monitor.h>
 
 extern "C" __attribute__((sysv_abi)) void aa_arm64_host_call(void* call);
+extern "C" __attribute__((sysv_abi)) void aa_arm64_host_leave(void* call);
+// signals.cpp, for setjmp.S: the thread's signal mask in word 9, put back when word 8 is not 0.
+extern "C" __attribute__((sysv_abi)) void aa_bionic_save_mask(uint64_t* env);
+extern "C" __attribute__((sysv_abi)) void aa_bionic_restore_mask(const uint64_t* env);
 extern "C" void aa_arm64_guest_entry();
 
 namespace aa::arm64 {
@@ -376,7 +382,7 @@ class VaConverter {
 struct HostCall {
   uint64_t fn;
   uint64_t gpr[6];
-  uint64_t pad;
+  uint64_t frame;
   uint64_t xmm[8][2];
   const uint64_t* stack;
   uint64_t count;
@@ -543,9 +549,13 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
     release_processor(processor_);
   }
 
-  // Runs `fn` from `sp` until it returns to the sentinel.
+  // Runs `fn` from `sp` until it returns to the sentinel, or leaves by a longjmp (Thread::leave).
   void run(uintptr_t fn, uint64_t sp, GuestRegs& r);
   uint64_t sp() const { return jit_->GetSP(); }
+  uint64_t first_sp() const { return first_sp_; }  // of the function it runs
+  // The call of a host function it waits for, null when there is none.
+  HostCall* host_call() const { return host_call_; }
+  void land(const GuestJmpBuf& at, uint32_t value);
   // The floating-point environment (FPCR, FPSR): one per thread, carried between nesting levels.
   std::pair<uint32_t, uint32_t> fp_state() const { return {jit_->GetFpcr(), jit_->GetFpsr()}; }
   void set_fp_state(std::pair<uint32_t, uint32_t> s) {
@@ -629,6 +639,8 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
   }
 
  private:
+  bool call(HostCall& c);
+  void jump(const GuestJmpBuf* buffer, uint32_t value);
   static std::string hex(uint64_t v) {
     char buf[20];
     std::snprintf(buf, sizeof buf, "%llx", static_cast<unsigned long long>(v));
@@ -668,6 +680,8 @@ class Translator final : public Dynarmic::A64::UserCallbacks {
   uint64_t seen_epoch_ = code_log().epoch.load();
   uint64_t tpidrro_el0_ = 0;
   std::unique_ptr<Dynarmic::A64::Jit> jit_;
+  uint64_t first_sp_ = 0;
+  HostCall* host_call_ = nullptr;
   bool returned_ = false;
   std::optional<std::string> fault_;
 };
@@ -710,6 +724,39 @@ class Thread {
     --depth_;
     if (depth_) translators_[depth_ - 1]->set_fp_state(t.fp_state());
   }
+
+  // A longjmp to a frame of an outer level: the levels above that one end without returning, and so do the host
+  // functions between them, whose frames are left as they are (libc's own on a phone, qsort's for one). Each
+  // translator stops (run) before the host call of the level below, which called it, is made to return.
+  //
+  // The level whose frames `sp` is among: the running one for a stack that is not this thread's.
+  size_t level_of(uint64_t sp) const {
+    size_t level = depth_ - 1;
+    const auto bottom = reinterpret_cast<uintptr_t>(stack_);
+    if (sp <= bottom || sp > bottom + kStackSize) return level;
+    while (level > 0 && translators_[level]->first_sp() < sp) --level;
+    return level;
+  }
+  size_t level() const { return depth_ - 1; }
+  // False when the levels above `level` were not all called by host functions.
+  bool jump(size_t level, const GuestJmpBuf& at, uint32_t value) {
+    for (size_t i = level; i + 1 < depth_; ++i) {
+      if (!translators_[i]->host_call()) return false;
+    }
+    jump_.emplace(Jump{level, at, value});
+    return true;
+  }
+  bool leaving() const { return jump_.has_value(); }
+  [[noreturn]] void leave();
+  // The host call of the running level was left: true when the jump ends there.
+  bool arrive() {
+    if (jump_->level != level()) return false;
+    const Jump j = *jump_;
+    jump_.reset();
+    translators_[depth_ - 1]->land(j.at, j.value);
+    return true;
+  }
+
   uint64_t tpidr_el0() const { return tpidr_el0_; }
 
  private:
@@ -720,6 +767,12 @@ class Thread {
   uint64_t tpidr_el0_ = 0;
   std::vector<std::unique_ptr<Translator>> translators_;
   size_t depth_ = 0;
+  struct Jump {
+    size_t level;
+    GuestJmpBuf at;
+    uint32_t value;
+  };
+  std::optional<Jump> jump_;
 };
 
 Thread& thread() {
@@ -812,9 +865,11 @@ void Translator::run(uintptr_t fn, uint64_t sp, GuestRegs& r) {
   jit_->SetRegister(30, sentinel());  // LR: the sentinel
   jit_->SetSP(sp);
   jit_->SetPC(fn);
+  first_sp_ = sp;
   returned_ = false;
   while (!returned_) {
     jit_->Run();
+    if (thread_.leaving()) thread_.leave();
     if (fault_) {
       std::string why = std::move(*fault_);
       fault_.reset();
@@ -825,6 +880,59 @@ void Translator::run(uintptr_t fn, uint64_t sp, GuestRegs& r) {
   r.x1 = jit_->GetRegister(1);
   r.v0 = jit_->GetVector(0);
   r.v1 = jit_->GetVector(1);
+}
+
+__attribute__((sysv_abi)) int64_t syscall_of_guest(int64_t number, const uint64_t* args) { return guest_syscall(number, args); }
+
+void Thread::leave() {
+  const auto fp = translators_[--depth_]->fp_state();
+  Translator& below = *translators_[depth_ - 1];
+  below.set_fp_state(fp);
+  aa_arm64_host_leave(below.host_call());
+  __builtin_unreachable();
+}
+
+// Calls the host. False when a callback left that call by a longjmp: this level goes on where it leads, or
+// ends in its turn.
+bool Translator::call(HostCall& c) {
+  host_call_ = &c;
+  aa_arm64_host_call(&c);
+  host_call_ = nullptr;
+  if (!thread_.leaving()) return true;
+  if (!thread_.arrive()) jit_->HaltExecution();
+  return false;
+}
+
+// longjmp, siglongjmp: setjmp returns once more, `value` or 1.
+void Translator::land(const GuestJmpBuf& at, uint32_t value) {
+  jit_->SetRegister(0, value ? value : 1);
+  for (size_t i = 0; i < std::size(at.x19); ++i) jit_->SetRegister(19 + i, at.x19[i]);
+  for (size_t i = 0; i < std::size(at.d8); ++i) jit_->SetVector(8 + i, {at.d8[i], 0});
+  jit_->SetSP(at.sp);
+  jit_->SetPC(at.x19[11]);  // X30
+}
+
+void Translator::jump(const GuestJmpBuf* buffer, uint32_t value) {
+  const GuestJmpBuf at = *buffer;
+  if (uint32_t(at.save_mask)) {
+    // A signal the mask held back may come now, whose handler may leave by a longjmp of its own.
+    uint64_t env[10] = {};
+    env[8] = 1;
+    env[9] = at.mask;
+    HostCall c{};
+    c.fn = reinterpret_cast<uintptr_t>(&aa_bionic_restore_mask);
+    c.gpr[0] = reinterpret_cast<uintptr_t>(env);
+    if (!call(c)) return;
+  }
+  const size_t level = thread_.level_of(at.sp);
+  if (level == thread_.level()) {
+    land(at, value);
+  } else if (thread_.jump(level, at, value)) {
+    jit_->HaltExecution();
+  } else {
+    fault_ = "arm64 : longjmp vers une fonction que l'hôte n'attend plus";
+    jit_->HaltExecution();
+  }
 }
 
 void Translator::CallSVC(std::uint32_t swi) {
@@ -840,7 +948,25 @@ void Translator::CallSVC(std::uint32_t swi) {
     if (swi == kSyscallSvc) {
       uint64_t args[6];
       for (size_t i = 0; i < 6; ++i) args[i] = jit_->GetRegister(i);
-      jit_->SetRegister(0, uint64_t(guest_syscall(int64_t(jit_->GetRegister(8)), args)));
+      HostCall c{};  // like any other: a signal it sends may be handled right there
+      c.fn = reinterpret_cast<uintptr_t>(&syscall_of_guest);
+      c.gpr[0] = jit_->GetRegister(8);
+      c.gpr[1] = reinterpret_cast<uintptr_t>(args);
+      const bool returned = call(c);
+      sync_code();
+      if (returned) jit_->SetRegister(0, c.rax);
+      return;
+    }
+    if (swi == kSaveMaskSvc) {
+      auto* at = reinterpret_cast<GuestJmpBuf*>(uintptr_t(jit_->GetRegister(0)));
+      if (!uint32_t(at->save_mask)) return;
+      uint64_t env[10] = {};
+      aa_bionic_save_mask(env);
+      at->mask = env[9];
+      return;
+    }
+    if (swi == kLongjmpSvc) {
+      jump(reinterpret_cast<const GuestJmpBuf*>(uintptr_t(jit_->GetRegister(0))), uint32_t(jit_->GetRegister(1)));
       sync_code();
       return;
     }
@@ -923,8 +1049,9 @@ void Translator::call_host(const Import& im) {
   }
   c.stack = stack;
   c.count = count;
-  aa_arm64_host_call(&c);
+  const bool returned = call(c);
   sync_code();
+  if (!returned) return;
   jit_->SetRegister(0, c.rax);
   jit_->SetRegister(1, c.rdx);
   jit_->SetVector(0, {c.xmm0[0], c.xmm0[1]});

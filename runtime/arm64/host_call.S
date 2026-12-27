@@ -4,7 +4,8 @@
 //   void aa_arm64_host_call(HostCall* c)   (System V: c in %rdi)
 //
 // HostCall: 0 fn, 8 gpr[6] (%rdi %rsi %rdx %rcx %r8 %r9), 64 xmm[8] (16 bytes each), 192 stack
-// (pointer to the 8-byte stack arguments), 200 count, 208 rax, 216 rdx, 224 xmm0, 240 xmm1.
+// (pointer to the 8-byte stack arguments), 200 count, 208 rax, 216 rdx, 224 xmm0, 240 xmm1; 56
+// where this call's frame is, for aa_arm64_host_leave.
 // %al = 8: a variadic callee may read every vector register.
         .text
         .globl  aa_arm64_host_call
@@ -12,9 +13,14 @@
 aa_arm64_host_call:
         push    %rbp
         mov     %rsp, %rbp
-        push    %rbx
-        push    %r12                    // %rsp is 16-byte aligned again
+        push    %rbx                    // all that the callee preserves, for aa_arm64_host_leave
+        push    %r12
+        push    %r13
+        push    %r14
+        push    %r15
+        sub     $8, %rsp                // %rsp is 16-byte aligned again
         mov     %rdi, %rbx
+        mov     %rbp, 56(%rbx)
         mov     200(%rbx), %rcx
         lea     15(,%rcx,8), %rax
         and     $-16, %rax
@@ -47,11 +53,24 @@ aa_arm64_host_call:
         mov     %rdx, 216(%rbx)
         movdqu  %xmm0, 224(%rbx)
         movdqu  %xmm1, 240(%rbx)
-        lea     -16(%rbp), %rsp
+3:      lea     -40(%rbp), %rsp
+        pop     %r15
+        pop     %r14
+        pop     %r13
         pop     %r12
         pop     %rbx
         pop     %rbp
         ret
+
+//   void aa_arm64_host_leave(HostCall* c)   (System V)
+//
+// aa_arm64_host_call(c), running further up this stack, returns now, without results; whatever was called
+// since is left where it was, as longjmp leaves it. Does not return.
+        .globl  aa_arm64_host_leave
+        .p2align 4
+aa_arm64_host_leave:
+        mov     56(%rdi), %rbp
+        jmp     3b
 
 // A host function calling an AArch64 function (arm64.cpp, on_guest_call): entered as that
 // function would be, System V arguments in place, the guest function in %r11. The registers go

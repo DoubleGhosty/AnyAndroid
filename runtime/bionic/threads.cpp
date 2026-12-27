@@ -9,7 +9,6 @@
 // between processes (the attribute is kept, the waits stay in the process).
 
 #include <windows.h>
-#include <bcrypt.h>
 
 #include <algorithm>
 #include <atomic>
@@ -389,59 +388,6 @@ int AA_SYSV bi_rwlock_unlock(RwLock* l) {
   return 0;
 }
 
-// syscall(2) for the calls code issues directly: futex (FUTEX_WAIT and FUTEX_WAKE, private or
-// not, with a relative timeout; libc++'s atomic wait; FUTEX_WAIT_BITSET and FUTEX_WAKE_BITSET
-// with an absolute timeout on CLOCK_MONOTONIC, or CLOCK_REALTIME with FUTEX_CLOCK_REALTIME, as
-// abseil's FutexWaiter uses them: the mask is taken as FUTEX_BITSET_MATCH_ANY), gettid,
-// getrandom; others ENOSYS.
-constexpr int64_t kSysFutex = 202, kSysGettid = 186, kSysGetrandom = 318;
-int64_t AA_SYSV bi_syscall(int64_t number, ...) {
-  AA_SYSV_VA_START(ap, number);
-  SysvVaList* list = AA_SYSV_VA_PTR(ap);
-  int64_t result;
-  if (number == kSysFutex) {
-    auto* word = reinterpret_cast<volatile uint32_t*>(va_next_gp(list));
-    int raw_op = int(va_next_gp(list));
-    int op = raw_op & 0x7f;  // without FUTEX_PRIVATE_FLAG (128) and FUTEX_CLOCK_REALTIME (256)
-    uint32_t value = uint32_t(va_next_gp(list));
-    auto* timeout = reinterpret_cast<const Timespec*>(va_next_gp(list));
-    if (op == 0 || op == 9) {  // FUTEX_WAIT, FUTEX_WAIT_BITSET
-      if (*word != value) {
-        result = fail(kEAGAIN);
-      } else if (check_timespec(timeout)) {
-        result = fail(kEINVAL);
-      } else {
-        Timespec due{};
-        if (timeout && op == 0) {  // a duration
-          const int64_t now = clock::monotonic_nanos();
-          due = {now / 1000000000 + timeout->tv_sec, now % 1000000000 + timeout->tv_nsec};
-          timeout = &due;
-        }
-        const bool realtime = op == 9 && (raw_op & 256);
-        auto& futex = *reinterpret_cast<std::atomic<uint32_t>*>(const_cast<uint32_t*>(word));
-        result = wait_until(futex, value, timeout, realtime) ? 0 : fail(kETIMEDOUT);
-      }
-    } else if (op == 1 || op == 10) {  // FUTEX_WAKE, FUTEX_WAKE_BITSET: the count of woken waiters is
-                                       // not known; report the request
-      if (value == 1) WakeByAddressSingle(const_cast<uint32_t*>(word));
-      else WakeByAddressAll(const_cast<uint32_t*>(word));
-      result = 0;
-    } else {
-      result = fail(kENOSYS);
-    }
-  } else if (number == kSysGettid) {
-    result = int64_t(GetCurrentThreadId());
-  } else if (number == kSysGetrandom) {
-    auto* buf = reinterpret_cast<uint8_t*>(va_next_gp(list));
-    size_t n = size_t(va_next_gp(list));
-    result = BCryptGenRandom(nullptr, buf, ULONG(n), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 ? int64_t(n) : fail(kEIO);
-  } else {
-    result = fail(kENOSYS);
-  }
-  AA_SYSV_VA_END(ap);
-  return result;
-}
-
 // pthread_once_t is an int, PTHREAD_ONCE_INIT 0: 1 while the routine runs, 2 when done.
 int AA_SYSV bi_once(std::atomic<uint32_t>* once, void(AA_SYSV* routine)()) {
   for (;;) {
@@ -752,7 +698,6 @@ void add_threads(Table& t) {
   t["tss_get"] = addr(&bi_getspecific);
   t["tss_set"] = addr(&c11<bi_setspecific, uint32_t, const void*>);
   t["call_once"] = addr(&bi_call_once);
-  t["syscall"] = addr(&bi_syscall);
   // ELF TLS of the general-dynamic model (bionic's libc exports it): runtime/elf/elf_tls.h.
   t["__tls_get_addr"] = addr(&elf::tls_get_addr);
 }

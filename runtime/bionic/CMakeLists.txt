@@ -47,6 +47,7 @@ add_library(aa_bionic STATIC
   string.cpp
   system.cpp
   terminals.cpp
+  syscalls.cpp
   threads.cpp
   time.cpp
   timers.cpp

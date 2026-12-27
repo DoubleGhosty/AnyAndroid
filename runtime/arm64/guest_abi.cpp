@@ -239,24 +239,24 @@ const uint32_t kDefaultFenv[2] = {0, 0};
 // --- setjmp and longjmp ----------------------------------------------------------------------------
 
 // They save and restore the guest's own registers, so they are AArch64 code (assembled by clang
-// from the source below; the translator reads them in a page of their own). jmp_buf: [0] the
-// savemask of sigsetjmp, x19-x30 at words 2-13, sp at 14, d8-d15 at 15-22, inside bionic's 32
-// words. The signal mask is neither saved nor restored (sigsetjmp's savemask is only kept).
+// from the source below; the translator reads them in a page of their own), in a GuestJmpBuf; the
+// translator does the rest (kSaveMaskSvc, kLongjmpSvc). setjmp saves the signal mask, _setjmp does not.
 //
-//   g_setjmp:    mov x1, #1                  g_longjmp:   ldp x19, x20, [x0, #16]
-//   g_sigsetjmp: str x1, [x0]                             ... ldp x29, x30, [x0, #96]
-//                stp x19, x20, [x0, #16]                  ldr x2, [x0, #112]; mov sp, x2
-//                ... stp x29, x30, [x0, #96]              ldp d8, d9, [x0, #120] ... d14, d15
-//                mov x2, sp; str x2, [x0, #112]           cmp w1, #0
-//                stp d8, d9, [x0, #120] ... d14, d15      csinc w0, w1, wzr, ne   (0 -> 1)
-//                mov x0, #0; ret                          ret
+//   g_setjmp:    mov x1, #1                       g__setjmp:  mov x1, #0
+//   g_sigsetjmp: str x1, [x0]                                 b g_sigsetjmp
+//                stp x19, x20, [x0, #16]          g_longjmp:  svc #3
+//                ... stp x29, x30, [x0, #96]                  ret
+//                mov x2, sp; str x2, [x0, #112]
+//                stp d8, d9, [x0, #120] ... d14, d15
+//                svc #4; mov x0, #0; ret
 constexpr uint32_t kJmpCode[] = {
     0xd2800021, 0xf9000001, 0xa9015013, 0xa9025815, 0xa9036017, 0xa9046819, 0xa905701b, 0xa906781d,  // setjmp
-    0x910003e2, 0xf9003802, 0x6d07a408, 0x6d08ac0a, 0x6d09b40c, 0x6d0abc0e, 0xd2800000, 0xd65f03c0,
-    0xa9415013, 0xa9425815, 0xa9436017, 0xa9446819, 0xa945701b, 0xa946781d, 0xf9403802, 0x9100005f,  // longjmp
-    0x6d47a408, 0x6d48ac0a, 0x6d49b40c, 0x6d4abc0e, 0x7100003f, 0x1a9f1420, 0xd65f03c0,
+    0x910003e2, 0xf9003802, 0x6d07a408, 0x6d08ac0a, 0x6d09b40c, 0x6d0abc0e, 0xd4000081, 0xd2800000,
+    0xd65f03c0, 0xd2800001, 0x17ffffef, 0xd4000061, 0xd65f03c0,  // the end of setjmp, _setjmp, longjmp
 };
-constexpr size_t kSetjmp = 0, kSigsetjmp = 4, kLongjmp = 64;  // byte offsets
+constexpr size_t kSetjmp = 0, kSigsetjmp = 4, kNoMaskSetjmp = 68, kLongjmp = 76;  // byte offsets
+static_assert(offsetof(GuestJmpBuf, x19) == 16 && offsetof(GuestJmpBuf, sp) == 112 && offsetof(GuestJmpBuf, d8) == 120 &&
+              sizeof(GuestJmpBuf) <= 32 * 8);
 constexpr size_t kFenv = 256;  // kFenvCode in the same page
 static_assert(sizeof kJmpCode <= kFenv && kFenv + sizeof kFenvCode <= 4096);
 
@@ -375,7 +375,8 @@ uintptr_t guest_override(std::string_view name) {
   if (it != kOverrides.end()) return it->second;
   if (const uintptr_t f = file_tree_function(name)) return f;
   // AArch64 code (the translator runs it like the library's own).
-  if (name == "setjmp" || name == "_setjmp") return stand_in_code() + kSetjmp;
+  if (name == "setjmp") return stand_in_code() + kSetjmp;
+  if (name == "_setjmp") return stand_in_code() + kNoMaskSetjmp;
   if (name == "sigsetjmp") return stand_in_code() + kSigsetjmp;
   if (name == "longjmp" || name == "_longjmp" || name == "siglongjmp") return stand_in_code() + kLongjmp;
   for (const FenvEntry& e : kFenvEntries) {
@@ -397,33 +398,11 @@ ByValue guest_by_value(std::string_view name) {
 
 // Arm64's numbers (asm-generic/unistd.h) to the shims; futex, gettid and getrandom through the
 // shim's syscall, at x86_64's numbers (asm-x86/unistd_64.h: 202, 186, 318).
-int64_t guest_syscall(int64_t number, const uint64_t a[6]) {
-  constexpr int64_t kOpenat = 56, kClose = 57, kRead = 63, kWrite = 64, kExitGroup = 94, kFutex = 98, kNanosleep = 101,
-                    kClockGettime = 113, kSchedYield = 124, kGetpid = 172, kGettid = 178, kGetrandom = 278;
-  constexpr int64_t kEnosys = 38;
-  auto p = [](uint64_t v) { return reinterpret_cast<void*>(uintptr_t(v)); };
-  using Syscall = int64_t(AA_SYSV*)(int64_t, ...);
-  int& error = bionic::error_number();
-  const int saved = error;
-  int64_t r;
-  switch (number) {
-    case kOpenat: r = g_openat(int(a[0]), static_cast<const char*>(p(a[1])), int(a[2]), unsigned(a[3])); break;
-    case kClose: r = shim<int(AA_SYSV*)(int)>("close")(int(a[0])); break;
-    case kRead: r = shim<int64_t(AA_SYSV*)(int, void*, size_t)>("read")(int(a[0]), p(a[1]), size_t(a[2])); break;
-    case kWrite: r = shim<int64_t(AA_SYSV*)(int, const void*, size_t)>("write")(int(a[0]), p(a[1]), size_t(a[2])); break;
-    case kExitGroup: shim<void(AA_SYSV*)(int)>("_exit")(int(a[0])); return 0;  // does not return
-    case kFutex: r = shim<Syscall>("syscall")(202, a[0], a[1], a[2], a[3], a[4], a[5]); break;
-    case kNanosleep: r = shim<int(AA_SYSV*)(const void*, void*)>("nanosleep")(p(a[0]), p(a[1])); break;
-    case kClockGettime: r = shim<int(AA_SYSV*)(int, void*)>("clock_gettime")(int(a[0]), p(a[1])); break;
-    case kSchedYield: r = shim<int(AA_SYSV*)()>("sched_yield")(); break;
-    case kGetpid: r = shim<int(AA_SYSV*)()>("getpid")(); break;
-    case kGettid: r = shim<Syscall>("syscall")(186); break;
-    case kGetrandom: r = shim<Syscall>("syscall")(318, a[0], a[1], a[2]); break;
-    default: return -kEnosys;
-  }
-  if (r == -1) r = -int64_t(error);  // the shims fail as libc does: -1 and errno
-  error = saved;
-  return r;
+int64_t guest_syscall(int64_t number, const uint64_t args[6]) {
+  return bionic::system_call(number, args, true, [](std::string_view name) {
+    const uintptr_t own = guest_override(name);
+    return own ? own : reinterpret_cast<uintptr_t>(bionic::lookup(name));
+  });
 }
 
 }  // namespace aa::arm64

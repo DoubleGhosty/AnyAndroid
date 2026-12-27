@@ -507,7 +507,7 @@ TEST(bionic_whole_signals) {
   elf::Library& lib = f.linker.load("libaa_ndk_signalstest.so");
   std::string failed;  // the functions, with the line of the check
   for (const char* name : {"posix_timers", "timer_overruns", "timer_threads", "interval_timers", "interrupted_sleeps", "queued_signals",
-                           "signal_descriptors", "memory_calls", "calls_refused", "scheduling_attributes"}) {
+                           "signal_descriptors", "memory_calls", "calls_refused", "scheduling_attributes", "left_callbacks", "left_handlers"}) {
     if (const int line = fn<int(AA_SYSV*)()>(lib, name)()) failed += std::string(name) + " " + std::to_string(line) + " ";
   }
   CHECK_EQ(failed, std::string());

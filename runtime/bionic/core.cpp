@@ -59,6 +59,7 @@ const Table& table() {
     add_netdb(t);
     add_process(t);
     add_children(t);
+    add_syscalls(t);
     add_signals(t);
     add_zlib(t);
     add_gzfile(t);

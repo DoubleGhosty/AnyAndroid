@@ -130,6 +130,7 @@ void add_process(Table& t);
 // sched_setscheduler's checks (process.cpp): the errno, or 0.
 int scheduling_error(int policy, int priority);
 void add_children(Table& t);
+void add_syscalls(Table& t);
 // children.cpp: waitpid; `f` called when a child ends, from any thread, or now (false: no such child); a
 // signal for a child (false: no such child).
 int wait_for_child(int pid, int* status);

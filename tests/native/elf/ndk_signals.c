@@ -54,6 +54,10 @@ extern long ptrace(int, ...);
 extern int sched_getattr(int, struct sched_attr*, unsigned, unsigned), sched_setattr(int, struct sched_attr*, unsigned), getpriority(int, unsigned), setpriority(int, unsigned, int);
 extern int strcmp(const char*, const char*);
 extern void* memset(void*, int, size_t);
+extern int setjmp(long*) __attribute__((returns_twice)), _setjmp(long*) __attribute__((returns_twice)), sigsetjmp(long*, int) __attribute__((returns_twice));
+extern void longjmp(long*, int) __attribute__((noreturn)), siglongjmp(long*, int) __attribute__((noreturn));
+extern void qsort(void*, size_t, size_t, int (*)(const void*, const void*));
+extern long syscall(long, ...);
 
 static long now(int clock) {
   struct timespec t;
@@ -501,5 +505,124 @@ int scheduling_attributes(void) {
   a.size = 40;
   errno = 0;
   CHECK(sched_setattr(0, &a, 0) == -1 && errno == E2BIG && a.size == 56);
+  return 0;
+}
+
+// Functions libc called that do not return to it: a longjmp over qsort to the function that called it, to one
+// further up, or to the callback another qsort waits for.
+static long g_out[32], g_middle[32];
+static int g_compared;
+static int by_value(const void* a, const void* b) { return *(const int*)a - *(const int*)b; }
+static int leaving(const void* a, const void* b) {
+  if (++g_compared == 3) longjmp(g_out, 0);
+  return by_value(a, b);
+}
+static int leaving_to_middle(const void* a, const void* b) {
+  if (++g_compared == 3) longjmp(g_middle, *(const int*)a + 100);
+  return by_value(a, b);
+}
+static int deeper(const void* a, const void* b) {
+  int v[] = {4, 3, 2, 1, *(const int*)a, *(const int*)b};
+  qsort(v, 6, sizeof(int), leaving);
+  return 0;
+}
+static int sorting_too(const void* a, const void* b) {
+  int v[] = {4, 3, 2, 1};
+  g_compared = 0;
+  const int r = setjmp(g_middle);
+  if (!r) qsort(v, 4, sizeof(int), leaving_to_middle);
+  return r > 100 && r <= 104 ? by_value(a, b) : 0;
+}
+int left_callbacks(void) {
+  const double half = getpid() * 0.5;
+  for (int round = 0; round < 200; ++round) {
+    int v[] = {5, 2, 8, 1, 7, 3, 6, 4};
+    g_compared = 0;
+    int r = setjmp(g_out);
+    if (!r) {
+      qsort(v, 8, sizeof(int), leaving);
+      return __LINE__;
+    }
+    CHECK(r == 1 && g_compared == 3);
+    g_compared = 0;
+    r = _setjmp(g_out);
+    if (!r) {
+      qsort(v, 8, sizeof(int), deeper);
+      return __LINE__;
+    }
+    CHECK(r == 1 && g_compared == 3 && half == getpid() * 0.5);
+    int w[] = {5, 2, 8, 1, 7, 3, 6, 4};
+    qsort(w, 8, sizeof(int), sorting_too);
+    for (int i = 0; i < 8; ++i) CHECK(w[i] == i + 1);
+  }
+  return 0;
+}
+
+// Handlers left by siglongjmp, however the signal came, with the mask sigsetjmp saved, or as it is in the handler.
+static long* g_to;
+static void leave_handler(int sig, struct siginfo* info, void* context) {
+  (void)info, (void)context;
+  g_count = g_count + 1;
+  siglongjmp(g_to, sig);
+}
+static long send_to_me(int how, int sig) {
+  if (how == 0) return raise(sig);
+  if (how == 1) return kill(getpid(), sig);
+#if defined(__aarch64__)
+  register long number __asm__("x8") = 131, pid __asm__("x0") = getpid(), tid __asm__("x1") = gettid(), s __asm__("x2") = sig;
+  __asm__ volatile("svc #0" : "+r"(pid) : "r"(number), "r"(tid), "r"(s) : "memory");
+  return pid;
+#else
+  return syscall(234, (long)getpid(), (long)gettid(), (long)sig);
+#endif
+}
+static int blocked(int sig) {
+  unsigned long mask = 0;
+  sigprocmask(SIG_BLOCK, NULL, &mask);
+  return (mask & bit(sig)) != 0;
+}
+int left_handlers(void) {
+  struct sigaction old, old2, act = {4 /* SA_SIGINFO */, leave_handler, 0, NULL};
+  const unsigned long one = bit(SIGUSR1), two = bit(SIGUSR2);
+  CHECK(sigaction(SIGUSR1, &act, &old) == 0);
+  g_to = g_out;
+  for (int round = 0; round < 60; ++round) {
+    const int how = round % 3;
+    g_count = 0;
+    int r = sigsetjmp(g_out, 1);
+    if (!r) {
+      send_to_me(how, SIGUSR1);
+      usleep(1000000);
+      return __LINE__;
+    }
+    CHECK(r == SIGUSR1 && g_count == 1 && !blocked(SIGUSR1));
+    r = how ? _setjmp(g_out) : sigsetjmp(g_out, 0);
+    if (!r) {
+      send_to_me(how, SIGUSR1);
+      usleep(1000000);
+      return __LINE__;
+    }
+    CHECK(r == SIGUSR1 && g_count == 2 && blocked(SIGUSR1));
+    CHECK(sigprocmask(SIG_UNBLOCK, &one, NULL) == 0);
+  }
+  // A signal that waits comes when longjmp puts the mask back, before setjmp returns; its handler may lead elsewhere.
+  handle(SIGUSR2, &old2);
+  int r = setjmp(g_out);
+  if (!r) {
+    CHECK(sigprocmask(SIG_BLOCK, &two, NULL) == 0 && raise(SIGUSR2) == 0 && g_count == 0);
+    longjmp(g_out, 5);
+  }
+  CHECK(r == 5 && g_count == 1 && g_sig == SIGUSR2 && !blocked(SIGUSR2));
+  CHECK(sigaction(SIGUSR2, &act, NULL) == 0);
+  g_to = g_middle;
+  g_count = 0;
+  r = setjmp(g_middle);
+  if (!r) {
+    if (setjmp(g_out)) return __LINE__;
+    CHECK(sigprocmask(SIG_BLOCK, &two, NULL) == 0 && raise(SIGUSR2) == 0 && g_count == 0);
+    longjmp(g_out, 5);
+  }
+  CHECK(r == SIGUSR2 && g_count == 1 && !blocked(SIGUSR2));
+  CHECK(sigaction(SIGUSR1, &old, NULL) == 0 && sigaction(SIGUSR2, &old2, NULL) == 0);
   return 0;
 }

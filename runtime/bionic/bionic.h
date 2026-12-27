@@ -175,6 +175,10 @@ void attach(Process process);
 // an elf::Linker's ImportResolver.
 void* lookup(std::string_view name);
 
+// A system call made without libc's functions (syscall(), SVC #0 of AArch64 code), by its number on x86_64 or
+// arm64: the result, or -errno. `function` gives libc's functions as that code has them (its own structures).
+int64_t system_call(int64_t number, const uint64_t args[6], bool arm64, uintptr_t (*function)(std::string_view name));
+
 // Whether `name` is one of the libraries the shims stand for (libc.so, libm.so, libdl.so,
 // liblog.so and libz.so, by DT_NEEDED name or path): the Linker satisfies such a dependency with the host.
 bool is_system_library(std::string_view name);

@@ -14,6 +14,14 @@ namespace aa::arm64 {
 // environment), or data (__fe_dfl_env).
 uintptr_t guest_override(std::string_view name);
 
+// The system calls of that code. SVC #3 is longjmp (X0 the buffer, W1 the value): the frame it leads to may be
+// one of an outer nesting level, below host functions. SVC #4: sigsetjmp's signal mask, when word 0 asks for it.
+constexpr uint32_t kLongjmpSvc = 3, kSaveMaskSvc = 4;
+// jmp_buf, inside bionic's 32 words: the savemask, the mask, X19-X30, SP, D8-D15.
+struct GuestJmpBuf {
+  uint64_t save_mask, mask, x19[12], sp, d8[8];
+};
+
 // Whether the import `name` returns a structure in memory (larger than 16 bytes): AAPCS64 passes
 // the result's address in X8, System V as a hidden first argument (mallinfo).
 bool guest_indirect_result(std::string_view name);
