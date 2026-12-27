@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -815,4 +816,100 @@ TEST(animated_image_hostile_files) {
     auto canvas = SkCanvas::MakeRasterDirect(SkImageInfo::Make(4, 4, kRGBA_8888_SkColorType, kPremul_SkAlphaType), p.data(), 16);
     for (int64_t t = 1; t < 12; ++t) drawable->draw(canvas.get(), t * 100000 * kMs);
   }
+}
+
+// --- Bitmap.compress to WebP -------------------------------------------------------------------------
+
+namespace {
+
+// The names of the chunks of a WebP file, checked against its size; "?" when they do not fit.
+std::string chunks(const Bytes& f) {
+  auto word = [&](size_t at) { return uint32_t(f[at]) | uint32_t(f[at + 1]) << 8 | uint32_t(f[at + 2]) << 16 | uint32_t(f[at + 3]) << 24; };
+  if (f.size() < 12 || std::string(f.begin(), f.begin() + 4) != "RIFF" || word(4) + 8 != f.size()) return "?";
+  std::string names;
+  size_t at = 12;
+  while (at + 8 <= f.size()) {
+    names += std::string(f.begin() + std::ptrdiff_t(at), f.begin() + std::ptrdiff_t(at + 4)) + ",";
+    at += 8 + word(at + 4) + (word(at + 4) & 1);
+  }
+  return at == f.size() ? names : "?";
+}
+
+}  // namespace
+
+// FFmpeg 9.0.2 and Pillow 12.2.0 read the lossless file of `straight` as the same pixels too.
+TEST(image_animation_encode_webp) {
+  using aa::bridge::encode_webp;
+  using aa::bridge::WebpCompression;
+  const EncodedImage::Size size{61, 43};
+  std::mt19937 random(27);
+  // Smooth colours, with an alpha that goes from 0 to 255; then the same premultiplied and opaque.
+  Pixels straight, premultiplied, opaque;
+  for (int y = 0; y < size.height; ++y) {
+    for (int x = 0; x < size.width; ++x) {
+      const uint32_t c[3] = {uint32_t(x * 4), uint32_t(y * 5), uint32_t(x + y) + random() % 8};
+      const uint32_t a = std::min(255u, uint32_t(x * 6));
+      opaque.push_back(c[0] | c[1] << 8 | c[2] << 16 | 0xFF000000u);
+      straight.push_back(a == 0 ? 0 : (opaque.back() & 0xFFFFFF) | a << 24);
+      auto times = [&](uint32_t v) { return (v * a + 127) / 255; };
+      premultiplied.push_back(times(c[0]) | times(c[1]) << 8 | times(c[2]) << 16 | a << 24);
+    }
+  }
+  auto encode = [&](const Pixels& p, EncodedImage::Alpha alpha, WebpCompression c, int quality) {
+    return encode_webp(p.data(), size, size_t(size.width) * 4, alpha, c, quality);
+  };
+  auto decoded = [&](const Bytes& file, EncodedImage::Alpha alpha) {
+    Pixels p(size_t(size.width) * size_t(size.height));
+    auto image = open(file);
+    CHECK(image != nullptr);
+    CHECK((image->size() == size));
+    CHECK(image->decode(0, size, alpha, p.data(), size_t(size.width) * 4) == CodecResult::kSuccess);
+    return p;
+  };
+  constexpr auto kStraight = EncodedImage::Alpha::kUnpremultiplied;
+  constexpr auto kPremultiplied = EncodedImage::Alpha::kPremultiplied;
+  for (int quality : {0, 75, 100}) {
+    const Bytes file = encode(straight, kStraight, WebpCompression::kLossless, quality);
+    CHECK_EQ(chunks(file), std::string("VP8X,ICCP,VP8L,"));  // the sRGB profile of the bitmap
+    CHECK(decoded(file, kStraight) == straight);
+    // Premultiplied colours are divided by their alpha first, to the nearest (either one of a tie).
+    const Pixels divided = decoded(encode(premultiplied, kPremultiplied, WebpCompression::kLossless, quality), kStraight);
+    for (size_t i = 0; i < divided.size(); ++i) {
+      const int a = int(premultiplied[i] >> 24);
+      CHECK_EQ(int(divided[i] >> 24), a);
+      for (int shift = 0; shift < 24; shift += 8) {
+        CHECK(std::abs(int(divided[i] >> shift & 0xFF) * a - int(premultiplied[i] >> shift & 0xFF) * 255) * 2 <= a);
+      }
+    }
+  }
+  size_t before = 0;
+  int64_t worst = INT64_MAX;
+  for (int quality : {0, 30, 60, 90, 100}) {
+    const Bytes file = encode(opaque, kStraight, WebpCompression::kLossy, quality);
+    CHECK_EQ(chunks(file), std::string("VP8X,ICCP,VP8 ,"));
+    const Pixels p = decoded(file, kStraight);
+    int64_t error = 0;
+    for (size_t i = 0; i < p.size(); ++i) {
+      for (int shift = 0; shift < 32; shift += 8) {
+        const int d = int(p[i] >> shift & 0xFF) - int(opaque[i] >> shift & 0xFF);
+        error += d * d;
+      }
+    }
+    CHECK(file.size() > before);
+    CHECK(error < worst);
+    before = file.size(), worst = error;
+  }
+  CHECK(worst < int64_t(opaque.size()) * 3 * 16);  // 36 dB at least at the best quality
+  // The alpha of a lossy picture has its own chunk, without loss.
+  const Bytes lossy = encode(straight, kStraight, WebpCompression::kLossy, 50);
+  CHECK_EQ(chunks(lossy), std::string("VP8X,ICCP,ALPH,VP8 ,"));
+  const Pixels back = decoded(lossy, kStraight);
+  for (size_t i = 0; i < back.size(); ++i) CHECK_EQ(back[i] >> 24, straight[i] >> 24);
+  // The largest side, and what is refused.
+  const Pixels line(16384, 0xFF00FF00u);
+  CHECK_EQ(open(encode_webp(line.data(), {16383, 1}, 16383 * 4, kStraight, WebpCompression::kLossless, 0))->size().width, 16383);
+  CHECK(encode_webp(line.data(), {16384, 1}, 16384 * 4, kStraight, WebpCompression::kLossless, 0).empty());
+  CHECK(encode_webp(line.data(), {1, 16384}, 4, kStraight, WebpCompression::kLossy, 0).empty());
+  CHECK(encode_webp(line.data(), {0, 1}, 4, kStraight, WebpCompression::kLossy, 50).empty());
+  CHECK(encode_webp(line.data(), {4, 1}, 15, kStraight, WebpCompression::kLossy, 50).empty());
 }

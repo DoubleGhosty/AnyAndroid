@@ -61,3 +61,14 @@ images : WebP coupé, ImageDecoder qui accepte : 64x48
 images : WebP coupé dans son en-tête : DecodeException (Failed to create image decoder with message 'unimplemented'Input contained an error.)
 images : région d'un WebP : 20x20, identique true, impaire 21x21, par 2 10x10, au bord 10x10 #00000000 true
 images : région d'un GIF : IOException (Image format not supported)
+images : WEBP 0 : true VP8X ICCP VP8, 33x17 image/webp, couleurs exactes false, alpha exact true ; true VP8X ICCP ALPH VP8, 33x17 image/webp, couleurs exactes false, alpha exact true
+images : WEBP 90 : true VP8X ICCP VP8, 33x17 image/webp, couleurs exactes false, alpha exact true ; true VP8X ICCP ALPH VP8, 33x17 image/webp, couleurs exactes false, alpha exact true
+images : WEBP 100 : true VP8X ICCP VP8L, 33x17 image/webp, couleurs exactes true, alpha exact true ; true VP8X ICCP VP8L, 33x17 image/webp, couleurs exactes true, alpha exact true
+images : WEBP_LOSSY 0 : true VP8X ICCP VP8, 33x17 image/webp, couleurs exactes false, alpha exact true ; true VP8X ICCP ALPH VP8, 33x17 image/webp, couleurs exactes false, alpha exact true
+images : WEBP_LOSSY 90 : true VP8X ICCP VP8, 33x17 image/webp, couleurs exactes false, alpha exact true ; true VP8X ICCP ALPH VP8, 33x17 image/webp, couleurs exactes false, alpha exact true
+images : WEBP_LOSSY 100 : true VP8X ICCP VP8, 33x17 image/webp, couleurs exactes false, alpha exact true ; true VP8X ICCP ALPH VP8, 33x17 image/webp, couleurs exactes false, alpha exact true
+images : WEBP_LOSSLESS 0 : true VP8X ICCP VP8L, 33x17 image/webp, couleurs exactes true, alpha exact true ; true VP8X ICCP VP8L, 33x17 image/webp, couleurs exactes true, alpha exact true
+images : WEBP_LOSSLESS 90 : true VP8X ICCP VP8L, 33x17 image/webp, couleurs exactes true, alpha exact true ; true VP8X ICCP VP8L, 33x17 image/webp, couleurs exactes true, alpha exact true
+images : WEBP_LOSSLESS 100 : true VP8X ICCP VP8L, 33x17 image/webp, couleurs exactes true, alpha exact true ; true VP8X ICCP VP8L, 33x17 image/webp, couleurs exactes true, alpha exact true
+images : WebP, qualités 0, 50 et 90 de plus en plus grandes : true
+images : compress refusé : côté de 16384, ALPHA_8, flux qui lève : false true, JPEG false false, PNG false false, WEBP false false, WEBP_LOSSY false false, WEBP_LOSSLESS false false

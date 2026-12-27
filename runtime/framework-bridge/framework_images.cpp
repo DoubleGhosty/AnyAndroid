@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "bionic/bionic.h"
+#include "common/log.h"
 #include "dex-engine/jni.h"
 
 #include "framework-bridge/framework_images.h"
@@ -1196,25 +1197,47 @@ void register_bitmap(rt::NativeRegistry& r) {
     return 0;
   });
 
-  // Bitmap_compress: JPEG and PNG encoded, then written to the stream through tempStorage;
-  // false when the format has no encoder here (WEBP*: WIC has no WebP encoder) or it fails.
+  // Bitmap_compress and Bitmap::compress (hwui): JPEG and PNG encoded by the platform, WebP by
+  // Skia's encoder and libwebp, then written to the stream through tempStorage. False for an ALPHA_8
+  // bitmap, which no format holds sensibly, when the encoder fails, or when the stream throws:
+  // SkJavaOutputStream::write clears the exception.
   r.bind(bm, "nativeCompress", "(JIILjava/io/OutputStream;[B)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto b = bitmap(rt, a.i64(0));
     int32_t format = a.i32(2), quality = a.i32(3);
     Handle stream = a.h(4), storage = a.h(5);
-    constexpr int32_t kJpeg = 0, kPng = 1;  // Bitmap.CompressFormat nativeInt
-    if (format != kJpeg && format != kPng) return rt::ret_bool(false);
-    std::vector<uint32_t> colors;
+    // Bitmap.CompressFormat nativeInt; 1 is PNG, 3 WEBP_LOSSY.
+    constexpr int32_t kJpeg = 0, kWebp = 2, kWebpLossless = 4;
+    if (format < kJpeg || format > kWebpLossless) return rt::ret_bool(false);
+    const bool is_webp = format >= kWebp;
+    auto alpha = EncodedImage::Alpha::kPremultiplied;
+    std::vector<uint32_t> colors;  // the bitmap's own pixels for WebP
     int32_t w, h;
     {
       std::lock_guard<std::mutex> guard(b->lock);
-      if (b->recycled) return rt::ret_bool(false);
+      if (b->recycled || b->config == kAlpha8) return rt::ret_bool(false);
       w = b->width, h = b->height;
-      colors.resize(size_t(w) * size_t(h));
-      read_colors(*b, 0, 0, w, h, colors.data(), size_t(w));
+      const size_t count = size_t(w) * size_t(h);
+      if (is_webp) {
+        const std::vector<uint32_t>& own = b->pixels->data;
+        if (own.size() < count) return rt::ret_bool(false);
+        colors.assign(own.begin(), own.begin() + std::ptrdiff_t(count));
+        if (!b->is_premultiplied || !b->has_alpha) alpha = EncodedImage::Alpha::kUnpremultiplied;
+      } else {
+        colors.resize(count);
+        read_colors(*b, 0, 0, w, h, colors.data(), size_t(w));
+      }
     }
-    std::vector<uint8_t> bytes = encode_with_platform_codec(format == kJpeg ? EncodedFormat::kJpeg : EncodedFormat::kPng,
-                                                            quality, uint32_t(w), uint32_t(h), colors.data());
+    std::vector<uint8_t> bytes;
+    if (is_webp) {
+      // WEBP at 100 is lossless, 75 being the effort.
+      const bool lossless = format == kWebpLossless || (format == kWebp && quality >= 100);
+      bytes = encode_webp(colors.data(), {w, h}, size_t(w) * 4, alpha,
+                          lossless ? WebpCompression::kLossless : WebpCompression::kLossy,
+                          format == kWebp && lossless ? 75 : quality);
+    } else {
+      bytes = encode_with_platform_codec(format == kJpeg ? EncodedFormat::kJpeg : EncodedFormat::kPng, quality, uint32_t(w),
+                                         uint32_t(h), colors.data());
+    }
     if (bytes.empty()) return rt::ret_bool(false);
     rt::ArrayObject& temp = rt.array(storage, "byte[]");
     size_t cap = temp.length;
@@ -1222,7 +1245,13 @@ void register_bitmap(rt::NativeRegistry& r) {
     for (size_t at = 0; at < bytes.size(); at += cap) {
       size_t n = std::min(cap, bytes.size() - at);
       std::memcpy(rt.array(storage, "byte[]").data.data(), bytes.data() + at, n);
-      rt.call_virtual(stream, "write", "([BII)V", {storage, 0, uint32_t(n)});
+      try {
+        rt.call_virtual(stream, "write", "([BII)V", {storage, 0, uint32_t(n)});
+      } catch (const rt::JavaThrow& thrown) {
+        const rt::Object* e = rt.object(thrown.exception);
+        log::warn("images", "Bitmap.compress : le flux a levé " + (e ? std::string(e->klass->descriptor) : std::string("?")));
+        return rt::ret_bool(false);
+      }
     }
     return rt::ret_bool(true);
   });

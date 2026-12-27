@@ -1,6 +1,6 @@
 // GIF and WebP files, still or animated, by the decoders of Android 17 (Skia's SkWuffsCodec and
 // SkWebpCodec behind SkAndroidCodec, runtime/third_party/skia): opening the bytes, what the file
-// says of itself and of each of its images, and the pixels of any image at any smaller size.
+// says of itself and of each of its images, and the pixels of any image at any smaller size. And the WebP encoder.
 //
 // Nothing here depends on the Java runtime: BitmapFactory, BitmapRegionDecoder, ImageDecoder,
 // AnimatedImageDrawable and Movie use it through the bridge, and AImageDecoder (libjnigraphics)
@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 class SkAndroidCodec;
 
@@ -133,5 +134,13 @@ class EncodedImage {
   explicit EncodedImage(std::unique_ptr<SkAndroidCodec> codec);
   std::unique_ptr<SkAndroidCodec> codec_;
 };
+
+// SkWebpEncoder: an image as a WebP file with its sRGB profile, from rows of `row_bytes` bytes of R,
+// G, B, A in sRGB. `quality`, 0 to 100: of the image when lossy; the effort when lossless, which
+// keeps every colour but that of the transparent pixels. Empty when it cannot be done: more than
+// 16383 pixels on a side (WEBP_MAX_DIMENSION), short rows, no memory.
+enum class WebpCompression { kLossy, kLossless };
+std::vector<uint8_t> encode_webp(const void* pixels, EncodedImage::Size size, size_t row_bytes, EncodedImage::Alpha alpha,
+                                 WebpCompression compression, int32_t quality);
 
 }  // namespace aa::bridge

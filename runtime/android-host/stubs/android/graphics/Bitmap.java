@@ -2,8 +2,8 @@ package android.graphics;
 
 // Declaration of the framework class for javac only (see ../../../README.md).
 public final class Bitmap {
-  public enum Config { ARGB_8888 }
-  public enum CompressFormat { JPEG, PNG }
+  public enum Config { ALPHA_8, ARGB_8888 }
+  public enum CompressFormat { JPEG, PNG, WEBP, WEBP_LOSSY, WEBP_LOSSLESS }
 
   public static Bitmap createBitmap(int width, int height, Config config) {
     throw new RuntimeException("stub");

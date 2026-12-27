@@ -22,7 +22,7 @@ import java.util.zip.CRC32;
  * BitmapRegionDecoder and ImageDecoder, on a PNG and a JPEG that Bitmap.compress writes here.
  * Sizes and sampling, inBitmap, densities, a file descriptor read twice, regions inside and across
  * the edge of the image, target size, crop, EXIF orientation and post-processing; then a GIF and a
- * WebP, whole, reduced and cut. The PNG's
+ * WebP, whole, reduced and cut; then Bitmap.compress to WebP. The PNG's
  * colours are exact; the JPEG's are compared within 6 levels. One line per check.
  */
 public final class ImagesProbe {
@@ -180,6 +180,72 @@ public final class ImagesProbe {
           + size(decode(webp, null));
     });
     gifAndWebp(file("image-48x32.gif"), file("image-64x48.webp"));
+    compressWebp(original);
+  }
+
+  /** The chunks of a WebP file, "?" when they do not fill it. */
+  private static String chunks(byte[] f) {
+    ByteBuffer b = ByteBuffer.wrap(f).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+    StringBuilder s = new StringBuilder();
+    int at = 12;
+    for (; at + 8 <= f.length; at += 8 + (b.getInt(at + 4) + 1) / 2 * 2) {
+      s.append(s.length() == 0 ? "" : " ").append(new String(f, at, 4, java.nio.charset.StandardCharsets.US_ASCII).trim());
+    }
+    return at == f.length && b.getInt(4) + 8 == f.length ? s.toString() : "?";
+  }
+
+  /** Bitmap.compress to WebP: what is written, and read again by BitmapFactory. */
+  private static void compressWebp(Bitmap original) {
+    Bitmap clear = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+    clear.setPixels(new int[] {0x80FF0000, 0x4000FF00, 0xFF0000FF}, 0, 3, 5, 5, 3, 1);
+    for (Bitmap.CompressFormat format : new Bitmap.CompressFormat[] {
+        Bitmap.CompressFormat.WEBP, Bitmap.CompressFormat.WEBP_LOSSY, Bitmap.CompressFormat.WEBP_LOSSLESS}) {
+      for (int quality : new int[] {0, 90, 100}) {
+        check(format + " " + quality, () -> {
+          StringBuilder s = new StringBuilder();
+          for (Bitmap b : new Bitmap[] {original, clear}) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            boolean done = b.compress(format, quality, out);
+            BitmapFactory.Options o = options(1);
+            Bitmap back = decode(out.toByteArray(), o);
+            int[] before = new int[W * H], after = new int[W * H];
+            b.getPixels(before, 0, W, 0, 0, W, H);
+            back.getPixels(after, 0, W, 0, 0, W, H);
+            boolean alpha = true;
+            for (int i = 0; i < before.length; i++) alpha &= before[i] >>> 24 == after[i] >>> 24;
+            s.append(s.length() == 0 ? "" : " ; ").append(done).append(' ').append(chunks(out.toByteArray())).append(", ")
+                .append(size(back)).append(' ').append(o.outMimeType).append(", couleurs exactes ")
+                .append(Arrays.equals(before, after)).append(", alpha exact ").append(alpha);
+          }
+          return s.toString();
+        });
+      }
+    }
+    check("WebP, qualités 0, 50 et 90 de plus en plus grandes", () -> {
+      int[] sizes = new int[3];
+      for (int i = 0; i < 3; i++) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        original.compress(Bitmap.CompressFormat.WEBP_LOSSY, new int[] {0, 50, 90}[i], out);
+        sizes[i] = out.size();
+      }
+      return "" + (sizes[0] < sizes[1] && sizes[1] < sizes[2]);
+    });
+    check("compress refusé : côté de 16384, ALPHA_8, flux qui lève", () -> {
+      Bitmap wide = Bitmap.createBitmap(16384, 1, Bitmap.Config.ARGB_8888), mask = Bitmap.createBitmap(4, 4, Bitmap.Config.ALPHA_8);
+      java.io.OutputStream full = new java.io.OutputStream() {
+        @Override
+        public void write(int b) throws java.io.IOException {
+          throw new java.io.IOException("plein");
+        }
+      };
+      StringBuilder s = new StringBuilder();
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      s.append(wide.compress(Bitmap.CompressFormat.WEBP, 100, out)).append(' ').append(wide.compress(Bitmap.CompressFormat.PNG, 0, out));
+      for (Bitmap.CompressFormat format : Bitmap.CompressFormat.values()) {
+        s.append(", ").append(format).append(' ').append(mask.compress(format, 50, out)).append(' ').append(original.compress(format, 50, full));
+      }
+      return s.toString();
+    });
   }
 
   private static byte[] file(String name) throws Throwable {

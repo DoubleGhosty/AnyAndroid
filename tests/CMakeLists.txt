@@ -493,7 +493,8 @@ if(AA_LIBCORE_DIR)
       # inSampleSize, inBitmap, densities, a descriptor read twice), BitmapRegionDecoder (regions
       # inside, across the edge and outside, into an inBitmap) and ImageDecoder (target size, crop,
       # the eight EXIF orientations, PostProcessor, allocation limit); GIF and WebP by Skia's
-      # decoders: sizes, regions, cut files and OnPartialImageListener.
+      # decoders: sizes, regions, cut files and OnPartialImageListener; Bitmap.compress to WebP,
+      # read again, and what it refuses.
       set(image_push --push ${E}/data/media/image-48x32.gif=/data/local/tmp/image-48x32.gif
           --push ${E}/data/media/image-64x48.webp=/data/local/tmp/image-64x48.webp)
       aa_e2e(host-images CODE 0 GOLDEN host-images.txt
