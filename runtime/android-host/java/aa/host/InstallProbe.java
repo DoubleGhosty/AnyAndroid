@@ -121,10 +121,8 @@ public final class InstallProbe {
     System.out.println("installation : session créée");
     Object session = installer.getClass().getMethod("openSession", int.class).invoke(installer, id);
     Method openWrite = session.getClass().getMethod("openWrite", String.class, long.class, long.class);
-    long size = 0;
     for (int i = 0; i < apks.size(); i++) {
       File apk = apks.get(i);
-      size += apk.length();
       // The names of the parts are the installer's own.
       String name = apks.size() == 1 && inherit == null ? "base.apk" : i + ".apk";
       try (InputStream in = new FileInputStream(apk);
@@ -136,7 +134,8 @@ public final class InstallProbe {
       Reflect.call(session, "setStagingProgress", (i + 1f) / apks.size());
     }
     String[] names = (String[]) session.getClass().getMethod("getNames").invoke(session);
-    System.out.println("installation : " + size + " octets écrits, fichiers " + String.join(",", names));
+    // Not their size: the signed samples' depends on the keys the build makes.
+    System.out.println("installation : écrite, fichiers " + String.join(",", names));
     android.content.Intent intent = new android.content.Intent(ACTION);
     Reflect.call(intent, "setPackage", (String) Reflect.call(app, "getPackageName"));
     Object pending = Class.forName("android.app.PendingIntent")
