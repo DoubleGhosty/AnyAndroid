@@ -298,7 +298,7 @@ int AA_SYSV bi_timer_create(int clock_id, const Sigevent* asked, void** out) {
     if (tid && cpu_clock_nanos(int(~tid << 3 | 6)) < 0) return fail(kEINVAL);  // not a thread of ours
     expire = [e, tid, creator, sig = event.signo, value = event.value](int64_t count) {
       send(e, count, [&] {
-        if (signal_from_timer(tid, creator, sig, kSiTimer, value, e) != 0) e->queued = false;
+        if (signal_from_kernel(tid, creator, sig, kSiTimer, value, e) != 0) e->queued = false;
       });
     };
   }
@@ -379,7 +379,7 @@ Timer& interval_timer(int which) {
     if (w == 2) clock.kind = Clock::kCpu, clock.id = 2;
     return new Timer(clock, [w](int64_t) {
       const int sig = w == 0 ? kSigAlrm : w == 1 ? kSigVtalrm : kSigProf;
-      signal_from_timer(0, w ? busiest_thread() : g_real_owner.load(), sig, kSiKernel, 0, nullptr);
+      signal_from_kernel(0, w ? busiest_thread() : g_real_owner.load(), sig, kSiKernel, 0, nullptr);
     });
   };
   static Timer* const all[3] = {make(0), make(1), make(2)};

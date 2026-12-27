@@ -215,7 +215,7 @@ bool ignored_by_default(int sig) {
 [[noreturn]] void terminate_by(int sig, int code) {
   aa::log::print_error("F/libc: Fatal signal %d (%s), code %d in tid %lu\n", sig, name_of(sig), code,
                        GetCurrentThreadId());
-  TerminateProcess(GetCurrentProcess(), UINT(128 + sig));
+  TerminateProcess(GetCurrentProcess(), kKilledBySignal | UINT(sig));
   for (;;) {
   }
 }
@@ -604,7 +604,16 @@ int AA_SYSV bi_raise(int sig) {
 // kill: this process (its pid, 0, -1: its group, everyone it may signal); another one: EPERM.
 int AA_SYSV bi_kill(int pid, int sig) {
   if (pid != 0 && pid != -1 && pid != int(GetCurrentProcessId()) && pid != -int(GetCurrentProcessId())) {
-    return fail(1);  // EPERM
+    if (sig < 0 || sig > kNsig) return fail(kEINVAL);
+    if (pid > 0 && signal_child(pid, sig)) return 0;
+    const HANDLE other = pid > 0 ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(pid)) : nullptr;
+    bool there = pid > 0 && !other && GetLastError() == ERROR_ACCESS_DENIED;
+    if (other) {  // one that has ended is there as long as someone holds it
+      DWORD code = 0;
+      there = GetExitCodeProcess(other, &code) && code == STILL_ACTIVE;
+      CloseHandle(other);
+    }
+    return fail(there ? kEPERM : kESRCH);
   }
   int e = send(0, sig, kSiUser, 0);
   return e ? fail(e) : 0;
@@ -954,10 +963,11 @@ int64_t interruptible_sleep(int64_t nanos) { return sleep_through(nanos); }
 
 // The kernel has no calling thread: a signal for the process goes to `first` if it allows it (the thread
 // that set the timer, or the busiest one), else to any thread that does.
-int signal_from_timer(uint32_t tid, uint32_t first, int sig, int32_t code, uint64_t value,
-                      std::shared_ptr<TimerEvent> timer) {
+int signal_from_kernel(uint32_t tid, uint32_t first, int sig, int32_t code, uint64_t value,
+                       std::shared_ptr<TimerEvent> timer, int about) {
   if (sig == kSigKill) terminate_by(sig, code);
   Pending p{code, value, std::move(timer)};
+  if (about) p.id = about;
   std::shared_ptr<ThreadSignals> target;
   {
     Hold guard(g_lock);
@@ -985,6 +995,12 @@ int signal_from_timer(uint32_t tid, uint32_t first, int sig, int32_t code, uint6
   }
   pending_changed();
   return 0;
+}
+bool signal_ignored_by_default(int sig) { return ignored_by_default(sig); }
+bool child_signal_ignored() {
+  constexpr int32_t kNoZombies = 2;  // SA_NOCLDWAIT
+  Hold guard(g_lock);
+  return g_actions[17].handler == kSigIgn || (g_actions[17].sa_flags & kNoZombies);
 }
 std::vector<uint32_t> signal_threads() {
   std::vector<uint32_t> out;

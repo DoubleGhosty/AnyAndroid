@@ -122,38 +122,57 @@ unsigned AA_SYSV bi_umask_chk(unsigned mask) {
   return bi_umask(mask);
 }
 
-// exec: this process cannot become another program (one Windows process, ADR-003) and has no
-// children to do it in (fork: ENOSYS). A file that cannot be run gets execve's error, any other
-// ENOSYS, as posix_spawn.
-int AA_SYSV bi_execve(const char* path, char* const*, char* const*) {
-  return on_vfs(-1, [&](vfs::Vfs& v) -> int {
+// exec: a program of the application is replaced (children.cpp); an application's process cannot become
+// another program (ADR-003) and has no fork to do it in (ENOSYS), but posix_spawn. A file that cannot be run
+// gets execve's error.
+int AA_SYSV bi_execve(const char* path, char* const* argv, char* const* envp) {
+  const std::string file = on_vfs(std::string(), [&](vfs::Vfs& v) {
     if (!path) throw vfs::VfsError{kEFAULT, "execve"};
     const std::string p = absolute(path);
     if (v.stat(p, true).type != vfs::NodeType::kFile) throw vfs::VfsError{kEACCES, p};
-    throw vfs::VfsError{kENOSYS, p};
+    return p;
   });
+  return file.empty() ? -1 : fail(replace_program(file, argv, envp));
 }
 int AA_SYSV bi_execv(const char* path, char* const* argv) { return bi_execve(path, argv, nullptr); }
 // execvpe (exec.cpp): a name without '/' is looked for in PATH.
 int AA_SYSV bi_execvpe(const char* name, char* const* argv, char* const* envp) {
-  if (!name || !*name) return fail(kENOENT);
-  if (std::strchr(name, '/')) return bi_execve(name, argv, envp);
-  std::string path = environment_value("PATH").value_or(
-      "/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/apex/com.android.virt/bin:"
-      "/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin");  // _PATH_DEFPATH
-  path += ':';
-  bool refused = false;
-  for (size_t at = 0, colon; (colon = path.find(':', at)) != path.npos; at = colon + 1) {
-    const std::string dir = path.substr(at, colon - at);
-    bi_execve(((dir.empty() ? "." : dir) + "/" + name).c_str(), argv, envp);
-    const int e = error_number();
-    if (e == kEACCES) refused = true;
-    else if (e != kENOENT && e != kENOTDIR && e != kEISDIR && e != kELOOP && e != kENAMETOOLONG) return -1;
-  }
-  if (refused) set_errno(kEACCES);
-  return -1;
+  const int e = search_program(name, [&](const std::string& path) {
+    bi_execve(path.c_str(), argv, envp);
+    return error_number();
+  });
+  return fail(e);
 }
 int AA_SYSV bi_execvp(const char* name, char* const* argv) { return bi_execvpe(name, argv, nullptr); }
+// execl and its kin: the arguments end with a null pointer (execle's environment follows it).
+std::vector<char*> listed(const char* first, SysvVaList* ap) {
+  std::vector<char*> argv{const_cast<char*>(first)};
+  while (argv.back()) argv.push_back(reinterpret_cast<char*>(va_next_gp(ap)));
+  return argv;
+}
+int AA_SYSV bi_execl(const char* name, const char* first, ...) {
+  AA_SYSV_VA_START(ap, first);
+  const std::vector<char*> argv = listed(first, AA_SYSV_VA_PTR(ap));
+  AA_SYSV_VA_END(ap);
+  return bi_execve(name, argv.data(), nullptr);
+}
+int AA_SYSV bi_execle(const char* name, const char* first, ...) {
+  AA_SYSV_VA_START(ap, first);
+  const std::vector<char*> argv = listed(first, AA_SYSV_VA_PTR(ap));
+  auto* const envp = reinterpret_cast<char* const*>(va_next_gp(AA_SYSV_VA_PTR(ap)));
+  AA_SYSV_VA_END(ap);
+  return bi_execve(name, argv.data(), envp);
+}
+int AA_SYSV bi_execlp(const char* name, const char* first, ...) {
+  AA_SYSV_VA_START(ap, first);
+  const std::vector<char*> argv = listed(first, AA_SYSV_VA_PTR(ap));
+  AA_SYSV_VA_END(ap);
+  return bi_execvpe(name, argv.data(), nullptr);
+}
+int AA_SYSV bi_fexecve(int fd, char* const* argv, char* const* envp) {
+  const std::string path = on_vfs(std::string(), [&](vfs::Vfs& v) { return v.fd_path(fd); });
+  return path.empty() ? fail(kEBADF) : bi_execve(path.c_str(), argv, envp);
+}
 
 int AA_SYSV bi_fsync(int fd) {
   if (is_std(fd)) return 0;
@@ -271,6 +290,24 @@ int open_at(int dirfd, const char* path, int flags, uint32_t mode) {
   return opened < 0 ? fail(-opened) : opened;
 }
 int fd_open(const char* path, int flags, uint32_t mode) { return open_at(kAtFdCwd, path, flags, mode); }
+
+int search_program(const char* name, const std::function<int(const std::string&)>& attempt) {
+  if (!name || !*name) return kENOENT;
+  if (std::strchr(name, '/')) return attempt(name);
+  std::string path = environment_value("PATH").value_or(
+      "/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/apex/com.android.virt/bin:"
+      "/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin");  // _PATH_DEFPATH
+  path += ':';
+  bool refused = false;
+  int error = kENOENT;
+  for (size_t at = 0, colon; (colon = path.find(':', at)) != path.npos; at = colon + 1) {
+    const std::string dir = path.substr(at, colon - at);
+    error = attempt((dir.empty() ? "." : dir) + "/" + name);
+    if (error == kEACCES) refused = true;
+    else if (error != kENOENT && error != kENOTDIR && error != kEISDIR && error != kELOOP && error != kENAMETOOLONG) return error;
+  }
+  return refused ? kEACCES : error;
+}
 
 int64_t fd_read(int fd, void* buf, size_t n) {
   if (int64_t r = socket_read(fd, buf, n); r != -2) return r;
@@ -711,6 +748,10 @@ void add_files(Table& t) {
   t["execv"] = addr(&bi_execv);
   t["execvpe"] = addr(&bi_execvpe);
   t["execvp"] = addr(&bi_execvp);
+  t["execl"] = addr(&bi_execl);
+  t["execle"] = addr(&bi_execle);
+  t["execlp"] = addr(&bi_execlp);
+  t["fexecve"] = addr(&bi_fexecve);
   t["fsync"] = addr(&bi_fsync);
   t["fdatasync"] = addr(&bi_fsync);
   t["ftruncate"] = addr(&bi_ftruncate);

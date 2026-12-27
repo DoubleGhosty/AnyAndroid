@@ -4,6 +4,8 @@ sh : Cannot run program "sh": error=13, Permission denied
 1 : prêt arm64 argc=2 argv1=un argument constructeur=7 env=oui
 « bonjour moteur » → « = BONJOUR MOTEUR » puis «  »
 « cwd » → « = /data/local/tmp » puis «  »
+« enfant » → « = prêt arm64 argc=2 argv1=enfant constructeur=7 env=du parent ; état 0x600 » puis «  »
+« enfant tué » → « = prêt arm64 argc=2 argv1=enfant constructeur=7 env=du parent ; état 0xf » puis «  »
 sortie : fini
 erreur : au revoir sur stderr
 code : 42, exitValue 42
@@ -15,6 +17,10 @@ code : 5
 fin : prêt arm64 argc=2 argv1=fin constructeur=7 env=(absent)
 fin, code : 9
 exit, code : 3
+avant exec : prêt arm64 argc=1 argv1=- constructeur=7 env=(absent)
+après exec : prêt arm64 argc=2 argv1=un autre constructeur=7 env=(absent)
+après exec : fini
+après exec, code : 21
 détruit : prêt arm64 argc=1 argv1=- constructeur=7 env=(absent)
 détruit, code : 137
 terminé

@@ -13,7 +13,8 @@ import java.nio.charset.StandardCharsets;
  * line by line on its standard input and output, as an application drives a GTP engine shipped in
  * its lib directory; then its exit status, its standard error (separate, then merged), an end of
  * input, a destroy(), and the programs that stay refused (the system's tools, a name searched in
- * PATH) or do not exist.
+ * PATH) or do not exist. "enfant": the program starts another copy of itself with posix_spawn, spoken
+ * to by two pipes, which ends by its exit status, then by a signal.
  */
 public final class ExecProbe {
   private ExecProbe() {}
@@ -32,7 +33,7 @@ public final class ExecProbe {
     BufferedReader err = reader(p.getErrorStream());
     OutputStream in = p.getOutputStream();
     System.out.println("1 : " + out.readLine());
-    for (String command : new String[] {"bonjour moteur", "cwd"}) {
+    for (String command : new String[] {"bonjour moteur", "cwd", "enfant", "enfant tué"}) {
       in.write((command + "\n").getBytes(StandardCharsets.UTF_8));
       in.flush();
       System.out.println("« " + command + " » → « " + out.readLine() + " » puis « " + out.readLine() + " »");
@@ -65,6 +66,18 @@ public final class ExecProbe {
     exited.getOutputStream().write("exit\n".getBytes(StandardCharsets.UTF_8));
     exited.getOutputStream().flush();
     System.out.println("exit, code : " + exited.waitFor());
+
+    // exec: the program replaced by another, with the same streams, whose status is the process's.
+    Process replaced = new ProcessBuilder(exe).start();
+    BufferedReader rout = reader(replaced.getInputStream());
+    System.out.println("avant exec : " + rout.readLine());
+    replaced.getOutputStream().write("remplace\n".getBytes(StandardCharsets.UTF_8));
+    replaced.getOutputStream().flush();
+    System.out.println("après exec : " + rout.readLine());
+    replaced.getOutputStream().write("quit 21\n".getBytes(StandardCharsets.UTF_8));
+    replaced.getOutputStream().flush();
+    while ((line = rout.readLine()) != null) System.out.println("après exec : " + line);
+    System.out.println("après exec, code : " + replaced.waitFor());
 
     // destroy(): SIGKILL, 0x80 + 9.
     Process killed = new ProcessBuilder(exe).start();

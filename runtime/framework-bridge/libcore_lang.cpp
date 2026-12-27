@@ -262,8 +262,81 @@ std::optional<StdHandle> std_handle(int i, int32_t fd) {
   return h;
 }
 
-int32_t fork_and_exec(Runtime& rt, NativeArgs& a) {
+// The Windows process that runs `p` (elf-exec), with its streams; else null and execve's errno.
+HANDLE start_elf(const bionic::Program& p, int& error) {
   const LibcoreConfig& cfg = libcore_config();
+  error = kEACCES;
+  if (cfg.child_executable.empty()) return nullptr;
+  vfs::Vfs& v = libcore_vfs();
+  std::string path;
+  try {
+    path = v.resolve(p.path);
+  } catch (const vfs::VfsError& e) {
+    error = e.err;
+    return nullptr;
+  }
+  for (const char* system : {"/system/", "/apex/", "/vendor/", "/product/", "/system_ext/", "/odm/"}) {
+    if (path.rfind(system, 0) == 0) return nullptr;
+  }
+  if ((error = check_executable(v, path)) != 0) return nullptr;
+
+  std::wstring cmd = quote(cfg.child_executable) + L" elf-exec";
+  for (size_t i = 0; i < cfg.child_options.size(); ++i) {
+    if (cfg.child_options[i] == "--log-level" && i + 1 < cfg.child_options.size()) {  // keep stderr the program's
+      ++i;
+      continue;
+    }
+    cmd += L" " + quote(text::to_wide(cfg.child_options[i]));
+  }
+  if (!cfg.child_apk.empty()) cmd += L" --apk " + quote(text::to_wide(cfg.child_apk));
+  cmd += L" --uid " + std::to_wstring(cfg.uid);
+  cmd += L" --argv-hex " + text::to_wide(hex_of(p.arguments));
+  if (!p.environment.empty()) cmd += L" --env-hex " + text::to_wide(hex_of(p.environment));
+  if (!p.directory.empty()) cmd += L" --dir " + text::to_wide(hex_of({p.directory}));
+  cmd += L" " + quote(text::to_wide(path));
+
+  // Only its streams are inherited, not every inheritable handle of this process.
+  HANDLE streams[3];
+  std::vector<HANDLE> unique, made;
+  for (int i = 0; i < 3; ++i) {
+    streams[i] = p.streams[i];
+    if (!streams[i]) made.push_back(streams[i] = null_device(i > 0));
+    if (std::find(unique.begin(), unique.end(), streams[i]) == unique.end()) unique.push_back(streams[i]);
+  }
+  SIZE_T attr_size = 0;
+  InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
+  std::vector<uint8_t> attr_buf(attr_size);
+  auto* attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buf.data());
+  STARTUPINFOEXW si{};
+  si.StartupInfo.cb = sizeof(si);
+  si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  si.StartupInfo.hStdInput = streams[0];
+  si.StartupInfo.hStdOutput = streams[1];
+  si.StartupInfo.hStdError = streams[2];
+  const bool attrs_ok = InitializeProcThreadAttributeList(attrs, 1, 0, &attr_size) &&
+                        UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unique.data(),
+                                                  unique.size() * sizeof(HANDLE), nullptr, nullptr);
+  if (attrs_ok) si.lpAttributeList = attrs;
+  std::vector<wchar_t> line(cmd.begin(), cmd.end());
+  line.push_back(0);
+  PROCESS_INFORMATION pi{};
+  const BOOL started = CreateProcessW(cfg.child_executable.c_str(), line.data(), nullptr, nullptr, TRUE,
+                                      CREATE_NO_WINDOW | (attrs_ok ? EXTENDED_STARTUPINFO_PRESENT : 0), nullptr, nullptr,
+                                      &si.StartupInfo, &pi);
+  const DWORD failure = GetLastError();
+  if (attrs_ok) DeleteProcThreadAttributeList(attrs);
+  for (HANDLE h : made) CloseHandle(h);
+  if (!started) {
+    log::warn("process", "elf-exec : CreateProcess : erreur " + std::to_string(failure));
+    error = kEACCES;
+    return nullptr;
+  }
+  CloseHandle(pi.hThread);
+  log::info("process", "exécutable " + path + " démarré (pid " + std::to_string(pi.dwProcessId) + ")");
+  return pi.hProcess;
+}
+
+int32_t fork_and_exec(Runtime& rt, NativeArgs& a) {
   std::vector<std::string> prog = c_strings(rt, a.h(1), 1);  // 0: this
   if (prog.empty() || prog[0].empty()) throw_exec_error(rt, kENOENT);
   std::vector<std::string> argv = {prog[0]};
@@ -280,36 +353,15 @@ int32_t fork_and_exec(Runtime& rt, NativeArgs& a) {
   bool redirect_error = a.z(8);
 
   // A name without '/' is searched in PATH (execvpe): the system's directories, refused.
-  if (prog[0].find('/') == std::string::npos || cfg.child_executable.empty()) throw_exec_error(rt, kEACCES);
-  vfs::Vfs& v = libcore_vfs();
-  std::string path;
-  try {
-    path = v.resolve(vfs::Vfs::normalize(prog[0], dir.empty() || dir[0].empty() ? "/" : dir[0]));
-  } catch (const vfs::VfsError& e) {
-    throw_exec_error(rt, e.err);
-  }
-  for (const char* system : {"/system/", "/apex/", "/vendor/", "/product/", "/system_ext/", "/odm/"}) {
-    if (path.rfind(system, 0) == 0) throw_exec_error(rt, kEACCES);
-  }
-  if (int32_t err = check_executable(v, path)) throw_exec_error(rt, err);
+  if (prog[0].find('/') == std::string::npos) throw_exec_error(rt, kEACCES);
   if (inherit_env) {
     for (const auto& [k, val] : process_environment()) envp.push_back(k + "=" + val);
   }
-
-  std::wstring cmd = quote(cfg.child_executable) + L" elf-exec";
-  for (size_t i = 0; i < cfg.child_options.size(); ++i) {
-    if (cfg.child_options[i] == "--log-level" && i + 1 < cfg.child_options.size()) {  // keep stderr the program's
-      ++i;
-      continue;
-    }
-    cmd += L" " + quote(text::to_wide(cfg.child_options[i]));
-  }
-  if (!cfg.child_apk.empty()) cmd += L" --apk " + quote(text::to_wide(cfg.child_apk));
-  cmd += L" --uid " + std::to_wstring(cfg.uid);
-  cmd += L" --argv-hex " + text::to_wide(hex_of(argv));
-  if (!envp.empty()) cmd += L" --env-hex " + text::to_wide(hex_of(envp));
-  if (!dir.empty() && !dir[0].empty()) cmd += L" --dir " + text::to_wide(hex_of({dir[0]}));
-  cmd += L" " + quote(text::to_wide(path));
+  bionic::Program program;
+  program.path = vfs::Vfs::normalize(prog[0], dir.empty() || dir[0].empty() ? "/" : dir[0]);
+  program.arguments = std::move(argv);
+  program.environment = std::move(envp);
+  if (!dir.empty()) program.directory = dir[0];
 
   StdHandle std_handles[3];
   auto close_all = [&] {
@@ -336,49 +388,24 @@ int32_t fork_and_exec(Runtime& rt, NativeArgs& a) {
     std_handles[2].child = nullptr;
     child_err = std_handles[1].child;
   }
-  HANDLE inherited[3] = {std_handles[0].child, std_handles[1].child, child_err};
-  std::vector<HANDLE> unique;
-  for (HANDLE h : inherited) {
-    if (std::find(unique.begin(), unique.end(), h) == unique.end()) unique.push_back(h);
-  }
-  SIZE_T attr_size = 0;
-  InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
-  std::vector<uint8_t> attr_buf(attr_size);
-  auto* attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buf.data());
-  STARTUPINFOEXW si{};
-  si.StartupInfo.cb = sizeof(si);
-  si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-  si.StartupInfo.hStdInput = inherited[0];
-  si.StartupInfo.hStdOutput = inherited[1];
-  si.StartupInfo.hStdError = inherited[2];
-  // Only the three streams are inherited, not every inheritable handle of this process.
-  bool attrs_ok = InitializeProcThreadAttributeList(attrs, 1, 0, &attr_size) &&
-                  UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unique.data(),
-                                            unique.size() * sizeof(HANDLE), nullptr, nullptr);
-  if (attrs_ok) si.lpAttributeList = attrs;
-  std::vector<wchar_t> line(cmd.begin(), cmd.end());
-  line.push_back(0);
-  PROCESS_INFORMATION pi{};
-  BOOL started = CreateProcessW(cfg.child_executable.c_str(), line.data(), nullptr, nullptr, TRUE,
-                                CREATE_NO_WINDOW | (attrs_ok ? EXTENDED_STARTUPINFO_PRESENT : 0), nullptr, nullptr,
-                                &si.StartupInfo, &pi);
-  DWORD error = GetLastError();
-  if (attrs_ok) DeleteProcThreadAttributeList(attrs);
+  program.streams[0] = std_handles[0].child;
+  program.streams[1] = std_handles[1].child;
+  program.streams[2] = child_err;
+  int error = 0;
+  const HANDLE process = start_elf(program, error);
   for (StdHandle& h : std_handles) {
     if (h.child) CloseHandle(h.child);
     h.child = nullptr;
   }
-  if (!started) {
+  if (!process) {
     close_all();
-    log::warn("process", "elf-exec : CreateProcess : erreur " + std::to_string(error));
-    throw_exec_error(rt, kEACCES);
+    throw_exec_error(rt, error);
   }
-  CloseHandle(pi.hThread);
-  int32_t pid = int32_t(pi.dwProcessId);
+  const int32_t pid = int32_t(GetProcessId(process));
   auto outputs = std::make_shared<std::atomic<int>>(0);
   {
     std::lock_guard<std::mutex> guard(children().lock);
-    children().by_pid[pid] = Child{pi.hProcess, outputs};
+    children().by_pid[pid] = Child{process, outputs};
   }
   // Our ends as descriptors, returned in fds (-1 where the stream was not a pipe).
   for (int i = 0; i < 3; ++i) {
@@ -402,7 +429,6 @@ int32_t fork_and_exec(Runtime& rt, NativeArgs& a) {
     }
     std::memcpy(fds_array.data.data() + size_t(i) * 4, &out_fd, 4);
   }
-  log::info("process", "exécutable " + path + " démarré (pid " + std::to_string(pid) + ")");
   return pid;
 }
 
@@ -435,6 +461,15 @@ int32_t wait_for_exit(Runtime& rt, int32_t pid) {
 }
 
 }  // namespace
+
+void attach_device(bionic::Process& p) {
+  p.uid = libcore_config().uid;
+  p.internet = libcore_config().internet;
+  p.property = [](const std::string& key) { return system_property(key); };
+  p.property_names = [] { return system_property_names(); };
+  p.interfaces = [] { return native_interfaces(); };
+  p.start_program = &start_elf;
+}
 
 void register_libcore_lang(rt::NativeRegistry& r) {
   const char* in = "Ljava/io/ObjectInputStream;";
@@ -479,7 +514,7 @@ void register_libcore_lang(rt::NativeRegistry& r) {
   r.bind(up, "destroyProcess", "(I)V", [](Runtime&, NativeArgs& a) -> uint64_t {
     std::lock_guard<std::mutex> guard(children().lock);
     auto it = children().by_pid.find(a.i32(0));
-    if (it != children().by_pid.end()) TerminateProcess(it->second.process, 0x80 + 9);
+    if (it != children().by_pid.end()) TerminateProcess(it->second.process, bionic::kKilledBySignal | 9);
     return 0;
   });
 }

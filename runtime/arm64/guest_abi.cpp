@@ -94,6 +94,10 @@ int AA_SYSV g_open(const char* path, int flags, unsigned mode) {
 int AA_SYSV g_openat(int dirfd, const char* path, int flags, unsigned mode) {
   return shim<OpenatFn>("openat")(dirfd, path, to_x86_flags(flags), mode);
 }
+int AA_SYSV g_spawn_addopen(void* actions, int fd, const char* path, int flags, unsigned mode) {
+  return shim<int(AA_SYSV*)(void*, int, const char*, int, unsigned)>("posix_spawn_file_actions_addopen")(
+      actions, fd, path, to_x86_flags(flags), mode);
+}
 int AA_SYSV g_open_2(const char* path, int flags) {
   return shim<int(AA_SYSV*)(const char*, int)>("__open_2")(path, to_x86_flags(flags));
 }
@@ -344,6 +348,7 @@ uintptr_t guest_override(std::string_view name) {
         {"lstat64", f(&g_lstat)},       {"fstat", f(&g_fstat)},           {"fstat64", f(&g_fstat)},
         {"fstatat", f(&g_fstatat)},     {"fstatat64", f(&g_fstatat)},     {"open", f(&g_open)},
         {"open64", f(&g_open)},         {"openat", f(&g_openat)},         {"openat64", f(&g_openat)},
+        {"posix_spawn_file_actions_addopen", f(&g_spawn_addopen)},
         {"__open_2", f(&g_open_2)},     {"__openat_2", f(&g_openat_2)},   {"fcntl", f(&g_fcntl)},
         {"epoll_ctl", f(&g_epoll_ctl)}, {"epoll_wait", f(&g_epoll_wait)}, {"epoll_pwait", f(&g_epoll_pwait)},
         {"epoll_pwait64", f(&g_epoll_pwait)}, {"epoll_pwait2", f(&g_epoll_pwait2)}, {"epoll_pwait2_64", f(&g_epoll_pwait2)},

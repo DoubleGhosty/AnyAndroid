@@ -28,9 +28,15 @@ std::optional<std::string> property_value(const std::string& key) {
   return get ? get(key) : std::nullopt;
 }
 
+// As the kernel checks a policy and its priority for an application.
+int scheduling_error(int policy, int priority) {
+  const bool real_time = policy == 1 || policy == 2;  // SCHED_FIFO, SCHED_RR
+  if (!real_time && policy != 0 && policy != 3 && policy != 5) return kEINVAL;
+  if (real_time ? priority < 1 || priority > 99 : priority != 0) return kEINVAL;
+  return real_time ? kEPERM : 0;
+}
+
 namespace {
-
-
 
 // Ends the process: _exit at once, exit after the exit handlers (__cxa_finalize) and stdio.
 [[noreturn]] void AA_SYSV bi__exit(int status) {
@@ -143,13 +149,7 @@ int AA_SYSV bi_pthread_setschedparam(void*, int policy, const SchedParam* param)
   return param && param->sched_priority != 0 ? kEINVAL : 0;
 }
 int AA_SYSV bi_pthread_setschedprio(void*, int priority) { return priority == 0 ? 0 : kEINVAL; }
-// The same for sched_setscheduler and its kin, by thread id (0: the caller), as the kernel checks them.
-int scheduling_error(int policy, int priority) {
-  const bool real_time = policy == 1 || policy == 2;  // SCHED_FIFO, SCHED_RR
-  if (!real_time && policy != 0 && policy != 3 && policy != 5) return kEINVAL;
-  if (real_time ? priority < 1 || priority > 99 : priority != 0) return kEINVAL;
-  return real_time ? kEPERM : 0;
-}
+// The same for sched_setscheduler and its kin, by thread id (0: the caller).
 int AA_SYSV bi_sched_setscheduler(int tid, int policy, const SchedParam* param) {
   if (tid < 0 || !param) return fail(kEINVAL);
   const int e = scheduling_error(policy & ~0x40000000 /* SCHED_RESET_ON_FORK */, param->sched_priority);
@@ -294,10 +294,9 @@ int AA_SYSV bi_sched_cpucount(size_t size, const uint64_t* set) {
   return count;
 }
 
-// fork does not exist in an AnyAndroid process (one Windows process, ADR-003): ENOSYS. waitpid
-// then has no child to wait for: ECHILD.
+// fork does not exist in an AnyAndroid process (one Windows process, ADR-003): ENOSYS. A process has
+// children by posix_spawn (children.cpp).
 int AA_SYSV bi_fork() { return fail(kENOSYS); }
-int AA_SYSV bi_waitpid(int, int*, int) { return fail(10 /* ECHILD */); }
 
 // The application's uid and gid (its own group), as Process::uid.
 unsigned AA_SYSV bi_getuid() { return unsigned(process().uid); }
@@ -414,22 +413,14 @@ bool AA_SYSV bi_system_property_wait(const PropInfo*, uint32_t, uint32_t* new_se
   return false;
 }
 
+
+int AA_SYSV bi_device_api_level() {
+  const int level = std::atoi(property_value("ro.build.version.sdk").value_or("").c_str());
+  return level > 0 ? level : -1;
+}
+
 // setsid: no sessions here: the process already leads its own (its pid).
 int AA_SYSV bi_setsid() { return int(GetCurrentProcessId()); }
-
-// posix_spawn: no process of the application's own making (fork, exec): ENOSYS, returned as
-// the error (not -1); the file actions are kept nowhere.
-int AA_SYSV bi_posix_spawn(int*, const char*, const void*, const void*, char* const*, char* const*) { return 38; }
-// system (bionic's: posix_spawn of /system/bin/sh -c): no shell to start, as posix_spawn above.
-// system(NULL) asks whether a shell exists: 0. Otherwise -1, errno ENOSYS (posix_spawn's error).
-int AA_SYSV bi_system(const char* command) {
-  if (!command) return 0;
-  set_errno(kENOSYS);
-  return -1;
-}
-int AA_SYSV bi_spawn_file_actions_init(void*) { return 0; }
-int AA_SYSV bi_spawn_file_actions_destroy(void*) { return 0; }
-int AA_SYSV bi_spawn_file_actions_addclose(void*, int) { return 0; }
 
 }  // namespace
 
@@ -457,12 +448,7 @@ void add_process(Table& t) {
   t["setsid"] = addr(&bi_setsid);
   t["sched_getattr"] = addr(&bi_sched_getattr);
   t["sched_setattr"] = addr(&bi_sched_setattr);
-  t["posix_spawn"] = addr(&bi_posix_spawn);
-  t["posix_spawnp"] = addr(&bi_posix_spawn);
-  t["system"] = addr(&bi_system);
-  t["posix_spawn_file_actions_init"] = addr(&bi_spawn_file_actions_init);
-  t["posix_spawn_file_actions_destroy"] = addr(&bi_spawn_file_actions_destroy);
-  t["posix_spawn_file_actions_addclose"] = addr(&bi_spawn_file_actions_addclose);
+  t["android_get_device_api_level"] = addr(&bi_device_api_level);
   t["__system_property_find"] = addr(&bi_system_property_find);
   t["__system_property_get"] = addr(&bi_system_property_get);
   t["__system_property_read"] = addr(&bi_system_property_read);
@@ -482,7 +468,6 @@ void add_process(Table& t) {
   t["sched_setaffinity"] = addr(&bi_sched_setaffinity);
   t["fork"] = addr(&bi_fork);
   t["vfork"] = addr(&bi_fork);
-  t["waitpid"] = addr(&bi_waitpid);
   t["getpriority"] = addr(&bi_getpriority);
   t["nice"] = addr(&bi_nice);
   t["_exit"] = addr(&bi__exit);

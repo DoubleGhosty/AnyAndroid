@@ -118,6 +118,20 @@ void add_pthread(Table& t);
 void add_mman(Table& t);
 void add_net(Table& t);
 void add_process(Table& t);
+// sched_setscheduler's checks (process.cpp): the errno, or 0.
+int scheduling_error(int policy, int priority);
+void add_children(Table& t);
+// children.cpp: waitpid; `f` called when a child ends, from any thread, or now (false: no such child); a
+// signal for a child (false: no such child).
+int wait_for_child(int pid, int* status);
+bool when_child_ends(int pid, std::function<void()> f);
+bool signal_child(int pid, int sig);
+// execve: does not return once the program at `path` has replaced this one, else its errno.
+int replace_program(const std::string& path, char* const* argv, char* const* environment);
+// The process of a descriptor of pidfd_open (net.cpp), or -1.
+int process_of_pidfd(int fd);
+// execvpe's search of PATH (files.cpp): `attempt` gives the errno for each path, 0 to stop; the errno left.
+int search_program(const char* name, const std::function<int(const std::string&)>& attempt);
 void add_signals(Table& t);
 // signals.cpp: a signal for the thread `tid` (pthread_kill, pthread_sigqueue with its value; the error
 // returned), and SIGABRT's handler before abort ends the process.
@@ -139,9 +153,12 @@ struct TimerEvent {
   std::atomic<bool> queued{false};
   std::atomic<int> overrun{0}, last_overrun{0};
 };
-// A signal of the kernel, for the thread `tid` or the process (0; `first` is asked first).
-int signal_from_timer(uint32_t tid, uint32_t first, int sig, int32_t code, uint64_t value,
-                      std::shared_ptr<TimerEvent> timer);
+// A signal of the kernel, for the thread `tid` or the process (0; `first` is asked first); `about`: the
+// process it tells of (SIGCHLD).
+int signal_from_kernel(uint32_t tid, uint32_t first, int sig, int32_t code, uint64_t value,
+                       std::shared_ptr<TimerEvent> timer, int about = 0);
+bool signal_ignored_by_default(int sig);
+bool child_signal_ignored();  // SIGCHLD: SIG_IGN or SA_NOCLDWAIT
 // The threads that signals know, and the caller, which they know from then on.
 std::vector<uint32_t> signal_threads();
 uint32_t signal_self();

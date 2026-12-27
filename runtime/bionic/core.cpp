@@ -56,6 +56,7 @@ const Table& table() {
     add_mman(t);
     add_net(t);
     add_process(t);
+    add_children(t);
     add_signals(t);
     add_zlib(t);
     add_gzfile(t);

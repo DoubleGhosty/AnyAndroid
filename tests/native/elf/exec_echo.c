@@ -24,6 +24,15 @@ extern int strncmp(const char*, const char*, size_t);
 extern int atoi(const char*);
 extern void exit(int);
 extern char* getcwd(char*, size_t);
+typedef struct actions* posix_spawn_file_actions_t;
+extern int posix_spawn(int*, const char*, const posix_spawn_file_actions_t*, const void*, char* const*, char* const*);
+extern int posix_spawn_file_actions_init(posix_spawn_file_actions_t*), posix_spawn_file_actions_destroy(posix_spawn_file_actions_t*);
+extern int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t*, int, int), posix_spawn_file_actions_addclose(posix_spawn_file_actions_t*, int);
+extern int execl(const char*, const char*, ...);
+extern int pipe(int*), close(int), waitpid(int, int*, int), kill(int, int);
+extern long write(int, const void*, size_t);
+extern FILE* fdopen(int, const char*);
+extern int fclose(FILE*);
 
 // The kernel's argument block is not read by __libc_init here (the host gives the arguments).
 typedef struct {
@@ -59,6 +68,33 @@ __asm__(".text; .global _start; .type _start,%function; _start:"
         " xorl %ebp, %ebp; movq %rsp, %rdi; andq $~0xf, %rsp; callq _start_main; hlt; .size _start, .-_start");
 #endif
 
+// The first line of a second copy of this program, spoken to by two pipes, and how it ended: by its
+// exit status, or by a signal for `sig`.
+static int child(const char* self, int sig, char* text, int size) {
+  char* const args[] = {"echo", "enfant", NULL};
+  char* const environment[] = {"AA_EXEC_TEST=du parent", NULL};
+  int in[2], out[2], pid = 0, status = -1;
+  posix_spawn_file_actions_t actions;
+  text[0] = 0;
+  if (pipe(in) || pipe(out) || posix_spawn_file_actions_init(&actions)) return -2;
+  posix_spawn_file_actions_adddup2(&actions, in[0], 0);
+  posix_spawn_file_actions_adddup2(&actions, out[1], 1);
+  posix_spawn_file_actions_addclose(&actions, in[1]);
+  const int error = posix_spawn(&pid, self, &actions, NULL, args, environment);
+  posix_spawn_file_actions_destroy(&actions);
+  close(in[0]), close(out[1]);
+  if (error) return -3;
+  FILE* answers = fdopen(out[0], "r");
+  if (!fgets(text, size, answers)) text[0] = 0;
+  text[strlen(text) ? strlen(text) - 1 : 0] = 0;
+  if (sig) kill(pid, sig);
+  else if (write(in[1], "quit 6\n", 7) != 7) return -4;
+  if (waitpid(pid, &status, 0) != pid) return -5;
+  close(in[1]);
+  fclose(answers);
+  return status;
+}
+
 int main(int argc, char** argv, char** envp) {
   (void)envp;
   const char* abi =
@@ -85,6 +121,14 @@ int main(int argc, char** argv, char** envp) {
       fflush(stdout);
       continue;
     }
+    if (strcmp(line, "enfant") == 0 || strcmp(line, "enfant tué") == 0) {
+      char text[128];
+      const int status = child(argv[0], n > 6 ? 15 : 0, text, sizeof text);
+      printf("= %s ; état 0x%x\n\n", text, status);
+      fflush(stdout);
+      continue;
+    }
+    if (strcmp(line, "remplace") == 0) execl(argv[0], argv[0], "un autre", (char*)NULL);
     for (size_t i = 0; i < n; ++i) line[i] = (char)toupper((unsigned char)line[i]);
     printf("= %s\n\n", line);  // a GTP answer: "=", the result, an empty line
     fflush(stdout);

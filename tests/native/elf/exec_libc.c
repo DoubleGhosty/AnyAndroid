@@ -18,3 +18,16 @@ void getcwd(void) {}
 void* stdin;
 void* stdout;
 void* stderr;
+void pipe(void) {}
+void close(void) {}
+void write(void) {}
+void kill(void) {}
+void waitpid(void) {}
+void fdopen(void) {}
+void fclose(void) {}
+void posix_spawn(void) {}
+void posix_spawn_file_actions_init(void) {}
+void posix_spawn_file_actions_destroy(void) {}
+void posix_spawn_file_actions_adddup2(void) {}
+void posix_spawn_file_actions_addclose(void) {}
+void execl(void) {}

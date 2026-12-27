@@ -14,6 +14,9 @@
 namespace aa::vfs {
 class Vfs;
 }
+namespace aa::bionic {
+struct Process;
+}
 namespace aa::res {
 class AssetManager;
 }
@@ -157,6 +160,10 @@ bool await_identity(rt::Runtime& rt, ProcessIdentity& identity);
 // The uid of one of the system's shared users (Process.*_UID), -1 for any other name.
 int32_t shared_user_uid(const std::string& shared_user_id);
 LibcoreConfig& libcore_config();
+// What native code has here from the device and the application, in an application's process or in that of
+// a program it started (elf-exec): its uid, the properties, the network interfaces, the programs it starts
+// (posix_spawn), as libcore_config() says.
+void attach_device(bionic::Process& p);
 void register_libcore_natives(rt::NativeRegistry& registry);
 // A function of the platform's native libraries that this bridge provides (libEGL, libGLESv2, most of
 // libandroid; the others are runtime/bionic's), null for any other name: bionic::Process::symbols.

@@ -124,11 +124,8 @@ elf::Linker& linker(rt::Runtime& rt) {
                                              [](std::string_view name) { return bionic::is_system_library(name); });
     bionic::Process p;
     p.vfs = &libcore_vfs();
-    p.internet = libcore_config().internet;
-    p.uid = libcore_config().uid;
+    attach_device(p);
     p.environment = process_environment();
-    p.property = [](const std::string& key) { return system_property(key); };
-    p.interfaces = [] { return native_interfaces(); };
     // ALooper (libandroid): a ready descriptor's callback runs on its Looper's thread, from
     // nativePollOnce, without the GIL and with the thread's ELF area, as a native method runs.
     p.current_looper = [] { return intptr_t(current_message_queue()); };

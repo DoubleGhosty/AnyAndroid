@@ -1479,6 +1479,7 @@ class SignalFd final : public CounterFile, public SignalWatcher {
     put(timer ? 24 : 12, i.first);
     put(timer ? 32 : 16, i.second);
     if (value) put(44, int32_t(i.value)), put(48, i.value);
+    if (i.signo == 17) put(40, int32_t(i.value));  // SIGCHLD: the status
   }
   // Whether a signal may be there, within some milliseconds; one that is another thread's keeps the
   // descriptor readable, hence the pause.
@@ -1514,6 +1515,71 @@ int AA_SYSV bi_signalfd(int fd, const uint64_t* mask, int flags) {
   watch_signals(file);
   file->pending_signals_changed();
   return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(file, vfs::kO_RDWR | (flags & (kONonblock | kEfdCloexec)), "anon_inode:[signalfd]"); });
+}
+
+// --- pidfd (sys/pidfd.h) -----------------------------------------------------------------------------
+// This process, or a child of it (children.cpp): readable for poll once it has ended.
+class PidFd final : public CounterFile {
+ public:
+  PidFd(SOCKET reader, SOCKET writer, int pid) : reader_(reader), writer_(writer), pid_(pid) {}
+  ~PidFd() override {
+    closesocket(reader_);
+    closesocket(writer_);
+  }
+  vfs::VStat stat() override {
+    vfs::VStat st;
+    st.type = vfs::NodeType::kFile;
+    st.mode = 0100600;
+    return st;
+  }
+  size_t read(uint64_t, std::span<uint8_t>) override { throw vfs::VfsError{kEINVAL, "pidfd"}; }
+  size_t write(uint64_t, std::span<const uint8_t>) override { throw vfs::VfsError{kEINVAL, "pidfd"}; }
+  void truncate(uint64_t) override { throw vfs::VfsError{kEINVAL, "ftruncate"}; }
+  bool seekable() const override { return false; }
+  intptr_t host_socket() const override { return intptr_t(reader_); }
+  int pid() const { return pid_; }
+  void ended() {
+    const char byte = 1;
+    ::send(writer_, &byte, 1, 0);
+  }
+
+ private:
+  SOCKET reader_, writer_;
+  const int pid_;
+};
+int AA_SYSV bi_pidfd_open(int pid, unsigned flags) {
+  if ((flags & ~unsigned(kONonblock)) || pid <= 0) return fail(kEINVAL);
+  SOCKET s[2];
+  if (!loopback_pair(lx::kSockStream, s)) return wsa_fail();
+  auto file = std::make_shared<PidFd>(s[0], s[1], pid);
+  if (pid != int(GetCurrentProcessId())) {
+    const std::weak_ptr<PidFd> weak = file;
+    if (!when_child_ends(pid, [weak] { if (const auto f = weak.lock()) f->ended(); })) {
+      return fail(cpu_clock_nanos(int(~uint32_t(pid) << 3 | 6)) >= 0 ? kEINVAL : kESRCH);  // a thread; nobody
+    }
+  }
+  return on_vfs(-1, [&](vfs::Vfs& v) { return v.install(file, vfs::kO_RDWR | vfs::kO_CLOEXEC | int(flags), "anon_inode:[pidfd]"); });
+}
+int AA_SYSV bi_pidfd_getfd(int pidfd, int target, unsigned flags) {
+  if (flags) return fail(kEINVAL);
+  const int pid = process_of_pidfd(pidfd);
+  if (pid < 0) return fail(kEBADF);
+  if (pid != int(GetCurrentProcessId())) return fail(kEPERM);
+  return on_vfs(-1, [&](vfs::Vfs& v) { return v.dup_from(target, 3, true); });
+}
+int AA_SYSV bi_pidfd_send_signal(int pidfd, int sig, const int32_t* info, unsigned flags) {
+  if (flags) return fail(kEINVAL);
+  const int pid = process_of_pidfd(pidfd);
+  if (pid < 0) return fail(kEBADF);
+  if (info) {
+    if (info[0] != sig) return fail(kEINVAL);
+    const bool ours = pid == int(GetCurrentProcessId());
+    if (!ours && (info[2] >= 0 || info[2] == -6)) return fail(kEPERM);  // as the kernel's own, or tgkill's
+    uint64_t value;
+    std::memcpy(&value, info + 6, sizeof value);
+    if (ours) return reinterpret_cast<int(AA_SYSV*)(int, int, uint64_t)>(lookup("sigqueue"))(pid, sig, value);
+  }
+  return reinterpret_cast<int(AA_SYSV*)(int, int)>(lookup("kill"))(pid, sig);
 }
 
 // android_res_nquery, android_res_nsend, android_res_nresult, android_res_cancel (android/multinetwork.h,
@@ -1716,6 +1782,14 @@ void socket_status_flags(int fd, int flags) {
 }
 
 // read and write of a socket descriptor, without the process's lock: -2 when `fd` is no socket.
+int process_of_pidfd(int fd) {
+  const int saved = error_number();
+  const std::shared_ptr<vfs::OpenFile> file = fd > 2 ? open_file(fd) : nullptr;
+  set_errno(saved);
+  const auto* p = dynamic_cast<const PidFd*>(file.get());
+  return p ? p->pid() : -1;
+}
+
 int64_t socket_read(int fd, void* buf, size_t n) {
   Held h;
   int saved = error_number();
@@ -1773,6 +1847,9 @@ void add_net(Table& t) {
   t["freeifaddrs"] = addr(&bi_freeifaddrs);
   t["if_nametoindex"] = addr(&bi_if_nametoindex);
   t["if_indextoname"] = addr(&bi_if_indextoname);
+  t["pidfd_open"] = addr(&bi_pidfd_open);
+  t["pidfd_getfd"] = addr(&bi_pidfd_getfd);
+  t["pidfd_send_signal"] = addr(&bi_pidfd_send_signal);
   t["signalfd"] = addr(&bi_signalfd);
   t["signalfd64"] = addr(&bi_signalfd);
   t["eventfd"] = addr(&bi_eventfd);

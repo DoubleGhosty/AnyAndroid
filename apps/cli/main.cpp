@@ -1920,6 +1920,13 @@ int cmd_elf_exec(const Args& a) {
     lo.data_root = a.has("--data-dir") ? path_from_utf8(a.get("--data-dir")) : fs::temp_directory_path() / "AnyAndroid" / "appdata";
     if (a.has("--uid")) vfs::owner_uid() = uint32_t(std::stoi(a.get("--uid")));
     v = vfs::make_android_vfs(lo);
+    if (a.has("--wall-clock-offset")) aa::clock::set_wall_clock_offset(std::stoll(a.get("--wall-clock-offset")));
+    auto& cfg = bridge::libcore_config();
+    cfg.vfs = v;
+    if (a.has("--uid")) cfg.uid = std::stoi(a.get("--uid"));
+    cfg.time_zone = a.get("--timezone");
+    cfg.locale = a.get("--locale");
+    set_child_command(a, a.get("--apk"));  // the programs it starts itself
   } catch (const std::exception& e) {
     err("elf-exec : " + std::string(e.what()));
     return kUsage;
@@ -1959,7 +1966,8 @@ int cmd_elf_exec(const Args& a) {
   bionic::Process p;
   p.vfs = v.get();
   p.linker = &linker;
-  if (a.has("--uid")) p.uid = std::stoi(a.get("--uid"));
+  bridge::attach_device(p);
+  p.is_program = true;
   for (const std::string& kv : hex_strings(a.get("--env-hex"))) {
     size_t eq = kv.find('=');
     if (eq != std::string::npos) p.environment.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
@@ -1967,7 +1975,7 @@ int cmd_elf_exec(const Args& a) {
   // abort(), FORTIFY: the message, then the end a SIGABRT gives (wait status 0x80 + 6 for Java).
   p.fatal = [](const std::string& message) {
     aa::log::print_error("F/libc: %s\n", message.c_str());
-    TerminateProcess(GetCurrentProcess(), 0x80 + 6);
+    TerminateProcess(GetCurrentProcess(), bionic::kKilledBySignal | 6);
     for (;;) {
     }
   };

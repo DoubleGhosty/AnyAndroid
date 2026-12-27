@@ -10,6 +10,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+
+#include "child_program.h"
 #endif
 
 namespace aa::test {
@@ -38,6 +40,7 @@ void ended_early() {
 int main(int argc, char** argv) {
 #ifdef _WIN32
   SetConsoleOutputCP(CP_UTF8);
+  if (argc > 2 && !std::strcmp(argv[1], "--as-child")) return aa::test::run_as_child(argv[2]);
 #endif
   aa::log::set_level(aa::log::Level::Off);
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // what failed before an abrupt end is kept

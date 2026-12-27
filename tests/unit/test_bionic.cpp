@@ -27,6 +27,7 @@
 #include "common/clock.h"
 #include "common/log.h"
 #include "elf/elf_loader.h"
+#include "child_program.h"
 #include "test.h"
 #include "tzdata.h"
 #include "vfs/vfs.h"
@@ -507,6 +508,18 @@ TEST(bionic_whole_signals) {
   std::string failed;  // the functions, with the line of the check
   for (const char* name : {"posix_timers", "timer_overruns", "timer_threads", "interval_timers", "interrupted_sleeps", "queued_signals",
                            "signal_descriptors", "memory_calls", "calls_refused", "scheduling_attributes"}) {
+    if (const int line = fn<int(AA_SYSV*)()>(lib, name)()) failed += std::string(name) + " " + std::to_string(line) + " ";
+  }
+  CHECK_EQ(failed, std::string());
+}
+
+// posix_spawn, wait, SIGCHLD and pidfd_open, with processes of this executable (ndk_children.c).
+TEST(bionic_child_processes) {
+  Fixture f;
+  bionic::process().start_program = &test::start_child_program;
+  elf::Library& lib = f.linker.load("libaa_ndk_childrentest.so");
+  std::string failed;  // the functions, with the line of the check
+  for (const char* name : {"spawn_attributes", "through_a_child", "files_of_a_child", "children_without_a_program", "ends_of_children", "groups_and_itself", "exec_errors"}) {
     if (const int line = fn<int(AA_SYSV*)()>(lib, name)()) failed += std::string(name) + " " + std::to_string(line) + " ";
   }
   CHECK_EQ(failed, std::string());

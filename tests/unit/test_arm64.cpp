@@ -19,8 +19,10 @@
 
 #include "arm64/arm64.h"
 #include "bionic/bionic.h"
+#include "bionic/internal.h"
 #include "elf/elf_loader.h"
 #include "elf/elf_tls.h"
+#include "child_program.h"
 #include "test.h"
 #include "tzdata.h"
 #include "vfs/vfs.h"
@@ -482,6 +484,17 @@ TEST(arm64_whole_files) {  // ndk_files.c
     std::string failed;  // the functions, with the line of the check
     for (const char* name : {"from_a_directory", "renames", "attributes", "extended_attributes", "fifo_nodes", "descriptors", "vectors", "locks",
                            "streams", "trees", "walks", "patterns", "waits", "terminals"}) {
+      if (const int32_t line = int32_t(call(lib, name))) failed += std::string(name) + " " + std::to_string(line) + " ";
+    }
+    CHECK_EQ(failed, std::string());
+  });
+}
+
+TEST(arm64_child_processes) {  // ndk_children.c
+  with_library("libaa_arm64ndk_children.so", "children", [&](const elf::Library& lib) {
+    bionic::process().start_program = &test::start_child_program;
+    std::string failed;  // the functions, with the line of the check
+    for (const char* name : {"spawn_attributes", "through_a_child", "files_of_a_child", "children_without_a_program", "ends_of_children", "groups_and_itself", "exec_errors"}) {
       if (const int32_t line = int32_t(call(lib, name))) failed += std::string(name) + " " + std::to_string(line) + " ";
     }
     CHECK_EQ(failed, std::string());

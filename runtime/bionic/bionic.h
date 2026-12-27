@@ -80,6 +80,20 @@ struct UnixSockets {
       receive;
 };
 
+// A program to run: its file (absolute), its arguments and environment, the directory it starts in and the
+// inheritable Windows handles of its standard input, output and error (null: a closed one). `process`: the
+// Windows process, once started.
+struct Program {
+  std::string path;
+  std::vector<std::string> arguments, environment;
+  std::string directory;
+  void* streams[3] = {};
+  void* process = nullptr;
+};
+// The exit code of a process that a signal ended, with the signal: its low byte is 128 + the signal, what a
+// shell and UNIXProcess report.
+constexpr uint32_t kKilledBySignal = 0x53494780;
+
 // The process the shims serve. Every field is optional: without a VFS, file functions fail with
 // ENOENT/EBADF; without a Linker, dlopen fails.
 struct Process {
@@ -103,6 +117,7 @@ struct Process {
   // The system properties (__system_property_get, _find, _read_callback): the value of a key,
   // none when unset. Default: no property at all.
   std::function<std::optional<std::string>(const std::string& key)> property;
+  std::function<std::vector<std::string>()> property_names;  // the keys (__system_property_foreach)
   // The network interfaces (getifaddrs, if_nametoindex, if_indextoname), the same list as the
   // libcore's NetworkInterface. Default: lo alone (127.0.0.1 and ::1).
   std::function<std::vector<NetInterface>()> interfaces;
@@ -123,6 +138,11 @@ struct Process {
   // Default: none (a FIFO can be made, not opened: ENXIO).
   std::function<std::string()> new_fifo;
   std::function<int(const std::string& path, int flags)> open_fifo;
+  // A program of the application run as a process of its own (posix_spawn): the Windows process, or null with
+  // execve's errno in `error`. Default: none (posix_spawn: ENOSYS).
+  std::function<void*(const Program&, int& error)> start_program;
+  // This process is such a program, which exec may replace (in an application's process: ENOSYS).
+  bool is_program = false;
   // libjnigraphics (AndroidBitmap_*): the pixels of an android.graphics.Bitmap given by JNI.
   // `get` fills `out` (false: not a Bitmap of a format given to native code) and, with `lock`,
   // keeps its pixels where they are until `unlock`, which tells the Bitmap they changed.

@@ -1117,6 +1117,11 @@ int32_t display_height() { return (g_display_rotation.load() & 1) ? kDisplayWidt
 void request_display_rotation(int32_t rotation) { g_requested_rotation.store(rotation & 3); }
 
 std::optional<std::string> system_property(const std::string& key) { return property(key); }
+std::vector<std::string> system_property_names() {
+  std::vector<std::string> names;
+  for (const auto& [name, value] : properties().values) names.push_back(name);
+  return names;
+}
 std::string device_locale() {
   for (const char* key : {"persist.sys.locale", "ro.product.locale"}) {
     if (const auto tag = property(key); tag && !tag->empty()) return *tag;

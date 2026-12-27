@@ -4,6 +4,7 @@ enable_language(ASM)  # setjmp.S
 add_library(aa_bionic STATIC
   barriers.cpp
   calendar.cpp
+  children.cpp
   choreographer.cpp
   core.cpp
   directories.cpp

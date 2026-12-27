@@ -404,6 +404,7 @@ void register_resource_natives(rt::NativeRegistry& r);
 // Android system properties of the emulated device (build.prop and
 // AnyAndroid's identity), as android.os.SystemProperties sees them.
 std::optional<std::string> system_property(const std::string& key);
+std::vector<std::string> system_property_names();
 // The language tag of the device (AndroidRuntime.cpp, readLocale): persist.sys.locale, else the
 // product's, else "en-US".
 std::string device_locale();
