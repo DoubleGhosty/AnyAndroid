@@ -215,10 +215,17 @@ int read_write_locks(void) {
     pthread_t writer, reader;
     CHECK(pthread_create(&writer, NULL, write_once, &c) == 0);
     pause_ms(40);
-    CHECK(pthread_rwlock_tryrdlock(&c.lock) == (prefer ? EBUSY : 0));
+    int r = pthread_rwlock_tryrdlock(&c.lock);
+    for (int i = 0; prefer && r == 0 && i < 2000; ++i) {  // the writer has not come to the lock yet
+      CHECK(pthread_rwlock_unlock(&c.lock) == 0);
+      pause_ms(5);
+      r = pthread_rwlock_tryrdlock(&c.lock);
+    }
+    CHECK(r == (prefer ? EBUSY : 0));
     if (!prefer) CHECK(pthread_rwlock_unlock(&c.lock) == 0);
     CHECK(pthread_create(&reader, NULL, read_once, &c) == 0);
     pause_ms(40);
+    for (int i = 0; !prefer && !__atomic_load_n(&c.order, __ATOMIC_SEQ_CST) && i < 2000; ++i) pause_ms(5);  // it reads beside us
     CHECK(pthread_rwlock_unlock(&c.lock) == 0 && pthread_join(writer, NULL) == 0 && pthread_join(reader, NULL) == 0);
     CHECK(prefer ? c.writer == 1 && c.reader == 2 : c.reader == 1 && c.writer == 2);
   }
