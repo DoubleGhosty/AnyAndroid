@@ -198,6 +198,10 @@ class Library {
   bool constructed_ = false;
 };
 
+// How many times a library was mapped or unmapped in this process: what is remembered of the addresses of libraries holds
+// while it does not change.
+uint64_t library_changes();
+
 // A file the Linker opens.
 struct LibraryFile {
   LibraryFile() = default;

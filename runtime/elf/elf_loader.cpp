@@ -5,6 +5,7 @@
 #include "elf/elf_tls.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <iterator>
 #include <set>
@@ -228,7 +229,12 @@ struct Library::Unlinked {
   uint64_t rela = 0, relasz = 0, jmprel = 0, pltrelsz = 0, arela = 0, arelasz = 0, relr = 0, relrsz = 0;
 };
 
-Library::Library() = default;
+namespace {
+std::atomic<uint64_t> g_library_changes{0};
+}
+uint64_t library_changes() { return g_library_changes; }
+
+Library::Library() { ++g_library_changes; }
 
 // Pages of zeros in the place of those there, inside memory that VirtualAlloc reserved.
 static bool fresh_pages(void* at, size_t size, DWORD protection) {
@@ -742,6 +748,7 @@ Library::~Library() {
   } else if (mapping_) {
     VirtualFree(mapping_, 0, MEM_RELEASE);
   }
+  ++g_library_changes;
 }
 
 void Library::run_finalizers() {

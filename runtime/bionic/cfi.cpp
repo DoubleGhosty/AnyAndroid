@@ -4,7 +4,8 @@
 // library that holds the function answers with its __cfi_check, which stops the process when the type is wrong;
 // one without __cfi_check lets anything in it be called. An address that is in no library is refused by the
 // __cfi_check of the caller. bionic finds them in a shadow of the address space; here each thread remembers the
-// ranges it met. Code that the application generated itself is not refused, as it would be there.
+// ranges it met, until a library comes or goes. Code that the application generated itself is not refused, as it
+// would be there.
 #include <windows.h>
 
 #include <array>
@@ -29,6 +30,11 @@ CfiCheck check_of(const elf::Library& library) { return reinterpret_cast<CfiChec
 Range range_at(uintptr_t address) {
   thread_local std::array<Range, 8> recent;
   thread_local size_t oldest = 0;
+  thread_local uint64_t changes = 0;
+  if (const uint64_t now = elf::library_changes(); now != changes) {
+    recent = {};
+    changes = now;
+  }
   for (const Range& r : recent) {
     if (address >= r.from && address < r.to) return r;
   }

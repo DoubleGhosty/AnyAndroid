@@ -569,6 +569,27 @@ TEST(bionic_dns_and_hosts) {
   CHECK_EQ(failed, std::string());
 }
 
+// At the same address, in turn, a library without __cfi_check and one whose __cfi_check counts its calls: what a thread
+// remembers of a library does not outlive it.
+TEST(bionic_control_flow_follows_the_libraries) {
+  constexpr size_t kSpace = size_t(1) << 20;
+  void* const space = VirtualAlloc(nullptr, kSpace, MEM_RESERVE, PAGE_NOACCESS);
+  CHECK(space != nullptr);
+  for (const std::string name : {"libaa_linkcounter.so", "libaa_ndk_dltest.so", "libaa_linkcounter.so", "libaa_ndk_dltest.so"}) {
+    Fixture f;
+    elf::Linker::Options options;
+    options.space = {space, kSpace, true};
+    const elf::Library& lib = f.linker.load(name, options);
+    CHECK(lib.start() == reinterpret_cast<uintptr_t>(space));
+    const bool checks = name == "libaa_ndk_dltest.so";
+    void* const function = lib.symbol(checks ? "own_function" : "add_one");
+    CHECK(function != nullptr);
+    for (int i = 0; i < 3; ++i) shim<void(AA_SYSV*)(uint64_t, void*)>("__cfi_slowpath")(5, function);
+    if (checks) CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "times_asked")(), 3);
+  }
+  VirtualFree(space, 0, MEM_RELEASE);
+}
+
 TEST(bionic_dynamic_libraries) {  // ndk_dl.c
   test::check_dl("libaa_ndk_dltest.so", "libaa_linkcounter.so", &read_lib,
                  [](const elf::Library& lib, const char* name) { return fn<int(AA_SYSV*)()>(lib, name)(); });

@@ -247,6 +247,12 @@ extern size_t __cfi_shadow_size(void);
 static long out[64];
 static void stopped(int sig) { siglongjmp(out, sig); }
 
+// How many times it was asked since the last call.
+int times_asked(void) {
+  const int times = asked.count;
+  asked.count = 0;
+  return times;
+}
 int control_flow(void) {
   CHECK(__cfi_shadow_size() == 0x7fffffff);
   __cfi_slowpath(5, (void*)own_function);
