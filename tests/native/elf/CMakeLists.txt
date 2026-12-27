@@ -32,6 +32,71 @@ aa_elf_test_lib(libaa_elftest_rela.so SOURCES test.c DEPENDS ${dep}
   OPTIONS -Wl,--pack-dyn-relocs=none -Wl,--hash-style=both -Wl,-z,lazy ${dep})
 aa_elf_test_lib(libaa_elfunresolved.so SOURCES unresolved.c)
 aa_elf_test_lib(libaa_ifunctest.so SOURCES ifunc.c)
+# Libraries linked together (linked_group.h), for both ABIs: a stand-in of each, with its DT_SONAME, is what the others
+# are linked against, as they need each other.
+foreach(arch x86_64 aarch64)
+  set(link ${AA_CLANG} --target=${arch}-linux-android29 -fPIC -O2 -fsemantic-interposition -nostdlib -shared -fuse-ld=lld)
+  set(prefix libaa_)
+  if(arch STREQUAL "aarch64")
+    set(prefix libaa_arm64)
+  endif()
+  set(dir ${CMAKE_CURRENT_BINARY_DIR}/stand_ins_${arch})
+  set(stand_ins)
+  foreach(name left right)
+    set(stub ${dir}/${prefix}link${name}.so)
+    add_custom_command(OUTPUT ${stub}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${dir}
+      COMMAND ${link} -Wl,-soname,${prefix}link${name}.so ${CMAKE_CURRENT_SOURCE_DIR}/empty.c -o ${stub}
+      DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/empty.c
+      COMMENT "clang : ${prefix}link${name}.so (vide)"
+      VERBATIM)
+    list(APPEND stand_ins ${stub})
+  endforeach()
+  list(GET stand_ins 0 left)
+  list(GET stand_ins 1 right)
+  set(soname -Wl,-soname,${prefix}linkprovider.so)
+  # The forms of the provider that the users are linked against: with the version ONE alone, THREE, or none.
+  foreach(form old next bare)
+    set(script -Wl,--version-script,${CMAKE_CURRENT_SOURCE_DIR}/provider_${form}.map)
+    set(depends ${CMAKE_CURRENT_SOURCE_DIR}/provider_${form}.map)
+    if(form STREQUAL "bare")
+      set(script)
+      set(depends)
+    endif()
+    set(provider_${form} ${dir}/provider_${form}.so)
+    add_custom_command(OUTPUT ${provider_${form}}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${dir}
+      COMMAND ${link} -DPROVIDER_OLD ${soname} ${script} -Wl,--undefined-version ${CMAKE_CURRENT_SOURCE_DIR}/linker.c -o ${provider_${form}}
+      DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/linker.c ${depends}
+      COMMENT "clang : provider_${form}.so (${arch})"
+      VERBATIM)
+  endforeach()
+  set(provider_new ${CMAKE_CURRENT_BINARY_DIR}/${prefix}linkprovider.so)
+  set(options_root ROOT ${left} ${right})
+  set(options_root_global ROOT -Wl,-z,global ${left} ${right})
+  set(options_left LEFT ${right})
+  set(options_right RIGHT ${left})
+  set(options_alone ALONE)
+  set(options_counter COUNTER)
+  set(options_provider PROVIDER -Wl,--version-script,${CMAKE_CURRENT_SOURCE_DIR}/provider.map)
+  set(options_user_old USER ${provider_old})
+  set(options_user_new USER ${provider_new})
+  set(options_user_next USER ${provider_next})
+  set(options_user_bare USER ${provider_bare})
+  foreach(name root root_global left right alone counter provider user_old user_new user_next user_bare)
+    set(options ${options_${name}})
+    list(POP_FRONT options which)
+    set(depends ${options})
+    list(FILTER depends EXCLUDE REGEX "^-")
+    set(out ${CMAKE_CURRENT_BINARY_DIR}/${prefix}link${name}.so)
+    add_custom_command(OUTPUT ${out}
+      COMMAND ${link} -D${which} -Wl,-soname,${prefix}link${name}.so -Wl,--no-as-needed ${CMAKE_CURRENT_SOURCE_DIR}/linker.c ${options} -o ${out}
+      DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/linker.c ${CMAKE_CURRENT_SOURCE_DIR}/provider.map ${depends}
+      COMMENT "clang : ${prefix}link${name}.so"
+      VERBATIM)
+    list(APPEND outputs ${out})
+  endforeach()
+endforeach()
 # The bionic shims' test library (test_bionic.cpp). It is linked against empty stand-ins of the
 # system libraries, built in a subdirectory, so that its DT_NEEDED names them as an NDK library's
 # does; they are never loaded (the shims stand for them).

@@ -1948,19 +1948,20 @@ int cmd_elf_exec(const Args& a) {
   std::vector<std::string> dirs = {path.substr(0, path.rfind('/'))};
   if (!lib_dir.empty() && lib_dir != dirs[0]) dirs.push_back(lib_dir);
   elf::Linker linker(
-      [&](const std::string& name) -> std::vector<uint8_t> {
-        auto read = [&](const std::string& p) -> std::vector<uint8_t> {
+      [&](const std::string& name) -> elf::LibraryFile {
+        auto read = [&](const std::string& p) -> elf::LibraryFile {
           try {
-            return v->read_file(p, 256u << 20);
+            const std::string real = v->resolve(p);
+            return {v->read_file(real, 256u << 20), real};
           } catch (const vfs::VfsError&) {  // not there: the next directory
             return {};
           }
         };
-        if (name == path) return exe;
+        if (name == path) return {exe, path};
         if (name.find('/') != std::string::npos) return read(name);
         for (const std::string& d : dirs) {
-          std::vector<uint8_t> bytes = read(d + "/" + name);
-          if (!bytes.empty()) return bytes;
+          elf::LibraryFile file = read(d + "/" + name);
+          if (!file.bytes.empty()) return file;
         }
         return {};
       },
@@ -2009,7 +2010,7 @@ int cmd_elf_exec(const Args& a) {
     }
     uintptr_t entry = 0;
     try {
-      elf::Library& lib = s.linker->load(*s.path);
+      elf::Library& lib = s.linker->load(*s.path, {.program = true});
       uint64_t e_entry = 0;
       std::memcpy(&e_entry, s.exe->data() + 24, 8);
       entry = lib.base() + uintptr_t(e_entry);

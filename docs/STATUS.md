@@ -677,6 +677,12 @@ ne compte plus aucun symbole absent de `libc` sur 1454, contre 778 le 25 décemb
   sommes de contrôle combinées. Tests `bionic_zlib_copies_headers_and_details` et `arm64_zlib_scanf_and_regex`.
 - Résolveurs IFUNC (27 décembre) : une bibliothèque qui choisit ses fonctions selon le processeur plantait au chargement
   dans les deux architectures. Tests `elf_runs_ifunc_resolvers` et `arm64_runs_ifunc_resolvers`.
+- Éditeur de liens (27 décembre) : les règles de celui d'Android. Une bibliothèque et ses dépendances sont chargées puis liées
+  ensemble : une dépendance peut utiliser une fonction de son utilisateur, deux bibliothèques peuvent dépendre l'une de
+  l'autre, la première définition l'emporte pour toutes. Versions de symboles, `DT_SYMBOLIC`, bibliothèques globales. Une
+  bibliothèque est reconnue à son fichier : deux du même nom dans deux dossiers sont distinctes. Une bibliothèque refusée ne
+  reste plus à moitié chargée. Tests `elf_links_libraries_together` et `arm64_links_libraries_together`. Pas encore : un
+  espace de noms par chargeur de classes.
 - `liblog` (27 décembre) : tout ce que le NDK offre. Le journal qu'une application installe reçoit toutes ses lignes natives,
   `__android_log_assert` passe par sa fonction d'arrêt, les propriétés `log.tag` et la priorité minimale décident aussi
   bien pour le natif que pour `android.util.Log`. Les lignes de Java ne passent pas par le journal de l'application.

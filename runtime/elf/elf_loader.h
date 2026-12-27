@@ -3,15 +3,21 @@
 // ELF-64 x86_64 loader for Android shared objects (G4, ADR-009): what bionic's linker does for a
 // library of the NDK's x86_64 ABI, on Windows memory.
 //
-//  - Library::load validates the file (ELF64, little endian, EM_X86_64, ET_DYN), maps its PT_LOAD
-//    segments into one VirtualAlloc reservation (page aligned, bss zeroed), applies its dynamic
-//    relocations (DT_RELA, DT_JMPREL, Android's packed DT_ANDROID_RELA "APS2", DT_RELR and
-//    DT_ANDROID_RELR), then sets each page's protection from its segment's flags (W^X:
-//    PAGE_EXECUTE_READ for code, PAGE_READONLY for read-only data and PT_GNU_RELRO).
-//  - Undefined symbols are resolved by a callback (the Linker: the library's DT_NEEDED
-//    dependencies, breadth first, then the host's exports); a strong one that stays unresolved
-//    fails the load ("cannot locate symbol", as bionic), a weak one is 0.
-//  - Symbols are looked up through DT_GNU_HASH (Bloom filter, buckets, chains), else DT_HASH.
+//  - Library::map validates the file (ELF64, little endian, EM_X86_64, ET_DYN) and maps its PT_LOAD
+//    segments into one VirtualAlloc reservation (page aligned, bss zeroed); Library::link applies
+//    its dynamic relocations (DT_RELA, DT_JMPREL, Android's packed DT_ANDROID_RELA "APS2", DT_RELR
+//    and DT_ANDROID_RELR). Each page has its segment's protection (W^X: PAGE_EXECUTE_READ for code,
+//    PAGE_READONLY for read-only data and PT_GNU_RELRO).
+//  - The Linker maps a library and all its dependencies, breadth first, then links them together:
+//    each symbol, those a library defines itself included, is the first definition among the global
+//    libraries (DF_1_GLOBAL, the program; not RTLD_GLOBAL, which is for dlsym), then the library asked
+//    for and its dependencies, breadth first (the library itself before all of them with DT_SYMBOLIC),
+//    then the host's exports. So a
+//    dependency can use symbols of its user, and two libraries can need each other. A strong one
+//    that stays unresolved fails the load ("cannot locate symbol", as bionic), a weak one is 0.
+//  - Symbols are looked up through DT_GNU_HASH (Bloom filter, buckets, chains), else DT_HASH, with
+//    their versions (DT_VERSYM, DT_VERDEF, DT_VERNEED). The host's exports have none, and come last
+//    where bionic finds libc.so at its place among the dependencies.
 //  - Initializers (DT_INIT, then DT_INIT_ARRAY) run once, after the dependencies' ones;
 //    finalizers (DT_FINI_ARRAY in reverse, then DT_FINI) run when the library is unloaded.
 // Code of the library uses the System V AMD64 convention (AA_SYSV); the host calls it through
@@ -28,7 +34,7 @@
 //    finalizers and IFUNC resolvers run through the translator; their imports of host functions
 //    go through its trampolines; their code ranges are given to it (the host calling a function
 //    of theirs faults there); their TLS relocations are AArch64's, TLSDESC included.
-// Not yet: symbol versions (names only), DT_SYMBOLIC lookup order.
+// Not yet: namespaces (every library is in the same one).
 
 #include <cstdint>
 #include <functional>
@@ -54,17 +60,6 @@ struct LoadError : std::runtime_error {
 
 // Address of an undefined symbol, or nullptr when unknown.
 using ImportResolver = std::function<void*(std::string_view name)>;
-
-// A symbol as a TLS relocation needs it: its library's TLS module (0 without PT_TLS), its raw
-// st_value and type.
-struct TlsSymbol {
-  size_t module = 0;
-  uint64_t value = 0;
-  bool is_tls = false;
-  std::string library;
-};
-// The definition of an undefined symbol of a TLS relocation, among the library's dependencies.
-using TlsResolver = std::function<std::optional<TlsSymbol>(std::string_view name)>;
 
 // The DT_NEEDED and DT_SONAME of a file, read without mapping it (throws LoadError).
 struct DynamicInfo {
@@ -102,23 +97,28 @@ const AArch64Translator* aarch64_translator();
 
 class Library {
  public:
-  // Maps and relocates `file` (its bytes are copied); `name` is used in messages.
-  static std::unique_ptr<Library> load(std::span<const uint8_t> file, std::string name, const ImportResolver& resolve,
-                                       const TlsResolver& resolve_tls = {});
+  // Maps `file` (its bytes are copied); `name` is its path, used in messages. Nothing of it can be used before link().
+  static std::unique_ptr<Library> map(std::span<const uint8_t> file, std::string name);
+  // Relocates it: its symbols are looked up in `scope`, in order, then among the host's exports.
+  void link(std::span<Library* const> scope, const ImportResolver& host);
+  // Both, for a library without dependencies: `host` gives the symbols it does not define.
+  static std::unique_ptr<Library> load(std::span<const uint8_t> file, std::string name, const ImportResolver& host);
   ~Library();
   Library(const Library&) = delete;
   Library& operator=(const Library&) = delete;
 
-  // A symbol the library defines (global or weak, not hidden), or nullptr.
-  void* symbol(std::string_view name) const;
+  // dlsym in this library alone: a global or weak symbol it defines, or nullptr. That of a TLS variable is the calling
+  // thread's. With a version, the definition of that version (dlvsym), else the default one.
+  void* symbol(std::string_view name, const char* version = nullptr) const;
   // The symbol whose object or function holds `address` (dladdr) and where it starts, or nullopt.
   std::optional<std::pair<const char*, uintptr_t>> symbol_at(uintptr_t address) const;
-  // The same symbol for a TLS relocation (TlsSymbol), or nullopt.
-  std::optional<TlsSymbol> tls_symbol(std::string_view name) const;
   // DT_INIT then DT_INIT_ARRAY, once (bionic passes argc, argv, envp).
   void run_initializers();
+  // DT_FINI_ARRAY in reverse then DT_FINI, once, if the initializers have run.
+  void run_finalizers();
 
   const std::string& name() const { return name_; }
+  // DT_SONAME, else the name of the file.
   const std::string& soname() const { return soname_; }
   const std::vector<std::string>& needed() const { return needed_; }
   uintptr_t base() const { return base_; }
@@ -130,13 +130,26 @@ class Library {
   const void* phdrs() const { return phdr_; }
   uint16_t phnum() const { return phnum_; }
   size_t tls_module() const { return tls_module_; }
+  // Whether every library linked after it sees its symbols (DF_1_GLOBAL, the program).
+  bool global() const { return global_; }
+  // Whether dlsym(RTLD_DEFAULT) does (RTLD_GLOBAL; every global library).
+  bool rtld_global() const { return rtld_global_; }
   // Whether `address` lies in the library's mapping.
   bool contains(uintptr_t address) const { return address >= base_ + min_vaddr_ && address < base_ + min_vaddr_ + size_; }
 
  private:
-  Library() = default;
-  struct Sym;
-  const void* find_sym(std::string_view name) const;  // Elf64_Sym*
+  friend class Linker;
+  struct Sym;       // Elf64_Sym
+  struct Query;     // a name looked up, its hash, its version
+  struct Unlinked;  // what link() needs from map()
+  Library();
+  const Sym* find_sym(const Query& query) const;
+  const Sym* symbol_table(uint32_t index) const;
+  uintptr_t address_of(const Sym& symbol) const;  // an IFUNC's is what its resolver chooses
+  uintptr_t in_map(uint64_t vaddr, uint64_t size) const;
+  std::string string_at(uint64_t offset) const;
+  void read_versions(uint64_t definitions, uint64_t definition_count, uint64_t needs, uint64_t need_count);
+  void protect(bool code);
 
   std::string name_, soname_;
   std::vector<std::string> needed_;
@@ -150,26 +163,48 @@ class Library {
   const uint8_t* symtab_ = nullptr;
   const uint32_t* gnu_hash_ = nullptr;
   const uint32_t* sysv_hash_ = nullptr;
+  // A version of symbols that the library defines or asks for: its name, the name's hash, its number in DT_VERSYM.
+  struct Version {
+    std::string name;
+    uint32_t hash = 0;
+    uint16_t index = 0;
+  };
+  const uint16_t* versym_ = nullptr;
+  std::vector<Version> defined_versions_, needed_versions_;
   uintptr_t init_ = 0, fini_ = 0;
   uintptr_t init_array_ = 0, fini_array_ = 0;
   size_t init_array_count_ = 0, fini_array_count_ = 0;
-  bool initialized_ = false;
+  bool initialized_ = false, finalized_ = false;
   bool aarch64_ = false;
+  bool symbolic_ = false, global_ = false, rtld_global_ = false;
   std::vector<std::unique_ptr<std::pair<uint64_t, uint64_t>>> tls_descriptors_;  // TlsIndex of each TLSDESC
   size_t tls_module_ = 0;  // ELF TLS module id (elf_tls.h), 0 without PT_TLS
   const void* phdr_ = nullptr;
   uint16_t phnum_ = 0;
   std::vector<uint8_t> phdr_copy_;  // when no segment maps them
   std::vector<std::pair<uintptr_t, uintptr_t>> code_;  // executable ranges registered for %fs
+  std::unique_ptr<Unlinked> unlinked_;                 // until link() is done
+  // The Linker's: the dependencies it loaded, the library whose dlopen loaded this one, whether construct() has seen it.
+  std::vector<Library*> children_;
+  Library* root_ = nullptr;
+  bool constructed_ = false;
 };
 
-// The libraries of a process (bionic's linker namespace, simplified): loads a library and its
-// DT_NEEDED dependencies (found by `open`, by name), each once, resolving undefined symbols in the
-// library's dependencies breadth first, then among the host's exports (`host`).
+// A file the Linker opens: its bytes (none: not found) and its real path, which tells a library from another of the
+// same name ("<apk>!/<entry>" inside a zip); without a path, the name asked for stands for it.
+struct LibraryFile {
+  LibraryFile() = default;
+  LibraryFile(std::vector<uint8_t> data, std::string real_path = {}) : bytes(std::move(data)), path(std::move(real_path)) {}
+  std::vector<uint8_t> bytes;
+  std::string path;
+};
+
+// The libraries of a process (one of bionic's linker namespaces): loads a library and its DT_NEEDED dependencies (found
+// by `open`), each once, and links them together.
 class Linker {
  public:
-  // The bytes of a library by its DT_NEEDED name or path (empty: not found).
-  using Opener = std::function<std::vector<uint8_t>(const std::string& name)>;
+  // A library by its DT_NEEDED name or path.
+  using Opener = std::function<LibraryFile(const std::string& name)>;
   // Whether a DT_NEEDED name is a library the host itself stands for (bionic's libc.so, libm.so,
   // libdl.so, liblog.so: runtime/bionic): such a dependency is not opened, its symbols are the
   // host's exports.
@@ -179,25 +214,33 @@ class Linker {
       : open_(std::move(open)), host_(std::move(host)), host_library_(std::move(host_library)) {}
   ~Linker();
 
-  // dlopen: the library `name` (opened by the Opener unless already loaded under that name or
-  // soname), its dependencies and their initializers. Throws LoadError, as dlerror() reports.
-  Library& load(const std::string& name);
+  struct Options {
+    bool global = false;       // RTLD_GLOBAL: also for the dependencies loaded with it
+    bool loaded_only = false;  // RTLD_NOLOAD
+    bool program = false;      // the program itself, whose symbols every library sees
+  };
+  // dlopen: the library `name`, its dependencies and their initializers. Throws LoadError with dlerror()'s message; what
+  // was mapped for it is then gone.
+  Library& load(const std::string& name, const Options& options);
+  Library& load(const std::string& name) { return load(name, Options()); }
   // dlsym on a loaded library: its symbol, else its dependencies' (breadth first).
-  void* symbol(Library& lib, std::string_view name);
+  void* symbol(Library& lib, std::string_view name, const char* version = nullptr);
+  // The library loaded under this DT_SONAME, or from this path when there is a '/' in it.
   Library* find_loaded(std::string_view name) const;
   // The library mapping `address` (dladdr), or nullptr.
   Library* library_at(uintptr_t address) const;
   const std::vector<std::unique_ptr<Library>>& libraries() const { return libraries_; }
 
  private:
-  std::vector<Library*> breadth_first(Library& root);
-  Library& load_one(const std::string& name, std::vector<std::string>& loading);
+  static std::vector<Library*> breadth_first(Library& root);
+  Library& map_all(const std::string& name, const Options& options);
+  void construct(Library& lib);
 
   Opener open_;
   ImportResolver host_;
   HostLibrary host_library_;
   std::vector<std::unique_ptr<Library>> libraries_;  // in load order
-  std::vector<std::vector<Library*>> deps_;          // direct dependencies, by library index
+  std::vector<Library*> constructed_;                // in the order of their initializers
 };
 
 }  // namespace aa::elf

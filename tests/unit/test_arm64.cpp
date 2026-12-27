@@ -23,6 +23,7 @@
 #include "elf/elf_loader.h"
 #include "elf/elf_tls.h"
 #include "child_program.h"
+#include "linked_group.h"
 #include "test.h"
 #include "tzdata.h"
 #include "vfs/vfs.h"
@@ -520,6 +521,12 @@ TEST(arm64_platform_functions) {  // ndk_platform.c
     test::give_properties(bionic::process());
     CHECK_EQ(test::failures(test::kPlatformChecks, [&](const char* name) { return int(int32_t(call(lib, name))); }), std::string());
   });
+}
+
+TEST(arm64_links_libraries_together) {
+  arm64::install();
+  test::LinkedGroup{"libaa_arm64", "stand_ins_aarch64", &arm64_lib,
+                    [](const elf::Library& lib, const char* name) { return int(int32_t(call(lib, name))); }}.check();
 }
 
 TEST(arm64_unwinder) {  // ndk_unwind.c, in a Linker: the frames' libraries are the process's

@@ -6,8 +6,9 @@
 
 #include <algorithm>
 #include <cstring>
-#include <deque>
+#include <iterator>
 #include <set>
+#include <utility>
 
 namespace aa::elf {
 
@@ -60,6 +61,10 @@ constexpr uint32_t kRA64Abs64 = 257, kRA64GlobDat = 1025, kRA64JumpSlot = 1026, 
                    kRA64IRelative = 1032;
 constexpr uint8_t kStbLocal = 0, kStbGlobal = 1, kStbWeak = 2, kSttTls = 6, kSttGnuIfunc = 10;
 constexpr uint64_t kPage = 4096;
+constexpr int64_t kDtSymbolic = 16, kDtFlags = 30, kDtVersym = 0x6ffffff0, kDtFlags1 = 0x6ffffffb, kDtVerdef = 0x6ffffffc,
+                  kDtVerdefNum = 0x6ffffffd, kDtVerneed = 0x6ffffffe, kDtVerneedNum = 0x6fffffff;
+constexpr uint64_t kDfSymbolic = 2, kDfTextRel = 4, kDf1Global = 2;
+constexpr uint16_t kVersionGlobal = 1, kVersionHidden = 0x8000;  // DT_VERSYM: no version; not the default one
 
 // The AArch64 translator (ADR-013), when the arm64 module installed it.
 const AArch64Translator* g_aarch64 = nullptr;
@@ -68,6 +73,7 @@ uint64_t page_floor(uint64_t v) { return v & ~(kPage - 1); }
 uint64_t page_ceil(uint64_t v) { return (v + kPage - 1) & ~(kPage - 1); }
 
 [[noreturn]] void fail(const std::string& name, const std::string& what) { throw LoadError("\"" + name + "\" : " + what); }
+[[noreturn]] void refuse(const std::string& what) { throw LoadError(what); }  // with bionic's own words
 
 struct FileView {
   std::span<const uint8_t> data;
@@ -147,6 +153,11 @@ uint32_t sysv_hash(std::string_view s) {
   return h;
 }
 
+std::string_view basename(std::string_view s) {
+  const size_t slash = s.find_last_of("/\\");
+  return slash == std::string_view::npos ? s : s.substr(slash + 1);
+}
+
 using IfuncResolver = uintptr_t(AA_SYSV*)();
 using InitFn = void(AA_SYSV*)(int, char**, char**);
 using FiniFn = void(AA_SYSV*)();
@@ -204,13 +215,134 @@ DynamicInfo read_dynamic_info(std::span<const uint8_t> file) {
 
 struct Library::Sym : ElfSym {};
 
-std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::string name, const ImportResolver& resolve,
-                                       const TlsResolver& resolve_tls) {
+struct Library::Query {
+  explicit Query(std::string_view n, const Version* v = nullptr) : name(n), hash(gnu_hash(n)), version(v) {}
+  std::string_view name;
+  uint32_t hash;
+  const Version* version;
+};
+
+struct Library::Unlinked {
+  std::vector<uint32_t> page_flags;                   // of each page: the union of the flags of its segments
+  std::vector<std::pair<uint64_t, uint64_t>> relro;  // PT_GNU_RELRO, from and to
+  uint64_t rela = 0, relasz = 0, jmprel = 0, pltrelsz = 0, arela = 0, arelasz = 0, relr = 0, relrsz = 0;
+};
+
+Library::Library() = default;
+
+// The address of `size` bytes at `vaddr`, inside the mapping.
+uintptr_t Library::in_map(uint64_t vaddr, uint64_t size) const {
+  const uintptr_t from = start(), to = from + size_, a = base_ + uintptr_t(vaddr);
+  if (a < from || a > to || size > to - a) fail(name_, "table dynamique hors de la projection");
+  return a;
+}
+const Library::Sym* Library::symbol_table(uint32_t index) const {
+  const uint64_t at = reinterpret_cast<uintptr_t>(symtab_) - base_ + uint64_t(index) * sizeof(ElfSym);
+  return reinterpret_cast<const Sym*>(in_map(at, sizeof(ElfSym)));
+}
+std::string Library::string_at(uint64_t offset) const {
+  if (offset >= strsz_) fail(name_, "nom hors de la table de chaînes");
+  return std::string(strtab_ + offset, strnlen(strtab_ + offset, strsz_ - offset));
+}
+
+// The versions the library defines (but the one of the file itself) and those it asks of its dependencies.
+void Library::read_versions(uint64_t definitions, uint64_t definition_count, uint64_t needs, uint64_t need_count) {
+  struct Verdef {
+    uint16_t version, flags, index, count;
+    uint32_t hash, aux, next;
+  };
+  struct Verneed {
+    uint16_t version, count;
+    uint32_t file, aux, next;
+  };
+  struct Vernaux {
+    uint32_t hash;
+    uint16_t flags, other;
+    uint32_t name, next;
+  };
+  static_assert(sizeof(Verdef) == 20 && sizeof(Verneed) == 16 && sizeof(Vernaux) == 16);
+  const auto read = [&]<typename T>(uint64_t at, T& out) {
+    std::memcpy(&out, reinterpret_cast<const void*>(in_map(at, sizeof(T))), sizeof(T));
+  };
+  uint64_t at = definitions;
+  for (uint64_t i = 0; at && i < definition_count; ++i) {
+    Verdef d;
+    read(at, d);
+    const std::string entry = "verdef[" + std::to_string(i) + "]";
+    if (d.version != 1) refuse("unsupported " + entry + " vd_version: " + std::to_string(d.version) + " (expected 1) library: " + name_);
+    if (!(d.flags & 1 /* VER_FLG_BASE */)) {
+      if (!d.count) refuse("invalid " + entry + " vd_cnt == 0 (version without a name)");
+      uint32_t name;  // the first Verdaux's
+      read(at + d.aux, name);
+      defined_versions_.push_back({string_at(name), d.hash, d.index});
+    }
+    if (!d.next) break;
+    at += d.next;
+  }
+  at = needs;
+  for (uint64_t i = 0; at && i < need_count; ++i) {
+    Verneed n;
+    read(at, n);
+    const std::string entry = "verneed[" + std::to_string(i) + "]";
+    if (n.version != 1) refuse("unsupported " + entry + " vn_version: " + std::to_string(n.version) + " (expected 1)");
+    const std::string from = string_at(n.file);
+    if (std::find(needed_.begin(), needed_.end(), from) == needed_.end()) {
+      refuse("cannot find \"" + from + "\" from " + entry + " in DT_NEEDED list for \"" + name_ + "\"");
+    }
+    uint64_t aux = at + n.aux;
+    for (uint16_t j = 0; j < n.count; ++j) {
+      Vernaux v;
+      read(aux, v);
+      needed_versions_.push_back({string_at(v.name), v.hash, v.other});
+      aux += v.next;
+    }
+    if (!n.next) break;
+    at += n.next;
+  }
+}
+
+// Gives its pages of code, or the others, their protection: each run of pages with the same flags at once.
+void Library::protect(bool code) {
+  const std::vector<uint32_t>& page_flags = unlinked_->page_flags;
+  for (size_t i = 0, j; i < page_flags.size(); i = j) {
+    const uint32_t flags = page_flags[i];
+    for (j = i + 1; j < page_flags.size() && page_flags[j] == flags; ++j) {
+    }
+    if (((flags & kPfX) != 0) != code) continue;
+    const uintptr_t from = start() + i * kPage, to = from + (j - i) * kPage;
+    const DWORD prot = !flags                 ? PAGE_NOACCESS
+                       : code && !aarch64_   ? ((flags & kPfW) ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ)
+                       : (flags & kPfW)       ? PAGE_READWRITE
+                                              : PAGE_READONLY;
+    DWORD old;
+    if (!VirtualProtect(reinterpret_cast<void*>(from), to - from, prot, &old)) fail(name_, "VirtualProtect a échoué");
+    if (!code) continue;
+    // x86_64: where %fs accesses are patched on their first run (elf_tls.h). AArch64 code is read by the translator,
+    // never run by the host, which faults there: it is given to it.
+    code_.emplace_back(from, to);
+    if (aarch64_) {
+      g_aarch64->code(from, to, true);
+    } else {
+      register_code(from, to, name_);
+    }
+  }
+}
+
+std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::string name, const ImportResolver& host) {
+  std::unique_ptr<Library> lib = map(file, std::move(name));
+  Library* const itself[] = {lib.get()};
+  lib->link(itself, host);
+  return lib;
+}
+
+std::unique_ptr<Library> Library::map(std::span<const uint8_t> file, std::string name) {
   FileView f{file, name};
   Parsed p = parse(f);
   std::unique_ptr<Library> lib(new Library());
   lib->aarch64_ = p.eh.machine == kEmAArch64;
   lib->name_ = name;
+  lib->unlinked_ = std::make_unique<Unlinked>();
+  Unlinked& u = *lib->unlinked_;
 
   uint64_t lo = UINT64_MAX, hi = 0;
   const Phdr* dyn = nullptr;
@@ -258,25 +390,18 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
     lib->phdr_ = lib->phdr_copy_.data();
   }
 
-  const uintptr_t map_lo = base + lo, map_hi = base + hi;
-  auto in_map = [&](uint64_t vaddr, uint64_t len) {
-    uintptr_t a = base + uintptr_t(vaddr);
-    if (a < map_lo || a > map_hi || len > map_hi - a) fail(name, "table dynamique hors de la projection");
-    return a;
-  };
   // ELF TLS: the segment's template (in the mapping) is the library's module.
   if (tls) {
-    uintptr_t image = in_map(tls->vaddr, tls->filesz);
+    uintptr_t image = lib->in_map(tls->vaddr, tls->filesz);
     lib->tls_module_ = register_tls_module(reinterpret_cast<const void*>(image), size_t(tls->filesz),
                                            size_t(tls->memsz), size_t(tls->align));
   }
 
   // Dynamic section.
-  uint64_t rela = 0, relasz = 0, jmprel = 0, pltrelsz = 0, arela = 0, arelasz = 0, relr = 0, relrsz = 0;
-  uint64_t strtab = 0, symtab = 0;
+  uint64_t strtab = 0, symtab = 0, versym = 0, verdef = 0, verdef_count = 0, verneed = 0, verneed_count = 0;
   std::vector<uint64_t> needed;
   uint64_t soname = UINT64_MAX;
-  uintptr_t dyn_at = in_map(dyn->vaddr, dyn->memsz);
+  uintptr_t dyn_at = lib->in_map(dyn->vaddr, dyn->memsz);
   for (size_t i = 0; (i + 1) * sizeof(Dyn) <= dyn->memsz; ++i) {
     Dyn d;
     std::memcpy(&d, reinterpret_cast<const void*>(dyn_at + i * sizeof(Dyn)), sizeof(Dyn));
@@ -288,18 +413,25 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
       case kDtStrSz: lib->strsz_ = size_t(d.val); break;
       case kDtSymTab: symtab = d.val; break;
       case kDtSymEnt: if (d.val != sizeof(ElfSym)) fail(name, "DT_SYMENT inattendu"); break;
-      case kDtHash: lib->sysv_hash_ = reinterpret_cast<const uint32_t*>(in_map(d.val, 8)); break;
-      case kDtGnuHash: lib->gnu_hash_ = reinterpret_cast<const uint32_t*>(in_map(d.val, 16)); break;
-      case kDtRela: rela = d.val; break;
-      case kDtRelaSz: relasz = d.val; break;
+      case kDtHash: lib->sysv_hash_ = reinterpret_cast<const uint32_t*>(lib->in_map(d.val, 8)); break;
+      case kDtGnuHash: lib->gnu_hash_ = reinterpret_cast<const uint32_t*>(lib->in_map(d.val, 16)); break;
+      case kDtRela: u.rela = d.val; break;
+      case kDtRelaSz: u.relasz = d.val; break;
       case kDtRelaEnt: if (d.val != sizeof(Rela)) fail(name, "DT_RELAENT inattendu"); break;
-      case kDtJmpRel: jmprel = d.val; break;
-      case kDtPltRelSz: pltrelsz = d.val; break;
+      case kDtJmpRel: u.jmprel = d.val; break;
+      case kDtPltRelSz: u.pltrelsz = d.val; break;
       case kDtPltRel: if (d.val != uint64_t(kDtRela)) fail(name, "DT_PLTREL autre que DT_RELA"); break;
-      case kDtAndroidRela: arela = d.val; break;
-      case kDtAndroidRelaSz: arelasz = d.val; break;
-      case kDtRelr: case kDtAndroidRelr: relr = d.val; break;
-      case kDtRelrSz: case kDtAndroidRelrSz: relrsz = d.val; break;
+      case kDtAndroidRela: u.arela = d.val; break;
+      case kDtAndroidRelaSz: u.arelasz = d.val; break;
+      case kDtRelr: case kDtAndroidRelr: u.relr = d.val; break;
+      case kDtRelrSz: case kDtAndroidRelrSz: u.relrsz = d.val; break;
+      case kDtSymbolic: lib->symbolic_ = true; break;
+      case kDtFlags1: lib->global_ = lib->rtld_global_ = (d.val & kDf1Global) != 0; break;
+      case kDtVersym: versym = d.val; break;
+      case kDtVerdef: verdef = d.val; break;
+      case kDtVerdefNum: verdef_count = d.val; break;
+      case kDtVerneed: verneed = d.val; break;
+      case kDtVerneedNum: verneed_count = d.val; break;
       case kDtInit: lib->init_ = base + d.val; break;
       case kDtFini: lib->fini_ = base + d.val; break;
       case kDtInitArray: lib->init_array_ = base + d.val; break;
@@ -307,95 +439,94 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
       case kDtInitArraySz: lib->init_array_count_ = size_t(d.val / 8); break;
       case kDtFiniArraySz: lib->fini_array_count_ = size_t(d.val / 8); break;
       case kDtRel: case kDtAndroidRel: fail(name, "relocations REL (sans addende) invalides en x86_64");
-      case kDtTextRel: fail(name, "relocations de texte (DT_TEXTREL) refusées, comme par bionic");
+      case kDtFlags:
+        if (d.val & kDfSymbolic) lib->symbolic_ = true;
+        if (!(d.val & kDfTextRel)) break;
+        [[fallthrough]];
+      case kDtTextRel: refuse("\"" + name + "\" has text relocations");
       default: break;
     }
   }
   if (!strtab || !symtab) fail(name, "DT_STRTAB ou DT_SYMTAB absent");
   if (!lib->gnu_hash_ && !lib->sysv_hash_) fail(name, "ni DT_GNU_HASH ni DT_HASH");
-  lib->strtab_ = reinterpret_cast<const char*>(in_map(strtab, lib->strsz_));
-  lib->symtab_ = reinterpret_cast<const uint8_t*>(in_map(symtab, sizeof(ElfSym)));
-  if (lib->init_array_) in_map(lib->init_array_ - base, lib->init_array_count_ * 8);
-  if (lib->fini_array_) in_map(lib->fini_array_ - base, lib->fini_array_count_ * 8);
-  auto str = [&](uint64_t at) -> std::string {
-    if (at >= lib->strsz_) fail(name, "nom hors de la table de chaînes");
-    return std::string(lib->strtab_ + at, strnlen(lib->strtab_ + at, lib->strsz_ - at));
-  };
-  for (uint64_t n : needed) lib->needed_.push_back(str(n));
-  if (soname != UINT64_MAX) lib->soname_ = str(soname);
+  lib->strtab_ = reinterpret_cast<const char*>(lib->in_map(strtab, lib->strsz_));
+  lib->symtab_ = reinterpret_cast<const uint8_t*>(lib->in_map(symtab, sizeof(ElfSym)));
+  if (lib->init_array_) lib->in_map(lib->init_array_ - base, lib->init_array_count_ * 8);
+  if (lib->fini_array_) lib->in_map(lib->fini_array_ - base, lib->fini_array_count_ * 8);
+  for (uint64_t n : needed) lib->needed_.push_back(lib->string_at(n));
+  lib->soname_ = soname != UINT64_MAX ? lib->string_at(soname) : std::string(basename(name));
+  if (versym) lib->versym_ = reinterpret_cast<const uint16_t*>(lib->in_map(versym, sizeof(uint16_t)));
+  lib->read_versions(verdef, verdef_count, verneed, verneed_count);
 
-  // Page protections: the union of the flags of the segments sharing a page. The code has its own before the
-  // relocations, whose IFUNC resolvers run it; the rest stays writable until they are done.
-  const size_t pages = lib->size_ / kPage;
-  std::vector<uint32_t> page_flags(pages, 0);
+  // The code has its protection before the relocations, whose IFUNC resolvers run it, those of the libraries linked
+  // with this one included; the rest stays writable until they are done.
+  u.page_flags.assign(lib->size_ / kPage, 0);
   for (const Phdr& ph : p.ph) {
+    if (ph.type == kPtGnuRelro && ph.memsz) u.relro.emplace_back(ph.vaddr, ph.vaddr + ph.memsz);
     if (ph.type != kPtLoad || !ph.memsz) continue;
-    for (uint64_t a = page_floor(ph.vaddr); a < page_ceil(ph.vaddr + ph.memsz); a += kPage) page_flags[(a - lo) / kPage] |= ph.flags | 4;
+    for (uint64_t a = page_floor(ph.vaddr); a < page_ceil(ph.vaddr + ph.memsz); a += kPage) u.page_flags[(a - lo) / kPage] |= ph.flags | 4;
   }
-  // Each run of pages with the same flags, among those `wanted` takes.
-  auto protect = [&](auto&& wanted) {
-    for (size_t i = 0, j; i < pages; i = j) {
-      const uint32_t flags = page_flags[i];
-      for (j = i + 1; j < pages && page_flags[j] == flags; ++j) {
+  FlushInstructionCache(GetCurrentProcess(), lib->mapping_, lib->size_);
+  lib->protect(true);
+  return lib;
+}
+
+void Library::link(std::span<Library* const> scope, const ImportResolver& host) {
+  Unlinked& u = *unlinked_;
+  const std::string& name = name_;
+  const uintptr_t base = base_;
+  // The definition of one of its symbols, of the version it asks for.
+  struct Definition {
+    const Library* library = nullptr;
+    const Sym* symbol = nullptr;
+  };
+  auto define = [&](uint32_t index, const std::string& sym) -> Definition {
+    const Version* version = nullptr;
+    if (versym_) in_map(reinterpret_cast<uintptr_t>(versym_ + index) - base, sizeof(uint16_t));
+    if (const uint16_t number = versym_ ? versym_[index] : 0; number > kVersionGlobal) {
+      for (const auto* versions : {&needed_versions_, &defined_versions_}) {
+        for (const Version& v : *versions) {
+          if (v.index == number) version = &v;
+        }
       }
-      if (!wanted(flags)) continue;
-      const uintptr_t from = reinterpret_cast<uintptr_t>(lib->mapping_) + i * kPage, to = from + (j - i) * kPage;
-      const bool code = (flags & kPfX) != 0;
-      const DWORD prot = !flags                     ? PAGE_NOACCESS
-                         : code && !lib->aarch64_ ? ((flags & kPfW) ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ)
-                         : (flags & kPfW)           ? PAGE_READWRITE
-                                                    : PAGE_READONLY;
-      DWORD old;
-      if (!VirtualProtect(reinterpret_cast<void*>(from), to - from, prot, &old)) fail(name, "VirtualProtect a échoué");
-      if (!code) continue;
-      // x86_64: where %fs accesses are patched on their first run (elf_tls.h). AArch64 code is read by the translator,
-      // never run by the host, which faults there: it is given to it.
-      lib->code_.emplace_back(from, to);
-      if (lib->aarch64_) {
-        g_aarch64->code(from, to, true);
-      } else {
-        register_code(from, to, name);
+      if (!version) {
+        refuse("cannot find verneed/verdef for version index=" + std::to_string(number) + " referenced by symbol \"" + sym +
+               "\" at \"" + name + "\"");
       }
     }
+    const Query query(sym, version);
+    if (const Sym* s = symbolic_ ? find_sym(query) : nullptr) return {this, s};
+    for (const Library* l : scope) {
+      if (const Sym* s = l->find_sym(query)) return {l, s};
+    }
+    return {};
   };
-  FlushInstructionCache(GetCurrentProcess(), lib->mapping_, lib->size_);
-  protect([](uint32_t flags) { return (flags & kPfX) != 0; });
-
   // Symbols of relocations, each resolved once. The strong ones not found are gathered: the load
   // fails once the relocations are read, before any code of the library runs.
   std::vector<std::string> missing;
   std::vector<std::pair<bool, uintptr_t>> resolved;
   auto symbol_value = [&](uint32_t index) -> uintptr_t {
+    if (index == 0) return 0;
     if (index < resolved.size() && resolved[index].first) return resolved[index].second;
-    in_map(symtab + uint64_t(index) * sizeof(ElfSym), sizeof(ElfSym));
-    ElfSym s;
-    std::memcpy(&s, lib->symtab_ + size_t(index) * sizeof(ElfSym), sizeof(ElfSym));
-    uint8_t bind = s.info >> 4, type = s.info & 0xf;
+    const Sym& s = *symbol_table(index);
+    std::string sym = string_at(s.name);
+    const Definition d = define(index, sym);
     uintptr_t v = 0;
-    if (s.shndx != 0) {  // defined here
-      v = base + s.value;
-      if (type == kSttGnuIfunc && missing.empty()) v = call_resolver(lib->aarch64_, v);
-    } else {
-      std::string sym = str(s.name);
-      void* found = resolve ? resolve(sym) : nullptr;
-      // The host's functions are x86_64 code: AArch64 code calls them through trampolines (or
-      // the translator's stand-ins, which may exist where the host has nothing).
-      if (lib->aarch64_) found = reinterpret_cast<void*>(g_aarch64->import(reinterpret_cast<uintptr_t>(found), sym));
-      if (found) {
-        v = reinterpret_cast<uintptr_t>(found);
-      } else if (bind != kStbWeak) {
-        missing.push_back(std::move(sym));
-      }
+    if (!d.symbol) {
+      if (host) v = reinterpret_cast<uintptr_t>(host(sym));
+    } else if (missing.empty()) {
+      v = d.library->address_of(*d.symbol);
     }
-    (void)kStbLocal;
-    (void)kStbGlobal;
+    // The host's functions are x86_64 code: AArch64 code calls them through trampolines (or the translator's
+    // stand-ins, which may exist where the host has nothing).
+    if (aarch64_ && !(d.library && d.library->aarch64_)) v = g_aarch64->import(v, sym);
+    if (!v && !d.symbol && (s.info >> 4) != kStbWeak) missing.push_back(std::move(sym));
     if (index >= resolved.size()) resolved.resize(index + 1);
     resolved[index] = {true, v};
     return v;
   };
-  // The symbol of a TLS relocation, as bionic's process_relocation_impl finds it: index 0 is
-  // this library; a local symbol is refused; otherwise the definition here or in a dependency
-  // (an unresolved weak one is absent: module 0, offset 0). Same checks and messages.
+  // The symbol of a TLS relocation, as bionic's process_relocation_impl finds it: index 0 is this library; a local
+  // symbol is refused; an unresolved weak one is absent (module 0, offset 0). Same checks and messages.
   struct TlsTarget {
     bool found = false;
     size_t module = 0;
@@ -404,67 +535,50 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
   };
   auto tls_target = [&](uint32_t index, uint32_t type) -> TlsTarget {
     TlsTarget t;
-    if (index == 0) {
-      t.found = true;
-      t.library = name;
-    } else {
-      in_map(symtab + uint64_t(index) * sizeof(ElfSym), sizeof(ElfSym));
-      ElfSym s;
-      std::memcpy(&s, lib->symtab_ + size_t(index) * sizeof(ElfSym), sizeof(ElfSym));
-      t.symbol = str(s.name);
-      uint8_t sym_type = s.info & 0xf;
-      if ((s.info >> 4) == kStbLocal) {
-        if (sym_type == 3 /* STT_SECTION */) {
-          fail(name, "unexpected TLS reference to local section in \"" + name + "\": sym type 3, rel type " + std::to_string(type));
-        }
-        fail(name, "unexpected TLS reference to local symbol \"" + t.symbol + "\" in \"" + name + "\": sym type " +
-                       std::to_string(sym_type) + ", rel type " + std::to_string(type));
+    Definition d{this, nullptr};
+    if (index != 0) {
+      const Sym& s = *symbol_table(index);
+      t.symbol = string_at(s.name);
+      const int bind = s.info >> 4, sym_type = s.info & 0xf;
+      if (bind == kStbLocal) {
+        const std::string what = sym_type == 3 /* STT_SECTION */ ? "section" : "symbol \"" + t.symbol + "\"";
+        refuse("unexpected TLS reference to local " + what + " in \"" + name + "\": sym type " + std::to_string(sym_type) + ", rel type " +
+               std::to_string(type));
       }
-      bool is_tls = sym_type == kSttTls;
-      if (s.shndx != 0) {
-        t.found = true;
-        t.library = name;
-        t.value = s.value;
-      } else if (std::optional<TlsSymbol> d = resolve_tls ? resolve_tls(t.symbol) : std::nullopt) {
-        t.found = true;
-        t.library = d->library;
-        t.module = d->module;
-        t.value = d->value;
-        is_tls = d->is_tls;
-        if (!t.module) {
-          fail(name, "TLS relocation refers to symbol \"" + t.symbol + "\" in solib \"" + t.library + "\" with no TLS segment");
-        }
-      } else if ((s.info >> 4) != kStbWeak) {
-        fail(name, "cannot locate symbol \"" + t.symbol + "\" referenced by \"" + name + "\"");
-      }
-      if (t.found && !is_tls) {
-        fail(name, "reference to non-TLS symbol \"" + t.symbol + "\" from TLS relocation in \"" + name + "\"");
+      d = define(index, t.symbol);
+      if (!d.symbol) {
+        if (bind != kStbWeak) missing.push_back(t.symbol);
+        return t;
       }
     }
-    if (t.found && t.library == name) {
-      if (!lib->tls_module_) {
-        fail(name, "TLS relocation refers to symbol \"" + t.symbol + "\" in solib \"" + name + "\" with no TLS segment");
-      }
-      t.module = lib->tls_module_;
+    if (!d.library->tls_module_) {
+      refuse("TLS relocation refers to symbol \"" + t.symbol + "\" in solib \"" + d.library->name_ + "\" with no TLS segment");
     }
+    if (d.symbol && (d.symbol->info & 0xf) != kSttTls) {
+      refuse("reference to non-TLS symbol \"" + t.symbol + "\" from TLS relocation in \"" + name + "\"");
+    }
+    t.found = true;
+    t.library = d.library->name_;
+    t.module = d.library->tls_module_;
+    t.value = d.symbol ? d.symbol->value : 0;
     return t;
   };
   // A relocation of the code itself, without the DT_TEXTREL that says so: bionic would crash there.
   auto writable = [&](uintptr_t at) {
     for (const uintptr_t a : {at, at + 7}) {
-      if ((page_flags[(a - map_lo) / kPage] & (kPfX | kPfW)) == kPfX) fail(name, "relocation dans du code en lecture seule");
+      if (a - start() < size_ && (u.page_flags[(a - start()) / kPage] & (kPfX | kPfW)) == kPfX) fail(name, "relocation dans du code en lecture seule");
     }
   };
   auto apply = [&](uint64_t offset, uint64_t info, int64_t addend) {
     uint32_t type = uint32_t(info), index = uint32_t(info >> 32);
     if (type == kRNone) return;
-    if (lib->aarch64_) {
+    if (aarch64_) {
       if (type == kRA64TlsDesc) {
         // A TLS descriptor (two words): the translator's resolver, then the variable's TlsIndex
         // (module 0 with the addend for an unresolved weak symbol, as bionic's
         // tlsdesc_resolver_unresolved_weak).
         TlsTarget t = tls_target(index, type);
-        auto* idx = lib->tls_descriptors_
+        auto* idx = tls_descriptors_
                         .emplace_back(std::make_unique<std::pair<uint64_t, uint64_t>>(
                             t.found ? t.module : 0, (t.found ? t.value : 0) + uint64_t(addend)))
                         .get();
@@ -492,7 +606,7 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
     switch (type) {
       case kRRelative: value = base + uint64_t(addend); break;
       case kR64: case kRGlobDat: case kRJumpSlot: value = symbol_value(index) + uint64_t(addend); break;
-      case kRIRelative: value = missing.empty() ? call_resolver(lib->aarch64_, base + uint64_t(addend)) : 0; break;
+      case kRIRelative: value = missing.empty() ? call_resolver(aarch64_, base + uint64_t(addend)) : 0; break;
       case kRCopy: fail(name, "relocation R_X86_64_COPY dans une bibliothèque partagée");
       case kRDtpMod64: value = tls_target(index, type).module; break;
       case kRDtpOff64: value = tls_target(index, type).value + uint64_t(addend); break;  // TLS_DTV_OFFSET 0
@@ -501,8 +615,8 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
         // executable; every library here is dlopened.
         TlsTarget t = tls_target(index, type);
         if (t.found) {
-          fail(name, "TLS symbol \"" + t.symbol + "\" in dlopened \"" + t.library + "\" referenced from \"" + name +
-                         "\" using IE access model");
+          refuse("TLS symbol \"" + t.symbol + "\" in dlopened \"" + t.library + "\" referenced from \"" + name +
+                 "\" using IE access model");
         }
         value = uint64_t(addend);  // unresolved weak: &symbol is the thread pointer
         break;
@@ -523,10 +637,10 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
   };
 
   // RELR: relative relocations as addresses and bitmaps.
-  if (relr && relrsz) {
-    uintptr_t t = in_map(relr, relrsz);
+  if (u.relr && u.relrsz) {
+    uintptr_t t = in_map(u.relr, u.relrsz);
     uint64_t where = 0;
-    for (uint64_t i = 0; i + 8 <= relrsz; i += 8) {
+    for (uint64_t i = 0; i + 8 <= u.relrsz; i += 8) {
       uint64_t e;
       std::memcpy(&e, reinterpret_cast<const void*>(t + i), 8);
       if ((e & 1) == 0) {
@@ -553,11 +667,11 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
     }
   }
   // Android packed relocations ("APS2", bionic's packed_reloc_iterator).
-  if (arela && arelasz) {
-    uintptr_t t = in_map(arela, arelasz);
+  if (u.arela && u.arelasz) {
+    uintptr_t t = in_map(u.arela, u.arelasz);
     const uint8_t* bytes = reinterpret_cast<const uint8_t*>(t);
-    if (arelasz < 4 || std::memcmp(bytes, "APS2", 4) != 0) fail(name, "relocations empaquetées sans en-tête APS2");
-    Sleb s{bytes + 4, bytes + arelasz, name};
+    if (u.arelasz < 4 || std::memcmp(bytes, "APS2", 4) != 0) fail(name, "relocations empaquetées sans en-tête APS2");
+    Sleb s{bytes + 4, bytes + u.arelasz, name};
     constexpr int64_t kByInfo = 1, kByOffsetDelta = 2, kByAddend = 4, kHasAddend = 8;
     int64_t count = s.next();
     uint64_t offset = uint64_t(s.next()), info = 0;
@@ -578,36 +692,25 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
       done += group;
     }
   }
-  apply_table(rela, relasz);
-  apply_table(jmprel, pltrelsz);
+  apply_table(u.rela, u.relasz);
+  apply_table(u.jmprel, u.pltrelsz);
   if (!missing.empty()) {
-    LoadError e("\"" + name + "\" : cannot locate symbol \"" + missing.front() + "\" referenced by \"" + name + "\"");
+    LoadError e("cannot locate symbol \"" + missing.front() + "\" referenced by \"" + name + "\"...");
     e.missing = std::move(missing);
     throw e;
   }
 
   // The data's protections, PT_GNU_RELRO read-only (rounded as bionic's phdr_table_protect_gnu_relro).
-  for (const Phdr& ph : p.ph) {
-    if (ph.type != kPtGnuRelro || !ph.memsz) continue;
-    uint64_t from = page_floor(ph.vaddr), to = page_floor(ph.vaddr + ph.memsz);
-    for (uint64_t a = std::max(from, lo); a < std::min(to, hi); a += kPage) page_flags[(a - lo) / kPage] &= ~kPfW;
+  const uint64_t lo = min_vaddr_, hi = lo + size_;
+  for (const auto& [from, to] : u.relro) {
+    for (uint64_t a = std::max(page_floor(from), lo); a < std::min(page_floor(to), hi); a += kPage) u.page_flags[(a - lo) / kPage] &= ~kPfW;
   }
-  protect([](uint32_t flags) { return !(flags & kPfX); });
-  return lib;
+  protect(false);
+  unlinked_.reset();
 }
 
 Library::~Library() {
-  auto call_fini = [&](uintptr_t fn) {
-    if (!aarch64_) return reinterpret_cast<FiniFn>(fn)();
-    g_aarch64->run(fn, {});
-  };
-  if (initialized_) {
-    for (size_t i = fini_array_count_; i-- > 0;) {
-      uintptr_t fn = reinterpret_cast<const uintptr_t*>(fini_array_)[i];
-      if (fn && fn != uintptr_t(-1)) call_fini(fn);
-    }
-    if (fini_) call_fini(fini_);
-  }
+  run_finalizers();
   for (const auto& [from, to] : code_) {
     if (aarch64_) {
       g_aarch64->code(from, to, false);
@@ -617,6 +720,19 @@ Library::~Library() {
   }
   if (tls_module_) unregister_tls_module(tls_module_);
   if (mapping_) VirtualFree(mapping_, 0, MEM_RELEASE);
+}
+
+void Library::run_finalizers() {
+  if (!initialized_ || std::exchange(finalized_, true)) return;
+  auto call_fini = [&](uintptr_t fn) {
+    if (!aarch64_) return reinterpret_cast<FiniFn>(fn)();
+    g_aarch64->run(fn, {});
+  };
+  for (size_t i = fini_array_count_; i-- > 0;) {
+    uintptr_t fn = reinterpret_cast<const uintptr_t*>(fini_array_)[i];
+    if (fn && fn != uintptr_t(-1)) call_fini(fn);
+  }
+  if (fini_) call_fini(fini_);
 }
 
 void Library::run_initializers() {
@@ -640,10 +756,26 @@ void Library::run_initializers() {
 void set_aarch64_translator(const AArch64Translator* translator) { g_aarch64 = translator; }
 const AArch64Translator* aarch64_translator() { return g_aarch64; }
 
-const void* Library::find_sym(std::string_view name) const {
-  auto sym_at = [&](uint32_t i) { return reinterpret_cast<const ElfSym*>(symtab_ + size_t(i) * sizeof(ElfSym)); };
-  auto matches = [&](const ElfSym* s) {
-    if (s->name >= strsz_) return false;
+const Library::Sym* Library::find_sym(const Query& query) const {
+  const std::string_view name = query.name;
+  auto sym_at = [&](uint32_t i) { return reinterpret_cast<const Sym*>(symtab_ + size_t(i) * sizeof(ElfSym)); };
+  // bionic's check_symbol_version: a library without versions has them all, and without a version asked for the
+  // default definition is meant; that of a version the library does not know is the one without a version.
+  auto version_matches = [&](uint32_t i) {
+    if (!versym_) return true;
+    if (!query.version) return (versym_[i] & kVersionHidden) == 0;
+    uint16_t wanted = kVersionGlobal;
+    for (const Version& v : defined_versions_) {
+      if (v.hash == query.version->hash && v.name == query.version->name) {
+        wanted = v.index;
+        break;
+      }
+    }
+    return wanted == (versym_[i] & ~kVersionHidden);
+  };
+  auto matches = [&](uint32_t i) {
+    const Sym* s = sym_at(i);
+    if (s->name >= strsz_ || !version_matches(i)) return false;
     const char* n = strtab_ + s->name;
     size_t len = strnlen(n, strsz_ - s->name);
     uint8_t bind = s->info >> 4;
@@ -656,7 +788,7 @@ const void* Library::find_sym(std::string_view name) const {
     const uint64_t* bloom = reinterpret_cast<const uint64_t*>(gnu_hash_ + 4);
     const uint32_t* buckets = reinterpret_cast<const uint32_t*>(bloom + bloom_size);
     const uint32_t* chains = buckets + nbuckets;
-    uint32_t h = gnu_hash(name);
+    const uint32_t h = query.hash;
     uint64_t word = bloom[(h / 64) % bloom_size];
     uint64_t mask = (uint64_t(1) << (h % 64)) | (uint64_t(1) << ((h >> shift) % 64));
     if ((word & mask) != mask) return nullptr;
@@ -664,7 +796,7 @@ const void* Library::find_sym(std::string_view name) const {
     if (i < symoffset) return nullptr;
     for (;; ++i) {
       uint32_t h2 = chains[i - symoffset];
-      if ((h | 1) == (h2 | 1) && matches(sym_at(i))) return sym_at(i);
+      if ((h | 1) == (h2 | 1) && matches(i)) return sym_at(i);
       if (h2 & 1) return nullptr;
     }
   }
@@ -674,7 +806,7 @@ const void* Library::find_sym(std::string_view name) const {
   const uint32_t* chain = bucket + nbucket;
   uint32_t nchain = sysv_hash_[1];
   for (uint32_t i = bucket[sysv_hash(name) % nbucket], steps = 0; i != 0 && i < nchain && steps < nchain; i = chain[i], ++steps) {
-    if (matches(sym_at(i))) return sym_at(i);
+    if (matches(i)) return sym_at(i);
   }
   return nullptr;
 }
@@ -704,38 +836,37 @@ std::optional<std::pair<const char*, uintptr_t>> Library::symbol_at(uintptr_t ad
   return std::pair{strtab_ + symbol->name, base_ + uintptr_t(symbol->value)};
 }
 
-std::optional<TlsSymbol> Library::tls_symbol(std::string_view name) const {
-  const auto* s = static_cast<const ElfSym*>(find_sym(name));
-  if (!s) return std::nullopt;
-  return TlsSymbol{tls_module_, s->value, (s->info & 0xf) == kSttTls, name_};
+uintptr_t Library::address_of(const Sym& symbol) const {
+  const uintptr_t v = base_ + uintptr_t(symbol.value);
+  return (symbol.info & 0xf) == kSttGnuIfunc ? call_resolver(aarch64_, v) : v;
 }
 
-void* Library::symbol(std::string_view name) const {
-  const auto* s = static_cast<const ElfSym*>(find_sym(name));
+void* Library::symbol(std::string_view name, const char* version) const {
+  Version wanted;
+  if (version) wanted = {version, sysv_hash(version), 0};
+  const Sym* s = find_sym(Query(name, version ? &wanted : nullptr));
   if (!s) return nullptr;
-  uintptr_t v = base_ + s->value;
-  if ((s->info & 0xf) == kSttGnuIfunc) v = call_resolver(aarch64_, v);
-  return reinterpret_cast<void*>(v);
+  if ((s->info & 0xf) != kSttTls) return reinterpret_cast<void*>(address_of(*s));
+  if (!tls_module_) return nullptr;  // a malformed file
+  const TlsIndex index{tls_module_, s->value};
+  return tls_get_addr(&index);
 }
 
 // --- Linker -------------------------------------------------------------------------------------
 
-namespace {
-std::string_view basename(std::string_view s) {
-  size_t slash = s.find_last_of("/\\");
-  return slash == std::string_view::npos ? s : s.substr(slash + 1);
-}
-}  // namespace
-
 Linker::~Linker() {
-  // Dependents first: reverse load order (dependencies were loaded before their users).
-  while (!libraries_.empty()) libraries_.pop_back();
+  // The users before their dependencies; every library is still there meanwhile.
+  while (!constructed_.empty()) {
+    Library* lib = constructed_.back();
+    constructed_.pop_back();
+    lib->run_finalizers();
+  }
 }
 
 Library* Linker::find_loaded(std::string_view name) const {
-  std::string_view base = basename(name);
+  const bool path = name.find('/') != std::string_view::npos;
   for (const auto& l : libraries_) {
-    if (l->name() == name || (!l->soname().empty() && l->soname() == base) || basename(l->name()) == base) return l.get();
+    if ((path ? l->name() : l->soname()) == name) return l.get();
   }
   return nullptr;
 }
@@ -751,76 +882,96 @@ std::vector<Library*> Linker::breadth_first(Library& root) {
   std::vector<Library*> order{&root};
   std::set<Library*> seen{&root};
   for (size_t i = 0; i < order.size(); ++i) {
-    size_t index = 0;
-    while (index < libraries_.size() && libraries_[index].get() != order[i]) ++index;
-    if (index >= deps_.size()) continue;
-    for (Library* d : deps_[index]) {
+    for (Library* d : order[i]->children_) {
       if (seen.insert(d).second) order.push_back(d);
     }
   }
   return order;
 }
 
-void* Linker::symbol(Library& lib, std::string_view name) {
+void* Linker::symbol(Library& lib, std::string_view name, const char* version) {
   for (Library* l : breadth_first(lib)) {
-    if (void* p = l->symbol(name)) return p;
+    if (void* p = l->symbol(name, version)) return p;
   }
   return nullptr;
 }
 
-Library& Linker::load_one(const std::string& name, std::vector<std::string>& loading) {
-  if (Library* l = find_loaded(name)) return *l;
-  if (std::find(loading.begin(), loading.end(), std::string(basename(name))) != loading.end()) {
-    throw LoadError("\"" + name + "\" : dépendance circulaire");
-  }
-  std::vector<uint8_t> bytes = open_(name);
-  if (bytes.empty()) throw LoadError("library \"" + name + "\" not found");
-  DynamicInfo info = read_dynamic_info(bytes);
-  loading.emplace_back(basename(name));
-  std::vector<Library*> deps;
-  for (const std::string& n : info.needed) {
-    if (host_library_ && host_library_(n)) continue;  // resolved among the host's exports
-    deps.push_back(&load_one(n, loading));
-  }
-  loading.pop_back();
-  // Undefined symbols: the dependencies breadth first, then the host.
-  std::vector<Library*> scope;
-  std::set<Library*> seen;
-  for (Library* d : deps) {
-    if (seen.insert(d).second) scope.push_back(d);
-  }
-  for (size_t i = 0; i < scope.size(); ++i) {
-    size_t index = 0;
-    while (index < libraries_.size() && libraries_[index].get() != scope[i]) ++index;
-    for (Library* d : deps_[index]) {
-      if (seen.insert(d).second) scope.push_back(d);
-    }
-  }
-  ImportResolver resolve = [&](std::string_view sym) -> void* {
-    for (Library* l : scope) {
-      if (void* p = l->symbol(sym)) return p;
-    }
-    return host_ ? host_(sym) : nullptr;
+// Maps the library and what it needs that is not there yet, breadth first (find_libraries, step 1).
+Library& Linker::map_all(const std::string& name, const Options& options) {
+  struct Task {
+    std::string name;
+    Library* needed_by;
   };
-  TlsResolver resolve_tls = [&](std::string_view sym) -> std::optional<TlsSymbol> {
-    for (Library* l : scope) {
-      if (std::optional<TlsSymbol> t = l->tls_symbol(sym)) return t;
+  std::vector<Task> tasks{{name, nullptr}};
+  Library* root = nullptr;
+  for (size_t i = 0; i < tasks.size(); ++i) {
+    const Task task = tasks[i];
+    Library* lib = find_loaded(task.name);
+    if (!lib) {
+      LibraryFile file = open_(task.name);
+      if (file.bytes.empty()) {
+        std::string what = "library \"" + task.name + "\" not found";
+        if (task.needed_by && options.program && task.needed_by == root) {
+          what += ": needed by main executable";
+        } else if (task.needed_by) {
+          what += ": needed by " + task.needed_by->name() + " in namespace (default)";
+        }
+        refuse(what);
+      }
+      if (file.path.empty()) file.path = task.name;
+      for (const auto& l : libraries_) {  // the same file under another name
+        if (l->name() == file.path) lib = l.get();
+      }
+      if (!lib) {
+        if (options.loaded_only) refuse("library \"" + name + "\" wasn't loaded and RTLD_NOLOAD prevented it");
+        libraries_.push_back(Library::map(file.bytes, file.path));
+        lib = libraries_.back().get();
+        if (options.global || options.program) lib->rtld_global_ = true;
+        if (options.program && !task.needed_by) lib->global_ = true;
+        for (const std::string& n : lib->needed()) {
+          if (!host_library_ || !host_library_(n)) tasks.push_back({n, lib});  // else among the host's exports
+        }
+      }
     }
-    return std::nullopt;
-  };
-  std::unique_ptr<Library> lib = Library::load(bytes, name, resolve, resolve_tls);
-  libraries_.push_back(std::move(lib));
-  deps_.push_back(std::move(deps));
-  return *libraries_.back();
+    if (task.needed_by) {
+      task.needed_by->children_.push_back(lib);
+    } else {
+      root = lib;
+    }
+  }
+  return *root;
 }
 
-Library& Linker::load(const std::string& name) {
-  size_t before = libraries_.size();
-  std::vector<std::string> loading;
-  Library& lib = load_one(name, loading);
-  // Initializers of the libraries this call loaded, dependencies first (load order).
-  for (size_t i = before; i < libraries_.size(); ++i) libraries_[i]->run_initializers();
-  return lib;
+// Initializers of the library's dependencies then its own, once; two libraries may need each other.
+void Linker::construct(Library& lib) {
+  if (std::exchange(lib.constructed_, true)) return;
+  for (Library* d : lib.children_) construct(*d);
+  lib.run_initializers();
+  constructed_.push_back(&lib);
+}
+
+Library& Linker::load(const std::string& name, const Options& options) {
+  const size_t before = libraries_.size();
+  Library* root = nullptr;
+  try {
+    root = &map_all(name, options);
+    std::vector<Library*> scope;
+    for (const auto& l : libraries_) {
+      if (l->global()) scope.push_back(l.get());
+    }
+    const std::vector<Library*> group = breadth_first(*root);
+    std::copy_if(group.begin(), group.end(), std::back_inserter(scope), [](const Library* l) { return !l->global(); });
+    for (Library* l : group) {
+      if (!l->unlinked_) continue;
+      l->root_ = root;
+      l->link(scope, host_);
+    }
+  } catch (...) {
+    libraries_.resize(before);
+    throw;
+  }
+  construct(*root);
+  return *root;
 }
 
 }  // namespace aa::elf

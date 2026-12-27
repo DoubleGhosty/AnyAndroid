@@ -119,6 +119,13 @@ TEST(elf_tls_variable_of_another_library) {
   CHECK_EQ(read(), 5);
   CHECK_EQ(bump(), 6);
   CHECK_EQ(read(), 6);
+  // dlsym gives the calling thread's.
+  const auto variable = [&] { return static_cast<int*>(linker.symbol(user, "shared_counter")); };
+  int* const mine = variable();
+  CHECK_EQ(*mine, 6);
+  bool own = false;
+  std::thread([&] { own = variable() != mine && *variable() == 5; }).join();
+  CHECK(own);
   int other = 0;
   std::thread t([&] { other = bump(); });
   t.join();

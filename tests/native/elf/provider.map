@@ -1,0 +1,2 @@
+ONE { global: answer; local: *; };
+TWO { global: only_two; } ONE;

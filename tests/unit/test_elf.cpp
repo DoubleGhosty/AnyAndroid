@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "elf/elf_loader.h"
+#include "linked_group.h"
 #include "test.h"
 
 using namespace aa;
@@ -121,7 +122,16 @@ TEST(elf_loads_and_runs_android_x86_64_libraries) {
   elf::Library& again = linker.load("libaa_elftest.so");
   CHECK_EQ(linker.libraries().size(), expected_libraries);
   CHECK_EQ(fn<int(AA_SYSV*)()>(again, "init_order")(), 12);
-  CHECK(linker.find_loaded("/data/app/lib/x86_64/libaa_elfdep.so") != nullptr);
+  CHECK(linker.find_loaded("libaa_elfdep.so") != nullptr);
+  CHECK(linker.find_loaded("/data/app/lib/x86_64/libaa_elfdep.so") == nullptr);  // another file, as far as is known
+}
+
+TEST(elf_links_libraries_together) {
+  test::LinkedGroup{"libaa_", "stand_ins_x86_64", &test_lib, [](const elf::Library& lib, const char* name) {
+    void* f = lib.symbol(name);
+    CHECK(f != nullptr);
+    return reinterpret_cast<int(AA_SYSV*)()>(f)();
+  }}.check();
 }
 
 TEST(elf_runs_ifunc_resolvers) {
@@ -136,7 +146,7 @@ TEST(elf_runs_ifunc_resolvers) {
 
 TEST(elf_refuses_what_bionic_refuses) {
   CHECK_EQ(load_error("libaa_elfunresolved.so"),
-           std::string("\"libaa_elfunresolved.so\" : cannot locate symbol \"nowhere\" referenced by \"libaa_elfunresolved.so\""));
+           std::string("cannot locate symbol \"nowhere\" referenced by \"libaa_elfunresolved.so\"..."));
   {
     elf::Linker linker = make_linker();
     std::vector<std::string> missing;
@@ -151,7 +161,7 @@ TEST(elf_refuses_what_bionic_refuses) {
     CHECK(linker.find_loaded("libaa_elfunresolved.so") == nullptr);
   }
   CHECK_EQ(load_error("libaa_elftls_ie.so"),
-           std::string("\"libaa_elftls_ie.so\" : TLS symbol \"ie\" in dlopened \"libaa_elftls_ie.so\" referenced from "
+           std::string("TLS symbol \"ie\" in dlopened \"libaa_elftls_ie.so\" referenced from "
                        "\"libaa_elftls_ie.so\" using IE access model"));
   if (!elf::aarch64_translator()) {  // without the translator (runtime/arm64, ADR-013)
     CHECK(load_error("libaa_elfarm64.so").find("machine ELF 183") != std::string::npos);

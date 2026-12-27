@@ -72,13 +72,8 @@ void* dlopen_locked(const char* name, int flags) {
     set_error(std::string("dlopen failed: library \"") + name + "\" not found");
     return nullptr;
   }
-  if (elf::Library* loaded = l->find_loaded(name)) return loaded;
-  if (flags & kRtldNoLoad) {
-    set_error(std::string("dlopen failed: library \"") + name + "\" wasn't loaded and RTLD_NOLOAD prevented it");
-    return nullptr;
-  }
   try {
-    return &l->load(name);
+    return &l->load(name, {.global = (flags & kRtldGlobal) != 0, .loaded_only = (flags & kRtldNoLoad) != 0});
   } catch (const elf::LoadError& e) {
     set_error(std::string("dlopen failed: ") + e.what());
   } catch (const std::exception& e) {

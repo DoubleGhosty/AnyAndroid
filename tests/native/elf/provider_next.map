@@ -1,0 +1,2 @@
+ONE { global: nothing; local: *; };
+THREE { global: answer; } ONE;

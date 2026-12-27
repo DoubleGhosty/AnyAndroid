@@ -69,13 +69,16 @@ std::vector<uint8_t> open_library_in_zip(vfs::Vfs& v, const std::string& path) {
   return archive->read(*entry);
 }
 
-// The bytes of a library: a path of the VFS, or a DT_NEEDED name searched in the known directories.
-std::vector<uint8_t> open_library(const std::string& name) {
+// A library: a path of the VFS, or a DT_NEEDED name searched in the known directories.
+elf::LibraryFile open_library(const std::string& name) {
   vfs::Vfs& v = libcore_vfs();
-  if (name.find("!/") != std::string::npos) return open_library_in_zip(v, name);
-  auto read = [&](const std::string& path) -> std::vector<uint8_t> {
+  auto read = [&](const std::string& path) -> elf::LibraryFile {
     try {
-      return v.read_file(path, 256u << 20);
+      if (const size_t bang = path.find("!/"); bang != std::string::npos) {
+        return {open_library_in_zip(v, path), v.resolve(path.substr(0, bang)) + path.substr(bang)};
+      }
+      const std::string real = v.resolve(path);
+      return {v.read_file(real, 256u << 20), real};
     } catch (const vfs::VfsError&) {  // absent: the next directory, then "library not found"
       return {};
     } catch (const std::exception&) {
@@ -84,8 +87,8 @@ std::vector<uint8_t> open_library(const std::string& name) {
   };
   if (name.find('/') != std::string::npos) return read(name);
   for (const std::string& d : libraries().dirs) {
-    std::vector<uint8_t> bytes = read(d + "/" + name);
-    if (!bytes.empty()) return bytes;
+    elf::LibraryFile file = read(d + "/" + name);
+    if (!file.bytes.empty()) return file;
   }
   return {};
 }
