@@ -12,6 +12,7 @@
   <uses-permission android:name="android.permission.REGISTER_STATS_PULL_ATOM"/>
   <uses-permission android:name="android.permission.CACHE_CONTENT"/>
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+  <uses-permission android:name="android.permission.WAKE_LOCK"/>
   <application android:label="Plateforme">
     <activity android:name=".MainActivity" android:exported="true">
       <intent-filter>

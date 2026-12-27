@@ -212,6 +212,26 @@ public final class ServicesProbe {
         + outcome(() -> { try { return check.invoke(ops, 9999, 10000, pkg); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } })
         + ", changement de mode " + outcome(() -> { try { setMode.invoke(ops, 26, 10000, pkg, 1); return "accepté"; } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
 
+    // App standby is off (config_enableAutoPowerModes): its own bucket is EXEMPTED (5).
+    Object usage = ServiceManager.getService("usagestats");
+    Class<?> usageClass = Class.forName("android.app.usage.IUsageStatsManager");
+    Method bucket = usageClass.getMethod("getAppStandbyBucket", String.class, String.class, int.class);
+    System.out.println("usage : mise en veille " + outcome(() -> usageClass.getMethod("isAppStandbyEnabled").invoke(usage))
+        + ", inactive " + outcome(() -> usageClass.getMethod("isAppInactive", String.class, int.class, String.class).invoke(usage, pkg, 0, pkg))
+        + ", niveau " + outcome(() -> bucket.invoke(usage, pkg, pkg, 0)) + ", d'un autre paquet "
+        + outcome(() -> { try { return bucket.invoke(usage, "com.absent", pkg, 0); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } })
+        + ", statistiques " + outcome(() -> usageClass.getMethod("queryUsageStats", int.class, long.class, long.class, String.class, int.class).invoke(usage, 0, 0L, 1L, pkg, 0)));
+
+    // android.os.Debug, on this process: its private pages and what it can share.
+    Class<?> debug = Class.forName("android.os.Debug");
+    Object memory = Reflect.newInstance(Class.forName("android.os.Debug$MemoryInfo"));
+    debug.getMethod("getMemoryInfo", memory.getClass()).invoke(null, memory);
+    int pss = (Integer) Reflect.call(memory, "getTotalPss"), rss = (Integer) Reflect.call(memory, "getTotalRss");
+    long now = (Long) debug.getMethod("getPss").invoke(null), resident = (Long) debug.getMethod("getRss").invoke(null);
+    System.out.println("mémoire : plus de 10 Mo " + (pss > 10240 && now > 10240) + ", résidente au moins autant "
+        + (rss >= pss && resident >= now) + ", résumé natif " + (Reflect.call(memory, "getMemoryStat", "summary.native-heap") != null)
+        + ", d'un autre processus " + debug.getMethod("getPss", int.class, long[].class, long[].class).invoke(null, 0x7ffffffc, null, null));
+
     Object jobs = ServiceManager.getService("jobscheduler");
     Class<?> jobsClass = Class.forName("android.app.job.IJobScheduler");
     Class<?> jobInfo = Class.forName("android.app.job.JobInfo");
@@ -764,9 +784,9 @@ public final class ServicesProbe {
     Object source = attribution.getConstructor(int.class, String.class, String.class).newInstance(10000, pkg, null);
     Method call = Class.forName("android.content.IContentProvider")
         .getMethod("call", attribution, String.class, String.class, String.class, Bundle.class);
-    String[] read = new String[5];
+    String[] read = new String[6];
     String[][] requests = {{"GET_secure", "android_id"}, {"GET_secure", "android_id"}, {"GET_global", "device_provisioned"},
-        {"PUT_system", "aa_probe"}, {"GET_global", "absent"}};
+        {"PUT_system", "aa_probe"}, {"GET_global", "absent"}, {"GET_global", "boot_count"}};
     for (int i = 0; i < requests.length; i++) {
       Bundle extras = null;
       if (requests[i][0].startsWith("PUT")) {
@@ -780,7 +800,7 @@ public final class ServicesProbe {
     System.out.println("réglages : android_id "
         + (read[0] != null && read[0].matches("[0-9a-f]{16}") ? "de 16 chiffres hexadécimaux" : read[0]) + ", stable "
         + read[0].equals(read[1]) + ", device_provisioned " + read[2] + ", écrit puis lu " + written.getString("value")
-        + ", inconnu " + read[4]);
+        + ", inconnu " + read[4] + ", démarrages " + read[5]);
   }
 
   /**

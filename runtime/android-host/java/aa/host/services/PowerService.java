@@ -99,6 +99,19 @@ public final class PowerService extends IPowerManager.Stub {
     }
   }
 
+  /** Whom the lock works for only counts for the battery statistics, which are not kept: the checks alone. */
+  @Override
+  public void updateWakeLockWorkSource(IBinder lock, WorkSource ws, String historyTag) {
+    if (lock == null) throw new IllegalArgumentException("lock must not be null");
+    enforce("android.permission.WAKE_LOCK");
+    if (ws != null && !ws.isEmpty()) enforce("android.permission.UPDATE_DEVICE_STATS");
+    synchronized (wakeLocks) {
+      if (!wakeLocks.containsKey(lock)) {
+        throw new IllegalArgumentException("Wake lock not active: " + lock + " from uid " + Binder.getCallingUid());
+      }
+    }
+  }
+
   @Override
   public boolean isWakeLockLevelSupported(int level) {
     switch (level) {

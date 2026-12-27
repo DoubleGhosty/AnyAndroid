@@ -61,6 +61,7 @@ service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
+service : LocalServiceManager.addService
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions
@@ -75,7 +76,7 @@ service : PackageService.setComponentEnabledSetting
 composant désactivé : état 2, résolu false, puis état 0, résolu true
 service : LocalServiceManager.checkService2
 service : ActivityService.getContentProvider
-réglages : android_id de 16 chiffres hexadécimaux, stable true, device_provisioned 1, écrit puis lu 1, inconnu null
+réglages : android_id de 16 chiffres hexadécimaux, stable true, device_provisioned 1, écrit puis lu 1, inconnu null, démarrages 1
 service : LocalServiceManager.checkService2
 contenu : notes/1 drapeaux 0 → [A [notes, 1], B [notes, 1]] ; notes drapeaux 2 → [B [notes]] ; notes/1 drapeaux 0 (envoyé par B) → [A [notes, 1]] ; notes/1 drapeaux 0 (retrait A) → [B [notes, 1]] ; tous les utilisateurs : SecurityException
 service : LocalServiceManager.checkService2
@@ -101,6 +102,14 @@ service : AppOpsService.checkPackage
 service : AppOpsService.checkOperation
 service : AppOpsService.setMode
 appops : caméra 0, statistiques 3, noté 0, noté pour un autre paquet 2, paquet 0, autre 2, opération 9999 IllegalArgumentException (Bad operation #9999), changement de mode SecurityException (uid 10000 does not have android.permission.MANAGE_APP_OPS_MODES.)
+service : LocalServiceManager.checkService2
+service : UsageStatsService.isAppStandbyEnabled
+service : UsageStatsService.isAppInactive
+service : UsageStatsService.getAppStandbyBucket
+service : UsageStatsService.getAppStandbyBucket
+service : UsageStatsService.queryUsageStats
+usage : mise en veille false, inactive false, niveau 5, d'un autre paquet SecurityException (Don't have permission to query app standby bucket), statistiques null
+mémoire : plus de 10 Mo true, résidente au moins autant true, résumé natif true, d'un autre processus 0
 service : LocalServiceManager.checkService2
 service : JobSchedulerService.getAllPendingJobsInNamespace
 service : JobSchedulerService.schedule
@@ -284,7 +293,8 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 783 méthodes dans 73 classes, toutes reconnues
+service : LocalServiceManager.checkService2
+surcharges : 808 méthodes dans 74 classes, toutes reconnues
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions

@@ -100,7 +100,9 @@ public final class SystemServer {
     ServiceManager.addService("power", new PowerService(packages));
     ServiceManager.addService("thermalservice", new ThermalService());
     ServiceManager.addService("platform_compat", new PlatformCompatService(packages));
-    ServiceManager.addService("appops", new aa.host.services.AppOpsService(packages));
+    aa.host.services.AppOpsService appOps = new aa.host.services.AppOpsService(packages);
+    ServiceManager.addService("appops", appOps);
+    ServiceManager.addService("usagestats", new aa.host.services.UsageStatsService(packages, appOps));
     ServiceManager.addService("connectivity", new aa.host.services.ConnectivityService(packages));
     ServiceManager.addService("netstats", new aa.host.services.NetworkStatsService());
     ServiceManager.addService("netpolicy", new aa.host.services.NetworkPolicyService(packages));

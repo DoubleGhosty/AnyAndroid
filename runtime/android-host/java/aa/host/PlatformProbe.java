@@ -109,7 +109,29 @@ public final class PlatformProbe {
     check("identité Binder", PlatformProbe::identity);
     check("collations SQLite", PlatformProbe::collations);
     check("MediaCodec", PlatformProbe::mediaCodec);
+    check("verrou de veille", PlatformProbe::wakeLock);
     check("tâches de l'application", PlatformProbe::appTasks);
+  }
+
+  // --- PowerManager.WakeLock ---------------------------------------------------------------------
+
+  /** The application a held lock works for: anyone may take it back, only the system names another. */
+  static String wakeLock() throws Exception {
+    Object lock = call(service("power"), "newWakeLock", new Class<?>[] {int.class, String.class}, 1 /* PARTIAL_WAKE_LOCK */,
+        "aa:sonde");
+    Class<?> source = type("android.os.WorkSource");
+    call(lock, "acquire");
+    StringBuilder out = new StringBuilder("tenu ").append(call(lock, "isHeld"));
+    Object own = source.getConstructor(int.class).newInstance(android.os.Process.myUid());
+    try {
+      call(lock, "setWorkSource", new Class<?>[] {source}, own);
+      out.append(", pour un autre accepté");
+    } catch (java.lang.reflect.InvocationTargetException e) {
+      out.append(", pour un autre ").append(e.getCause().getClass().getSimpleName());
+    }
+    call(lock, "setWorkSource", new Class<?>[] {source}, new Object[] {null});
+    call(lock, "release");
+    return out.append(", repris, tenu ").append(call(lock, "isHeld")).toString();
   }
 
   // --- ShortcutManager -------------------------------------------------------------------------

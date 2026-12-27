@@ -39,6 +39,10 @@ public final class SettingsProvider extends ContentProvider {
     tables.get("global").putIfAbsent("device_provisioned", "1");
     tables.get("secure").putIfAbsent("user_setup_complete", "1");
     tables.get("system").putIfAbsent("font_scale", "1.0");
+    // PowerManagerService.incrementBootCount: a start of system_server is a boot.
+    String boots = tables.get("global").get("boot_count");
+    tables.get("global").put("boot_count", boots == null ? "1" : String.valueOf(Integer.parseInt(boots) + 1));
+    save("global");
   }
 
   /**

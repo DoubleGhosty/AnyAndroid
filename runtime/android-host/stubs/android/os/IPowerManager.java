@@ -10,6 +10,8 @@ public interface IPowerManager {
 
   void releaseWakeLock(IBinder lock, int flags);
 
+  void updateWakeLockWorkSource(IBinder lock, WorkSource ws, String historyTag);
+
   boolean isWakeLockLevelSupported(int level);
 
   boolean isInteractive();

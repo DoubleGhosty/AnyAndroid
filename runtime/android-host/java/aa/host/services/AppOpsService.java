@@ -108,6 +108,11 @@ public final class AppOpsService extends com.android.internal.app.IAppOpsService
     return check(code, uid, packageName, false);
   }
 
+  /** The mode noteOp gives a service that notes the operation for its caller. */
+  int noteMode(int code, int uid, String packageName) {
+    return owns(uid, packageName) ? mode(code, uid, packageName, false) : MODE_ERRORED;
+  }
+
   private SyncNotedAppOp note(int code, int uid, String packageName, String attributionTag) {
     verifyIncomingOp(code);
     if (!owns(uid, packageName)) return new SyncNotedAppOp(MODE_ERRORED, code, attributionTag, packageName);
