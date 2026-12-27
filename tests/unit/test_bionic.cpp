@@ -538,6 +538,23 @@ TEST(bionic_dns_and_hosts) {
   CHECK_EQ(failed, std::string());
 }
 
+TEST(bionic_platform_functions) {
+  Fixture f;
+  test::give_properties(bionic::process());
+  elf::Library& lib = f.linker.load("libaa_ndk_platformtest.so");
+  const auto call = [&](const char* name) { return fn<int(AA_SYSV*)()>(lib, name)(); };
+  CHECK_EQ(test::failures(test::kPlatformChecks, call), std::string());
+  const std::string report = f.fatal_message([&] { fn<void(AA_SYSV*)()>(lib, "crash")(); });
+  CHECK(report.find("'it stops here'\nExtra crash detail: screen: 'home'\nExtra crash detail: user: 'anonymous'") != std::string::npos);
+}
+
+TEST(bionic_unwinder) {
+  Fixture f;
+  elf::Library& lib = f.linker.load("libaa_ndk_unwindtest.so");
+  const auto call = [&](const char* name) { return fn<int(AA_SYSV*)()>(lib, name)(); };
+  CHECK_EQ(test::failures(test::kUnwindChecks, call), std::string());
+}
+
 TEST(bionic_umask_and_exec) {
   Fixture f;
   elf::Library& lib = f.linker.load("libaa_regextest.so");

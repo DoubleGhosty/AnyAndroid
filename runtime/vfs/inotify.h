@@ -32,7 +32,7 @@ enum : uint32_t {
   kInMaskCreate = 0x10000000, kInMaskAdd = 0x20000000, kInIsDir = 0x40000000, kInOneShot = 0x80000000,
 };
 
-class InotifyFile final : public OpenFile {
+class InotifyFile : public OpenFile {
  public:
   // struct inotify_event: wd, mask, cookie, len, then len bytes of name.
   static constexpr size_t kEventSize = 16;
@@ -61,6 +61,10 @@ class InotifyFile final : public OpenFile {
   void moved(const std::string& from, const std::string& to);
   // Events are waiting (poll; may be called without the GIL).
   bool readable();
+
+ protected:
+  // The first event is queued (true), the last one read (false); lock_ held.
+  virtual void readiness(bool) {}
 
  private:
   struct Watch {

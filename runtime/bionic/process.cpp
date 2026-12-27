@@ -353,8 +353,7 @@ struct PropInfo {
 
 constexpr size_t kPropValueMax = 92;  // PROP_VALUE_MAX, terminator included
 
-const PropInfo* AA_SYSV bi_system_property_find(const char* name) {
-  if (!name || !property_value(name)) return nullptr;
+const PropInfo* property_info(const std::string& name) {
   static std::mutex lock;
   static std::vector<std::unique_ptr<PropInfo>> infos;
   std::lock_guard<std::mutex> guard(lock);
@@ -362,6 +361,20 @@ const PropInfo* AA_SYSV bi_system_property_find(const char* name) {
   infos.push_back(std::make_unique<PropInfo>(PropInfo{name}));
   return infos.back().get();
 }
+const PropInfo* AA_SYSV bi_system_property_find(const char* name) {
+  return name && property_value(name) ? property_info(name) : nullptr;
+}
+int AA_SYSV bi_system_property_foreach(void(AA_SYSV* callback)(const PropInfo*, void*), void* cookie) {
+  if (!process().property_names) return 0;
+  for (const std::string& name : process().property_names()) callback(property_info(name), cookie);
+  return 0;
+}
+const PropInfo* AA_SYSV bi_system_property_find_nth(unsigned n) {
+  if (!process().property_names) return nullptr;
+  const std::vector<std::string> names = process().property_names();
+  return n < names.size() ? property_info(names[n]) : nullptr;
+}
+int AA_SYSV bi_system_properties_init() { return 0; }
 
 // The value copied into a PROP_VALUE_MAX buffer, its length returned (0: unset or empty).
 int copy_value(const std::optional<std::string>& v, char* value) {
@@ -402,8 +415,12 @@ uint32_t AA_SYSV bi_system_property_area_serial() { return 0; }
 int AA_SYSV bi_system_property_set(const char*, const char*) { return -1; }
 
 // __system_property_wait: the serial never changes here (0), so the wait lasts its timeout and
-// reports none; without a timeout it never ends, as bionic's.
-bool AA_SYSV bi_system_property_wait(const PropInfo*, uint32_t, uint32_t* new_serial, const int64_t* timeout) {
+// reports none; without a timeout it never ends, as bionic's. Another serial is an old one: no wait.
+bool AA_SYSV bi_system_property_wait(const PropInfo*, uint32_t old_serial, uint32_t* new_serial, const int64_t* timeout) {
+  if (old_serial) {
+    if (new_serial) *new_serial = 0;
+    return true;
+  }
   if (!timeout) {
     for (;;) Sleep(INFINITE);
   }
@@ -413,6 +430,17 @@ bool AA_SYSV bi_system_property_wait(const PropInfo*, uint32_t, uint32_t* new_se
   return false;
 }
 
+uint32_t AA_SYSV bi_system_property_wait_any(uint32_t old_serial) {
+  uint32_t serial = 0;
+  bi_system_property_wait(nullptr, old_serial, &serial, nullptr);
+  return serial;
+}
+
+// The name itself is kept, not a copy.
+void AA_SYSV bi_setprogname(const char* name) {
+  const char* slash = std::strrchr(name, '/');
+  g_progname = slash ? slash + 1 : name;
+}
 
 int AA_SYSV bi_device_api_level() {
   const int level = std::atoi(property_value("ro.build.version.sdk").value_or("").c_str());
@@ -448,6 +476,11 @@ void add_process(Table& t) {
   t["setsid"] = addr(&bi_setsid);
   t["sched_getattr"] = addr(&bi_sched_getattr);
   t["sched_setattr"] = addr(&bi_sched_setattr);
+  t["__system_property_foreach"] = addr(&bi_system_property_foreach);
+  t["__system_property_find_nth"] = addr(&bi_system_property_find_nth);
+  t["__system_property_wait_any"] = addr(&bi_system_property_wait_any);
+  t["__system_properties_init"] = t["__system_properties_zygote_reload"] = addr(&bi_system_properties_init);
+  t["setprogname"] = addr(&bi_setprogname);
   t["android_get_device_api_level"] = addr(&bi_device_api_level);
   t["__system_property_find"] = addr(&bi_system_property_find);
   t["__system_property_get"] = addr(&bi_system_property_get);

@@ -1822,10 +1822,10 @@ std::shared_ptr<OpenFile> Vfs::open_file(int32_t fd) { return fd_entry(fd).file;
 
 // --- inotify -------------------------------------------------------------------------------------
 
-int32_t Vfs::inotify_init(int32_t flags) {
+int32_t Vfs::inotify_init(int32_t flags, std::shared_ptr<InotifyFile> file) {
   if (flags & ~(kO_NONBLOCK | 02000000)) throw VfsError{kEINVAL, "inotify_init1"};  // IN_NONBLOCK, IN_CLOEXEC
-  auto file = std::make_shared<InotifyFile>();
-  int32_t fd = install(file, kO_RDONLY | (flags & kO_NONBLOCK), {});
+  if (!file) file = std::make_shared<InotifyFile>();
+  int32_t fd = install(file, kO_RDONLY | (flags & (kO_NONBLOCK | kO_CLOEXEC)), {});
   inotify_.push_back(file);
   return fd;
 }

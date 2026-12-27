@@ -21,6 +21,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -35,6 +36,10 @@ constexpr int kTlsSlotSelf = 0, kTlsSlotThreadId = 1, kTlsSlotStackGuard = 5, kB
 void attach_thread();
 // The process's stack guard (bionic's __stack_chk_guard, in every thread's slot).
 uintptr_t stack_guard();
+// Where it is kept, the symbol __stack_chk_guard.
+void* stack_guard_variable();
+// android_reset_stack_guards: another value, for the calling thread and those to come.
+AA_SYSV void reset_stack_guard();
 // The calling thread's thread pointer: what %fs:0 reads (its thread area).
 uintptr_t thread_pointer();
 
@@ -67,5 +72,11 @@ struct TlsIndex {
   uint64_t module, offset;
 };
 AA_SYSV void* tls_get_addr(const TlsIndex* index);
+// The calling thread's blocks (begin, end, module), and their end (pthread_exit).
+void for_each_tls_block(const std::function<void(void*, void*, size_t)>& f);
+void free_tls_blocks();
+// Called with each block's begin and end when it is made and before it is freed (nullptr: nobody).
+using TlsListener = void(AA_SYSV*)(void* begin, void* end);
+void set_tls_listeners(TlsListener created, TlsListener destroyed);
 
 }  // namespace aa::elf

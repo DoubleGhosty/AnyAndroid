@@ -7,13 +7,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "arm64/arm64.h"
 #include "bionic/bionic.h"
 #include "bionic/files.h"
+#include "elf/elf_loader.h"
+#include "elf/elf_tls.h"
 
 namespace aa::arm64 {
 
@@ -93,6 +97,15 @@ int AA_SYSV g_open(const char* path, int flags, unsigned mode) {
 }
 int AA_SYSV g_openat(int dirfd, const char* path, int flags, unsigned mode) {
   return shim<OpenatFn>("openat")(dirfd, path, to_x86_flags(flags), mode);
+}
+// The thread's area (TPIDR_EL0) is the translator's: sixteen slots, the stack guard in the sixth.
+void AA_SYSV g_static_tls_bounds(void** begin, void** end) {
+  *begin = reinterpret_cast<void*>(uintptr_t(thread_pointer()));
+  *end = static_cast<void**>(*begin) + 16;
+}
+void AA_SYSV g_reset_stack_guards() {
+  elf::reset_stack_guard();
+  reinterpret_cast<uint64_t*>(uintptr_t(thread_pointer()))[5] = elf::stack_guard();
 }
 // nsdispatch: the callbacks take a va_list, here AAPCS64's, all of its arguments on the "stack" it points to.
 int AA_SYSV g_nsdispatch(void* result, const void* table, const char* database, const char* method, const void* sources,
@@ -260,13 +273,47 @@ static_assert(offsetof(GuestJmpBuf, x19) == 16 && offsetof(GuestJmpBuf, sp) == 1
 constexpr size_t kFenv = 256;  // kFenvCode in the same page
 static_assert(sizeof kJmpCode <= kFenv && kFenv + sizeof kFenvCode <= 4096);
 
-// The page of the translator's own AArch64 stand-ins: kJmpCode at 0, kFenvCode at kFenv.
+// --- the unwinder's entries -------------------------------------------------------------------------
+
+// _Unwind_RaiseException and its kin capture their caller's registers and may leave others in their place
+// (bionic/unwind.cpp): 41 words on the stack, X0-X30, SP, PC, D8-D15, whose address is the host function's fourth
+// argument, loaded back when it returns (assembled by clang). An entry gives the function in X16.
+//
+//   entry:  ldr x16, 1f; b common; 1: .quad <the function's trampoline>
+//   common: sub sp, sp, #336                      ldp d8, d9, [sp, #264] ... d14, d15
+//           stp x19, x20, [sp, #152] ...          ldp x19, x20, [sp, #152] ... x29, x30
+//           stp x29, x30, [sp, #232]              ldp x0, x1, [sp]
+//           add x17, sp, #336                     ldp x16, x17, [sp, #248]
+//           stp x17, x30, [sp, #248]              mov sp, x16
+//           stp d8, d9, [sp, #264] ... d14, d15   br x17
+//           mov x3, sp; blr x16
+constexpr uint32_t kUnwindCode[] = {
+    0xd10543ff, 0xa909d3f3, 0xa90adbf5, 0xa90be3f7, 0xa90cebf9, 0xa90df3fb, 0xa90efbfd, 0x910543f1,
+    0xa90ffbf1, 0x6d10a7e8, 0x6d11afea, 0x6d12b7ec, 0x6d13bfee, 0x910003e3, 0xd63f0200, 0x6d50a7e8,
+    0x6d51afea, 0x6d52b7ec, 0x6d53bfee, 0xa949d3f3, 0xa94adbf5, 0xa94be3f7, 0xa94cebf9, 0xa94df3fb,
+    0xa94efbfd, 0xa94007e0, 0xa94fc7f0, 0x9100021f, 0xd61f0220,
+};
+constexpr std::string_view kUnwindEntries[] = {"_Unwind_RaiseException", "_Unwind_Resume",    "_Unwind_Resume_or_Rethrow",
+                                               "_Unwind_ForcedUnwind",   "_Unwind_Backtrace", "backtrace"};
+constexpr size_t kUnwind = 1024, kUnwindEntry = kUnwind + sizeof kUnwindCode + 4, kUnwindEntrySize = 16;
+static_assert(kFenv + sizeof kFenvCode <= kUnwind && kUnwindEntry % 8 == 0);
+
+// The page of the translator's own AArch64 stand-ins: kJmpCode at 0, kFenvCode at kFenv, kUnwindCode at kUnwind.
 uintptr_t stand_in_code() {
   static const uintptr_t at = [] {
     void* page = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!page) throw std::runtime_error("arm64 : page de setjmp impossible");
     std::memcpy(page, kJmpCode, sizeof kJmpCode);
     std::memcpy(static_cast<uint8_t*>(page) + kFenv, kFenvCode, sizeof kFenvCode);
+    std::memcpy(static_cast<uint8_t*>(page) + kUnwind, kUnwindCode, sizeof kUnwindCode);
+    for (size_t i = 0; i < std::size(kUnwindEntries); ++i) {
+      const std::string name = std::string(kUnwindEntries[i]) + "$arm64";
+      const size_t entry = kUnwindEntry + i * kUnwindEntrySize;
+      const uint32_t code[] = {0x58000050, 0x14000000u | (uint32_t(int32_t(kUnwind) - int32_t(entry + 4)) / 4 & 0x3ffffff)};
+      const uint64_t called = elf::aarch64_translator()->import(reinterpret_cast<uintptr_t>(bionic::lookup(name)), name);
+      std::memcpy(static_cast<uint8_t*>(page) + entry, code, sizeof code);
+      std::memcpy(static_cast<uint8_t*>(page) + entry + 8, &called, sizeof called);
+    }
     DWORD old;
     VirtualProtect(page, 4096, PAGE_READONLY, &old);
     return reinterpret_cast<uintptr_t>(page);
@@ -362,6 +409,8 @@ uintptr_t guest_override(std::string_view name) {
         {"open64", f(&g_open)},         {"openat", f(&g_openat)},         {"openat64", f(&g_openat)},
         {"posix_spawn_file_actions_addopen", f(&g_spawn_addopen)},
         {"nsdispatch", f(&g_nsdispatch)},
+        {"__libc_get_static_tls_bounds", f(&g_static_tls_bounds)},
+        {"android_reset_stack_guards", f(&g_reset_stack_guards)},
         {"__open_2", f(&g_open_2)},     {"__openat_2", f(&g_openat_2)},   {"fcntl", f(&g_fcntl)},
         {"epoll_ctl", f(&g_epoll_ctl)}, {"epoll_wait", f(&g_epoll_wait)}, {"epoll_pwait", f(&g_epoll_pwait)},
         {"epoll_pwait64", f(&g_epoll_pwait)}, {"epoll_pwait2", f(&g_epoll_pwait2)}, {"epoll_pwait2_64", f(&g_epoll_pwait2)},
@@ -381,6 +430,9 @@ uintptr_t guest_override(std::string_view name) {
   if (name == "longjmp" || name == "_longjmp" || name == "siglongjmp") return stand_in_code() + kLongjmp;
   for (const FenvEntry& e : kFenvEntries) {
     if (e.name == name) return stand_in_code() + kFenv + e.offset;
+  }
+  for (size_t i = 0; i < std::size(kUnwindEntries); ++i) {
+    if (kUnwindEntries[i] == name) return stand_in_code() + kUnwindEntry + i * kUnwindEntrySize;
   }
   // Data.
   if (name == "__fe_dfl_env") return reinterpret_cast<uintptr_t>(kDefaultFenv);

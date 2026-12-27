@@ -265,7 +265,8 @@ class Vfs {
   // EAGAIN when no event is queued, which is what the libcore's only user, the
   // LinuxWatchService, asks for), inotify_add_watch (IN_ONLYDIR, IN_DONT_FOLLOW, IN_MASK_ADD,
   // IN_MASK_CREATE) and inotify_rm_watch. EINVAL for a descriptor that is not an inotify one.
-  int32_t inotify_init(int32_t flags);
+  // `file`: the instance to install, when its reads and polls are native code's (net.cpp).
+  int32_t inotify_init(int32_t flags, std::shared_ptr<InotifyFile> file = nullptr);
   int32_t inotify_add_watch(int32_t fd, std::string_view path, uint32_t mask);
   void inotify_rm_watch(int32_t fd, int32_t wd);
   // The inotify instance behind `fd` (EBADF, EINVAL).

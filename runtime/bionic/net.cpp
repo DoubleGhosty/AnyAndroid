@@ -30,6 +30,7 @@
 #include "bionic/internal.h"
 #include "common/clock.h"
 #include "common/linux_net.h"
+#include "vfs/inotify.h"
 
 namespace aa::bionic {
 
@@ -457,6 +458,42 @@ int64_t AA_SYSV bi_recvmsg(int fd, Msghdr* m, int flags) {
   if (m->name) to_linux(reinterpret_cast<sockaddr*>(&ss), sl, m->name, &m->namelen);
   m->controllen = 0;
   return int64_t(got);
+}
+
+// sendmmsg, recvmmsg: several messages in a call, as the kernel's loops (net/socket.c). An error after the first
+// message ends the call, which gives the number done. The time limit is looked at after each message.
+struct Mmsghdr {
+  Msghdr header;
+  uint32_t length;
+};
+static_assert(sizeof(Mmsghdr) == 64);
+int AA_SYSV bi_sendmmsg(int fd, Mmsghdr* m, unsigned count, int flags) {
+  unsigned done = 0;
+  for (; done < std::min(count, 1024u); ++done) {
+    const int64_t r = bi_sendmsg(fd, &m[done].header, flags);
+    if (r < 0) return done ? int(done) : -1;
+    m[done].length = uint32_t(r);
+  }
+  return int(done);
+}
+int AA_SYSV bi_recvmmsg(int fd, Mmsghdr* m, unsigned count, int flags, int64_t* timeout) {
+  constexpr int kDontWait = 0x40, kWaitForOne = 0x10000;
+  if (timeout && (timeout[0] < 0 || uint64_t(timeout[1]) >= 1000000000)) return fail(kEINVAL);
+  const uint64_t start = GetTickCount64();
+  const uint64_t limit = timeout ? uint64_t(std::min<int64_t>(timeout[0], INT32_MAX)) * 1000 + uint64_t(timeout[1]) / 1000000 : 0;
+  unsigned done = 0;
+  while (done < std::min(count, 1024u)) {
+    const int64_t r = bi_recvmsg(fd, &m[done].header, flags & ~kWaitForOne);
+    if (r < 0) return done ? int(done) : -1;
+    m[done++].length = uint32_t(r);
+    if (flags & kWaitForOne) flags |= kDontWait;
+    if (timeout) {
+      const uint64_t left = limit - std::min(limit, GetTickCount64() - start);
+      timeout[0] = int64_t(left / 1000), timeout[1] = int64_t(left % 1000) * 1000000;
+      if (!left) break;
+    }
+  }
+  return int(done);
 }
 
 int AA_SYSV bi_shutdown(int fd, int how) {
@@ -1184,10 +1221,11 @@ constexpr int kEfdSemaphore = 1, kEfdCloexec = 02000000;
 // A descriptor whose host socket only signals readiness (eventfd, timerfd): read and write go to
 // the file's own read() and write(), never to the socket (socket_read, socket_write), and
 // O_NONBLOCK is the file's (socket_status_flags).
-class CounterFile : public vfs::OpenFile {
- public:
+struct Counter {
+  virtual ~Counter() = default;
   std::atomic<bool> nonblocking{false};
 };
+class CounterFile : public vfs::OpenFile, public Counter {};
 
 class EventFd final : public CounterFile {
  public:
@@ -1269,6 +1307,61 @@ int AA_SYSV bi_eventfd(unsigned initval, int flags) {
 }
 int AA_SYSV bi_eventfd_read(int fd, uint64_t* value) { return fd_read(fd, value, 8) == 8 ? 0 : -1; }
 int AA_SYSV bi_eventfd_write(int fd, uint64_t value) { return fd_write(fd, &value, 8) == 8 ? 0 : -1; }
+
+// --- inotify (sys/inotify.h) ----------------------------------------------------------------------
+// The VFS's instance (vfs/inotify.h), behind a loopback pair that holds one byte while events wait.
+
+class WatchFd final : public vfs::InotifyFile, public Counter {
+ public:
+  WatchFd(SOCKET reader, SOCKET writer) : reader_(reader), writer_(writer) {}
+  ~WatchFd() override {
+    closesocket(reader_);
+    closesocket(writer_);
+  }
+  size_t read(uint64_t offset, std::span<uint8_t> out) override {
+    for (;;) {
+      try {
+        return InotifyFile::read(offset, out);
+      } catch (const vfs::VfsError& e) {
+        if (e.err != kEAGAIN || nonblocking) throw;
+      }
+      WSAPOLLFD p{reader_, POLLRDNORM, 0};
+      WSAPoll(&p, 1, -1);
+    }
+  }
+  intptr_t host_socket() const override { return intptr_t(reader_); }
+
+ private:
+  void readiness(bool readable) override {
+    char byte = 1;
+    if (readable) {
+      ::send(writer_, &byte, 1, 0);
+      return;
+    }
+    while (::recv(reader_, &byte, 1, 0) != 1) {  // it may still be on its way
+      WSAPOLLFD p{reader_, POLLRDNORM, 0};
+      WSAPoll(&p, 1, -1);
+    }
+  }
+  const SOCKET reader_, writer_;
+};
+
+int AA_SYSV bi_inotify_init1(int flags) {
+  if (flags & ~(kONonblock | kEfdCloexec)) return fail(kEINVAL);
+  SOCKET s[2];
+  if (!loopback_pair(lx::kSockStream, s)) return wsa_fail();
+  auto w = std::make_shared<WatchFd>(s[0], s[1]);
+  w->nonblocking = (flags & kONonblock) != 0;
+  return on_vfs(-1, [&](vfs::Vfs& v) { return int(v.inotify_init(flags, w)); });
+}
+int AA_SYSV bi_inotify_init() { return bi_inotify_init1(0); }
+int AA_SYSV bi_inotify_add_watch(int fd, const char* path, uint32_t mask) {
+  if (!path) return fail(kEFAULT);
+  return on_vfs(-1, [&](vfs::Vfs& v) { return int(v.inotify_add_watch(fd, absolute(path), mask)); });
+}
+int AA_SYSV bi_inotify_rm_watch(int fd, int watch) {
+  return on_vfs(-1, [&](vfs::Vfs& v) { return v.inotify_rm_watch(fd, watch), 0; });
+}
 
 // --- timerfd (sys/timerfd.h) ----------------------------------------------------------------------
 // A timer of Windows' thread pool counts the expirations, behind a loopback pair that holds one byte
@@ -1829,7 +1922,7 @@ void socket_status_flags(int fd, int flags) {
     error_number() = saved;
     return;
   }
-  if (auto* c = dynamic_cast<CounterFile*>(h.file.get())) {
+  if (auto* c = dynamic_cast<Counter*>(h.file.get())) {
     c->nonblocking = (flags & kONonblock) != 0;
     return;
   }
@@ -1854,9 +1947,9 @@ int64_t socket_read(int fd, void* buf, size_t n) {
     error_number() = saved;
     return -2;
   }
-  if (auto* c = dynamic_cast<CounterFile*>(h.file.get())) {
+  if (dynamic_cast<Counter*>(h.file.get())) {
     try {
-      return int64_t(c->read(0, {static_cast<uint8_t*>(buf), n}));
+      return int64_t(h.file->read(0, {static_cast<uint8_t*>(buf), n}));
     } catch (const vfs::VfsError& err) {
       return fail(err.err);
     }
@@ -1872,9 +1965,9 @@ int64_t socket_write(int fd, const void* buf, size_t n) {
     error_number() = saved;
     return -2;
   }
-  if (auto* c = dynamic_cast<CounterFile*>(h.file.get())) {
+  if (dynamic_cast<Counter*>(h.file.get())) {
     try {
-      return int64_t(c->write(0, {static_cast<const uint8_t*>(buf), n}));
+      return int64_t(h.file->write(0, {static_cast<const uint8_t*>(buf), n}));
     } catch (const vfs::VfsError& err) {
       return fail(err.err);
     }
@@ -1888,7 +1981,7 @@ int64_t socket_write(int fd, const void* buf, size_t n) {
 int64_t socket_vector(int fd, const void* iov, int count, bool write) {
   Held h;
   int saved = error_number();
-  bool socket = fd > 2 && hold(fd, h) && !dynamic_cast<CounterFile*>(h.file.get());
+  bool socket = fd > 2 && hold(fd, h) && !dynamic_cast<Counter*>(h.file.get());
   if (!socket) {
     error_number() = saved;
     return -2;
@@ -1910,6 +2003,10 @@ void add_net(Table& t) {
   t["signalfd"] = addr(&bi_signalfd);
   t["signalfd64"] = addr(&bi_signalfd);
   t["eventfd"] = addr(&bi_eventfd);
+  t["inotify_init"] = addr(&bi_inotify_init);
+  t["inotify_init1"] = addr(&bi_inotify_init1);
+  t["inotify_add_watch"] = addr(&bi_inotify_add_watch);
+  t["inotify_rm_watch"] = addr(&bi_inotify_rm_watch);
   t["eventfd_read"] = addr(&bi_eventfd_read);
   t["eventfd_write"] = addr(&bi_eventfd_write);
   t["timerfd_create"] = addr(&bi_timerfd_create);
@@ -1936,6 +2033,8 @@ void add_net(Table& t) {
   t["sendto"] = addr(&bi_sendto);
   t["__sendto_chk"] = addr(&bi_sendto_chk);
   t["sendmsg"] = addr(&bi_sendmsg);
+  t["sendmmsg"] = addr(&bi_sendmmsg);
+  t["recvmmsg"] = addr(&bi_recvmmsg);
   t["recv"] = addr(&bi_recv);
   t["recvfrom"] = addr(&bi_recvfrom);
   t["__recvfrom_chk"] = addr(&bi_recvfrom_chk);

@@ -119,6 +119,15 @@ void add_mman(Table& t);
 void add_net(Table& t);
 void add_resolver(Table& t);
 void add_netdb(Table& t);
+void add_platform(Table& t);
+void add_unwind(Table& t);
+// platform.cpp: the details registered for a crash report, one line each; what a thread's end does after its keys.
+std::string crash_details();
+void end_of_thread();
+// What the libraries registered there, for a new process (attach): they are gone.
+void forget_registered();
+// core.cpp: what mallopt(M_DECAY_TIME) set last.
+bool decay_time_enabled();
 // netdb.cpp: the lines of the image's /system/etc/hosts; `family` is Linux's, the first name the official one.
 struct HostsEntry {
   int family;
@@ -283,7 +292,7 @@ int64_t socket_vector(int fd, const void* iov, int count, bool write);  // readv
 bool loopback_socket_pair(uintptr_t out[2]);
 
 // The calling thread's thread-specific data destructors, as at the end of a thread (threads.cpp).
-void run_key_destructors();
+void run_key_destructors();  // and the rest of a thread's end: thread_local objects before, TLS blocks after
 
 // malloc as the .so's (errno ENOMEM on failure): memory the .so may free().
 void* allocate(size_t n);

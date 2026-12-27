@@ -4,11 +4,16 @@
 #include <malloc.h>
 
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <mutex>
 #include <new>
+#include <string>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "bionic/internal.h"
 #include "common/log.h"
@@ -57,6 +62,8 @@ const Table& table() {
     add_net(t);
     add_resolver(t);
     add_netdb(t);
+    add_platform(t);
+    add_unwind(t);
     add_process(t);
     add_children(t);
     add_syscalls(t);
@@ -88,6 +95,7 @@ Process& process() { return state(); }
 void attach(Process p) {
   state() = std::move(p);
   seed_environment();
+  forget_registered();
 }
 
 void* lookup(std::string_view name) {
@@ -115,7 +123,8 @@ int& error_number() {
   return value;
 }
 
-void fatal(const std::string& message) {
+void fatal(const std::string& what) {
+  const std::string message = what + crash_details();
   if (state().fatal) state().fatal(message);
   aa::log::print_error("F/libc: %s\n", message.c_str());
   std::abort();
@@ -141,14 +150,14 @@ struct Aligned {
   void* raw;
   size_t size;
 };
-std::mutex g_aligned_lock;
+std::recursive_mutex g_aligned_lock;  // recursive: malloc_iterate's callback, after malloc_disable
 std::unordered_map<void*, Aligned>& aligned_blocks() {
   static std::unordered_map<void*, Aligned> m;
   return m;
 }
 
 bool find_aligned(void* p, Aligned* out, bool erase) {
-  std::lock_guard<std::mutex> lock(g_aligned_lock);
+  std::lock_guard<std::recursive_mutex> lock(g_aligned_lock);
   auto& m = aligned_blocks();
   auto it = m.find(p);
   if (it == m.end()) return false;
@@ -167,7 +176,7 @@ void* aligned_alloc_impl(size_t align, size_t size) {
   void* raw = std::malloc(size + align);
   if (!raw) return set_errno(kENOMEM), nullptr;
   void* p = reinterpret_cast<void*>((reinterpret_cast<uintptr_t>(raw) + align) & ~uintptr_t(align - 1));
-  std::lock_guard<std::mutex> lock(g_aligned_lock);
+  std::lock_guard<std::recursive_mutex> lock(g_aligned_lock);
   aligned_blocks()[p] = {raw, size};
   return p;
 }
@@ -175,6 +184,7 @@ void* aligned_alloc_impl(size_t align, size_t size) {
 bool power_of_two(size_t v) { return v && !(v & (v - 1)); }
 
 std::atomic<bool> g_zeroed{false};  // mallopt(M_BIONIC_ZERO_INIT, 1)
+std::atomic<bool> g_decay_time{false};
 
 void* AA_SYSV bi_malloc(size_t size) {
   if (!size) size = 1;
@@ -263,7 +273,8 @@ int AA_SYSV bi_mallopt(int option, int value) {
     case kPurge: case kPurgeAll: case kPurgeFast: _heapmin(); return 1;
     case kZeroInit: g_zeroed = value != 0; return 1;
     case kTaggingLevel: return value == 0;
-    case kDecayTime: case kMemtagTuning: case kDisableMemInit: case kCacheCount: case kCacheSize: case kTsdsCount:
+    case kDecayTime: g_decay_time = value > 0; return 1;
+    case kMemtagTuning: case kDisableMemInit: case kCacheCount: case kCacheSize: case kTsdsCount:
     case kLogStats: return 1;
     default: return 0;
   }
@@ -302,6 +313,54 @@ Mallinfo AA_SYSV bi_mallinfo() {
   m.usmblks = m.arena + m.hblkhd;
   return m;
 }
+
+// malloc_disable: the other threads wait before they allocate or free, until malloc_enable; the calling one
+// may walk the blocks (malloc_iterate).
+void AA_SYSV bi_malloc_disable() {
+  g_aligned_lock.lock();
+  HeapLock(reinterpret_cast<HANDLE>(_get_heap_handle()));
+}
+void AA_SYSV bi_malloc_enable() {
+  HeapUnlock(reinterpret_cast<HANDLE>(_get_heap_handle()));
+  g_aligned_lock.unlock();
+}
+// The blocks in use in [base, base + size), as malloc gave them.
+int AA_SYSV bi_malloc_iterate(uintptr_t base, size_t size, void(AA_SYSV* callback)(uintptr_t, size_t, void*), void* arg) {
+  bi_malloc_disable();
+  std::unordered_map<void*, std::pair<void*, size_t>> aligned;
+  for (const auto& [p, a] : aligned_blocks()) aligned[a.raw] = {p, a.size};
+  std::vector<std::pair<uintptr_t, size_t>> blocks;
+  size_t count = 0;
+  const HANDLE heap = reinterpret_cast<HANDLE>(_get_heap_handle());
+  PROCESS_HEAP_ENTRY e{};
+  while (HeapWalk(heap, &e)) count += (e.wFlags & PROCESS_HEAP_ENTRY_BUSY) != 0;
+  blocks.reserve(count + 1);  // no allocation during the walk
+  e = {};
+  while (HeapWalk(heap, &e)) {
+    if (!(e.wFlags & PROCESS_HEAP_ENTRY_BUSY) || blocks.size() == blocks.capacity()) continue;
+    const auto it = aligned.find(e.lpData);
+    const auto at = reinterpret_cast<uintptr_t>(it == aligned.end() ? e.lpData : it->second.first);
+    if (at - base < size && e.lpData != blocks.data()) blocks.push_back({at, it == aligned.end() ? size_t(e.cbData) : it->second.second});
+  }
+  for (const auto& [at, length] : blocks) callback(at, length, arg);
+  bi_malloc_enable();
+  return 0;
+}
+// malloc_info: scudo's lines, a count for each size of its small blocks.
+void AA_SYSV count_block(uintptr_t, size_t size, void* sizes) {
+  if (size <= 65536) ++(*static_cast<std::map<size_t, size_t>*>(sizes))[size];
+}
+int AA_SYSV bi_malloc_info(int, void* file) {
+  std::map<size_t, size_t> sizes;
+  bi_malloc_iterate(0, SIZE_MAX, &count_block, &sizes);
+  std::string text = "<malloc version=\"scudo-1\">\n";
+  for (const auto& [size, n] : sizes) text += "<alloc size=\"" + std::to_string(size) + "\" count=\"" + std::to_string(n) + "\"/>\n";
+  text += "</malloc>\n";
+  reinterpret_cast<int(AA_SYSV*)(const char*, void*)>(lookup("fputs"))(text.c_str(), file);
+  return 0;
+}
+// No record of where a block was allocated (libc_malloc_debug).
+int64_t AA_SYSV bi_malloc_backtrace(void*, uintptr_t*, size_t) { return 0; }
 
 // android_set_abort_message: the message abort() reports (bionic keeps the first one).
 std::mutex g_abort_lock;
@@ -351,6 +410,8 @@ int* AA_SYSV bi_errno() { return &error_number(); }
 
 }  // namespace
 
+bool decay_time_enabled() { return g_decay_time; }
+
 void* allocate(size_t n) { return bi_malloc(n); }
 void* reallocate(void* p, size_t n) { return bi_realloc(p, n); }
 
@@ -364,6 +425,11 @@ void add_memory(Table& t) {
   t["free_aligned_sized"] = addr(&bi_free_aligned_sized);
   t["mallopt"] = addr(&bi_mallopt);
   t["mallinfo"] = addr(&bi_mallinfo);
+  t["malloc_disable"] = addr(&bi_malloc_disable);
+  t["malloc_enable"] = addr(&bi_malloc_enable);
+  t["malloc_iterate"] = addr(&bi_malloc_iterate);
+  t["malloc_info"] = addr(&bi_malloc_info);
+  t["malloc_backtrace"] = addr(&bi_malloc_backtrace);
   t["malloc_usable_size"] = addr(&bi_malloc_usable_size);
   t["posix_memalign"] = addr(&bi_posix_memalign);
   t["memalign"] = addr(&bi_memalign);

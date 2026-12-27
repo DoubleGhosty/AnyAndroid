@@ -604,8 +604,9 @@ void run_key_destructors() {
       destructor(value);
       called = true;
     }
-    if (!called) return;
+    if (!called) break;
   }
+  end_of_thread();
 }
 
 void add_threads(Table& t) {

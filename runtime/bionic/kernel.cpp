@@ -149,6 +149,14 @@ int64_t AA_SYSV bi_process_vm_writev(int pid, const IoVec* l, uint64_t ln, const
   return move(pid, l, ln, r, rn, flags, true);
 }
 
+// process_madvise: for an application, only its errors before the capability it lacks (CAP_SYS_NICE).
+int64_t AA_SYSV bi_process_madvise(int pidfd, const IoVec* v, uint64_t count, int advice, unsigned flags) {
+  if (flags || count > 1024 || !good(v, count)) return fail(kEINVAL);
+  if (process_of_pidfd(pidfd) < 0) return fail(kEBADF);
+  const bool known = advice == 3 || advice == 20 || advice == 21 || advice == 25;  // WILLNEED, COLD, PAGEOUT, COLLAPSE
+  return fail(known ? kEPERM : kEINVAL);
+}
+
 // --- Processes ---------------------------------------------------------------------------------------
 
 // There is no second process to make (fork: ENOSYS): the arguments are checked as clone.cpp does.
@@ -241,6 +249,7 @@ void add_kernel(Table& t) {
   t["sbrk"] = addr(&bi_sbrk);
   t["process_vm_readv"] = addr(&bi_process_vm_readv);
   t["process_vm_writev"] = addr(&bi_process_vm_writev);
+  t["process_madvise"] = addr(&bi_process_madvise);
   t["clone"] = addr(&bi_clone);
   t["clone3"] = addr(&bi_clone3);
   t["_Fork"] = addr(&bi_no_fork);

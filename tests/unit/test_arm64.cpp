@@ -512,6 +512,27 @@ TEST(arm64_dns_and_hosts) {  // ndk_dns.c
   });
 }
 
+TEST(arm64_platform_functions) {  // ndk_platform.c
+  with_library("libaa_arm64ndk_platform.so", "platform", [&](const elf::Library& lib) {
+    test::give_properties(bionic::process());
+    CHECK_EQ(test::failures(test::kPlatformChecks, [&](const char* name) { return int(int32_t(call(lib, name))); }), std::string());
+  });
+}
+
+TEST(arm64_unwinder) {  // ndk_unwind.c, in a Linker: the frames' libraries are the process's
+  arm64::install();
+  vfs::Vfs fs;
+  bionic::Process p;
+  elf::Linker linker([](const std::string& name) { return arm64_lib(name.c_str()); }, [](std::string_view sym) { return bionic::lookup(sym); },
+                     [](std::string_view name) { return bionic::is_system_library(name); });
+  p.vfs = &fs;
+  p.linker = &linker;
+  bionic::attach(std::move(p));
+  const elf::Library& lib = linker.load("libaa_arm64ndk_unwind.so");
+  CHECK_EQ(test::failures(test::kUnwindChecks, [&](const char* name) { return int(int32_t(call(lib, name))); }), std::string());
+  bionic::attach({});
+}
+
 TEST(arm64_whole_signals) {  // ndk_signals.c
   with_library("libaa_arm64ndk_signals.so", "signals", [&](const elf::Library& lib) {
     std::string failed;  // the functions, with the line of the check

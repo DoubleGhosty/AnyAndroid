@@ -27,6 +27,7 @@ add_library(aa_bionic STATIC
   netdb.cpp
   options.cpp
   paths.cpp
+  platform.cpp
   process.cpp
   signals.cpp
   zlib.cpp
@@ -51,6 +52,7 @@ add_library(aa_bionic STATIC
   threads.cpp
   time.cpp
   timers.cpp
+  unwind.cpp
   users.cpp
   wide.cpp)
 target_link_libraries(aa_bionic PUBLIC aa_elf aa_vfs aa_common)

@@ -670,6 +670,31 @@ const void* Library::find_sym(std::string_view name) const {
   return nullptr;
 }
 
+// bionic's soinfo::find_symbol_by_address: the first that matches, in the hash table's order.
+std::optional<std::pair<const char*, uintptr_t>> Library::symbol_at(uintptr_t address) const {
+  const uintptr_t offset = address - base_;
+  const auto found = [&](uint32_t i) -> const ElfSym* {
+    const auto* s = reinterpret_cast<const ElfSym*>(symtab_ + size_t(i) * sizeof(ElfSym));
+    return s->shndx != 0 && offset >= s->value && offset - s->value < s->size && s->name < strsz_ ? s : nullptr;
+  };
+  const ElfSym* symbol = nullptr;
+  if (gnu_hash_) {
+    const uint32_t nbuckets = gnu_hash_[0], symoffset = gnu_hash_[1], bloom_size = gnu_hash_[2];
+    const uint32_t* buckets = gnu_hash_ + 4 + 2 * size_t(bloom_size);
+    const uint32_t* chains = buckets + nbuckets;
+    for (uint32_t b = 0; b < nbuckets && !symbol; ++b) {
+      if (buckets[b] < symoffset) continue;
+      for (uint32_t i = buckets[b];; ++i) {
+        if ((symbol = found(i)) || (chains[i - symoffset] & 1)) break;
+      }
+    }
+  } else if (sysv_hash_) {
+    for (uint32_t i = 0; i < sysv_hash_[1] && !symbol; ++i) symbol = found(i);
+  }
+  if (!symbol) return std::nullopt;
+  return std::pair{strtab_ + symbol->name, base_ + uintptr_t(symbol->value)};
+}
+
 std::optional<TlsSymbol> Library::tls_symbol(std::string_view name) const {
   const auto* s = static_cast<const ElfSym*>(find_sym(name));
   if (!s) return std::nullopt;

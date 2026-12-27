@@ -163,9 +163,10 @@ int AA_SYSV bi_dladdr(const void* address, DlInfo* info) {
   elf::Library* lib = l ? under_lock([&] { return l->library_at(reinterpret_cast<uintptr_t>(address)); }) : nullptr;
   if (!lib) return 0;
   info->fname = lib->name().c_str();
-  info->fbase = reinterpret_cast<void*>(lib->base());
-  info->sname = nullptr;  // the enclosing symbol is not looked up yet
-  info->saddr = nullptr;
+  info->fbase = reinterpret_cast<void*>(lib->start());
+  const auto symbol = lib->symbol_at(reinterpret_cast<uintptr_t>(address));
+  info->sname = symbol ? symbol->first : nullptr;
+  info->saddr = symbol ? reinterpret_cast<void*>(symbol->second) : nullptr;
   return 1;
 }
 

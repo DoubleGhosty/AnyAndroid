@@ -70,6 +70,7 @@ size_t InotifyFile::read(uint64_t, std::span<uint8_t> out) {
     done += kEventSize + len;
     events_.pop_front();
   }
+  if (events_.empty()) readiness(false);
   return done;
 }
 
@@ -85,6 +86,7 @@ void InotifyFile::queue(int32_t wd, uint32_t mask, uint32_t cookie, std::string 
     return;
   }
   events_.push_back(Event{wd, mask, cookie, std::move(name)});
+  if (events_.size() == 1) readiness(true);
 }
 
 // An event for one watch, if its mask asks for it; IN_ONESHOT removes the

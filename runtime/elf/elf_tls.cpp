@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -167,18 +168,32 @@ thread_local Blocks t_blocks;
 
 // --- Public API ---------------------------------------------------------------------------------
 
-uintptr_t stack_guard() {
-  static const uintptr_t guard = [] {
-    unsigned int lo = 0, hi = 0;
-    if (rand_s(&lo) != 0 || rand_s(&hi) != 0) {
-      LARGE_INTEGER c;
-      QueryPerformanceCounter(&c);
-      lo = unsigned(c.QuadPart) ^ GetCurrentProcessId();
-      hi = unsigned(uint64_t(c.QuadPart) >> 32) ^ 0x9e3779b9u;
-    }
-    return (uintptr_t(hi) << 32) | lo;
-  }();
+namespace {
+uintptr_t random_guard() {
+  unsigned int lo = 0, hi = 0;
+  if (rand_s(&lo) != 0 || rand_s(&hi) != 0) {
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    lo = unsigned(c.QuadPart) ^ GetCurrentProcessId();
+    hi = unsigned(uint64_t(c.QuadPart) >> 32) ^ 0x9e3779b9u;
+  }
+  return (uintptr_t(hi) << 32) | lo;
+}
+std::atomic<uintptr_t>& guard_value() {
+  static std::atomic<uintptr_t> guard{random_guard()};
   return guard;
+}
+}  // namespace
+
+uintptr_t stack_guard() { return guard_value(); }
+void* stack_guard_variable() { return &guard_value(); }
+AA_SYSV void reset_stack_guard() {
+  attach_thread();
+  guard_value() = random_guard();
+  t_area->slots[kTlsSlotStackGuard] = stack_guard();
+  if (const DWORD index = indices().index[kTlsSlotStackGuard]; index != TLS_OUT_OF_INDEXES) {
+    TlsSetValue(index, reinterpret_cast<void*>(stack_guard()));
+  }
 }
 
 void attach_thread() {
@@ -276,6 +291,36 @@ void unregister_tls_module(size_t id) {
   if (id && id <= modules().size()) modules()[id - 1].alive = false;
 }
 
+namespace {
+std::atomic<TlsListener> g_tls_created{nullptr}, g_tls_destroyed{nullptr};
+}  // namespace
+
+void set_tls_listeners(TlsListener created, TlsListener destroyed) {
+  g_tls_created = created;
+  g_tls_destroyed = destroyed;
+}
+
+void for_each_tls_block(const std::function<void(void*, void*, size_t)>& f) {
+  const std::vector<void*> blocks = t_blocks.by_module;
+  for (size_t i = 0; i < blocks.size(); ++i) {
+    if (!blocks[i]) continue;
+    size_t size = 0;
+    {
+      std::lock_guard<std::mutex> guard(g_tls_lock);
+      size = modules()[i].mem_size;
+    }
+    f(blocks[i], static_cast<uint8_t*>(blocks[i]) + size, i + 1);
+  }
+}
+
+void free_tls_blocks() {
+  if (const TlsListener destroyed = g_tls_destroyed) {
+    for_each_tls_block([&](void* begin, void* end, size_t) { destroyed(begin, end); });
+  }
+  for (void* block : t_blocks.by_module) _aligned_free(block);
+  t_blocks.by_module.clear();
+}
+
 AA_SYSV void* tls_get_addr(const TlsIndex* index) {
   size_t id = size_t(index->module);
   std::vector<void*>& blocks = t_blocks.by_module;
@@ -299,6 +344,7 @@ AA_SYSV void* tls_get_addr(const TlsIndex* index) {
   std::memset(static_cast<uint8_t*>(block) + m.file_size, 0, m.mem_size - m.file_size);
   if (blocks.size() < id) blocks.resize(id, nullptr);
   blocks[id - 1] = block;
+  if (const TlsListener created = g_tls_created) created(block, static_cast<uint8_t*>(block) + m.mem_size);
   return static_cast<uint8_t*>(block) + index->offset;
 }
 

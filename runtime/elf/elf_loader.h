@@ -104,6 +104,8 @@ class Library {
 
   // A symbol the library defines (global or weak, not hidden), or nullptr.
   void* symbol(std::string_view name) const;
+  // The symbol whose object or function holds `address` (dladdr) and where it starts, or nullopt.
+  std::optional<std::pair<const char*, uintptr_t>> symbol_at(uintptr_t address) const;
   // The same symbol for a TLS relocation (TlsSymbol), or nullopt.
   std::optional<TlsSymbol> tls_symbol(std::string_view name) const;
   // DT_INIT then DT_INIT_ARRAY, once (bionic passes argc, argv, envp).
@@ -113,6 +115,7 @@ class Library {
   const std::string& soname() const { return soname_; }
   const std::vector<std::string>& needed() const { return needed_; }
   uintptr_t base() const { return base_; }
+  uintptr_t start() const { return base_ + min_vaddr_; }  // the mapping's first address
   // Whether the library is AArch64 code (run by the translator).
   bool aarch64() const { return aarch64_; }
   size_t size() const { return size_; }
