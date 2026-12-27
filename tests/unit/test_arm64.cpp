@@ -82,6 +82,18 @@ TEST(arm64_runs_aarch64_library) {
   CHECK_EQ(other, uint64_t(610));
 }
 
+TEST(arm64_runs_ifunc_resolvers) {
+  arm64::install();
+  std::vector<uint8_t> file = arm64_lib("libaa_arm64ifunc.so");
+  CHECK(file.size() > 1000);
+  auto lib = elf::Library::load(file, "libaa_arm64ifunc.so", nullptr);
+  CHECK(call(*lib, "resolved") >= 2);
+  CHECK_EQ(call(*lib, "call_chosen", {7}), uint64_t(21));
+  CHECK_EQ(call(*lib, "call_inside", {7}), uint64_t(21));
+  CHECK_EQ(call(*lib, "call_table", {7}), uint64_t(21021));
+  CHECK_EQ(call(*lib, "chosen", {5}), uint64_t(15));  // dlsym gives what the resolver chooses
+}
+
 namespace {
 
 // A host function with mixed arguments: seven integers (the last on the stack in System V) and

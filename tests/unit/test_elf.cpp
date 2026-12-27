@@ -124,6 +124,16 @@ TEST(elf_loads_and_runs_android_x86_64_libraries) {
   CHECK(linker.find_loaded("/data/app/lib/x86_64/libaa_elfdep.so") != nullptr);
 }
 
+TEST(elf_runs_ifunc_resolvers) {
+  elf::Linker linker = make_linker();
+  elf::Library& lib = linker.load("libaa_ifunctest.so");
+  CHECK(fn<int(AA_SYSV*)()>(lib, "resolved")() >= 2);
+  CHECK_EQ(fn<int(AA_SYSV*)(int)>(lib, "call_chosen")(7), 21);
+  CHECK_EQ(fn<int(AA_SYSV*)(int)>(lib, "call_inside")(7), 21);
+  CHECK_EQ(fn<int(AA_SYSV*)(int)>(lib, "call_table")(7), 21021);
+  CHECK_EQ(fn<int(AA_SYSV*)(int)>(lib, "chosen")(5), 15);  // dlsym gives what the resolver chooses
+}
+
 TEST(elf_refuses_what_bionic_refuses) {
   CHECK_EQ(load_error("libaa_elfunresolved.so"),
            std::string("\"libaa_elfunresolved.so\" : cannot locate symbol \"nowhere\" referenced by \"libaa_elfunresolved.so\""));

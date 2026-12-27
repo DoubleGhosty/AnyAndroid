@@ -151,12 +151,14 @@ using IfuncResolver = uintptr_t(AA_SYSV*)();
 using InitFn = void(AA_SYSV*)(int, char**, char**);
 using FiniFn = void(AA_SYSV*)();
 
-// An IFUNC resolver, in the code of the library: x86_64 (System V) or AArch64 (the translator,
-// with AT_HWCAP in X0 as bionic's call_ifunc_resolver passes it).
+// An IFUNC resolver, in the code of the library: x86_64 (System V, no argument) or AArch64 (the translator, with
+// AT_HWCAP and an __ifunc_arg_t as bionic's __bionic_call_ifunc_resolver passes them).
 uintptr_t call_resolver(bool aarch64, uintptr_t fn) {
   if (!aarch64) return reinterpret_cast<IfuncResolver>(fn)();
-  const uint64_t hwcap = g_aarch64->hwcap;
-  return uintptr_t(g_aarch64->run(fn, std::span<const uint64_t>(&hwcap, 1)));
+  // _size, then AT_HWCAP, AT_HWCAP2, AT_HWCAP3 and AT_HWCAP4.
+  static const uint64_t arg[5] = {sizeof arg, g_aarch64->hwcap, 0, 0, 0};
+  const uint64_t args[] = {g_aarch64->hwcap | uint64_t(1) << 62 /* _IFUNC_ARG_HWCAP */, reinterpret_cast<uintptr_t>(arg)};
+  return uintptr_t(g_aarch64->run(fn, std::span<const uint64_t>(args)));
 }
 
 }  // namespace
@@ -322,6 +324,43 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
   for (uint64_t n : needed) lib->needed_.push_back(str(n));
   if (soname != UINT64_MAX) lib->soname_ = str(soname);
 
+  // Page protections: the union of the flags of the segments sharing a page. The code has its own before the
+  // relocations, whose IFUNC resolvers run it; the rest stays writable until they are done.
+  const size_t pages = lib->size_ / kPage;
+  std::vector<uint32_t> page_flags(pages, 0);
+  for (const Phdr& ph : p.ph) {
+    if (ph.type != kPtLoad || !ph.memsz) continue;
+    for (uint64_t a = page_floor(ph.vaddr); a < page_ceil(ph.vaddr + ph.memsz); a += kPage) page_flags[(a - lo) / kPage] |= ph.flags | 4;
+  }
+  // Each run of pages with the same flags, among those `wanted` takes.
+  auto protect = [&](auto&& wanted) {
+    for (size_t i = 0, j; i < pages; i = j) {
+      const uint32_t flags = page_flags[i];
+      for (j = i + 1; j < pages && page_flags[j] == flags; ++j) {
+      }
+      if (!wanted(flags)) continue;
+      const uintptr_t from = reinterpret_cast<uintptr_t>(lib->mapping_) + i * kPage, to = from + (j - i) * kPage;
+      const bool code = (flags & kPfX) != 0;
+      const DWORD prot = !flags                     ? PAGE_NOACCESS
+                         : code && !lib->aarch64_ ? ((flags & kPfW) ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ)
+                         : (flags & kPfW)           ? PAGE_READWRITE
+                                                    : PAGE_READONLY;
+      DWORD old;
+      if (!VirtualProtect(reinterpret_cast<void*>(from), to - from, prot, &old)) fail(name, "VirtualProtect a échoué");
+      if (!code) continue;
+      // x86_64: where %fs accesses are patched on their first run (elf_tls.h). AArch64 code is read by the translator,
+      // never run by the host, which faults there: it is given to it.
+      lib->code_.emplace_back(from, to);
+      if (lib->aarch64_) {
+        g_aarch64->code(from, to, true);
+      } else {
+        register_code(from, to, name);
+      }
+    }
+  };
+  FlushInstructionCache(GetCurrentProcess(), lib->mapping_, lib->size_);
+  protect([](uint32_t flags) { return (flags & kPfX) != 0; });
+
   // Symbols of relocations, each resolved once. The strong ones not found are gathered: the load
   // fails once the relocations are read, before any code of the library runs.
   std::vector<std::string> missing;
@@ -410,6 +449,12 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
     }
     return t;
   };
+  // A relocation of the code itself, without the DT_TEXTREL that says so: bionic would crash there.
+  auto writable = [&](uintptr_t at) {
+    for (const uintptr_t a : {at, at + 7}) {
+      if ((page_flags[(a - map_lo) / kPage] & (kPfX | kPfW)) == kPfX) fail(name, "relocation dans du code en lecture seule");
+    }
+  };
   auto apply = [&](uint64_t offset, uint64_t info, int64_t addend) {
     uint32_t type = uint32_t(info), index = uint32_t(info >> 32);
     if (type == kRNone) return;
@@ -424,6 +469,7 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
                             t.found ? t.module : 0, (t.found ? t.value : 0) + uint64_t(addend)))
                         .get();
         uintptr_t where = in_map(offset, 16);
+        writable(where);
         const uint64_t desc[2] = {g_aarch64->tls_descriptor, reinterpret_cast<uintptr_t>(idx)};
         std::memcpy(reinterpret_cast<void*>(where), desc, 16);
         return;
@@ -463,6 +509,7 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
       }
       default: fail(name, "type de relocation x86_64 non pris en charge : " + std::to_string(type));
     }
+    writable(where);
     std::memcpy(reinterpret_cast<void*>(where), &value, 8);
   };
   auto apply_table = [&](uint64_t at, uint64_t size) {
@@ -485,6 +532,7 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
       if ((e & 1) == 0) {
         uintptr_t a = in_map(e, 8);
         uint64_t v;
+        writable(a);
         std::memcpy(&v, reinterpret_cast<void*>(a), 8);
         v += base;
         std::memcpy(reinterpret_cast<void*>(a), &v, 8);
@@ -494,6 +542,7 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
           if ((e >> (bit + 1)) & 1) {
             uintptr_t a = in_map(where + bit * 8, 8);
             uint64_t v;
+            writable(a);
             std::memcpy(&v, reinterpret_cast<void*>(a), 8);
             v += base;
             std::memcpy(reinterpret_cast<void*>(a), &v, 8);
@@ -537,53 +586,13 @@ std::unique_ptr<Library> Library::load(std::span<const uint8_t> file, std::strin
     throw e;
   }
 
-  // Page protections: union of the flags of the segments sharing a page, then PT_GNU_RELRO
-  // read-only (rounded as bionic's phdr_table_protect_gnu_relro).
-  size_t pages = lib->size_ / kPage;
-  std::vector<uint32_t> page_flags(pages, 0);
-  for (const Phdr& ph : p.ph) {
-    if (ph.type != kPtLoad || !ph.memsz) continue;
-    for (uint64_t a = page_floor(ph.vaddr); a < page_ceil(ph.vaddr + ph.memsz); a += kPage) page_flags[(a - lo) / kPage] |= ph.flags | 4;
-  }
+  // The data's protections, PT_GNU_RELRO read-only (rounded as bionic's phdr_table_protect_gnu_relro).
   for (const Phdr& ph : p.ph) {
     if (ph.type != kPtGnuRelro || !ph.memsz) continue;
     uint64_t from = page_floor(ph.vaddr), to = page_floor(ph.vaddr + ph.memsz);
     for (uint64_t a = std::max(from, lo); a < std::min(to, hi); a += kPage) page_flags[(a - lo) / kPage] &= ~kPfW;
   }
-  for (size_t i = 0; i < pages;) {
-    size_t j = i;
-    while (j < pages && page_flags[j] == page_flags[i]) ++j;
-    uint32_t fl = page_flags[i];
-    if (lib->aarch64_) fl &= ~kPfX;  // AArch64 code is read by the translator, never run by the host
-    DWORD prot = !fl ? PAGE_NOACCESS
-                 : (fl & kPfX) ? ((fl & kPfW) ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ)
-                 : (fl & kPfW) ? PAGE_READWRITE
-                               : PAGE_READONLY;
-    DWORD old;
-    if (!VirtualProtect(static_cast<uint8_t*>(lib->mapping_) + i * kPage, (j - i) * kPage, prot, &old)) {
-      fail(name, "VirtualProtect a échoué");
-    }
-    i = j;
-  }
-  FlushInstructionCache(GetCurrentProcess(), lib->mapping_, lib->size_);
-  // Executable ranges, where %fs accesses are patched on their first run (elf_tls.h).
-  // AArch64 code: given to the translator, where the host calling it faults.
-  for (size_t i = 0; i < pages;) {
-    if (!(page_flags[i] & kPfX)) {
-      ++i;
-      continue;
-    }
-    size_t j = i;
-    while (j < pages && (page_flags[j] & kPfX)) ++j;
-    uintptr_t from = reinterpret_cast<uintptr_t>(lib->mapping_) + i * kPage;
-    lib->code_.emplace_back(from, from + (j - i) * kPage);
-    if (lib->aarch64_) {
-      g_aarch64->code(from, from + (j - i) * kPage, true);
-    } else {
-      register_code(from, from + (j - i) * kPage, name);
-    }
-    i = j;
-  }
+  protect([](uint32_t flags) { return !(flags & kPfX); });
   return lib;
 }
 
@@ -705,7 +714,7 @@ void* Library::symbol(std::string_view name) const {
   const auto* s = static_cast<const ElfSym*>(find_sym(name));
   if (!s) return nullptr;
   uintptr_t v = base_ + s->value;
-  if ((s->info & 0xf) == kSttGnuIfunc) v = reinterpret_cast<IfuncResolver>(v)();
+  if ((s->info & 0xf) == kSttGnuIfunc) v = call_resolver(aarch64_, v);
   return reinterpret_cast<void*>(v);
 }
 

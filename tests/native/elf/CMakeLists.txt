@@ -31,6 +31,7 @@ aa_elf_test_lib(libaa_elftest_relr.so SOURCES test.c DEPENDS ${dep}
 aa_elf_test_lib(libaa_elftest_rela.so SOURCES test.c DEPENDS ${dep}
   OPTIONS -Wl,--pack-dyn-relocs=none -Wl,--hash-style=both -Wl,-z,lazy ${dep})
 aa_elf_test_lib(libaa_elfunresolved.so SOURCES unresolved.c)
+aa_elf_test_lib(libaa_ifunctest.so SOURCES ifunc.c)
 # The bionic shims' test library (test_bionic.cpp). It is linked against empty stand-ins of the
 # system libraries, built in a subdirectory, so that its DT_NEEDED names them as an NDK library's
 # does; they are never loaded (the shims stand for them).
@@ -141,12 +142,14 @@ add_custom_command(OUTPUT ${arm_atomics}
   COMMENT "clang : libaa_arm64atomics.so"
   VERBATIM)
 set(arm_abi)
-foreach(lib abi faults)
+foreach(source arm64_abi.c arm64_faults.c ifunc.c)
+  string(REGEX REPLACE "^arm64_|[.]c$" "" lib ${source})
   set(out ${CMAKE_CURRENT_BINARY_DIR}/libaa_arm64${lib}.so)
+  set(source ${CMAKE_CURRENT_SOURCE_DIR}/${source})
   add_custom_command(OUTPUT ${out}
     COMMAND ${AA_CLANG} --target=aarch64-linux-android29 -fPIC -O2 -nostdlib -shared -fuse-ld=lld
-            -fno-builtin -mno-outline-atomics -Wl,-soname,libaa_arm64${lib}.so ${CMAKE_CURRENT_SOURCE_DIR}/arm64_${lib}.c -o ${out}
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/arm64_${lib}.c
+            -fno-builtin -mno-outline-atomics -Wl,-soname,libaa_arm64${lib}.so ${source} -o ${out}
+    DEPENDS ${source}
     COMMENT "clang : libaa_arm64${lib}.so"
     VERBATIM)
   list(APPEND arm_abi ${out})
