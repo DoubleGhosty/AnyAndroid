@@ -111,6 +111,22 @@ static unsigned char direct_bytes[16] = {0x12, 0x34, 0x56, 0x78};
 
 static jint add(JNIEnv* env, jclass cls, jint a, jint b) { return a + b; }
 
+// A block of this library's memory, which Java reads and writes by its address.
+int64_t Java_com_anyandroid_samples_nativelib_MainActivity_allocate(JNIEnv* env, jclass cls) {
+  jint* block = malloc(2 * sizeof(jint));
+  if (block) {
+    block[0] = 0x12345678;
+    block[1] = 0;
+  }
+  return (int64_t)(uintptr_t)block;
+}
+
+void Java_com_anyandroid_samples_nativelib_MainActivity_release(JNIEnv* env, jclass cls, int64_t address) {
+  jint* block = (jint*)(uintptr_t)address;
+  __android_log_print(ANDROID_LOG_INFO, "native-lib", "bloc lu et écrit par son adresse : 0x%x 0x%x", block[0], block[1]);
+  free(block);
+}
+
 // @CriticalNative: neither the JNIEnv nor the class; on x86_64 the last two integers are on the stack.
 int64_t Java_com_anyandroid_samples_nativelib_MainActivity_critical(int64_t a, jint b, int64_t c, float d, double e, jint f,
                                                                     jint g, jint h, int64_t i, jint j) {

@@ -28,6 +28,7 @@
 #include "elf/elf_loader.h"
 #include "elf/elf_tls.h"
 #include "framework-bridge/internal.h"
+#include "framework-bridge/native_memory.h"
 #include "vfs/vfs.h"
 
 namespace aa::bridge {
@@ -262,6 +263,7 @@ elf::Library& load_library(rt::Runtime& rt, const std::string& path) {
   }
   try {
     elf::Library& lib = linker(rt).load(path);
+    allow_host_addresses(true);  // its functions may return pointers to its memory
     log::debug("jni", "bibliothèque native chargée : " + path);
     return lib;
   } catch (const std::exception&) {

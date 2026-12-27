@@ -24,6 +24,9 @@
 // out-of-range address raises a Java exception instead of reaching memory
 // (a freed slot is reused only after thousands of others, so that its 8-bit
 // generation does not soon revive stale addresses).
+// Once the process runs native code of its own (allow_host_addresses), that code hands Java real
+// pointers (a malloc block returned as a long, read with libcore.io.Memory or Unsafe): an untagged
+// address then designates the host's memory, as far as it is mapped with the access asked for.
 // The bytes owned by regions count against a global budget (1 GiB by
 // default, set_native_memory_limit): beyond it, as when the host itself runs
 // out of memory, allocations fail with OutOfMemoryError.
@@ -64,6 +67,8 @@ void native_tie_external(rt::Runtime& rt, int64_t address, rt::Handle owner);
 // `view` is released (the view unmapped) when munmap frees the region.
 int64_t native_wrap_mapped(rt::Runtime& rt, uint8_t* data, uint64_t size, bool writable, std::shared_ptr<void> view);
 bool is_native_address(int64_t address);
+// Accepts the real addresses of the process's memory; called when an application's library is loaded.
+void allow_host_addresses(bool allowed);
 // Whether `size` bytes from `address` lie in one live region (madvise,
 // mlock, msync and mincore report ENOMEM otherwise); never throws.
 bool native_range_mapped(int64_t address, uint64_t size);

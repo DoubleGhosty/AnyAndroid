@@ -1,6 +1,9 @@
 #include "framework-bridge/native_memory.h"
 
+#include <windows.h>
+
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -150,6 +153,47 @@ struct ArrayRegion final : rt::NativePeer {
   }
 };
 
+std::atomic<bool> g_host_addresses{false};
+
+// Contiguous mapped memory of the process, readable and maybe writable throughout.
+struct HostRange {
+  uint64_t begin = 0, end = 0;
+  bool writable = false;
+};
+
+std::optional<HostRange> query_host(uint64_t at) {
+  MEMORY_BASIC_INFORMATION m;
+  if (!VirtualQuery(reinterpret_cast<const void*>(uintptr_t(at)), &m, sizeof m) || m.State != MEM_COMMIT) return std::nullopt;
+  if (m.Protect & (PAGE_GUARD | PAGE_NOACCESS)) return std::nullopt;
+  const DWORD kind = m.Protect & 0xff;
+  if (kind == PAGE_EXECUTE) return std::nullopt;
+  HostRange r;
+  r.begin = uint64_t(reinterpret_cast<uintptr_t>(m.BaseAddress));
+  r.end = r.begin + m.RegionSize;
+  r.writable = kind == PAGE_READWRITE || kind == PAGE_WRITECOPY || kind == PAGE_EXECUTE_READWRITE ||
+               kind == PAGE_EXECUTE_WRITECOPY;
+  return r;
+}
+
+// The memory from the real address `at` on, at least `want` bytes when that many are mapped. The last
+// range found is kept for each thread (structures are read a byte at a time): memory unmapped since
+// then faults at its access, as on Android.
+std::optional<HostRange> host_range(uint64_t at, uint64_t want, bool write) {
+  if (!g_host_addresses.load(std::memory_order_relaxed)) return std::nullopt;
+  thread_local HostRange last;
+  if (at >= last.begin && at < last.end && want <= last.end - at && (!write || last.writable)) return last;
+  auto r = query_host(at);
+  if (!r) return std::nullopt;
+  while (r->end - at < want) {
+    auto next = query_host(r->end);
+    if (!next || (write && !next->writable)) break;
+    r->end = next->end;
+    r->writable = r->writable && next->writable;
+  }
+  last = *r;
+  return r;
+}
+
 [[noreturn]] void unknown(rt::Runtime& rt, int64_t address) {
   char buf[40];
   std::snprintf(buf, sizeof(buf), "0x%016llx", static_cast<unsigned long long>(address));
@@ -275,8 +319,19 @@ void load(rt::Runtime& rt, int64_t address) {
   if (!budget) out_of_memory(rt, "mmap");
 }
 
-// The whole region behind `address` and the offset in it, or an exception.
-Found region_of(rt::Runtime& rt, int64_t address, bool write) {
+// The whole region behind `address` and the offset in it, or an exception. A real address: the memory
+// from it on, at least `want` bytes when that many are mapped.
+Found region_of(rt::Runtime& rt, int64_t address, bool write, uint64_t want = 1) {
+  if (!decode(address)) {
+    auto r = host_range(uint64_t(address), want, write);
+    if (!r) unknown(rt, address);
+    if (write && !r->writable) rt.throw_new("Ljava/nio/ReadOnlyBufferException;", "");
+    Found f;
+    f.data = {reinterpret_cast<uint8_t*>(uintptr_t(address)), size_t(r->end - uint64_t(address))};
+    f.writable = r->writable;
+    f.owned = false;
+    return f;
+  }
   auto f = lookup(address);
   if (f && f->lazy) {
     load(rt, address);
@@ -291,9 +346,14 @@ Found region_of(rt::Runtime& rt, int64_t address, bool write) {
 
 bool is_native_address(int64_t address) { return decode(address).has_value(); }
 
+void allow_host_addresses(bool allowed) { g_host_addresses.store(allowed, std::memory_order_relaxed); }
+
 bool native_range_mapped(int64_t address, uint64_t size) {
   auto d = decode(address);
-  if (!d) return false;
+  if (!d) {
+    auto r = host_range(uint64_t(address), size, false);
+    return r && size <= r->end - uint64_t(address);
+  }
   Memory& m = memory();
   std::lock_guard<std::mutex> guard(m.lock);
   Region* r = find(m, *d);
@@ -482,7 +542,7 @@ int64_t native_wrap_lazy(rt::Runtime& rt, uint64_t size, std::function<std::vect
 }
 
 std::span<uint8_t> native_span(rt::Runtime& rt, int64_t address, uint64_t size, bool write) {
-  Found f = region_of(rt, address, write);
+  Found f = region_of(rt, address, write, size);
   if (f.offset > f.data.size() || size > f.data.size() - f.offset) {
     rt.throw_new("Ljava/lang/IndexOutOfBoundsException;", "accès hors du bloc de mémoire native");
   }
@@ -491,10 +551,9 @@ std::span<uint8_t> native_span(rt::Runtime& rt, int64_t address, uint64_t size, 
 
 size_t native_read(rt::Runtime& rt, int64_t address, uint64_t offset, std::span<uint8_t> out) {
   auto d = decode(address);
-  if (!d) unknown(rt, address);
   std::shared_ptr<const RangeReader> reader;
   uint64_t size = 0;
-  {
+  if (d) {
     Memory& m = memory();
     std::lock_guard<std::mutex> guard(m.lock);
     Region* r = find(m, *d);
@@ -513,7 +572,7 @@ size_t native_read(rt::Runtime& rt, int64_t address, uint64_t offset, std::span<
       rt.throw_new("Ljava/lang/InternalError;", std::string("défaut lors d'un accès à une projection de fichier : ") + e.what());
     }
   }
-  Found f = region_of(rt, address, false);
+  Found f = region_of(rt, address, false, offset + out.size());
   uint64_t at = uint64_t(f.offset) + offset;
   if (at >= f.data.size()) return 0;
   size_t n = size_t(std::min<uint64_t>(out.size(), f.data.size() - at));
@@ -522,7 +581,7 @@ size_t native_read(rt::Runtime& rt, int64_t address, uint64_t offset, std::span<
 }
 
 PinnedBytes native_pin(rt::Runtime& rt, int64_t address, uint64_t size) {
-  Found f = region_of(rt, address, false);
+  Found f = region_of(rt, address, false, size);
   if (f.offset > f.data.size() || size > f.data.size() - f.offset) {
     rt.throw_new("Ljava/lang/IndexOutOfBoundsException;", "accès hors du bloc de mémoire native");
   }
@@ -553,7 +612,7 @@ PinnedBytes native_pin(rt::Runtime& rt, int64_t address, uint64_t size) {
 }
 
 std::string native_cstring(rt::Runtime& rt, int64_t address, size_t max) {
-  Found f = region_of(rt, address, false);
+  Found f = region_of(rt, address, false, max);
   if (f.offset > f.data.size()) rt.throw_new("Ljava/lang/IndexOutOfBoundsException;", "chaîne hors du bloc");
   auto rest = f.data.subspan(f.offset);
   size_t n = std::min(rest.size(), max);

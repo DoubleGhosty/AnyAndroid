@@ -2,6 +2,8 @@
 // bridge and the application, VM core classes stay native, and libcore's
 // native methods are bound by signature. The "mini libcore" below mimics the
 // shape of AOSP classes with a handful of methods.
+#include <windows.h>
+
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -961,3 +963,46 @@ TEST(libcore_timezone_memory_and_residual_posix) {
   CHECK_EQ(native_call(rt, lx, "umaskImpl", "(I)I", {lx_inst, uint32_t(old_mask)}), 022u);
 }
 
+TEST(libcore_memory_at_real_addresses) {
+  // The pointers an application's library hands to Java, once it has loaded one.
+  LibcoreVm vm;
+  rt::Runtime& rt = *vm.rt;
+  const char* mem = "Lcom/android/i18n/timezone/internal/Memory;";
+  auto peek = [&](uint64_t at) { return uint32_t(native_call(rt, mem, "peekIntNative", "(J)I", {uint32_t(at), uint32_t(at >> 32)})); };
+  auto poke = [&](uint64_t at, uint32_t v) { native_call(rt, mem, "pokeIntNative", "(JI)V", {uint32_t(at), uint32_t(at >> 32), v}); };
+  SYSTEM_INFO system;
+  GetSystemInfo(&system);
+  const size_t page = system.dwPageSize;
+  // Four pages: writable, writable, read-only, and one reserved without memory.
+  auto* block = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4 * page, MEM_RESERVE, PAGE_NOACCESS));
+  CHECK(block && VirtualAlloc(block, 3 * page, MEM_COMMIT, PAGE_READWRITE));
+  const uint32_t first = 0x12345678;
+  std::memcpy(block, &first, 4);
+  std::memcpy(block + 2 * page, &first, 4);
+  DWORD before = 0;
+  CHECK(VirtualProtect(block + 2 * page, page, PAGE_READONLY, &before));
+  const uint64_t at = uint64_t(reinterpret_cast<uintptr_t>(block));
+
+  CHECK_THROWS(peek(at), rt::JavaThrow);  // no native code in this process
+  bridge::allow_host_addresses(true);
+  CHECK_EQ(peek(at), first);
+  poke(at + page - 2, 0xCAFEBABE);  // across two pages
+  CHECK_EQ(peek(at + page - 2), 0xCAFEBABEu);
+  CHECK_EQ(peek(at + 2 * page), first);
+  CHECK_THROWS(poke(at + 2 * page, 1), rt::JavaThrow);      // read-only
+  CHECK_THROWS(peek(at + 3 * page), rt::JavaThrow);         // reserved
+  CHECK_THROWS(peek(at + 3 * page - 2), rt::JavaThrow);     // its end is not mapped
+  CHECK_THROWS(peek(0), rt::JavaThrow);
+  CHECK_THROWS(peek(~uint64_t(0) - 1), rt::JavaThrow);
+  CHECK(bridge::native_range_mapped(int64_t(at), 3 * page));
+  CHECK(!bridge::native_range_mapped(int64_t(at), 3 * page + 1));
+  // The emulated regions are unchanged.
+  const int64_t own = bridge::native_alloc(rt, 8);
+  poke(uint64_t(own), 7);
+  CHECK_EQ(peek(uint64_t(own)), 7u);
+  CHECK_THROWS(peek(uint64_t(own) + 8), rt::JavaThrow);
+  bridge::native_free(rt, own);
+  bridge::allow_host_addresses(false);
+  CHECK_THROWS(peek(at), rt::JavaThrow);
+  VirtualFree(block, 0, MEM_RELEASE);
+}
