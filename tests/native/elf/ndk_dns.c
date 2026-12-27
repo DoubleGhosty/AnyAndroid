@@ -252,9 +252,16 @@ int queries(void) {
   unsigned size = sizeof address;
   long thread;
   void* ended = (void*)1;
-  g_datagrams = socket(AF_INET, DATAGRAM, 0), g_streams = socket(AF_INET, STREAM, 0);
-  CHECK(bind(g_streams, &address, sizeof address) == 0 && getsockname(g_streams, &address, &size) == 0 && address.port);
-  CHECK(bind(g_datagrams, &address, sizeof address) == 0 && listen(g_streams, 4) == 0);
+  // A port that is free for both.
+  for (int tries = 0;; ++tries) {
+    CHECK(tries < 20);
+    address.port = 0;
+    g_datagrams = socket(AF_INET, DATAGRAM, 0), g_streams = socket(AF_INET, STREAM, 0);
+    CHECK(bind(g_streams, &address, sizeof address) == 0 && getsockname(g_streams, &address, &size) == 0 && address.port);
+    if (bind(g_datagrams, &address, sizeof address) == 0) break;
+    close(g_streams), close(g_datagrams);
+  }
+  CHECK(listen(g_streams, 4) == 0);
   CHECK(pthread_create(&thread, NULL, serve, NULL) == 0);
 
   CHECK(__res_ninit(&g_state) == 0 && g_state.retry == 2 && g_state.retrans == 5 && (g_state.options & 0x2c1) == 0x2c1);
