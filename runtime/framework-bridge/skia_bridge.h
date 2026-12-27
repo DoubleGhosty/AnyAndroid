@@ -86,6 +86,8 @@ sk_sp<SkImage> skia_bitmap_image(rt::Runtime& rt, int64_t bitmap);
 // A Path handle's SkPath (IllegalStateException if invalid).
 SkPath skia_path_of(rt::Runtime& rt, int64_t path);
 SkPath skia_path_of(const PathSnapshot& snapshot);
+// Replaces the contents of a Path handle (IllegalStateException if invalid).
+void assign_skia_path(rt::Runtime& rt, int64_t path, const SkPath& from);
 // Runs fn on the SkCanvas of a Canvas handle, under the canvas's lock
 // (framework_canvas.cpp; IllegalStateException if invalid). fn must not run Java code.
 void with_skia_canvas(rt::Runtime& rt, int64_t canvas, const std::function<void(SkCanvas*)>& fn);

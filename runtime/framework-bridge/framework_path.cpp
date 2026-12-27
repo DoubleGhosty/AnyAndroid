@@ -22,10 +22,13 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common/text.h"
 #include "framework-bridge/handles.h"
+#include "framework-bridge/native_memory.h"
+#include "framework-bridge/skia_bridge.h"
 #include "include/core/SkPath.h"
 #include "include/core/SkPathBuilder.h"
 #include "include/core/SkPathMeasure.h"
@@ -1355,6 +1358,68 @@ void register_path_measure(rt::NativeRegistry& r) {
   });
 }
 
+// --- android.graphics.PathIterator (PathIterator.cpp) ---
+
+// SkPath::RawIter over the path as it was (Java refuses to go on once the path is modified).
+struct PathIter {
+  explicit PathIter(SkPath p) : path(std::move(p)), iter(path) {}
+  std::mutex lock;
+  SkPath path;
+  SkPath::RawIter iter;
+};
+
+// Kind tag: unique across the runtime (tests/check_handle_kinds.cmake).
+HandleTable<PathIter>& path_iters() {
+  static auto* t = new HandleTable<PathIter>(0x1146);  // never destroyed
+  return *t;
+}
+
+std::shared_ptr<PathIter> path_iter(Runtime& rt, int64_t h) {
+  auto p = path_iters().get(h);
+  if (!p) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] PathIterator invalide");
+  return p;
+}
+
+// The next verb; its points replace the first ones of the 8 floats, the weight of a conic is the
+// seventh, the others are left as they were.
+int32_t next_segment(PathIter& it, uint8_t* out) {
+  std::lock_guard<std::mutex> guard(it.lock);
+  float values[8];
+  std::memcpy(values, out, sizeof values);
+  SkPoint points[4];
+  std::memcpy(points, values, sizeof points);
+  SkPath::Verb verb = it.iter.next(points);
+  std::memcpy(values, points, sizeof points);
+  if (verb == SkPath::kConic_Verb) values[6] = it.iter.conicWeight();
+  std::memcpy(out, values, sizeof values);
+  return int32_t(verb);
+}
+
+void register_path_iterator(rt::NativeRegistry& r) {
+  const char* pi = "Landroid/graphics/PathIterator;";
+  static const int64_t iter_free = register_free_function([](int64_t h) { path_iters().remove(h); });
+  r.bind(pi, "nGetFinalizer", "()J", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_long(iter_free); });
+  r.bind(pi, "nCreate", "(J)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_long(path_iters().add(std::make_shared<PathIter>(skia_path_of(rt, a.i64(0)))));
+  });
+  r.bind(pi, "nPeek", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto it = path_iter(rt, a.i64(0));
+    std::lock_guard<std::mutex> guard(it->lock);
+    return rt::ret_int(int32_t(it->iter.peek()));
+  });
+  r.bind(pi, "nNext", "(JJ)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto it = path_iter(rt, a.i64(0));
+    return rt::ret_int(next_segment(*it, native_span(rt, a.i64(2), 8 * sizeof(float), true).data()));
+  });
+  r.bind(pi, "nNextHost", "(J[F)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto it = path_iter(rt, a.i64(0));
+    if (a.h(2) == kNull) rt.throw_npe("points");
+    rt::ArrayObject& points = rt.array(a.h(2), "float[]");
+    if (points.length < 8) rt.throw_new("Ljava/lang/ArrayIndexOutOfBoundsException;", "");
+    return rt::ret_int(next_segment(*it, points.data.data()));
+  });
+}
+
 }  // namespace
 
 void register_framework_path(rt::NativeRegistry& r) {
@@ -1664,7 +1729,35 @@ void register_framework_path(rt::NativeRegistry& r) {
       return 0;
     });
   }
+  // SkPathBuilder::addPath with a matrix (a perspective turns curves into conics or splits them).
+  r.bind(p, "nAddPath", "(JJJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    SkMatrix m;
+    m.set9(skmatrix::of(rt, a.i64(4)).data());
+    SkPath added = skia_path_of(rt, a.i64(2));  // a copy: the source may be the destination
+    auto dst = path(rt, a.i64(0));
+    try {
+      std::lock_guard<std::mutex> guard(dst->lock);
+      if (dst->d.points.size() + added.points().size() > kMaxPoints) throw TooBig{};
+      SkPathBuilder b(to_skia(dst->d));
+      b.addPath(added, m);
+      from_skia(dst->d, b.detach());
+    } catch (const TooBig&) {
+      rt.throw_new("Ljava/lang/OutOfMemoryError;", "Path : trop de points");
+    }
+    return 0;
+  });
+  register_path_iterator(r);
   register_path_parser(r);
+}
+
+void assign_skia_path(Runtime& rt, int64_t handle, const SkPath& from) {
+  auto p = path(rt, handle);
+  try {
+    std::lock_guard<std::mutex> guard(p->lock);
+    from_skia(p->d, from);
+  } catch (const TooBig&) {
+    rt.throw_new("Ljava/lang/OutOfMemoryError;", "Path : trop de points");
+  }
 }
 
 bool parse_svg_path(const std::string& s, size_t length, SvgPathData& out, std::string& error) {

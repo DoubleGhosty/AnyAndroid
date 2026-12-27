@@ -18,6 +18,9 @@
 #include <vector>
 
 #include "framework-bridge/handles.h"
+#include "framework-bridge/skia_bridge.h"
+#include "include/core/SkPath.h"
+#include "include/core/SkRegion.h"
 
 namespace aa::bridge {
 
@@ -286,6 +289,24 @@ void register_framework_region(rt::NativeRegistry& r) {
   });
   r.bind(rg, "nativeEquals", "(JJ)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     return rt::ret_bool(copy_of(rt, a.i64(0)) == copy_of(rt, a.i64(2)));
+  });
+  // SkRegion::setPath: the pixels whose centre the path covers, within the clip.
+  r.bind(rg, "nativeSetPath", "(JJJ)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    SkRegion result;
+    result.setPath(skia_path_of(rt, a.i64(2)), skia_region_of(rt, a.i64(4)));
+    Bands bands;
+    for (SkRegion::Iterator it(result); !it.done(); it.next()) {
+      const SkIRect& rc = it.rect();
+      if (bands.empty() || bands.back().t != rc.fTop) bands.push_back({rc.fTop, rc.fBottom, {}});
+      bands.back().spans.push_back({rc.fLeft, rc.fRight});
+    }
+    return op_result(rt, a.i64(0), std::move(bands));
+  });
+  r.bind(rg, "nativeGetBoundaryPath", "(JJ)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    SkRegion source = skia_region_of(rt, a.i64(0));
+    if (source.isEmpty()) return rt::ret_bool(false);
+    assign_skia_path(rt, a.i64(2), source.getBoundaryPath());
+    return rt::ret_bool(true);
   });
   // SkRegion::toString.
   r.bind(rg, "nativeToString", "(J)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {

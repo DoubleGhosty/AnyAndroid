@@ -34,8 +34,10 @@
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
+#include "common/clock.h"
 #include "common/text.h"
 #include "framework-bridge/handles.h"
 #include "framework-bridge/skia_bridge.h"
@@ -354,6 +356,106 @@ HandleTable<FrameObserver>& frame_observers() {
   return *t;
 }
 
+// RenderNodeAnimator (android_graphics_animation_RenderNodeAnimator.cpp): HWUI's animators of a
+// RenderNode's properties, of a canvas property or of the clip of a circular reveal, which its
+// render thread plays. With software drawing (ADR-006) no RenderNode is drawn: the animation shows
+// nothing, but it lasts what it should and its end is told to Java, whose listeners put the
+// application in its final state (a view hidden by a circular reveal, for instance).
+struct RenderAnimator {
+  int64_t duration = 300, start_delay = 0, interpolator = 0;
+  float start_value = 0;
+  bool started = false;
+  int32_t strong = 0;
+  rt::GlobalRef listener;  // the Java animator, until its end (AnimationListenerBridge)
+  ~RenderAnimator() {
+    if (interpolator != 0) ui_interpolator_release(interpolator);
+  }
+};
+constexpr int64_t kRenderAnimatorKind = 0x1148;
+HandleTable<RenderAnimator>& render_animators() {
+  static auto* t = new HandleTable<RenderAnimator>(0x1148);  // never destroyed
+  return *t;
+}
+
+std::shared_ptr<RenderAnimator> render_animator(Runtime& rt, int64_t h) {
+  auto anim = render_animators().get(h);
+  if (!anim) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] RenderNodeAnimator invalide");
+  return anim;
+}
+
+// AnimationListenerBridge::onAnimationFinished, once: Java posts onFinished to its Handler.
+void finish_render_animator(Runtime& rt, const std::shared_ptr<RenderAnimator>& anim) {
+  rt::GlobalRef listener = anim->listener;
+  if (listener.get() == kNull) return;
+  anim->listener = rt::GlobalRef();
+  rt.call_static("Landroid/graphics/animation/RenderNodeAnimator;", "callOnFinished",
+                 "(Landroid/graphics/animation/RenderNodeAnimator;)V", {listener.get()});
+}
+
+void register_render_node_animator(rt::NativeRegistry& r) {
+  const char* rna = "Landroid/graphics/animation/RenderNodeAnimator;";
+  const char* note = "sans effet visible (dessin logiciel) : durée et fin seulement";
+  constexpr auto kPartial = rt::ApiStatus::kPartial;
+  auto create = [](Runtime&, NativeArgs&) -> uint64_t {
+    return rt::ret_long(render_animators().add(std::make_shared<RenderAnimator>()));
+  };
+  r.bind(rna, "nCreateAnimator", "(IF)J", create, kPartial, note);
+  r.bind(rna, "nCreateCanvasPropertyFloatAnimator", "(JF)J", create, kPartial, note);
+  r.bind(rna, "nCreateCanvasPropertyPaintAnimator", "(JIF)J", create, kPartial, note);
+  r.bind(rna, "nCreateRevealAnimator", "(IIFF)J", create, kPartial, note);
+  r.bind(rna, "nSetStartValue", "(JF)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    render_animator(rt, a.i64(0))->start_value = a.f32(2);
+    return 0;
+  });
+  r.bind(rna, "nSetDuration", "(JJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    render_animator(rt, a.i64(0))->duration = std::max<int64_t>(a.i64(2), 0);
+    return 0;
+  });
+  r.bind(rna, "nGetDuration", "(J)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return rt::ret_long(render_animator(rt, a.i64(0))->duration);
+  });
+  r.bind(rna, "nSetStartDelay", "(JJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    render_animator(rt, a.i64(0))->start_delay = std::max<int64_t>(a.i64(2), 0);
+    return 0;
+  });
+  // The animator owns its interpolator.
+  r.bind(rna, "nSetInterpolator", "(JJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto anim = render_animator(rt, a.i64(0));
+    if (anim->interpolator != 0) ui_interpolator_release(anim->interpolator);
+    anim->interpolator = a.i64(2);
+    return 0;
+  });
+  r.bind(rna, "nSetAllowRunningAsync", "(JZ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    render_animator(rt, a.i64(0));
+    return 0;
+  });
+  r.bind(rna, "nSetListener", "(JLandroid/graphics/animation/RenderNodeAnimator;)V",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           render_animator(rt, a.i64(0))->listener = rt::GlobalRef(rt, a.h(2));
+           return 0;
+         });
+  r.bind(rna, "nStart", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto anim = render_animator(rt, a.i64(0));
+    if (std::exchange(anim->started, true)) return 0;
+    int64_t queue = current_message_queue();
+    // Longer than 292 years: never.
+    constexpr int64_t kMaxMillis = INT64_MAX / 4 / 1'000'000;
+    int64_t length = std::min(anim->start_delay, kMaxMillis) + std::min(anim->duration, kMaxMillis);
+    if (queue == 0) {
+      finish_render_animator(rt, anim);
+    } else {
+      post_queue_callback(rt, queue, clock::monotonic_nanos() + length * 1'000'000,
+                          [anim](Runtime& rt2) { finish_render_animator(rt2, anim); });
+    }
+    return 0;
+  });
+  // BaseRenderNodeAnimator::cancel: the end comes at once.
+  r.bind(rna, "nEnd", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    finish_render_animator(rt, render_animator(rt, a.i64(0)));
+    return 0;
+  });
+}
+
 std::shared_ptr<AnimatorSet> animator_set(Runtime& rt, int64_t h) {
   auto set = animator_sets().get(h);
   if (!set) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] PropertyValuesAnimatorSet invalide");
@@ -409,6 +511,7 @@ int64_t canvas_property_paint(int64_t handle) {
 }
 
 void register_framework_vector_drawable(rt::NativeRegistry& r) {
+  register_render_node_animator(r);
   const char* ref = "Lcom/android/internal/util/VirtualRefBasePtr;";
   r.bind("Landroid/graphics/CanvasProperty;", "nCreateFloat", "(F)J", [](Runtime&, NativeArgs& a) -> uint64_t {
     auto p = std::make_shared<CanvasPropertyValue>();
@@ -479,6 +582,10 @@ void register_framework_vector_drawable(rt::NativeRegistry& r) {
       ++p->strong;
       return 0;
     }
+    if ((a.i64(0) >> 48) == kRenderAnimatorKind) {
+      ++render_animator(rt, a.i64(0))->strong;
+      return 0;
+    }
     if ((a.i64(0) >> 48) == kAnimatorSetKind) {
       ++animator_set(rt, a.i64(0))->strong;
       return 0;
@@ -499,6 +606,11 @@ void register_framework_vector_drawable(rt::NativeRegistry& r) {
       auto p = canvas_properties().get(a.i64(0));
       if (!p) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] CanvasProperty invalide");
       if (--p->strong <= 0) canvas_properties().remove(a.i64(0));
+      return 0;
+    }
+    if ((a.i64(0) >> 48) == kRenderAnimatorKind) {
+      auto anim = render_animator(rt, a.i64(0));
+      if (--anim->strong <= 0) render_animators().remove(a.i64(0));
       return 0;
     }
     if ((a.i64(0) >> 48) == kAnimatorSetKind) {

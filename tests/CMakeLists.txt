@@ -411,6 +411,16 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-net CODE 0 GOLDEN host-net.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/net-demo.apk aa.host.NetProbe)
+      # android.graphics.Picture, recorded then played on bitmaps, on pictures and at another size.
+      aa_e2e(host-picture CODE 0 GOLDEN host-picture.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/hello-dex.apk aa.host.PictureProbe)
+      # The drawing functions the Play Store and Gmail call: Path.addPath and PathIterator, regions,
+      # outlines of text, bitmaps of every Config, render effects, variable fonts, the end of a
+      # RenderNodeAnimator.
+      aa_e2e(host-drawing CODE 0 GOLDEN host-drawing.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/hello-dex.apk aa.host.DrawingProbe)
       # G3: the "netstats" service (TrafficStats, NetworkStatsManager) on the traffic counted by the
       # bridge's sockets: a datagram to the loopback is not counted, one to TEST-NET-1 is (64
       # bytes, one packet); no interface known.

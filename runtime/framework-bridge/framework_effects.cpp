@@ -28,6 +28,7 @@
 #include "include/effects/SkDashPathEffect.h"
 #include "include/effects/SkDiscretePathEffect.h"
 #include "include/effects/SkGradient.h"
+#include "include/effects/SkImageFilters.h"
 #include "include/effects/SkRuntimeEffect.h"
 #include "include/effects/SkTableMaskFilter.h"
 
@@ -86,6 +87,7 @@ struct Tables {
   HandleTable<Ref<SkMaskFilter>> mask_filters{0x1124};
   HandleTable<Ref<SkPathEffect>> path_effects{0x1125};
   HandleTable<SkRuntimeShaderBuilder> shader_builders{0x1128};
+  HandleTable<Ref<SkImageFilter>> image_filters{0x1147};
 };
 
 Tables& tables() {
@@ -616,6 +618,52 @@ void register_path_effects(rt::NativeRegistry& r) {
   });
 }
 
+// android.graphics.RenderEffect (RenderEffect.cpp): Skia's image filters. Only a hardware canvas
+// applies the effect of a RenderNode; software drawing (ADR-006) ignores it, as Android's does.
+void register_render_effects(rt::NativeRegistry& r) {
+  const char* re = "Landroid/graphics/RenderEffect;";
+  static const int64_t effect_free = register_free_function([](int64_t h) { tables().image_filters.remove(h); });
+  auto filter = [](Runtime& rt, int64_t h) { return lookup(rt, tables().image_filters, h, "RenderEffect"); };
+  auto made = [](sk_sp<SkImageFilter> f) { return rt::ret_long(add(tables().image_filters, std::move(f))); };
+  // Blur::convertRadiusToSigma.
+  auto sigma = [](float radius) { return radius > 0 ? 0.57735f * radius + 0.5f : 0.0f; };
+  r.bind(re, "nativeGetFinalizer", "()J", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_long(effect_free); });
+  r.bind(re, "nativeCreateOffsetEffect", "(FFJ)J", [=](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return made(SkImageFilters::Offset(a.f32(0), a.f32(1), filter(rt, a.i64(2))));
+  });
+  r.bind(re, "nativeCreateBlurEffect", "(FFJI)J", [=](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return made(SkImageFilters::Blur(sigma(a.f32(0)), sigma(a.f32(1)), tile_mode(a.i32(4)), filter(rt, a.i64(2))));
+  });
+  r.bind(re, "nativeCreateBitmapEffect", "(JFFFFFFFF)J", [=](Runtime& rt, NativeArgs& a) -> uint64_t {
+    SkRect src = SkRect::MakeLTRB(a.f32(2), a.f32(3), a.f32(4), a.f32(5));
+    SkRect dst = SkRect::MakeLTRB(a.f32(6), a.f32(7), a.f32(8), a.f32(9));
+    return made(SkImageFilters::Image(skia_bitmap_image(rt, a.i64(0)), src, dst, SkSamplingOptions(SkFilterMode::kLinear)));
+  });
+  r.bind(re, "nativeCreateColorFilterEffect", "(JJ)J", [=](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return made(SkImageFilters::ColorFilter(skia_color_filter(rt, a.i64(0)), filter(rt, a.i64(2))));
+  });
+  r.bind(re, "nativeCreateBlendModeEffect", "(JJI)J", [=](Runtime& rt, NativeArgs& a) -> uint64_t {
+    SkBlendMode mode = SkBlendMode(std::clamp(a.i32(4), 0, int(SkBlendMode::kLastMode)));
+    return made(SkImageFilters::Blend(mode, filter(rt, a.i64(0)), filter(rt, a.i64(2))));
+  });
+  r.bind(re, "nativeCreateChainEffect", "(JJ)J", [=](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return made(SkImageFilters::Compose(filter(rt, a.i64(0)), filter(rt, a.i64(2))));
+  });
+  r.bind(re, "nativeCreateShaderEffect", "(J)J", [=](Runtime& rt, NativeArgs& a) -> uint64_t {
+    return made(SkImageFilters::Shader(skia_shader(rt, a.i64(0))));
+  });
+  r.bind(re, "nativeCreateRuntimeShaderEffect", "(JLjava/lang/String;)J", [=](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto builder = tables().shader_builders.get(a.i64(0));
+    if (!builder) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] RuntimeShader invalide");
+    if (a.h(2) == kNull) rt.throw_npe("uniformShaderName");
+    std::string name = rt.string_utf8(a.h(2));
+    if (builder->child(name).fChild == nullptr) {
+      throw_iae(rt, ("unable to find a uniform with the name '" + name + "' of the correct type defined by the provided RuntimeShader").c_str());
+    }
+    return made(SkImageFilters::RuntimeShader(*builder, name, nullptr));
+  });
+}
+
 }  // namespace
 
 sk_sp<SkShader> skia_shader(Runtime& rt, int64_t handle) { return lookup(rt, tables().shaders, handle, "Shader"); }
@@ -638,6 +686,7 @@ void register_framework_effects(rt::NativeRegistry& r) {
   register_color_filters(r);
   register_mask_filters(r);
   register_path_effects(r);
+  register_render_effects(r);
 }
 
 }  // namespace aa::bridge

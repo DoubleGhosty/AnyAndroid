@@ -1,0 +1,19 @@
+chemin ajouté : 1.0,1.0,25.0,37.0
+  M1.0,1.0 Q1.0,1.0,2.0,3.0,4.0,1.0 M5.0,7.0 L5.0,7.0,25.0,7.0 L25.0,7.0,25.0,37.0 L25.0,37.0,5.0,37.0 Z
+région : true, contient (3,3) true, (18,18) false, contour true 0.0,0.0,20.0,20.0, vide false
+contour du texte : hauteur 28, ligne de base 0, vide false
+trait rempli : true 10.0,8.0,30.0,12.0
+bitmap ARGB_8888 : ligne 12, total 24, octets ff0000ff00800080, copie identique true, couleur 8000ff00
+bitmap RGB_565 : ligne 6, total 12, octets 00f8e0071f000000, copie identique true, couleur ff00ff00
+bitmap ALPHA_8 : ligne 3, total 6, octets ff80ff00ffff, copie identique true, couleur 80000000
+bitmap RGBA_F16 : ligne 24, total 48, octets 003c00000000003c, copie identique true, couleur 8000ff00
+alpha extrait : ALPHA_8 ff000000 80000000 00000000
+parcelle 8 : descripteurs false, tout lu true, 8x8 80ff0000 ff00ff00, modifiable true, densité gardée true, partagé false
+  partage : true, le même false ff00ff00
+parcelle 200 : descripteurs true, tout lu true, 200x200 80ff0000 ff00ff00, modifiable false, densité gardée true, partagé true
+  partage : true, le même true ff00ff00
+effets : RenderEffect, chaîne true
+police variable : axe wght true, axe inconnu false, graisse 900 true, largeurs 771.0 784.0, réglage inconnu false, garde le précédent true
+surcharge : comme le réglage true, retirée true
+graisse 100 : largeur 754.0, style 0, poids 400
+animation : onAnimationStart, onAnimationEnd, en cours true, après sa durée true

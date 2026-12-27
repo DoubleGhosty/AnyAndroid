@@ -35,13 +35,23 @@
 #include "include/core/SkImage.h"
 #include "include/core/SkM44.h"
 #include "include/core/SkMaskFilter.h"
+#include "include/core/SkPathBuilder.h"
 #include "include/core/SkPathMeasure.h"
+#include "include/core/SkPathUtils.h"
 #include "include/core/SkRRect.h"
 #include "include/core/SkRSXform.h"
 #include "include/core/SkShader.h"
 #include "include/core/SkTextBlob.h"
 #include "include/core/SkVertices.h"
 #include "src/core/SkCanvasPriv.h"
+
+namespace android {
+// The friend that SkPictureRecorder shows a recording under way to.
+class Picture {
+ public:
+  static void replay(const SkPictureRecorder& recorder, SkCanvas* canvas) { recorder.partialReplay(canvas); }
+};
+}  // namespace android
 
 namespace aa::bridge {
 
@@ -1366,7 +1376,153 @@ void register_recording_canvas(rt::NativeRegistry& r) {
   }
 }
 
+// --- android.graphics.Picture (hwui/Picture.cpp) ---------------------------------------------
+
+namespace {
+
+struct PictureState {
+  std::mutex lock;
+  int32_t width = 0, height = 0;
+  sk_sp<SkPicture> picture;
+  std::shared_ptr<CanvasState> recording;  // the canvas that beginRecording gave, until the end
+
+  void end_recording() {
+    if (!recording) return;
+    std::lock_guard<std::mutex> guard(recording->lock);
+    picture = recording->finish_recording();
+    recording.reset();
+  }
+  // What was drawn so far, a recording under way included.
+  sk_sp<SkPicture> drawn() const {
+    if (!recording) return picture;
+    std::lock_guard<std::mutex> guard(recording->lock);
+    if (!recording->recorder) return nullptr;
+    SkPictureRecorder copy;
+    android::Picture::replay(*recording->recorder, copy.beginRecording(float(width), float(height)));
+    return copy.finishRecordingAsPicture();
+  }
+};
+
+HandleTable<PictureState>& pictures() {
+  static auto* t = new HandleTable<PictureState>(0x1145);  // never destroyed
+  return *t;
+}
+std::shared_ptr<PictureState> picture_of(Runtime& rt, int64_t handle) {
+  auto p = pictures().get(handle);
+  if (!p) rt.throw_new("Ljava/lang/IllegalStateException;", "[AnyAndroid] Picture invalide");
+  return p;
+}
+
+}  // namespace
+
+// PaintGlue::getTextPath: the outlines of a text's glyphs where drawText would put them.
+void text_path(Runtime& rt, const std::u16string& s, float x, float y, text::Bidi bidi, int64_t paint_handle,
+               int64_t path) {
+  SkiaPaint paint = skia_paint_of(rt, paint_handle, true);
+  LaidOutText t = lay_out(s, 0, s.size(), bidi, paint, text::kRunNone);
+  x += x_offset_for_align(paint, t.layout.advance);
+  const float skew = paint.font.getSkewX();
+  const bool embolden = paint.font.isEmbolden();
+  SkPathBuilder outlines;
+  for (const FontRun& run : t.runs) {
+    paint.font.setTypeface(run.typeface);
+    paint.font.setEmbolden(embolden || run.fake_bold);
+    paint.font.setSkewX(run.fake_italic ? skew - 0.25f : skew);
+    std::vector<SkGlyphID> ids;
+    std::vector<SkPoint> positions;
+    for (size_t i = run.start; i < run.end; ++i) {
+      ids.push_back(SkGlyphID(t.layout.glyphs[i].glyph));
+      positions.push_back({x + t.layout.glyphs[i].x, y + t.layout.glyphs[i].y});
+    }
+    struct Rec {
+      SkPathBuilder* out;
+      const SkPoint* position;
+    } rec{&outlines, positions.data()};
+    paint.font.getPaths(ids, [](const SkPath* glyph, const SkMatrix& m, void* context) {
+      Rec* r = static_cast<Rec*>(context);
+      if (glyph) {
+        SkMatrix placed = m;
+        placed.postTranslate(r->position->fX, r->position->fY);
+        r->out->addPath(*glyph, placed);
+      }
+      ++r->position;
+    }, &rec);
+  }
+  assign_skia_path(rt, path, outlines.detach());
+}
+
+void register_paint_outlines(rt::NativeRegistry& r) {
+  const char* p = "Landroid/graphics/Paint;";
+  r.bind(p, "nGetTextPath", "(JI[CIIFFJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::u16string s = chars_of(rt, a.h(3), a.i32(4), a.i32(5));
+    text_path(rt, s, a.f32(6), a.f32(7), bidi_of(a.i32(2)), a.i64(0), a.i64(8));
+    return 0;
+  });
+  r.bind(p, "nGetTextPath", "(JILjava/lang/String;IIFFJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::u16string s = string_range(rt, a.h(3), a.i32(4), a.i32(5));
+    text_path(rt, s, a.f32(6), a.f32(7), bidi_of(a.i32(2)), a.i64(0), a.i64(8));
+    return 0;
+  });
+  // skpathutils::FillPathWithPaint: false when the result is to be drawn as a hairline.
+  r.bind(p, "nGetFillPath", "(JJJ)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    SkPathBuilder filled;
+    bool fill = skpathutils::FillPathWithPaint(skia_path_of(rt, a.i64(2)), skia_paint_of(rt, a.i64(0)).paint, &filled);
+    assign_skia_path(rt, a.i64(4), filled.detach());
+    return rt::ret_bool(fill);
+  });
+}
+
+void register_picture(rt::NativeRegistry& r) {
+  const char* pc = "Landroid/graphics/Picture;";
+  r.bind(pc, "nativeConstructor", "(J)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto p = std::make_shared<PictureState>();
+    if (a.i64(0) != 0) {
+      const auto from = picture_of(rt, a.i64(0));
+      std::lock_guard<std::mutex> guard(from->lock);
+      p->width = from->width, p->height = from->height;
+      p->picture = from->drawn();
+    }
+    return rt::ret_long(pictures().add(std::move(p)));
+  });
+  r.bind(pc, "nativeDestructor", "(J)V", [](Runtime&, NativeArgs& a) -> uint64_t {
+    pictures().remove(a.i64(0));
+    return 0;
+  });
+  r.bind(pc, "nativeGetWidth", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t { return rt::ret_int(picture_of(rt, a.i64(0))->width); });
+  r.bind(pc, "nativeGetHeight", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t { return rt::ret_int(picture_of(rt, a.i64(0))->height); });
+  // The canvas belongs to the Java PictureCanvas, which frees it; the picture ends its recording.
+  r.bind(pc, "nativeBeginRecording", "(JII)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    const auto p = picture_of(rt, a.i64(0));
+    auto canvas = std::make_shared<CanvasState>();
+    canvas->start_recording(a.i32(2), a.i32(3));
+    std::lock_guard<std::mutex> guard(p->lock);
+    p->picture = nullptr;
+    p->width = a.i32(2), p->height = a.i32(3);
+    p->recording = canvas;
+    return rt::ret_long(canvases().add(std::move(canvas)));
+  });
+  r.bind(pc, "nativeEndRecording", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    const auto p = picture_of(rt, a.i64(0));
+    std::lock_guard<std::mutex> guard(p->lock);
+    p->end_recording();
+    return 0;
+  });
+  r.bind(pc, "nativeDraw", "(JJ)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    const auto p = picture_of(rt, a.i64(2));
+    sk_sp<SkPicture> picture;
+    {
+      std::lock_guard<std::mutex> guard(p->lock);
+      p->end_recording();
+      picture = p->picture;
+    }
+    if (picture) draw(rt, a.i64(0), [&](CanvasState& c) { c.canvas->drawPicture(picture); });
+    return 0;
+  });
+}
+
 void register_framework_canvas(rt::NativeRegistry& r) {
+  register_paint_outlines(r);
+  register_picture(r);
   register_canvas_state(r);
   register_canvas_draw(r);
   register_recording_canvas(r);

@@ -1,0 +1,7 @@
+neuve : 0x0, ffffffff ffffffff ffffffff
+toile : 20x10, matérielle false
+jouée : 20x10, ffff0000 ff0000ff ffffffff
+copie en cours d'enregistrement : 20x10, ffff0000 ffffffff ffffffff
+agrandie : ffffffff ffff0000 ffff0000 ff0000ff ff0000ff
+refaite : 8x8, ff00ff00 ff00ff00 ff00ff00, copie ffff0000 ff0000ff ffffffff
+emboîtée : ffffffff ffffffff ff0000ff
