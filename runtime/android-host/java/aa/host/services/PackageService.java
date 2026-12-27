@@ -252,6 +252,8 @@ public final class PackageService extends IPackageManager.Stub {
     Object signing = verified(parsed);
     PackageParser.Package previous = isInstalled(name) ? systemPackage(name) : null;
     if (previous != null) assertUpdates(previous, parsed, signing);
+    long now = System.currentTimeMillis();
+    long first = previous != null ? installTimes(previous)[0] : now;  // an update keeps the first date
     File dir = new File("/data/app/" + name + "-1");
     if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("INSTALL_FAILED_INSUFFICIENT_STORAGE: " + dir);
     java.util.Set<String> kept = new java.util.HashSet<>();
@@ -284,14 +286,52 @@ public final class PackageService extends IPackageManager.Stub {
         w.write(installer);
       }
     }
+    try (java.io.FileWriter w = new java.io.FileWriter(new File(dir, TIMES_FILE))) {
+      w.write(first + "\t" + now);
+    }
     writeInstalled(name, indexLine(parsed, new File(dir, "base.apk")));
     systemIndex = null;  // read again with the new line
     systemPackages.remove(name);
+    installTimes.remove(name);
     return systemPackage(name);
   }
 
   /** The package that installed this one (PackageInstaller.SessionParams), beside its APKs. */
   private static final String INSTALLER_FILE = "installer";
+
+  /** The dates of a package's first installation and of its last update, beside its APKs. */
+  private static final String TIMES_FILE = "times";
+  private final java.util.Map<String, long[]> installTimes = new java.util.HashMap<>();
+
+  /**
+   * firstInstallTime and lastUpdateTime (ScanPackageUtils.scanPackageOnly): those of its installation;
+   * for a package that has none recorded (the image's, the launched application), "we need
+   * *something*": the date of its APKs, the latest of them (getLastModifiedTime). Never 0: GmsCore
+   * takes such a package for unknown and refuses it the accounts.
+   */
+  private synchronized long[] installTimes(PackageParser.Package p) {
+    long[] times = installTimes.get(p.packageName);
+    if (times != null) return times;
+    ApplicationInfo ai = p.applicationInfo;
+    if (isInstalled(p.packageName)) {
+      try (java.io.BufferedReader r = new java.io.BufferedReader(
+               new java.io.FileReader(new File(new File(ai.sourceDir).getParentFile(), TIMES_FILE)))) {
+        String[] dates = String.valueOf(r.readLine()).split("\t");
+        times = new long[] {Long.parseLong(dates[0]), Long.parseLong(dates[1])};
+      } catch (java.io.IOException | RuntimeException e) {
+        times = null;  // installed before the dates were kept
+      }
+    }
+    if (times == null) {
+      long modified = new File(ai.sourceDir).lastModified();
+      if (ai.splitSourceDirs != null) {
+        for (String split : ai.splitSourceDirs) modified = Math.max(modified, new File(split).lastModified());
+      }
+      times = new long[] {modified, modified};
+    }
+    installTimes.put(p.packageName, times);
+    return times;
+  }
 
   /** The line of an installed package in {@link #INSTALLED_LIST}. */
   private static String indexLine(PackageParser.Package parsed, File base) {
@@ -727,8 +767,9 @@ public final class PackageService extends IPackageManager.Stub {
     if ((flags & (MATCH_DIRECT_BOOT_AWARE | MATCH_DIRECT_BOOT_UNAWARE)) == 0) {
       flags |= MATCH_DIRECT_BOOT_AWARE | MATCH_DIRECT_BOOT_UNAWARE;
     }
-    PackageInfo info = PackageParser.generatePackageInfo(p, null, (int) (flags | MATCH_DISABLED_COMPONENTS), 0L, 0L,
-        Collections.emptySet(), FrameworkPackageUserState.DEFAULT, userId);
+    long[] times = installTimes(p);
+    PackageInfo info = PackageParser.generatePackageInfo(p, null, (int) (flags | MATCH_DISABLED_COMPONENTS), times[0],
+        times[1], Collections.emptySet(), FrameworkPackageUserState.DEFAULT, userId);
     if (info == null) return null;
     info.activities = enabledOf(info.activities, flags);
     info.receivers = enabledOf(info.receivers, flags);

@@ -6,12 +6,14 @@ import java.lang.reflect.Method;
 /**
  * What an installation refuses (e2e process-install-signatures): each APK of /sdcard/install-each,
  * in the order of the names, in a session of its own, committed once the previous one has its
- * status. Prints the status and its message, then the installed version.
+ * status. Prints the status and its message, then the installed version, and what the installation
+ * dates of the package became: an update keeps the first and moves the last, a refusal neither.
  */
 public final class InstallChecksProbe {
   private InstallChecksProbe() {}
 
   private static java.util.List<File> left;
+  private static long first, last;
 
   public static Object run(Object app) throws Exception {
     left = InstallProbe.apks("/sdcard/install-each");
@@ -40,7 +42,13 @@ public final class InstallChecksProbe {
     try {
       Object pm = Reflect.call(app, "getPackageManager");
       Object info = pm.getClass().getMethod("getPackageInfo", String.class, int.class).invoke(pm, "com.anyandroid.samples.signed", 0);
-      return String.valueOf(info.getClass().getField("versionName").get(info));
+      long f = info.getClass().getField("firstInstallTime").getLong(info), l = info.getClass().getField("lastUpdateTime").getLong(info);
+      String dates = first == 0 ? (f == l && Math.abs(System.currentTimeMillis() - f) < 600000 ? "du moment" : "fausse " + f + " " + l)
+          : f != first ? "changée" : "gardée";
+      dates = ", première installation " + dates + ", mise à jour " + (l > last ? "nouvelle" : l == last ? "inchangée" : "reculée");
+      first = f;
+      last = l;
+      return info.getClass().getField("versionName").get(info) + dates;
     } catch (ReflectiveOperationException e) {
       return "aucune";
     }

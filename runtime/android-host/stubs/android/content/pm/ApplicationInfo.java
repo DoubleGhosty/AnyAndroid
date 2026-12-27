@@ -5,6 +5,7 @@ public class ApplicationInfo extends PackageItemInfo {
   public String publicSourceDir;
   public String dataDir;
   public String nativeLibraryDir;
+  public String[] splitSourceDirs;
   public String processName;
   public int uid;
   public int targetSdkVersion;

@@ -9,25 +9,25 @@ activité au premier plan
 installation : session créée
 installation : 2440 octets écrits, fichiers base.apk
 installation : validée
-contrôle : 1.apk, statut 0, INSTALL_SUCCEEDED, version installée 2.0
+contrôle : 1.apk, statut 0, INSTALL_SUCCEEDED, version installée 2.0, première installation du moment, mise à jour nouvelle
 installation : session créée
 installation : 2438 octets écrits, fichiers base.apk
 installation : validée
-contrôle : 2.apk, statut 4, INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected: Update version code 1 is older than current 2, version installée 2.0
+contrôle : 2.apk, statut 4, INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected: Update version code 1 is older than current 2, version installée 2.0, première installation gardée, mise à jour inchangée
 installation : session créée
 installation : 2663 octets écrits, fichiers base.apk
 installation : validée
-contrôle : 3.apk, statut 5, INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package com.anyandroid.samples.signed signatures do not match newer version; ignoring!, version installée 2.0
+contrôle : 3.apk, statut 5, INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package com.anyandroid.samples.signed signatures do not match newer version; ignoring!, version installée 2.0, première installation gardée, mise à jour inchangée
 installation : session créée
 installation : 706 octets écrits, fichiers base.apk
 installation : validée
-contrôle : 4.apk, statut 5, INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package com.anyandroid.samples.signed signatures do not match newer version; ignoring!, version installée 2.0
+contrôle : 4.apk, statut 5, INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package com.anyandroid.samples.signed signatures do not match newer version; ignoring!, version installée 2.0, première installation gardée, mise à jour inchangée
 installation : session créée
 installation : 2715 octets écrits, fichiers base.apk
 installation : validée
-contrôle : 5.apk, statut 4, INSTALL_PARSE_FAILED_NO_CERTIFICATES: Failed reading assets/note.txt in android.util.jar.StrictJarFile@<objet>, version installée 2.0
+contrôle : 5.apk, statut 4, INSTALL_PARSE_FAILED_NO_CERTIFICATES: Failed reading assets/note.txt in android.util.jar.StrictJarFile@<objet>, version installée 2.0, première installation gardée, mise à jour inchangée
 installation : session créée
 installation : 2668 octets écrits, fichiers base.apk
 installation : validée
-contrôle : 6.apk, statut 0, INSTALL_SUCCEEDED, version installée 3.0
+contrôle : 6.apk, statut 0, INSTALL_SUCCEEDED, version installée 3.0, première installation gardée, mise à jour nouvelle
 boucle principale quittée
