@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j5                               # 186 suites, environ 25 min ; rien d'autre sur la machine
+ctest -j5                               # 196 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -259,14 +259,14 @@ des preuves est dans [STATUS.md](STATUS.md), la liste longue de ce qui manque da
 [RESTE-A-FAIRE.md](RESTE-A-FAIRE.md). L'ancien relevé d'octobre suit au §8.6.
 
 **Pour reprendre**, dans cet ordre :
-1. **Finir les bibliothèques NDK** : `libc` et `libm` n'ont plus de symbole absent ; restent `libdl`, `liblog`, `libz`,
-   `libjnigraphics`, `libandroid`. Modèles : `runtime/bionic/calendar.cpp` (code d'après la source de bionic) et
+1. **Finir les bibliothèques NDK** : `libc`, `libm`, `libdl`, `liblog` et `libz` ont tout ce que le NDK offre ; restent
+   `libjnigraphics`, `libandroid`, et un vrai `dlclose`. Modèles : `runtime/bionic/calendar.cpp` (code d'après la source de bionic) et
    `tests/native/elf/ndk_time.c` (test compilé pour les deux architectures). Mesure : `tools/dev/ndk_coverage.py`.
 2. **Fin des plantages** : dialogue d'une application qui plante sans cesse, processus « mauvais » (`AppErrors`).
 3. Les points 6, 8, 9 et 10 du §9.
 
-Pour un deuxième agent, des sujets indépendants : trames FLAC abîmées (écart noté dans STATUS), délai LAME dans
-`MediaPlayer`, décodeur Opus, extracteurs Matroska et TS.
+Pour un deuxième agent, des sujets indépendants : décodage au fil de l'eau et vitesse de lecture dans `MediaPlayer`,
+extracteur MPEG-2 TS, FLAC dans Ogg et MP4, encodeurs.
 
 ### 8.1 Ce qui marche
 
@@ -288,7 +288,7 @@ test automatique.
 | Descripteurs surveillés | `MessageQueue.addOnFileDescriptorEventListener` (sockets, tubes) | e2e `host-fd-events` |
 | Images | PNG, JPEG, WebP, GIF, BMP, ICO, HEIF lus par WIC ; `compress` en JPEG et PNG ; `BitmapFactory`, `BitmapRegionDecoder` et `ImageDecoder` avec leurs options | tests `graphics_platform_codecs_*`, e2e `host-images` |
 | Photos | `/sdcard` commun à l'appareil, analysé par MediaProvider dans MediaStore ; Gallery2 : album, grille, photo en plein écran, glissement, zoom | e2e `process-gallery-album`, `-photo` |
-| Média | `MediaCodec` AAC, H.264, MP3, Vorbis et PCM (les trois derniers sans Media Foundation), `MediaExtractor` MP4/M4A/ADTS/MP3/Ogg/WAV, `MediaPlayer` WAV, Ogg, MP3, AAC | e2e `host-media-*`, `process-media-player-*` |
+| Média | `MediaCodec` AAC, H.264, MP3, Vorbis, Opus, FLAC et PCM (les cinq derniers sans Media Foundation), `MediaExtractor` MP4/M4A/ADTS/MP3/Ogg/WAV/FLAC/Matroska/WebM, `MediaPlayer` : les mêmes conteneurs, vidéo H.264 | e2e `host-media-*`, `process-media-player-*` |
 | Vidéo sur une `Surface` | `MediaCodec` et `AMediaCodec` vers une fenêtre ou une `SurfaceTexture` : heure, rotation, couleurs, `onFrameRendered` | e2e `process-video`, `process-video-texture`, `process-native-video`, `-arm64` ; tests `video_output_*` |
 | Vidéo dans `MediaPlayer` | MP4 H.264 et AAC, `VideoView`, `seekTo`, boucle, rotation, pistes | e2e `process-video-view`, `process-media-player-video` |
 | `SurfaceTexture` | images d'un `Canvas`, d'EGL ou d'un codec en texture externe | e2e `process-surface-texture` |
@@ -303,9 +303,10 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **186 suites** en configuration complète (180 e2e) et **324 tests unitaires**. La CI
+- `main` compte **196 suites** en configuration complète (190 e2e) et **417 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **Dernière campagne entièrement verte : 186 suites** (26 décembre, `ctest -j5`, 1302 s, aucune sautée).
+- **Dernière campagne : 195 suites sur 196** (27 décembre, `ctest -j5`, 1387 s, aucune sautée) ; `e2e-framework-demo` avait une
+  référence périmée, corrigée depuis et verte trois fois.
 - `process-gmscore-add-account-single-process` a échoué une fois le 25 décembre, cause inconnue ; vert depuis.
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
@@ -458,7 +459,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 
 ### 8.6 Relevé antérieur (octobre à mi-décembre) et étiquettes
 
-Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x1143**.
+Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x1145** (0x1143 `AnimatedImageDrawable` et 0x1144 `Movie` sont réservées aux images animées, en cours).
 
 - G0-G2 : runtime Dalvik complet, threads, GC, JNI, libcore d'AOSP réelle, VFS, images.
 - G3/J0-J2 : DEX d'hôte (javac + D8), `ServiceManager` local, vrais `PathClassLoader`.
@@ -553,11 +554,11 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 4. ~~**GL4** : Gallery2 en e2e, relecture asynchrone des images~~ : faits le 25 décembre.
 5. ~~**`SurfaceTexture`**, sortie vidéo de `MediaCodec` et d'`AMediaCodec` sur une `Surface`~~ : faits le
    25 décembre, puis la vidéo de `MediaPlayer` et de `VideoView` (`file_player.cpp`).
-6. **G4** : le reste de `libc` (§8, « Pour reprendre »), fautes dans les fonctions de l'hôte, `libandroid` complète, versions de
-   symboles ELF, état AF_UNIX entre processus.
-7. **Média** : extracteurs Matroska et TS (MP3, Ogg, WAV, FLAC et MP4 fragmenté sont faits), décodeur Opus
-   (l'extraction est faite), fragments chiffrés, encodeurs ; dans `MediaPlayer`, délai LAME des MP3, décodage au fil de
-   l'eau, vitesse de lecture, sous-titres et flux réseau.
+6. **G4** : `libjnigraphics` et `libandroid` complètes (§8, « Pour reprendre »), fautes dans les fonctions de l'hôte, `dlclose`
+   et un espace de noms par chargeur de classes, état AF_UNIX entre processus.
+7. **Média** : extracteur MPEG-2 TS (MP4, MP3, Ogg, WAV, FLAC, Matroska et WebM sont faits), décodeurs VP8, VP9, AV1 et
+   HEVC, pistes et fragments chiffrés, encodeurs ; dans `MediaPlayer`, décodage au fil de l'eau, vitesse de lecture,
+   sous-titres et flux réseau.
 8. **Intégration** : saisie composée (TSF), actions et icônes des notifications, plusieurs fenêtres.
 9. **Permissions** : défaut 9 du §8.5, rôles et octrois par défaut des paquets de l'image, écran de
    réglage des permissions d'une application.

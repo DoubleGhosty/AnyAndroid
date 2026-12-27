@@ -18,7 +18,7 @@ qu'il doit accepter, ou une décision qui lui revient.
 | G1 Runtime | 100 % | fait |
 | G2 libcore AOSP | 100 % | fait (0 native manquante) |
 | G3 framework.jar, application AOSP | 100 % | fait (DeskClock, Calendar, Settings…) |
-| G4 Couche native ELF | 93 % | les écarts de l'ABI ARM64, les signaux, la mémoire partagée, `libandroid` |
+| G4 Couche native ELF | 94 % | `libandroid`, le reste de `libjnigraphics`, un vrai `dlclose`, un espace de noms par chargeur de classes |
 | G5 microG puis GApps | 52 % | critère de l'ADR-002 : « GSF + GmsCore démarrent, connexion d'un compte de test, **notification FCM reçue** » ; puis le Play Store qui installe |
 | **Total pondéré** | **≈ 88 %** | |
 
@@ -81,8 +81,8 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 **Bibliothèques NDK de la plateforme.**
 - *Mesure* : `tools/dev/ndk_coverage.py` compare les symboles des vraies bibliothèques de l'image aux
   nôtres (une bibliothèque dont un symbole manque ne se charge pas). Le 27 décembre : `libm` 286/286,
-  `libaaudio` 89/89, `libOpenSLES` 56/56, `libc` 1454/1454, `libz` 97/99, `liblog` 19/56, `libdl` 6/12,
-  `libandroid` 215/459, `libmediandk` 237/379, GLES 2/3 409/846 ; rien pour `libvulkan`, `libbinder_ndk`,
+  `libaaudio` 89/89, `libOpenSLES` 56/56, `libc` 1454/1454, `libz` 97/99, `liblog` 19/56, `libdl` 12/12,
+  `libjnigraphics` 3/39, `libandroid` 215/459, `libmediandk` 237/379, GLES 2/3 409/846 ; rien pour `libvulkan`, `libbinder_ndk`,
   `libcamera2ndk`, `libamidi` et `libsync`. L'image exporte aussi des symboles que le NDK n'offre pas aux
   applications (marqués `systemapi` ou `llndk` dans les fichiers `.map.txt` d'AOSP) : les deux qui manquent à `libz`
   et les 37 qui manquent à `liblog`.
@@ -104,10 +104,15 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
   `anyandroid native load <apk|.so>` donne la liste exacte des symboles manquants.
 - *Effort* : M pour `libandroid`. Le reste de `libmediandk` dépend des codecs (§2.3). *Utilisateur* : non.
 
-**Chargeur ELF.** Il manque les versions de symboles et l'ordre `DT_SYMBOLIC`
-(`elf_loader.h:31`). Il n'y a qu'un espace de noms par processus, et les `DT_NEEDED` ne sont pas
-cherchés dans `/system`. Une méthode native qui reçoit plus de 16 arguments sur la pile n'est pas
-prise en charge (`jni.cpp:1179`). *Effort* : M. *Utilisateur* : non.
+**Chargeur ELF.** `dlclose` ne décharge rien. Il n'y a qu'un espace de noms par processus (un par chargeur de
+classes sur Android), et les `DT_NEEDED` ne sont pas cherchés dans `/system`. Une méthode native qui reçoit plus de
+16 arguments sur la pile n'est pas prise en charge (`jni.cpp`). *Effort* : M. *Utilisateur* : non.
+
+**`libquadmath`.** Les `long double` de `libm`, de `printf` et de `strtold` passent par la bibliothèque de GCC, sous LGPL
+(version 2 ou suivante) et liée statiquement (`math_long.cpp`, `format.cpp`, `locale.cpp` et `scan.cpp` de
+`runtime/bionic`, `runtime/arm64/guest_abi.cpp`). Une distribution commerciale fermée devrait alors fournir de quoi relier
+le programme. *Comment* : reprendre les fonctions ld128 de bionic (FreeBSD, licence BSD), ou lier la bibliothèque en DLL.
+*Effort* : M. *Utilisateur* : décision de licence.
 
 **ARM 32 bits** (armeabi-v7a), non pris en charge. Cela touche les anciens jeux et les
 applications qui ne livrent que du 32 bits. dynarmic a une interface A32, mais il faudrait un
@@ -192,13 +197,13 @@ Restent : un vrai jeu (critère de GL3), les images EGL, `TextureView` (décisio
 
 **Codecs média.** `MediaCodec` décode AAC et H.264 sur Media Foundation depuis le 23 décembre
 (`framework_media_codec.cpp`, `media_codec_mf.cpp`, e2e `host-media-codec`), et MP3 sans elle depuis le
-25 décembre, Vorbis, FLAC et PCM depuis le 26 ; `MediaPlayer` lit WAV, Ogg Vorbis, MP3, AAC et FLAC ; `MediaExtractor` lit MP4
-(fragmenté aussi), M4A, ADTS, MP3, Ogg (Vorbis, Opus), WAV et FLAC (e2e `host-media-extractor*`, `host-media-mp3`, `host-media-ogg-wav`,
+25 décembre, Vorbis, FLAC et PCM depuis le 26, Opus depuis le 27 ; `MediaPlayer` et `MediaExtractor` lisent MP4 (fragmenté
+aussi), M4A, ADTS, MP3, Ogg (Vorbis, Opus), WAV, FLAC, Matroska et WebM (e2e `host-media-*`,
 `process-media-player-*`). La sortie vidéo sur une `Surface` est faite depuis le 25 décembre (e2e `process-video*`,
 `process-native-video*`), celle de `MediaPlayer` et de `VideoView` aussi (e2e `process-video-view`,
-`process-media-player-video`). Restent : Matroska et MPEG-2 TS, la vitesse de lecture et les
-sous-titres de `MediaPlayer`, ses flux réseau, les encodeurs, Opus, VP8/VP9,
-AV1, HEVC, `VolumeShaper`, les effets. *Comment* : Media Foundation de Windows, ou libopus, libvpx
+`process-media-player-video`). Restent : MPEG-2 TS, le décodage au fil de l'eau, la vitesse de lecture et les
+sous-titres de `MediaPlayer`, ses flux réseau, les encodeurs, VP8/VP9,
+AV1, HEVC, `VolumeShaper`, les effets. *Comment* : Media Foundation de Windows, ou libvpx
 et dav1d. *Effort* : L à XL.
 
 **Matériel.**
