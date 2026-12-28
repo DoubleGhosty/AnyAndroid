@@ -18,7 +18,7 @@ typedef uint32_t R;
 typedef const void* Id;
 extern const Id SL_IID_ENGINE, SL_IID_PLAY, SL_IID_VOLUME, SL_IID_BUFFERQUEUE, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, SL_IID_MUTESOLO,
     SL_IID_EFFECTSEND, SL_IID_PLAYBACKRATE, SL_IID_PREFETCHSTATUS, SL_IID_SEEK, SL_IID_ANDROIDCONFIGURATION, SL_IID_EQUALIZER,
-    SL_IID_RECORD, SL_IID_OUTPUTMIX, SL_IID_DYNAMICINTERFACEMANAGEMENT, SL_IID_NULL, SL_IID_OBJECT, SL_IID_ANDROIDEFFECTCAPABILITIES;
+    SL_IID_RECORD, SL_IID_AUDIOENCODER, SL_IID_ANDROIDACOUSTICECHOCANCELLATION, SL_IID_OUTPUTMIX, SL_IID_DYNAMICINTERFACEMANAGEMENT, SL_IID_NULL, SL_IID_OBJECT, SL_IID_ANDROIDEFFECTCAPABILITIES;
 
 #define ITF(name) typedef const struct name##_* const* name; struct name##_
 ITF(Object) {
@@ -66,6 +66,25 @@ ITF(Play) {
   R (*GetMarkerPosition)(Play, R*);
   R (*SetPositionUpdatePeriod)(Play, R);
   R (*GetPositionUpdatePeriod)(Play, R*);
+};
+ITF(Record) {
+  R (*SetRecordState)(Record, R);
+  R (*GetRecordState)(Record, R*);
+  R (*SetDurationLimit)(Record, R);
+  R (*GetPosition)(Record, R*);
+  R (*RegisterCallback)(Record, void (*)(Record, void*, R), void*);
+  R (*SetCallbackEventsMask)(Record, R);
+  R (*GetCallbackEventsMask)(Record, R*);
+  R (*SetMarkerPosition)(Record, R);
+  R (*ClearMarkerPosition)(Record);
+  R (*GetMarkerPosition)(Record, R*);
+  R (*SetPositionUpdatePeriod)(Record, R);
+  R (*GetPositionUpdatePeriod)(Record, R*);
+};
+struct EncoderSettings { R values[12]; };
+ITF(Encoder) {
+  R (*SetEncoderSettings)(Encoder, struct EncoderSettings*);
+  R (*GetEncoderSettings)(Encoder, struct EncoderSettings*);
 };
 struct QueueState { R count, index; };
 ITF(BufferQueue) {
@@ -340,7 +359,8 @@ int refused_parameters(void) {
   CHECK((*s.e)->CreateListener(s.e, &o, 0, NULL, NULL) == UNSUPPORTED);
   CHECK((*s.e)->CreateMidiPlayer(s.e, &o, NULL, NULL, NULL, NULL, NULL, 0, NULL, NULL) == UNSUPPORTED);
   CHECK((*s.e)->CreateExtensionObject(s.e, &o, NULL, 0, 0, NULL, NULL) == UNSUPPORTED && !o);
-  CHECK((*s.e)->CreateAudioRecorder(s.e, &o, NULL, NULL, 0, NULL, NULL) == UNSUPPORTED && !o);
+  CHECK((*s.e)->CreateAudioRecorder(s.e, NULL, NULL, NULL, 0, NULL, NULL) == PARAMETER);
+  CHECK((*s.e)->CreateAudioRecorder(s.e, &o, NULL, NULL, 0, NULL, NULL) == PARAMETER && !o);
 
   // Formats.
   CHECK(refused(&s, 0, 48000000, 16, 16, 0, 2, -1) == PARAMETER);
@@ -732,5 +752,332 @@ int open_and_close(int count) {
   const int calls = GET(background.calls);
   WAIT(GET(background.calls) > calls + 2);
   close_all(&other);
+  return 0;
+}
+
+// --- Recording ------------------------------------------------------------------------------------------
+
+// What the last recorder gave, for the test to look at: its first channel, of full scale 1.
+float recorded[4 * 48000];
+int recorded_frames;
+
+struct Device { R type, device_type, device_id; const void* device; };
+struct Recording {
+  Object engine, recorder;
+  Engine e;
+  Record record;
+  BufferQueue queue;
+  Configuration config;
+};
+static int open_recording_engine(struct Recording* r) {
+  memset(r, 0, sizeof *r);
+  CHECK(slCreateEngine(&r->engine, 0, NULL, 0, NULL, NULL) == OK);
+  CHECK((*r->engine)->Realize(r->engine, 0) == OK);
+  CHECK((*r->engine)->GetInterface(r->engine, SL_IID_ENGINE, &r->e) == OK);
+  return 0;
+}
+static R create_recorder(struct Recording* r, struct Pcm* pcm, R buffers, R count, const Id* ids, const R* required) {
+  struct Device from = {3, 1, 0xFFFFFFFF, NULL};
+  struct Queue to = {SIMPLE_QUEUE, buffers};
+  struct Data source = {&from, NULL}, sink = {&to, pcm};
+  return (*r->e)->CreateAudioRecorder(r->e, &r->recorder, &source, &sink, count, ids, required);
+}
+static int open_recorder(struct Recording* r, struct Pcm* pcm, R buffers) {
+  const Id ids[] = {SL_IID_ANDROIDSIMPLEBUFFERQUEUE, SL_IID_ANDROIDCONFIGURATION};
+  const R yes[] = {1, 1};
+  int failed = open_recording_engine(r);
+  if (failed) return failed;
+  CHECK(create_recorder(r, pcm, buffers, 2, ids, yes) == OK);
+  CHECK((*r->recorder)->GetInterface(r->recorder, SL_IID_ANDROIDCONFIGURATION, &r->config) == OK);
+  CHECK((*r->recorder)->GetInterface(r->recorder, SL_IID_RECORD, &r->record) == PRECONDITIONS);
+  CHECK((*r->recorder)->Realize(r->recorder, 0) == OK);
+  CHECK((*r->recorder)->GetInterface(r->recorder, SL_IID_RECORD, &r->record) == OK);
+  CHECK((*r->recorder)->GetInterface(r->recorder, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, &r->queue) == OK);
+  return 0;
+}
+static void close_recording(struct Recording* r) {
+  if (r->recorder) (*r->recorder)->Destroy(r->recorder);
+  (*r->engine)->Destroy(r->engine);
+}
+
+struct Takes {
+  struct Pcm pcm;
+  uint8_t buffers[4][480 * 8 * 4];
+  int next, filled, wanted, other_thread, different, refused;  // filled: buffers
+  long thread;
+};
+static float sample_at(const uint8_t* p, const struct Pcm* pcm) {
+  union { float f; int32_t i; uint32_t u; } v = {0};
+  const int bytes = pcm->container / 8;
+  for (int b = 0; b < bytes; b++) v.u |= (R)p[b] << (8 * (4 - bytes + b));
+  if (pcm->representation == 3) return v.f;
+  return (float)((bytes == 1 ? (int32_t)(v.u ^ 0x80000000u) : v.i) / 2147483648.);
+}
+static void take_buffer(BufferQueue queue, void* context) {
+  struct Takes* t = context;
+  if (pthread_self() != t->thread) t->other_thread = 1;
+  if (t->filled == t->wanted) return;
+  const int bytes = t->pcm.container / 8, channels = t->pcm.channels;
+  uint8_t* buffer = t->buffers[t->filled % 4];
+  for (int i = 0; i < 480 * channels; i++) {
+    const float x = sample_at(buffer + i * bytes, &t->pcm);
+    if (i % channels == 0 && recorded_frames < (int)(sizeof recorded / sizeof *recorded)) recorded[recorded_frames++] = x;
+    // The microphone has one channel: two have it both, and of more, which have no place, only the first.
+    else if (x != (channels == 2 ? recorded[recorded_frames - 1] : 0)) t->different = 1;
+  }
+  if ((*queue)->Enqueue(queue, buffer, 480 * channels * bytes) != OK) t->refused = 1;
+  SET(t->filled, t->filled + 1);
+}
+
+static struct Takes takes;
+// `buffers` buffers of 480 frames, given again as soon as they are full.
+int record_to_queue(int rate, int channels, int container, int representation, int buffers) {
+  struct Recording r;
+  struct Takes* t = &takes;
+  memset(t, 0, sizeof *t);
+  recorded_frames = 0;
+  t->pcm = pcm16(channels, rate);
+  t->pcm.bits = t->pcm.container = container;
+  t->pcm.representation = representation;
+  if (representation) t->pcm.type = PCM_EX;
+  t->wanted = buffers;
+  t->thread = pthread_self();
+  int failed = open_recorder(&r, &t->pcm, 4);
+  if (failed) return failed;
+  CHECK((*r.queue)->RegisterCallback(r.queue, take_buffer, t) == OK);
+  const R size = 480 * channels * container / 8;
+  for (int i = 0; i < 4; i++) CHECK((*r.queue)->Enqueue(r.queue, t->buffers[i], size) == OK);
+  CHECK((*r.queue)->Enqueue(r.queue, t->buffers[0], size) == INSUFFICIENT);
+  R state, position;
+  CHECK((*r.record)->GetRecordState(r.record, &state) == OK && state == STOPPED);
+  CHECK((*r.record)->SetRecordState(r.record, 3) == OK);
+  CHECK((*r.record)->GetRecordState(r.record, &state) == OK && state == 3);
+  CHECK((*r.queue)->RegisterCallback(r.queue, NULL, NULL) == PRECONDITIONS);
+  WAIT(GET(t->filled) == buffers);
+  CHECK((*r.record)->GetPosition(r.record, &position) == OK && position >= (R)(480000ll * buffers / rate));
+  CHECK((*r.record)->SetRecordState(r.record, STOPPED) == OK);
+  usleep(30000);  // a call that had begun
+  struct QueueState q, later;
+  CHECK((*r.queue)->GetState(r.queue, &q) == OK && q.index >= (R)buffers && q.count + q.index == 4u + buffers);
+  usleep(50000);
+  CHECK((*r.queue)->GetState(r.queue, &later) == OK && later.index == q.index);
+  CHECK((*r.queue)->Clear(r.queue) == OK && (*r.queue)->GetState(r.queue, &q) == OK && q.count == 0 && q.index == 0);
+  CHECK(t->other_thread == 1 && !t->different && !t->refused);
+  close_recording(&r);
+  return 0;
+}
+
+struct RecordEvents { int markers, positions, stalls, others; R first_marker; };
+static void count_record_event(Record record, void* context, R event) {
+  struct RecordEvents* e = context;
+  if (event == AT_MARKER) (*record)->GetPosition(record, &e->first_marker);
+  int* n = event == AT_MARKER ? &e->markers : event == AT_NEW_POSITION ? &e->positions : event == 0x10 ? &e->stalls : &e->others;
+  SET(*n, *n + 1);
+}
+
+struct Giver { int16_t buffer[480]; int giving; };
+static void give_while(BufferQueue queue, void* context) {
+  struct Giver* g = context;
+  if (GET(g->giving)) (*queue)->Enqueue(queue, g->buffer, sizeof g->buffer);
+}
+
+int record_events(void) {
+  static struct Giver giver;
+  struct Recording r;
+  struct Pcm p = pcm16(1, 48000);
+  struct RecordEvents e = {0};
+  R v, position;
+  int failed = open_recorder(&r, &p, 1);
+  if (failed) return failed;
+  CHECK((*r.record)->GetPosition(r.record, &v) == OK && v == 0 && (*r.record)->GetPosition(r.record, NULL) == PARAMETER);
+  CHECK((*r.record)->SetRecordState(r.record, 0) == PARAMETER && (*r.record)->SetRecordState(r.record, 4) == PARAMETER);
+  CHECK((*r.record)->SetDurationLimit(r.record, 10) == OK);  // of no effect
+  CHECK((*r.record)->SetCallbackEventsMask(r.record, 0x40) == PARAMETER);
+  CHECK((*r.record)->GetMarkerPosition(r.record, &v) == PRECONDITIONS && (*r.record)->SetMarkerPosition(r.record, 0xFFFFFFFF) == PARAMETER);
+  CHECK((*r.record)->GetPositionUpdatePeriod(r.record, &v) == OK && v == 1000 && (*r.record)->SetPositionUpdatePeriod(r.record, 0) == PARAMETER);
+
+  CHECK((*r.record)->RegisterCallback(r.record, count_record_event, &e) == OK);
+  CHECK((*r.record)->SetMarkerPosition(r.record, 100) == OK && (*r.record)->GetMarkerPosition(r.record, &v) == OK && v == 100);
+  CHECK((*r.record)->SetPositionUpdatePeriod(r.record, 50) == OK);
+  CHECK((*r.record)->SetCallbackEventsMask(r.record, AT_MARKER | AT_NEW_POSITION | 0x10) == OK);
+  CHECK((*r.record)->GetCallbackEventsMask(r.record, &v) == OK && v == (AT_MARKER | AT_NEW_POSITION | 0x10));
+  SET(giver.giving, 1);
+  CHECK((*r.queue)->RegisterCallback(r.queue, give_while, &giver) == OK);
+  give_while(r.queue, &giver);
+  CHECK((*r.record)->SetRecordState(r.record, 3) == OK);
+  WAIT(GET(e.positions) >= 4);
+  CHECK((*r.record)->GetPosition(r.record, &position) == OK && position >= 200);
+  CHECK(GET(e.markers) == 1 && e.first_marker >= 100 && GET(e.stalls) == 0);
+  SET(giver.giving, 0);  // nobody gives a buffer: the recording has no more room
+  WAIT(GET(e.stalls) >= 1);
+  CHECK((*r.record)->SetRecordState(r.record, PAUSED) == OK && (*r.record)->GetRecordState(r.record, &v) == OK && v == PAUSED);
+  usleep(30000);
+
+  // Without the mask, none of them; a new recording counts from 0.
+  CHECK((*r.record)->SetCallbackEventsMask(r.record, 0) == OK && (*r.record)->ClearMarkerPosition(r.record) == OK);
+  CHECK((*r.record)->GetMarkerPosition(r.record, &v) == PRECONDITIONS);
+  const struct RecordEvents before = e;
+  SET(giver.giving, 1);
+  give_while(r.queue, &giver);
+  CHECK((*r.record)->SetRecordState(r.record, 3) == OK);
+  CHECK((*r.record)->GetPosition(r.record, &position) == OK && position < 200);
+  WAIT((*r.record)->GetPosition(r.record, &position) == OK && position >= 300);
+  CHECK(e.markers == before.markers && e.positions == before.positions && e.stalls == before.stalls && e.others == 0);
+  close_recording(&r);  // while it records
+  return 0;
+}
+
+static R recorder_refused(struct Recording* r, R channels, R rate, R bits, R container, R mask, R endianness, int representation) {
+  struct Pcm p = {representation < 0 ? PCM : PCM_EX, channels, rate, bits, container, mask, endianness, (R)representation};
+  const R result = create_recorder(r, &p, 2, 0, NULL, NULL);
+  if (result == OK) (*r->recorder)->Destroy(r->recorder);
+  else if (r->recorder) return 1000;
+  r->recorder = NULL;
+  return result;
+}
+#define RECORDER() (*r.e)->CreateAudioRecorder(r.e, &r.recorder, &source, &sink, 0, NULL, NULL)
+
+int record_refused(void) {
+  struct Recording r;
+  R n;
+  Id id;
+  int failed = open_recording_engine(&r);
+  if (failed) return failed;
+  CHECK((*r.e)->QueryNumSupportedInterfaces(r.e, 0x1005, &n) == OK && n == 9);
+  CHECK((*r.e)->QuerySupportedInterfaces(r.e, 0x1005, 2, &id) == OK && ((const R*)id)[0] == ((const R*)SL_IID_RECORD)[0]);
+  // The format of the sink.
+  CHECK(recorder_refused(&r, 0, 48000000, 16, 16, 0, 2, -1) == PARAMETER);
+  CHECK(recorder_refused(&r, 1, 48000, 16, 16, 0, 2, -1) == CONTENT);
+  CHECK(recorder_refused(&r, 1, 48000000, 24, 32, 0, 2, -1) == CONTENT);
+  CHECK(recorder_refused(&r, 1, 48000000, 16, 16, 0, 1, -1) == CONTENT);
+  CHECK(recorder_refused(&r, 1, 48000000, 16, 16, 3, 2, -1) == PARAMETER);
+  CHECK(recorder_refused(&r, 2, 48000000, 32, 32, 0x3, 2, 3) == OK);
+  // The places.
+  struct Pcm p = pcm16(1, 48000);
+  struct Device from = {3, 1, 0xFFFFFFFF, NULL};
+  struct Queue to = {SIMPLE_QUEUE, 2}, plain = {6, 2};
+  struct Mix uri = {1, (Object) "file:///a.wav"};
+  struct { R type; const char* mime; R container; } mime = {1, "audio/x-wav", 6};
+  struct Data source = {&from, NULL}, sink = {&to, &p};
+  CHECK((*r.e)->CreateAudioRecorder(r.e, NULL, &source, &sink, 0, NULL, NULL) == PARAMETER);
+  CHECK((*r.e)->CreateAudioRecorder(r.e, &r.recorder, NULL, &sink, 0, NULL, NULL) == PARAMETER);
+  CHECK((*r.e)->CreateAudioRecorder(r.e, &r.recorder, &source, NULL, 0, NULL, NULL) == PARAMETER);
+  from.device = &from;
+  CHECK(RECORDER() == PARAMETER);
+  from.device = NULL;
+  from.device_id = 7;
+  CHECK(RECORDER() == PARAMETER);
+  from.device_id = 0xFFFFFFFF;
+  from.device_type = 9;
+  CHECK(RECORDER() == PARAMETER);
+  from.device_type = 2;  // a LED array
+  from.device_id = 0xFFFFFFFD;
+  CHECK(RECORDER() == PARAMETER);
+  source.locator = &to;
+  CHECK(RECORDER() == CONTENT);
+  source.locator = NULL;
+  CHECK(RECORDER() == CONTENT);
+  from = (struct Device){3, 1, 0xFFFFFFFF, NULL};
+  source.locator = &from;
+  to.buffers = 0;
+  CHECK(RECORDER() == PARAMETER);
+  to.buffers = 2;
+  sink.format = NULL;
+  CHECK(RECORDER() == CONTENT);
+  sink = (struct Data){&plain, &p};
+  CHECK(RECORDER() == CONTENT);
+  sink = (struct Data){&uri, &mime};  // to a file: wilhelm has none on Android
+  CHECK(RECORDER() == PARAMETER && !r.recorder);
+  // The interfaces: no effect on this device; the queue only when it is asked for.
+  const Id play[] = {SL_IID_PLAY}, volume[] = {SL_IID_VOLUME}, echo[] = {SL_IID_ANDROIDACOUSTICECHOCANCELLATION};
+  const R yes[] = {1}, no[] = {0};
+  CHECK(create_recorder(&r, &p, 2, 1, play, yes) == UNSUPPORTED && create_recorder(&r, &p, 2, 1, volume, yes) == UNSUPPORTED);
+  CHECK(create_recorder(&r, &p, 2, 1, echo, no) == OK && (*r.recorder)->Realize(r.recorder, 0) == OK);
+  CHECK((*r.recorder)->GetInterface(r.recorder, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, &id) == UNSUPPORTED && !id);
+  CHECK((*r.recorder)->GetInterface(r.recorder, SL_IID_ANDROIDACOUSTICECHOCANCELLATION, &id) == UNSUPPORTED && !id);
+  close_recording(&r);
+  return 0;
+}
+
+// The configuration `preset` (0: none asked) and the encoder's settings, which are only kept.
+int record_configuration(int preset, int wanted) {
+  struct Recording r;
+  struct Pcm p = pcm16(1, 16000);
+  const Id ids[] = {SL_IID_ANDROIDCONFIGURATION, SL_IID_AUDIOENCODER, SL_IID_ANDROIDSIMPLEBUFFERQUEUE};
+  const R yes[] = {1, 1, 1};
+  R v = preset, size = 4;
+  int failed = open_recording_engine(&r);
+  if (failed) return failed;
+  CHECK(create_recorder(&r, &p, 1, 3, ids, yes) == OK);
+  CHECK((*r.recorder)->GetInterface(r.recorder, SL_IID_ANDROIDCONFIGURATION, &r.config) == OK);
+  Configuration c = r.config;
+  CHECK((*c)->GetConfiguration(c, "androidRecordingPreset", &size, &v) == OK && v == 1 && size == 4);
+  v = preset;
+  if (preset) CHECK((*c)->SetConfiguration(c, "androidRecordingPreset", &v, 4) == (R)wanted);
+  CHECK((*c)->GetConfiguration(c, "androidRecordingPreset", &size, &v) == OK && v == (R)(preset && !wanted ? preset : 1));
+  v = 0;  // NONE is not a preset
+  if (!preset) CHECK((*c)->SetConfiguration(c, "androidRecordingPreset", &v, 4) == PARAMETER);
+  CHECK((*c)->SetConfiguration(c, "androidRecordingPreset", &v, 3) == INSUFFICIENT);
+  CHECK((*c)->SetConfiguration(c, "androidPlaybackStreamType", &v, 4) == PARAMETER);
+  v = 4;
+  CHECK((*c)->SetConfiguration(c, "androidPerformanceMode", &v, 4) == PARAMETER);
+  size = 2;
+  CHECK((*c)->GetConfiguration(c, "androidRecordingPreset", &size, &v) == INSUFFICIENT && size == 4);
+  CHECK((*r.recorder)->Realize(r.recorder, 0) == OK);
+  v = 1;
+  CHECK((*c)->SetConfiguration(c, "androidRecordingPreset", &v, 4) == PRECONDITIONS);
+  CHECK((*c)->GetConfiguration(c, "androidPerformanceMode", &size, &v) == OK && v == 0);
+
+  Encoder encoder;
+  struct EncoderSettings in = {{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}}, out = {{0}};
+  CHECK((*r.recorder)->GetInterface(r.recorder, SL_IID_AUDIOENCODER, &encoder) == OK);
+  CHECK((*encoder)->GetEncoderSettings(encoder, &out) == OK && out.values[0] == 0 && out.values[11] == 0);
+  CHECK((*encoder)->SetEncoderSettings(encoder, NULL) == PARAMETER && (*encoder)->SetEncoderSettings(encoder, &in) == OK);
+  CHECK((*encoder)->GetEncoderSettings(encoder, &out) == OK && out.values[0] == 1 && out.values[11] == 12);
+  close_recording(&r);
+  return 0;
+}
+
+// The system does not give the input: Realize says so, the object stays unrealized.
+int record_not_given(void) {
+  struct Recording r;
+  struct Pcm p = pcm16(1, 48000);
+  R state;
+  int failed = open_recording_engine(&r);
+  if (failed) return failed;
+  CHECK(create_recorder(&r, &p, 1, 0, NULL, NULL) == OK);
+  CHECK((*r.recorder)->Realize(r.recorder, 0) == CONTENT);
+  CHECK((*r.recorder)->GetState(r.recorder, &state) == OK && state == 1);
+  close_recording(&r);
+  return 0;
+}
+
+static void give_again(BufferQueue queue, void* context) {
+  static int16_t buffer[480];
+  (*queue)->Enqueue(queue, buffer, sizeof buffer);
+  SET(*(int*)context, *(int*)context + 1);
+}
+// `count` recorders opened, started and destroyed while they record.
+int record_open_and_close(int count) {
+  static int calls;
+  struct Pcm p = pcm16(1, 48000);
+  for (int i = 0; i < count; i++) {
+    struct Recording r;
+    int failed = open_recorder(&r, &p, 2);
+    if (failed) return failed;
+    SET(calls, 0);
+    CHECK((*r.queue)->RegisterCallback(r.queue, give_again, &calls) == OK);
+    give_again(r.queue, &calls);
+    CHECK((*r.record)->SetRecordState(r.record, 3) == OK);
+    if (i % 10 == 0) WAIT(GET(calls) > 3);
+    usleep(i % 5 * 4000);
+    if (i % 2) CHECK((*r.record)->SetRecordState(r.record, STOPPED) == OK);
+    close_recording(&r);
+    const int after = GET(calls);
+    if (i % 10 == 0) {
+      usleep(30000);
+      CHECK(GET(calls) == after);  // none after Destroy
+    }
+  }
   return 0;
 }

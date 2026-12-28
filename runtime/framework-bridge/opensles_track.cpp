@@ -28,7 +28,7 @@ void* AA_SYSV run_body(void* data) {
   return nullptr;
 }
 
-bool create_thread(int64_t* thread, const char* name, std::function<void()> body) {
+bool create_thread(int64_t* thread, std::function<void()> body) {
   auto data = std::make_unique<std::function<void()>>(std::move(body));
   if (shim<int AA_SYSV(int64_t*, const void*, Start*, void*)>("pthread_create")(thread, nullptr, &run_body, data.get()) != 0) {
     return false;
@@ -52,12 +52,27 @@ bool run_native_thread(const char* name, std::function<void()> body) {
     body();
   };
   int64_t thread = 0;
-  if (!create_thread(&thread, name, std::move(named))) return false;
+  if (!create_thread(&thread, std::move(named))) return false;
   shim<int AA_SYSV(int64_t)>("pthread_detach")(thread);
   return true;
 }
 
-void ClientTrack::Signal::notify() {
+int64_t start_native_thread(const char* name, std::function<void()> body) {
+  int64_t thread = 0;
+  if (!create_thread(&thread, std::move(body))) return 0;
+  shim<int AA_SYSV(int64_t, const char*)>("pthread_setname_np")(thread, name);
+  return thread;
+}
+
+void end_native_thread(int64_t thread, bool own) {
+  if (own) {
+    shim<int AA_SYSV(int64_t)>("pthread_detach")(thread);
+  } else {
+    shim<int AA_SYSV(int64_t, void**)>("pthread_join")(thread, nullptr);
+  }
+}
+
+void ClientSignal::notify() {
   {
     std::lock_guard<std::mutex> guard(lock);
     count++;
@@ -74,13 +89,11 @@ std::shared_ptr<ClientTrack> ClientTrack::create(const TrackParams& params, size
   client->track_->set_notify_free(client->callbacks_.more_data ? client->notification_frames_ : 1);
   client->track_->set_event_listener([signal = client->signal_] { signal->notify(); });
   if (client->callbacks_.more_data) {
-    auto body = [client, owner = std::move(owner)] { client->run(); };
-    if (!create_thread(&client->thread_, "AudioTrack", std::move(body))) {
-      client->thread_ = 0;
+    client->thread_ = start_native_thread("AudioTrack", [client, owner = std::move(owner)] { client->run(); });
+    if (!client->thread_) {
       client->destroy();
       return nullptr;
     }
-    shim<int AA_SYSV(int64_t, const char*)>("pthread_setname_np")(client->thread_, "AudioTrack");
   }
   return client;
 }
@@ -102,12 +115,7 @@ void ClientTrack::destroy() {
     signal_->quit = true;
   }
   signal_->notify();
-  if (!thread) return;
-  if (on_callback_thread()) {
-    shim<int AA_SYSV(int64_t)>("pthread_detach")(thread);
-  } else {
-    shim<int AA_SYSV(int64_t, void**)>("pthread_join")(thread, nullptr);
-  }
+  if (thread) end_native_thread(thread, on_callback_thread());
 }
 
 // AudioTrack::processAudioBuffer, once per signal.

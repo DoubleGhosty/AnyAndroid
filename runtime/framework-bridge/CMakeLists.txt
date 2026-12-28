@@ -87,11 +87,16 @@ add_library(aa_bridge STATIC
   media_wav_extractor.cpp
   media_raw_decoder.cpp
   mediandk_native.cpp
+  aaudio_input.cpp
   aaudio_native.cpp
+  aaudio_output.cpp
   aaudio_stream.cpp
   aaudio_types.cpp
   opensles_engine.cpp
+  opensles_data.cpp
   opensles_player.cpp
+  opensles_record.cpp
+  opensles_recorder.cpp
   opensles_track.cpp
   tone_generator.cpp
   framework_velocity_tracker.cpp

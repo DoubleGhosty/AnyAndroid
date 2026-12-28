@@ -32,9 +32,13 @@ struct InputClient {
   int32_t device = 0;
 };
 
-// AudioPolicyManager::getInputForAttr; false when nothing takes the request or the permission is missing.
-bool input_open(rt::Runtime& rt, const InputRequest& request, InputClient& client);
-// AudioSystem::startInput: 0, or an AUDIO_JAVA_* error (PERMISSION_DENIED -4, INVALID_OPERATION -3).
+// What these give: AUDIO_JAVA_SUCCESS and its errors, which android::status_t also has under other values.
+constexpr int32_t kInputOk = 0, kInputError = -1, kInputBadValue = -2, kInputInvalidOperation = -3, kInputPermissionDenied = -4,
+                  kInputDeadObject = -6;
+
+// AudioPolicyManager::getInputForAttr: an error when nothing takes the request or the permission is missing.
+int32_t input_open(rt::Runtime& rt, const InputRequest& request, InputClient& client);
+// AudioSystem::startInput.
 int32_t input_start(rt::Runtime& rt, const InputClient& client);
 // The recorder has started (RecordingActivityTracker::recordingStarted).
 void input_started(rt::Runtime& rt, const InputClient& client);

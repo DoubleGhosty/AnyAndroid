@@ -268,6 +268,7 @@ uint64_t setup(Runtime& rt, NativeArgs& a) {
   const uint32_t mask = index != 0 ? index : position;
   if (mask == 0 || (index == 0 && (position & ~kChannelInAll) != 0)) return rt::ret_int(kSetupInvalidChannelMask);
   p.channels = uint32_t(std::popcount(mask));
+  p.index_mask = index;
   const auto format = native_format(a.i32(5));
   if (!format) return rt::ret_int(kSetupInvalidFormat);
   p.format = *format;
@@ -289,7 +290,7 @@ uint64_t setup(Runtime& rt, NativeArgs& a) {
   request.index_mask = index != 0;
   request.format = p.format;
   auto e = std::make_shared<RecordEntry>();
-  if (!input_open(rt, request, e->client)) return rt::ret_int(kSetupNativeInitFailed);
+  if (input_open(rt, request, e->client) != kInputOk) return rt::ret_int(kSetupNativeInitFailed);
   p.port = e->client.port;
   e->record = std::make_unique<audio::Record>(p);
   e->weak_this = rt::GlobalRef(rt, weak);

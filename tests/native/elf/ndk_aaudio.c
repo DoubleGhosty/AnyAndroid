@@ -61,6 +61,7 @@ extern _Bool S(isMMapUsed)(Stream*), S(isPrivacySensitive)(Stream*), S(isContent
 enum { ILLEGAL = -898, INTERNAL = -896, INVALID_STATE = -895, UNIMPLEMENTED = -890, NULL_ = -886, TIMEOUT = -885, INVALID_FORMAT = -883,
        OUT_OF_RANGE = -882, NO_SERVICE = -881, INVALID_RATE = -880 };
 enum { OPEN = 2, STARTING, STARTED, PAUSING, PAUSED, FLUSHING, FLUSHED, STOPPING, STOPPED };
+enum { INPUT = 1, DISCONNECTED_STATE = 13, DISCONNECTED = -899 };
 enum { I16 = 1, FLOAT = 2, I24 = 3, I32 = 4, NONE = 10, POWER_SAVING = 11, LOW_LATENCY = 12, OFFLOADED = 13 };
 #define SECOND 1000000000ll
 
@@ -386,7 +387,7 @@ int refused_parameters(void) {
   REFUSED(setPerformanceMode, OFFLOADED, ILLEGAL, NONE);
   REFUSED(setFramesPerDataCallback, -1, OUT_OF_RANGE, 0);
   REFUSED(setFramesPerDataCallback, 1024 * 1024 + 1, OUT_OF_RANGE, 0);
-  REFUSED(setDirection, 1 /* INPUT */, INTERNAL, 0);  // no RECORD_AUDIO permission
+  REFUSED(setDirection, INPUT, INTERNAL, 0);  // no RECORD_AUDIO permission
   CHECK(s == NULL);
 
   CHECK(AAudio_getMMapPolicy() == 0 && AAudio_setMMapPolicy(4) == ILLEGAL && AAudio_setMMapPolicy(3 /* ALWAYS */) == 0);
@@ -504,4 +505,272 @@ int open_and_close(int count) {
   WAIT(GET(background.calls) > calls + 2);
   CHECK(S(close)(background.stream) == 0);
   return B(delete)(b) == 0 ? 0 : __LINE__;
+}
+
+// --- Recording ------------------------------------------------------------------------------------
+
+// What the last stream gave, for the test to look at: its first channel, of full scale 1.
+float recorded[4 * 48000];
+int recorded_frames;
+
+static float sample_at(const uint8_t* p, int format) {
+  union { float f; int32_t i; uint32_t u; } v = {0};
+  for (int b = 0, bytes = format == I16 ? 2 : format == I24 ? 3 : 4; b < bytes; b++) v.u |= (uint32_t)p[b] << (8 * (4 - bytes + b));
+  return format == FLOAT ? v.f : (float)(v.i / 2147483648.);
+}
+// 0 when the other channels are wrong or when there is no more room. The microphone has one channel: two have it both,
+// and of more, which have no place, only the first.
+static int keep(const void* data, int frames, int channels, int format) {
+  const int bytes = format == I16 ? 2 : format == I24 ? 3 : 4;
+  const uint8_t* p = data;
+  for (int i = 0; i < frames; i++, p += channels * bytes) {
+    if (recorded_frames == (int)(sizeof recorded / sizeof *recorded)) return 0;
+    const float x = recorded[recorded_frames++] = sample_at(p, format);
+    for (int c = 1; c < channels; c++) {
+      if (sample_at(p + c * bytes, format) != (channels == 2 ? x : 0)) return 0;
+    }
+  }
+  return 1;
+}
+static Builder* input_builder(int rate, int channels, int format) {
+  Builder* b;
+  if (AAudio_createStreamBuilder(&b) != 0) return NULL;
+  B(setDirection)(b, INPUT);
+  B(setSampleRate)(b, rate);
+  B(setChannelCount)(b, channels);
+  B(setFormat)(b, format);
+  return b;
+}
+
+int record_by_read(int rate, int channels, int format, int frames) {
+  Stream* s;
+  Builder* b = input_builder(rate, channels, format);
+  CHECK(b);
+  recorded_frames = 0;
+  B(setPerformanceMode)(b, LOW_LATENCY);
+  B(setBufferCapacityInFrames)(b, rate);  // a second: the test may be late
+  CHECK(B(openStream)(b, &s) == 0 && B(delete)(b) == 0);
+  CHECK(S(getDirection)(s) == INPUT && S(getSampleRate)(s) == rate && S(getChannelCount)(s) == channels && S(getFormat)(s) == format);
+  CHECK(S(getPerformanceMode)(s) == NONE && S(getBufferCapacityInFrames)(s) == rate && S(getBufferSizeInFrames)(s) == rate);
+  CHECK(S(getFramesPerBurst)(s) == (rate * 20 + 999) / 1000);
+  CHECK(S(getState)(s) == OPEN && S(read)(s, samples, 10, SECOND) == 0);
+  CHECK(S(requestStart)(s) == 0);
+  while (recorded_frames < frames) {
+    const int left = frames - recorded_frames, n = left < 700 ? left : 700;
+    CHECK(S(read)(s, samples, n, SECOND) == n && keep(samples, n, channels, format));
+  }
+  CHECK(S(getState)(s) == STARTED && S(getFramesRead)(s) == frames && S(getFramesWritten)(s) >= frames);
+  struct timespec now;
+  int64_t position, time;
+  CHECK(S(getTimestamp)(s, 1, &position, &time) == 0 && clock_gettime(1, &now) == 0);
+  const int64_t age = now.tv_sec * SECOND + now.tv_nsec - time;
+  CHECK(position >= frames && age >= 0 && age < SECOND / 2);
+  CHECK(S(requestStop)(s) == 0 && wait_state(s, STOPPING, STOPPED));
+  return S(close)(s) == 0 ? 0 : __LINE__;
+}
+
+static int32_t take(Stream* s, void* context, void* audio, int32_t frames) {
+  struct Player* p = context;
+  SET(p->calls, p->calls + 1);
+  if (pthread_self() != p->thread) p->other_thread = 1;
+  if (p->expected && frames != p->expected) p->wrong_size = frames;
+  if (!keep(audio, frames, p->channels, p->format)) p->wrong_size = -1;
+  p->left -= frames;
+  if (p->left > 0) return 0;
+  SET(p->stopped, 1);
+  return 1;  // STOP
+}
+// 100 frames at most, nothing one time out of five: the rest is to come again.
+static int32_t take_some(Stream* s, void* context, void* audio, int32_t frames) {
+  struct Player* p = context;
+  SET(p->calls, p->calls + 1);
+  if (p->left <= 0) {
+    SET(p->stopped, 1);
+    return -1;
+  }
+  int n = p->calls % 5 == 0 ? 0 : frames < 100 ? frames : 100;
+  if (n > p->left) n = p->left;
+  if (!keep(audio, n, p->channels, p->format)) p->wrong_size = -1;
+  p->left -= n;
+  return n;
+}
+static int32_t lost_with;
+static void lost(Stream* s, void* context, int32_t error) { SET(lost_with, error); }
+
+static int start_recorder(struct Player* p, Builder* b, int channels, int format, int frames, int partial) {
+  memset(p, 0, sizeof *p);
+  p->channels = channels;
+  p->format = format;
+  p->left = frames;
+  p->thread = pthread_self();
+  recorded_frames = 0;
+  SET(lost_with, 0);
+  B(setErrorCallback)(b, lost, p);
+  if (partial) CHECK(B(setPartialDataCallback)(b, take_some, p) == 0);
+  else B(setDataCallback)(b, take, p);
+  CHECK(B(openStream)(b, &p->stream) == 0);
+  return 0;
+}
+
+int record_by_callback(int channels, int format, int per_callback, int partial, int frames) {
+  struct Player* p = &player;
+  Builder* b = input_builder(48000, channels, format);
+  CHECK(b);
+  B(setBufferCapacityInFrames)(b, 48000);
+  if (per_callback) B(setFramesPerDataCallback)(b, per_callback);
+  int failed = start_recorder(p, b, channels, format, frames, partial);
+  if (failed) return failed;
+  CHECK(B(delete)(b) == 0);
+  Stream* s = p->stream;
+  p->expected = partial ? 0 : per_callback ? per_callback : S(getFramesPerBurst)(s);
+  CHECK(S(getFramesPerDataCallback)(s) == per_callback && S(read)(s, samples, 10, 0) == INVALID_STATE);
+  usleep(30000);
+  CHECK(GET(p->calls) == 0);
+  CHECK(S(requestStart)(s) == 0);
+  WAIT(GET(p->stopped));
+  CHECK(wait_state(s, STARTED, STOPPING) || S(getState)(s) == STOPPED);
+  CHECK(wait_state(s, STOPPING, STOPPED));
+  const int calls = GET(p->calls);
+  usleep(60000);
+  CHECK(GET(p->calls) == calls && p->other_thread == !partial && p->wrong_size == 0 && GET(lost_with) == 0);
+  // The call that stops the stream took its frames: they are not counted.
+  CHECK(partial ? S(getFramesRead)(s) == frames : S(getFramesRead)(s) == recorded_frames - p->expected);
+  CHECK(S(getFramesWritten)(s) >= S(getFramesRead)(s));
+  return S(close)(s) == 0 ? 0 : __LINE__;
+}
+
+// What a stream says when nothing is asked, what it refuses, and its states.
+int record_states(int device) {
+  Stream* s;
+  Builder* b;
+  struct Playback playback = {0, 0, 1, 1};
+  int32_t ids[2] = {0}, count = 2;
+  CHECK(AAudio_createStreamBuilder(&b) == 0);
+  B(setDirection)(b, INPUT);
+  CHECK(B(openStream)(b, &s) == 0);
+  CHECK(S(getSampleRate)(s) == 48000 && S(getChannelCount)(s) == 2 && S(getFormat)(s) == FLOAT && S(getChannelMask)(s) == 3);
+  CHECK(S(getInputPreset)(s) == 6 /* VOICE_RECOGNITION */ && !S(isPrivacySensitive)(s) && S(getSessionId)(s) == -1);
+  CHECK(S(getSharingMode)(s) == 1 && !S(isMMapUsed)(s) && S(getXRunCount)(s) == 0);
+  CHECK(S(getHardwareSampleRate)(s) == 48000 && S(getHardwareChannelCount)(s) == 1 && S(getHardwareFormat)(s) == I16);
+  CHECK(S(getDeviceId)(s) == device && S(getDeviceIds)(s, ids, &count) == 0 && count == 1 && ids[0] == device);
+  CHECK(S(getBufferCapacityInFrames)(s) == 3 * 960 && S(setBufferSizeInFrames)(s, 100) == 3 * 960);
+
+  CHECK(S(requestPause)(s) == UNIMPLEMENTED && S(requestFlush)(s) == UNIMPLEMENTED);
+  CHECK(S(setPlaybackParameters)(s, &playback) == ILLEGAL && S(getPlaybackParameters)(s, &playback) == ILLEGAL);
+  CHECK(S(write)(s, samples, 10, 0) == UNIMPLEMENTED);
+  CHECK(S(read)(s, NULL, 10, 0) == NULL_ && S(read)(s, samples, -1, 0) == ILLEGAL && S(read)(s, samples, 0, 0) == 0);
+
+  CHECK(S(requestStop)(s) == 0 && S(getState)(s) == STOPPED);
+  for (int i = 0; i < 3; i++) {
+    CHECK(S(requestStart)(s) == 0 && S(requestStart)(s) == INVALID_STATE);
+    CHECK(S(read)(s, samples, 1000, SECOND) == 1000);
+    CHECK(S(getState)(s) == STARTED && S(getFramesRead)(s) == 1000 * (i + 1) && S(getFramesWritten)(s) >= 1000 * (i + 1));
+    CHECK(S(requestPause)(s) == UNIMPLEMENTED && S(requestStop)(s) == 0 && wait_state(s, STOPPING, STOPPED));
+  }
+  CHECK(S(requestStart)(s) == 0 && S(close)(s) == 0);  // while it records
+
+  B(setInputPreset)(b, 5 /* CAMCORDER */);
+  B(setSessionId)(b, 0 /* ALLOCATE */);
+  CHECK(B(openStream)(b, &s) == 0 && S(isPrivacySensitive)(s) && S(getInputPreset)(s) == 5 && S(getSessionId)(s) > 0);
+  CHECK(S(close)(s) == 0);
+  B(setPrivacySensitive)(b, 0);
+  CHECK(B(openStream)(b, &s) == 0 && !S(isPrivacySensitive)(s) && S(close)(s) == 0);
+  return B(delete)(b) == 0 ? 0 : __LINE__;
+}
+
+// The system does not open the stream, or does not start it.
+int record_refused(int opened, int started) {
+  Stream* s = NULL;
+  Builder* b = input_builder(48000, 1, I16);
+  CHECK(b && B(openStream)(b, &s) == opened && B(delete)(b) == 0);
+  if (opened != 0) return s ? __LINE__ : 0;
+  CHECK(S(requestStart)(s) == started && S(getState)(s) == OPEN);
+  return S(close)(s) == 0 ? 0 : __LINE__;
+}
+
+// The microphone goes away while the stream records.
+int record_lost(int by_callback) {
+  struct Player* p = &player;
+  Builder* b = input_builder(48000, 1, FLOAT);
+  CHECK(b);
+  if (by_callback) {
+    int failed = start_recorder(p, b, 1, FLOAT, 1 << 30, 0);
+    if (failed) return failed;
+    CHECK(S(requestStart)(p->stream) == 0);
+    WAIT(GET(lost_with) == DISCONNECTED);
+    CHECK(p->calls > 0 && p->wrong_size == 0);
+  } else {
+    memset(p, 0, sizeof *p);
+    CHECK(B(openStream)(b, &p->stream) == 0 && S(requestStart)(p->stream) == 0);
+    int n, all = 0;
+    while ((n = S(read)(p->stream, samples, 480, SECOND)) == 480) all += n;
+    if (n >= 0) n = S(read)(p->stream, samples, 480, SECOND);
+    CHECK(n == DISCONNECTED && all > 0);
+  }
+  CHECK(S(getState)(p->stream) == DISCONNECTED_STATE && S(requestStart)(p->stream) == INVALID_STATE);
+  CHECK(S(close)(p->stream) == 0);
+  return B(delete)(b) == 0 ? 0 : __LINE__;
+}
+
+static int32_t meddle_with_input(Stream* s, void* context, void* audio, int32_t frames) {
+  struct Player* p = context;
+  if (p->calls == 0) {
+    p->results[0] = S(requestStart)(s) == INVALID_STATE && S(requestStop)(s) == INVALID_STATE && S(close)(s) == INVALID_STATE;
+    p->results[1] = S(read)(s, samples, 1, 0) == INVALID_STATE && S(getFramesRead)(s) == 0 && S(getFramesWritten)(s) >= frames;
+    p->results[2] = S(requestStart)(p->other) == 0;
+  }
+  if (p->calls == 3) p->results[3] = S(read)(p->other, samples, 100, SECOND) == 100;
+  if (p->calls == 4) p->results[4] = S(requestStop)(p->other) == 0 && S(close)(p->other) == 0;
+  SET(p->calls, p->calls + 1);
+  return 0;
+}
+int record_calls_from_callbacks(void) {
+  struct Player* p = &player;
+  Builder* b = input_builder(48000, 1, I16);
+  CHECK(b);
+  memset(p, 0, sizeof *p);
+  CHECK(B(openStream)(b, &p->other) == 0);
+  B(setDataCallback)(b, meddle_with_input, p);
+  CHECK(B(openStream)(b, &p->stream) == 0 && B(delete)(b) == 0);
+  CHECK(S(requestStart)(p->stream) == 0);
+  WAIT(GET(p->calls) > 6);
+  CHECK(p->results[0]);
+  CHECK(p->results[1]);
+  CHECK(p->results[2]);
+  CHECK(p->results[3]);
+  CHECK(p->results[4]);
+  return S(close)(p->stream) == 0 ? 0 : __LINE__;
+}
+
+static int32_t meddle_not(Stream* s, void* context, void* audio, int32_t frames) {
+  struct Player* p = context;
+  SET(p->calls, p->calls + 1);
+  return 0;
+}
+// `count` streams opened, started and closed while another one records.
+int record_open_and_close(int count) {
+  static struct Player background;
+  Builder* b = input_builder(48000, 1, I16);
+  CHECK(b);
+  struct Player* p = &background;
+  memset(p, 0, sizeof *p);
+  B(setDataCallback)(b, meddle_not, p);
+  CHECK(B(openStream)(b, &p->stream) == 0 && S(requestStart)(p->stream) == 0);
+  for (int i = 0; i < count; i++) {
+    p = &player;
+    memset(p, 0, sizeof *p);
+    B(setDataCallback)(b, meddle_not, p);
+    B(setFramesPerDataCallback)(b, i % 3 * 100);
+    CHECK(B(openStream)(b, &p->stream) == 0 && S(requestStart)(p->stream) == 0);
+    usleep(i % 5 * 8000);
+    if (i % 2) CHECK(S(requestStop)(p->stream) == 0);
+    CHECK(S(close)(p->stream) == 0);
+    const int calls = GET(p->calls);
+    if (i % 20 == 0) {
+      usleep(30000);
+      CHECK(GET(p->calls) == calls);  // none after close
+    }
+  }
+  CHECK(B(delete)(b) == 0 && GET(background.calls) > 0);
+  return S(close)(background.stream) == 0 ? 0 : __LINE__;
 }

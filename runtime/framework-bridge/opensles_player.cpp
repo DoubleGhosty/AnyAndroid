@@ -1,9 +1,9 @@
 // The audio player of libOpenSLES (SL_OBJECTID_AUDIOPLAYER) with a buffer queue of PCM, after
-// frameworks/wilhelm at android-17.0.0_r1 (data.cpp, channels.cpp, android/AudioPlayer_to_android.cpp and
-// the interfaces of itf/). It plays on a track of opensles_track.h: the queue's buffers are copied into it
-// by the track's thread, where the queue's callback runs too, one period after a buffer was taken whole;
-// an empty queue ends the head (SL_PLAYEVENT_HEADATEND) and stops the track, which the next Enqueue
-// starts again, the play state staying PLAYING. The position is the track's: it goes back to 0 then.
+// frameworks/wilhelm at android-17.0.0_r1 (android/AudioPlayer_to_android.cpp and the interfaces of itf/).
+// It plays on a track of opensles_track.h: the queue's buffers are copied into it by the track's thread,
+// where the queue's callback runs too, one period after a buffer was taken whole; an empty queue ends the
+// head (SL_PLAYEVENT_HEADATEND) and stops the track, which the next Enqueue starts again, the play state
+// staying PLAYING. The position is the track's: it goes back to 0 then.
 //
 // SL_PLAYEVENT_HEADATEND comes from another thread, as wilhelm sends it from its pool.
 //
@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -27,6 +26,7 @@
 
 #include "elf/elf_loader.h"  // AA_SYSV
 #include "framework-bridge/audio_flinger.h"
+#include "framework-bridge/opensles_data.h"
 #include "framework-bridge/opensles_objects.h"
 #include "framework-bridge/opensles_track.h"
 
@@ -34,56 +34,13 @@ namespace aa::bridge::sles {
 
 namespace {
 
-// SL_DATALOCATOR_*, SL_DATAFORMAT_*.
-enum Locator : uint32_t {
-  kNoLocator = 0,
-  kUri = 1,
-  kAddress = 2,
-  kIoDevice = 3,
-  kOutputMix = 4,
-  kBufferQueue = 6,
-  kMidiBufferQueue = 7,
-  kAndroidFd = 0x800007BC,
-  kAndroidSimpleBufferQueue = 0x800007BD,
-  kAndroidBufferQueue = 0x800007BE,
-};
-enum FormatType : uint32_t { kNoFormat = 0, kMime = 1, kPcm = 2, kPcmEx = 4 };
-constexpr uint32_t kSigned = 1, kUnsigned = 2, kFloat = 3;  // SL_ANDROID_PCM_REPRESENTATION_*
-constexpr uint32_t kBigEndian = 1, kLittleEndian = 2;
 constexpr uint32_t kStopped = 1, kPaused = 2, kPlaying = 3;  // SL_PLAYSTATE_*
 constexpr uint32_t kHeadAtEnd = 1, kHeadAtMarker = 2, kHeadAtNewPosition = 4, kHeadStalled = 0x10, kAllPlayEvents = 0x1F;
-constexpr uint32_t kTimeUnknown = 0xFFFFFFFFu;
 constexpr uint32_t kUnderflow = 1, kSufficientData = 2;          // SL_PREFETCHSTATUS_*
 constexpr uint32_t kStatusChange = 1, kFillLevelChange = 2;      // SL_PREFETCHEVENT_*
 constexpr int16_t kMillibelMin = -32768;
 constexpr uint32_t kNoPitchCorrection = 0x400, kAllRateProperties = 0xF00;  // SL_RATEPROP_*
 
-struct PcmFormat {
-  uint32_t type, channels, rate_mhz, bits, container, mask, endianness, representation;
-};
-struct MimeFormat {
-  uint32_t type;
-  const char* mime;
-  uint32_t container;
-};
-struct QueueLocator {
-  uint32_t type, buffers;
-};
-struct PointerLocator {  // SLDataLocator_URI, SLDataLocator_OutputMix
-  uint32_t type;
-  const void* pointer;
-};
-struct AddressLocator {
-  uint32_t type;
-  const void* address;
-  uint32_t length;
-};
-
-using QueueCallback = void AA_SYSV(const Itf*, void* context);
-using EventCallback = void AA_SYSV(const Itf*, void* context, uint32_t event);
-
-// ANDROID_PERFORMANCE_MODE_*, by SL_ANDROID_PERFORMANCE_*'s values.
-enum PerformanceMode : uint32_t { kNone = 0, kLatency = 1, kLatencyEffects = 2, kPowerSaving = 3 };
 constexpr int32_t kStreamMedia = 3, kStreamLast = 5;  // SL_ANDROID_STREAM_*
 
 float amplification(int millibel) { return std::pow(10.0f, float(millibel) / 2000.0f); }
@@ -263,20 +220,7 @@ uint32_t Player::realize() {
   audio::TrackParams params;
   params.sample_rate = rate();
   params.channels = format.channels;
-  switch (format.container) {
-    case 8:
-      params.format = audio::Format::kPcm8;
-      break;
-    case 16:
-      params.format = audio::Format::kPcm16;
-      break;
-    case 24:
-      params.format = audio::Format::kPcm24;
-      break;
-    default:
-      params.format = format.type == kPcmEx && format.representation == kFloat ? audio::Format::kFloat : audio::Format::kPcm32;
-      break;
-  }
+  params.format = sample_format(format);
   // The places of the channels are ignored, as wilhelm does: only their count matters, or their indices.
   if (format.mask & audio::kIndexMask) params.channel_mask = format.mask;
   // Two mixer periods of 20 ms, which is what a phone's normal mixer needs.
@@ -411,10 +355,6 @@ void* const kPlayTable[] = {addr(&play_set_state), addr(&play_get_state), addr(&
                             addr(&play_clear_marker), addr(&play_get_marker), addr(&play_set_period), addr(&play_get_period)};
 
 // --- SLBufferQueueItf, SLAndroidSimpleBufferQueueItf ----------------------------------------------
-
-struct QueueState {
-  uint32_t count, index;
-};
 
 uint32_t AA_SYSV queue_enqueue(const Itf* self, const void* data, uint32_t size) {
   if (!data || size == 0) return kParameterInvalid;
@@ -748,175 +688,11 @@ constexpr InterfaceSlot kPlayerInterfaces[] = {
 };
 static_assert(std::size(kPlayerInterfaces) <= kMaxInterfaces);
 
-// --- What the application plays, and where (data.cpp) -------------------------------------------------
+// --- What the application plays, and where --------------------------------------------------------------
 
-uint32_t type_of(const void* data) {
-  uint32_t type = 0;
-  if (data) std::memcpy(&type, data, sizeof type);
-  return type;
-}
-
-// checkDataLocator, for the locators of a player; the output mix is counted in `mix`.
-uint32_t check_locator(const char* name, const void* locator, bool sink, std::shared_ptr<Object>* mix) {
-  const uint32_t type = type_of(locator);
-  uint32_t result = kSuccess;
-  bool allowed = false;
-  if (locator) {
-    switch (type) {
-      case kAddress: {
-        const auto* a = static_cast<const AddressLocator*>(locator);
-        if (a->length > 0 && !a->address) result = kParameterInvalid;
-        allowed = !sink;
-        break;
-      }
-      case kBufferQueue:
-      case kAndroidSimpleBufferQueue:
-      case kAndroidBufferQueue: {
-        const uint32_t buffers = static_cast<const QueueLocator*>(locator)->buffers;
-        if (buffers < 1 || buffers > 255) {
-          log_error("%s: numBuffers=%u", name, buffers);
-          result = kParameterInvalid;
-        }
-        allowed = !sink || type != kAndroidBufferQueue;
-        break;
-      }
-      case kUri:
-        if (!static_cast<const PointerLocator*>(locator)->pointer) {
-          log_error("%s: invalid URI=NULL", name);
-          result = kParameterInvalid;
-        }
-        allowed = !sink;
-        break;
-      case kAndroidFd: {
-        int32_t fd;
-        std::memcpy(&fd, static_cast<const uint8_t*>(locator) + 4, sizeof fd);
-        if (fd < 0) result = kParameterInvalid;
-        allowed = !sink;
-        break;
-      }
-      case kOutputMix: {
-        // AcquireStrongRef.
-        const auto* self = static_cast<const Itf*>(static_cast<const PointerLocator*>(locator)->pointer);
-        if (!self || self->object->cls.object_id != kOutputMixId) {
-          result = kParameterInvalid;
-        } else {
-          Object& o = *self->object;
-          std::lock_guard<std::mutex> guard(o.lock);
-          if (o.state != ObjectState::kRealized) {
-            result = kPreconditionsViolated;
-          } else if (sink) {
-            o.references++;
-            *mix = o.shared_from_this();
-          }
-        }
-        if (result != kSuccess) {
-          log_error("%s: locatorType=SL_DATALOCATOR_OUTPUTMIX, but outputMix field %p does not refer to an "
-                    "SL_OBJECTID_OUTPUTMIX or the output mix is not realized", name, static_cast<const void*>(self));
-        }
-        allowed = sink;
-        break;
-      }
-      case kIoDevice:
-      case kMidiBufferQueue:
-        break;
-      default:
-        log_error("%s: locatorType=%u", name, type);
-        result = kParameterInvalid;
-        break;
-    }
-  }
-  if (result == kSuccess && !allowed) {
-    log_error("%s: data locator type 0x%x not allowed", name, type);
-    result = kContentUnsupported;
-  }
-  return result;
-}
-
-uint32_t channels_in(uint32_t mask) {
-  return uint32_t(__builtin_popcount(mask & (mask & audio::kIndexMask ? 0x7FFFFFFFu : 0x3FFFFu)));
-}
-
-// checkDataFormat for PCM; the mask is completed.
-uint32_t check_pcm(const char* name, const void* data, bool sink, PcmFormat* out) {
-  PcmFormat& f = *out;
-  f = {};
-  std::memcpy(&f, data, offsetof(PcmFormat, representation));
-  const bool ex = f.type == kPcmEx;
-  uint32_t result = kSuccess;
-  if (ex) {
-    f.representation = static_cast<const PcmFormat*>(data)->representation;
-    if (f.representation < kSigned || f.representation > kFloat) {
-      log_error("%s: unsupported representation: %u", name, f.representation);
-      result = kParameterInvalid;
-    }
-  }
-  if (f.channels == 0) result = kParameterInvalid;
-  if (f.channels > 8) result = kContentUnsupported;
-  if (result != kSuccess) {
-    log_error("%s: numChannels=%u", name, f.channels);
-    return result;
-  }
-  if (f.rate_mhz == 0 || f.rate_mhz < 8000000 || f.rate_mhz > 192000000) {
-    log_error("%s: samplesPerSec=%u", name, f.rate_mhz);
-    return f.rate_mhz == 0 ? kParameterInvalid : kContentUnsupported;
-  }
-  bool container = false;
-  switch (f.container) {
-    case 8:
-      container = !ex || f.representation == kUnsigned;
-      break;
-    case 16:
-    case 24:
-      container = !ex || f.representation == kSigned;
-      break;
-    case 32:
-      container = !ex || f.representation == kSigned || f.representation == kFloat;
-      break;
-    default:
-      break;
-  }
-  if (!container || f.bits == 0 || f.bits > f.container) {
-    log_error("%s: containerSize=%u, bitsPerSample=%u", name, f.container, f.bits);
-    return kParameterInvalid;
-  }
-  if (f.mask == 0) {
-    static constexpr uint32_t kOut[] = {0, 0x1, 0x3, 0x7, 0x33, 0x37, 0x3F, 0x13F, 0x63F};  // sles_channel_out_mask_from_count
-    f.mask = sink && f.channels > 2 ? audio::kIndexMask | ((1u << f.channels) - 1) : kOut[f.channels];
-  }
-  if (channels_in(f.mask) != f.channels) {
-    log_error("%s: requested %u channels but mask (0x%x) has %u channel bits set", name, f.channels, f.mask, channels_in(f.mask));
-    return kParameterInvalid;
-  }
-  if (f.endianness != kBigEndian && f.endianness != kLittleEndian) {
-    log_error("%s: endianness=%u", name, f.endianness);
-    return kParameterInvalid;
-  }
-  return kSuccess;
-}
-
-uint32_t check_format(const char* name, const void* format, bool sink, bool pcm_allowed, PcmFormat* pcm) {
-  const uint32_t type = type_of(format);
-  bool allowed = false;
-  switch (type) {
-    case kPcm:
-    case kPcmEx:
-      if (const uint32_t result = check_pcm(name, format, sink, pcm); result != kSuccess) return result;
-      allowed = pcm_allowed;
-      break;
-    case kMime:
-      allowed = !pcm_allowed;
-      break;
-    default:
-      if (format) {
-        log_error("%s: formatType=%u", name, type);
-        return kParameterInvalid;
-      }
-      break;
-  }
-  if (allowed) return kSuccess;
-  log_error("%s: data format %u not allowed", name, type);
-  return kContentUnsupported;
-}
+constexpr uint32_t kPlayerSources =
+    kMayBeUri | kMayBeAddress | kMayBeBufferQueue | kMayBeAndroidFd | kMayBeAndroidSimpleBufferQueue | kMayBeAndroidBufferQueue;
+constexpr uint32_t kPlayerSinks = kMayBeOutputMix | kMayBeBufferQueue | kMayBeAndroidSimpleBufferQueue;
 
 bool is_queue(uint32_t locator) { return locator == kBufferQueue || locator == kAndroidSimpleBufferQueue; }
 
@@ -934,15 +710,7 @@ uint32_t check_queue_source(const PcmFormat& f) {
     log_error("Cannot create audio player: unsupported PCM data source with %u channels", f.channels);
     return kContentUnsupported;
   }
-  if (f.endianness != kLittleEndian) {
-    log_error("Cannot create audio player: unsupported byte order %u", f.endianness);
-    return kContentUnsupported;
-  }
-  if (f.container != f.bits) {
-    log_error("Cannot create audio player: unsupported container size %u bits for sample depth %u bits", f.container, f.bits);
-    return kContentUnsupported;
-  }
-  return kSuccess;
+  return check_samples("player", f);
 }
 
 uint32_t check_source_and_sink(Player& p, const DataSource* source, const DataSource* sink, uint32_t required) {
@@ -950,22 +718,22 @@ uint32_t check_source_and_sink(Player& p, const DataSource* source, const DataSo
     log_error("%s: data source cannot be NULL", "pAudioSrc");
     return kParameterInvalid;
   }
-  uint32_t result = check_locator("pAudioSrc", source->locator, false, nullptr);
+  uint32_t result = check_locator("pAudioSrc", source->locator, kPlayerSources, nullptr);
   if (result != kSuccess) return result;
   const uint32_t from = type_of(source->locator);
   const bool queue = is_queue(from);
-  result = check_format("pAudioSrc", source->format, false, queue || from == kAddress, &p.format);
+  result = check_format("pAudioSrc", source->format, true, queue || from == kAddress, &p.format);
   if (result != kSuccess) return result;
   if (!sink) {
     log_error("%s: data sink cannot be NULL", "pAudioSnk");
     return kParameterInvalid;
   }
-  result = check_locator("pAudioSnk", sink->locator, true, &p.output_mix);
+  result = check_locator("pAudioSnk", sink->locator, kPlayerSinks, &p.output_mix);
   if (result != kSuccess) return result;
   const uint32_t to = type_of(sink->locator);
   if (is_queue(to)) {
     PcmFormat decoded;
-    result = check_format("pAudioSnk", sink->format, true, true, &decoded);
+    result = check_format("pAudioSnk", sink->format, false, true, &decoded);
     if (result != kSuccess) return result;
   }
 

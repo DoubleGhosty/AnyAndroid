@@ -19,8 +19,8 @@ import android.os.ServiceManager;
  * (RecordingActivityTracker), android-17.0.0_r1. Called by audio_input.cpp, in the process of the application.
  */
 final class AudioInput {
-  /** AudioSystem.PERMISSION_DENIED, INVALID_OPERATION, ERROR. */
-  private static final int PERMISSION_DENIED = -4, INVALID_OPERATION = -3, ERROR = -1;
+  /** AudioSystem.PERMISSION_DENIED, INVALID_OPERATION, BAD_VALUE, ERROR. */
+  private static final int PERMISSION_DENIED = -4, INVALID_OPERATION = -3, BAD_VALUE = -2, ERROR = -1;
   /** AudioManager.RECORDER_STATE_STARTED, RECORDER_STATE_STOPPED. */
   private static final int STARTED = 0, STOPPED = 1;
   /** The binder whose death tells the monitor and the policy that the process is gone. */
@@ -61,13 +61,20 @@ final class AudioInput {
     return f;
   }
 
+  /** The status of a call to the policy that ended so: statusTFromBinderStatus. */
+  private static int status(Exception e) {
+    if (e instanceof SecurityException) return PERMISSION_DENIED;
+    if (e instanceof IllegalStateException) return INVALID_OPERATION;
+    return e instanceof IllegalArgumentException ? BAD_VALUE : ERROR;
+  }
+
   /**
-   * The input for a new recorder: {its port, its id in the monitor, its device}; null when nothing takes the request or the
-   * application may not record.
+   * The input for a new recorder: {its port, its id in the monitor, its device}; {the error} when nothing takes the request
+   * or the application may not record.
    */
   static int[] open(Parcel attribution, int source, int flags, int session, int rate, int mask, boolean indexed, int encoding) {
     IAudioPolicyService policy = policy();
-    if (policy == null) return null;
+    if (policy == null) return new int[] {ERROR};
     int recorder = -1;
     try {
       recorder = audio().trackRecorder(TOKEN);
@@ -85,16 +92,23 @@ final class AudioInput {
     } catch (Exception e) {
       System.err.println("E/AudioRecord: createRecord_l: AudioFlinger could not create record track: " + e);
       if (recorder != -1) audio().releaseRecorder(recorder);
-      return null;
+      return new int[] {status(e)};
     }
   }
 
   /** AudioFormat.CHANNEL_IN_* as an AudioChannelLayout: front left and right, front center for a single microphone. */
   private static int layout(int mask) {
-    if (mask == 16) return 1;   // CHANNEL_IN_MONO, LAYOUT_MONO
-    if (mask == 12) return 3;   // CHANNEL_IN_STEREO, LAYOUT_STEREO
-    if (mask == 48) return 260;  // CHANNEL_IN_FRONT_BACK, LAYOUT_FRONT_BACK
-    return mask;
+    switch (mask) {
+      case 16: return 1;             // CHANNEL_IN_MONO, LAYOUT_MONO
+      case 12: return 3;             // CHANNEL_IN_STEREO, LAYOUT_STEREO
+      case 48: return 260;           // CHANNEL_IN_FRONT_BACK, LAYOUT_FRONT_BACK
+      case 6291468: return 786435;   // CHANNEL_IN_2POINT0POINT2, LAYOUT_2POINT0POINT2
+      case 7340044: return 786443;   // CHANNEL_IN_2POINT1POINT2, LAYOUT_2POINT1POINT2
+      case 6553612: return 786439;   // CHANNEL_IN_3POINT0POINT2, LAYOUT_3POINT0POINT2
+      case 7602188: return 786447;   // CHANNEL_IN_3POINT1POINT2, LAYOUT_3POINT1POINT2
+      case 1507340: return 63;       // CHANNEL_IN_5POINT1, LAYOUT_5POINT1
+      default: return mask;
+    }
   }
 
   /** AudioSystem::startInput: 0, or the error of AudioRecord.startRecording. */
@@ -102,12 +116,8 @@ final class AudioInput {
     try {
       policy().startInput(port);
       return 0;
-    } catch (SecurityException e) {
-      return PERMISSION_DENIED;
-    } catch (IllegalStateException e) {
-      return INVALID_OPERATION;
     } catch (Exception e) {
-      return ERROR;
+      return status(e);
     }
   }
 

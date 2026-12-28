@@ -1,5 +1,7 @@
 #include "framework-bridge/audio_input.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <string>
 
@@ -12,7 +14,6 @@ namespace aa::bridge {
 namespace {
 
 constexpr const char* kInput = "Laa/host/AudioInput;";
-constexpr int32_t kInvalidOperation = -3;
 
 // AudioFormat.ENCODING_*.
 int32_t encoding_of(audio::Format format) {
@@ -38,7 +39,7 @@ std::string capture_domain() { return "Local\\anyandroid-capture-" + std::to_str
 
 }  // namespace
 
-bool input_open(rt::Runtime& rt, const InputRequest& request, InputClient& client) {
+int32_t input_open(rt::Runtime& rt, const InputRequest& request, InputClient& client) {
   client.session = request.session > 0 ? request.session : audio::new_unique_id(audio::kUseSession);
   rt::Handle answer = rt::kNull;
   try {
@@ -47,22 +48,23 @@ bool input_open(rt::Runtime& rt, const InputRequest& request, InputClient& clien
         {request.attribution, uint32_t(request.source), uint32_t(request.flags), uint32_t(client.session), request.sample_rate,
          request.channel_mask, uint32_t(request.index_mask), uint32_t(encoding_of(request.format))}));
   } catch (const rt::JavaThrow&) {
-    return false;  // no services: nothing gives the microphone
+    return kInputError;  // no services: nothing gives the microphone
   }
-  if (answer == rt::kNull) return false;
-  int32_t values[3];
-  std::memcpy(values, rt.array(answer, "int[]").data.data(), sizeof values);
+  const auto& given = rt.array(answer, "int[]");
+  int32_t values[3] = {};
+  std::memcpy(values, given.data.data(), std::min(sizeof values, size_t(given.length) * sizeof(int32_t)));
+  if (given.length < 3) return values[0];
   client.port = values[0];
   client.recorder = values[1];
   client.device = values[2];
-  return true;
+  return kInputOk;
 }
 
 int32_t input_start(rt::Runtime& rt, const InputClient& client) {
   try {
     return int32_t(rt.call_static(kInput, "start", "(I)I", {uint32_t(client.port)}));
   } catch (const rt::JavaThrow&) {
-    return kInvalidOperation;
+    return kInputInvalidOperation;
   }
 }
 

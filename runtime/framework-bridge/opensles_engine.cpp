@@ -1,14 +1,12 @@
 // libOpenSLES.so: slCreateEngine, the objects' common part, the engine and the output mix, after
 // frameworks/wilhelm at android-17.0.0_r1 (entry.cpp, sles.cpp, itf/IObject.cpp, itf/IEngine.cpp,
 // itf/IDynamicInterfaceManagement.cpp, itf/IOutputMix.cpp, objects/). The audio player is in
-// opensles_player.cpp.
+// opensles_player.cpp, the audio recorder in opensles_recorder.cpp.
 //
 // The device it describes has no audio effects: an effect's interface is accepted at creation, as
 // wilhelm does, and refused by GetInterface; SLAndroidEffectCapabilitiesItf counts none.
 //
-// Not done: audio recorders (CreateAudioRecorder answers SL_RESULT_FEATURE_UNSUPPORTED, and the engine
-// says that class does not exist). LED, vibra, MIDI, listener, 3D groups and metadata extractors are
-// refused by wilhelm itself.
+// LED, vibra, MIDI, listener, 3D groups and metadata extractors are refused by wilhelm itself.
 //
 // One difference: a callback may destroy its own object (SLObjectItf::Destroy then does not wait for
 // it); on Android that call never returns.
@@ -411,6 +409,8 @@ const Class* class_of(uint32_t object_id) {
       return &kEngineClass;
     case kAudioPlayerId:
       return &kAudioPlayerClass;
+    case kAudioRecorderId:
+      return &kAudioRecorderClass;
     case kOutputMixId:
       return &kOutputMixClass;
     default:
@@ -436,13 +436,6 @@ uint32_t interface_at(const Class& cls, uint32_t index, const InterfaceId** out)
 }
 
 uint32_t AA_SYSV engine_create_device(const Itf*, const Itf**, uint32_t, uint32_t, const InterfaceId* const*, const uint32_t*) {
-  return kFeatureUnsupported;
-}
-uint32_t AA_SYSV engine_create_recorder(const Itf*, const Itf** recorder, const DataSource*, const DataSource*, uint32_t,
-                                        const InterfaceId* const*, const uint32_t*) {
-  if (!recorder) return kParameterInvalid;
-  *recorder = nullptr;
-  log_error("[AnyAndroid] CreateAudioRecorder: recording is not implemented");
   return kFeatureUnsupported;
 }
 uint32_t AA_SYSV engine_create_midi(const Itf*, const Itf**, const DataSource*, const DataSource*, const DataSource*,
@@ -520,7 +513,7 @@ uint32_t AA_SYSV engine_has_extension(const Itf*, const char* name, uint32_t* su
 }
 
 void* const kEngineTable[] = {
-    addr(&engine_create_device), addr(&engine_create_device), addr(&create_audio_player), addr(&engine_create_recorder),
+    addr(&engine_create_device), addr(&engine_create_device), addr(&create_audio_player), addr(&create_audio_recorder),
     addr(&engine_create_midi), addr(&engine_create_other), addr(&engine_create_other), addr(&engine_create_output_mix),
     addr(&engine_create_metadata), addr(&engine_create_extension), addr(&engine_count_interfaces), addr(&engine_query_interface),
     addr(&engine_count_extensions), addr(&engine_query_extension), addr(&engine_has_extension)};

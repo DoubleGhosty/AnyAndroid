@@ -37,6 +37,7 @@ enum State : int32_t {
   kStopped,
   kClosing,
   kClosed,
+  kDisconnected,
 };
 enum Format : int32_t { kInvalidFormat = -1, kUnspecifiedFormat = 0, kI16 = 1, kFloat = 2, kI24Packed = 3, kI32 = 4, kLastFormat = 12 /* OPUS */ };
 enum Performance : int32_t { kPerformanceNone = 10, kPowerSaving = 11, kLowLatency = 12, kPowerSavingOffloaded = 13 };

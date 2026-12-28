@@ -75,6 +75,8 @@ TEST(capture_options_read_the_environment) {
   CHECK_EQ(tone.tone_hz, 1000u);
   CHECK_EQ(tone.sample_rate, 44100u);
   CHECK_EQ(tone.channels, 2u);
+  CHECK_EQ(tone.lasts_ms, 0u);
+  CHECK_EQ(audio::parse_capture_options("tone 1000 44100 2 250").lasts_ms, 250u);
   CHECK_EQ(audio::parse_capture_options("tone").tone_hz, 440u);
   // What makes no sense never opens the real microphone.
   CHECK(audio::parse_capture_options("tone 30000 48000").kind == Kind::kNone);
@@ -122,6 +124,19 @@ TEST(capture_changes_rate_channels_and_format) {
   std::memcpy(s.data(), bytes.data(), bytes.size());
   s.erase(s.begin(), s.begin() + 80);
   CHECK(level(s, 2000, 8000) < 0.0005);
+}
+
+// Channels asked by their number are the device's own, silent when it does not have them.
+TEST(capture_gives_channels_by_their_number) {
+  use("tone 1000 48000 2");
+  audio::RecordParams p = params(48000, 2, audio::Format::kPcm16, 4800);
+  p.index_mask = 0b101;  // the first and the third
+  audio::Record record(p);
+  CHECK(record.start());
+  const auto bytes = read_frames(record, 4800);
+  record.stop();
+  CHECK(std::abs(level(pcm16(bytes, 2, 0), 1000, 48000) - 0.5) < 0.005);
+  for (const float x : pcm16(bytes, 2, 1)) CHECK_EQ(x, 0.0f);
 }
 
 TEST(capture_writes_every_sample_format) {
@@ -257,5 +272,27 @@ TEST(capture_without_a_microphone_does_not_start) {
   CHECK(other.active());
   read_frames(other, 160);
   other.stop();
+  use("none");
+}
+
+TEST(capture_ends_when_the_microphone_is_unplugged) {
+  use("tone 1000 48000 1 100");
+  audio::Record record(params(48000, 1, audio::Format::kPcm16, 48000));
+  CHECK(record.start());
+  for (int i = 0; i < 500 && !record.dead(); i++) record.wait(48000, 10);
+  CHECK(record.dead());
+  CHECK(!audio::microphone_present());
+  // What it had captured is still there to read.
+  const size_t left = record.available();
+  CHECK(left > 2400 && left <= 4800);
+  CHECK_EQ(read_frames(record, left).size(), left * 2);
+  record.stop();
+  CHECK(!record.start());
+  // Plugged in again.
+  use("tone 1000");
+  CHECK(record.start());
+  CHECK(!record.dead());
+  read_frames(record, 480);
+  record.stop();
   use("none");
 }

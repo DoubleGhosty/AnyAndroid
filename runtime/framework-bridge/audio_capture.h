@@ -12,8 +12,9 @@
 // their port, and AudioService whether the microphone is muted: memory shared by the processes of the device.
 // Such a recording goes on, with zeros.
 //
-// AA_HOST_MICROPHONE replaces the host's device: "none", or "tone [hertz [rate [channels]]]", a sine at half
-// scale. The tests never open the real microphone.
+// AA_HOST_MICROPHONE replaces the host's device: "none", or "tone [hertz [rate [channels [ms]]]]", a sine at half
+// scale from a device that is unplugged for good after that many milliseconds of recording (0: never). The tests
+// never open the real microphone.
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -48,7 +49,7 @@ bool host_microphone_present();
 struct CaptureOptions {
   enum class Kind { kHost, kNone, kTone };
   Kind kind = Kind::kHost;
-  uint32_t tone_hz = 440, sample_rate = 48000, channels = 1;
+  uint32_t tone_hz = 440, sample_rate = 48000, channels = 1, lasts_ms = 0;
 };
 // AA_HOST_MICROPHONE's text; what it does not say is the default, and what makes no sense is "none".
 CaptureOptions parse_capture_options(const char* text);
@@ -63,7 +64,8 @@ constexpr uint32_t kInputPeriods = 8;
 
 struct RecordParams {
   uint32_t sample_rate = 0;
-  uint32_t channels = 0;  // 1 to kMaxChannels
+  uint32_t channels = 0;    // 1 to kMaxChannels
+  uint32_t index_mask = 0;  // which of the device's, by their number, a bit each; 0: by their place
   Format format = Format::kPcm16;
   size_t frame_count = 0;
   int32_t port = 0;  // its port in the audio policy; 0: nothing silences it but the mute

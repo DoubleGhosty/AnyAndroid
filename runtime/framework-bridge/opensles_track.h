@@ -28,6 +28,19 @@ namespace aa::bridge::audio {
 void log_native(int priority, const char* tag, const char* format, va_list args);
 // Runs `body` on a detached thread made by the shims' pthread_create; false when there is none.
 bool run_native_thread(const char* name, std::function<void()> body);
+// The same on a thread that end_native_thread ends (a pthread_t); 0 when there is none.
+int64_t start_native_thread(const char* name, std::function<void()> body);
+// Waits for the end of the thread, or only lets it go when it is the caller's own.
+void end_native_thread(int64_t thread, bool own);
+
+// What the engine tells a client: it outlives the client, whose listener may still be running.
+struct ClientSignal {
+  std::mutex lock;
+  std::condition_variable changed;
+  uint64_t count = 0;
+  bool quit = false;
+  void notify();
+};
 
 class ClientTrack : public std::enable_shared_from_this<ClientTrack> {
  public:
@@ -68,21 +81,12 @@ class ClientTrack : public std::enable_shared_from_this<ClientTrack> {
   uint32_t underruns() const { return track_->underrun_events(); }
 
  private:
-  // What the mixer tells: it outlives the track, whose listener may still be running.
-  struct Signal {
-    std::mutex lock;
-    std::condition_variable changed;
-    uint64_t count = 0;
-    bool quit = false;
-    void notify();
-  };
-
   void run();
   bool pull(uint8_t* data);
   void restart_position_locked(uint32_t base);
 
   std::shared_ptr<Track> track_;
-  std::shared_ptr<Signal> signal_ = std::make_shared<Signal>();
+  std::shared_ptr<ClientSignal> signal_ = std::make_shared<ClientSignal>();
   Callbacks callbacks_;
   size_t notification_frames_ = 0;
   mutable std::mutex lock_;  // the fields below; taken before the track's own

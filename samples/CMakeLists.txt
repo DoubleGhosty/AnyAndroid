@@ -139,6 +139,10 @@ aa_sample(native-media DEPENDS ${media_so} ${clip} EXTRA_ARGS
 set(sound_native SOURCE native-sound/jni/nativesound.c LIBS c log android OpenSLES aaudio)
 aa_native_library(libnativesound OUT sound_so ABI x86_64 ${sound_native})
 aa_sample(native-sound DEPENDS ${sound_so} EXTRA_ARGS --asset ${sound_so}=lib/x86_64/libnativesound.so)
+# native-record: the microphone by libaaudio and by libOpenSLES from native code.
+set(record_native SOURCE native-record/jni/nativerecord.c LIBS c log android OpenSLES aaudio)
+aa_native_library(libnativerecord OUT record_so ABI x86_64 ${record_native})
+aa_sample(native-record DEPENDS ${record_so} EXTRA_ARGS --asset ${record_so}=lib/x86_64/libnativerecord.so)
 # native-images: AImageDecoder and AndroidBitmap_* (libjnigraphics) on the Bitmaps of an activity.
 set(images_native SOURCE native-images/jni/nativeimages.c LIBS c log android jnigraphics)
 aa_native_library(libnativeimages OUT images_so ABI x86_64 ${images_native})
@@ -169,6 +173,9 @@ if(AA_ARM64)
   aa_native_library(libnativesound OUT sound_arm_so ABI arm64-v8a ${sound_native})
   aa_sample(native-sound-arm64 DIR native-sound DEPENDS ${sound_arm_so} EXTRA_ARGS
     --asset ${sound_arm_so}=lib/arm64-v8a/libnativesound.so)
+  aa_native_library(libnativerecord OUT record_arm_so ABI arm64-v8a ${record_native})
+  aa_sample(native-record-arm64 DIR native-record DEPENDS ${record_arm_so} EXTRA_ARGS
+    --asset ${record_arm_so}=lib/arm64-v8a/libnativerecord.so)
   aa_native_library(libnativeimages OUT images_arm_so ABI arm64-v8a ${images_native})
   aa_sample(native-images-arm64 DIR native-images DEPENDS ${images_arm_so} EXTRA_ARGS
     --asset ${images_arm_so}=lib/arm64-v8a/libnativeimages.so)

@@ -213,5 +213,9 @@ struct DataSource {
 };
 uint32_t AA_SYSV create_audio_player(const Itf* self, const Itf** player, const DataSource* source, const DataSource* sink,
                                      uint32_t count, const InterfaceId* const* ids, const uint32_t* required);
+// opensles_recorder.cpp.
+extern const Class kAudioRecorderClass;
+uint32_t AA_SYSV create_audio_recorder(const Itf* self, const Itf** recorder, const DataSource* source, const DataSource* sink,
+                                       uint32_t count, const InterfaceId* const* ids, const uint32_t* required);
 
 }  // namespace aa::bridge::sles

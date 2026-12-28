@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -26,6 +27,8 @@ namespace {
 
 // --- The made-up microphone ----------------------------------------------------------------------
 
+void unplug();
+
 class Tone final : public CaptureSource {
  public:
   explicit Tone(const CaptureOptions& o) : o_(o) {}
@@ -45,6 +48,10 @@ class Tone final : public CaptureSource {
 
   bool pull(std::vector<float>& out, int64_t& when) override {
     const int64_t elapsed = clock::monotonic_nanos() - began_;
+    if (o_.lasts_ms != 0 && elapsed / 1'000'000 >= o_.lasts_ms) {
+      unplug();
+      return false;
+    }
     const auto due = uint64_t(elapsed / 1000 * int64_t(o_.sample_rate) / 1'000'000);
     if (due == given_) return true;
     for (; given_ < due; given_++) {
@@ -73,6 +80,12 @@ Options& options() {
 CaptureOptions current_options() {
   std::lock_guard<std::mutex> guard(options().lock);
   return options().value;
+}
+
+// The made-up microphone goes away: from now on, there is none.
+void unplug() {
+  std::lock_guard<std::mutex> guard(options().lock);
+  options().value.kind = CaptureOptions::Kind::kNone;
 }
 
 std::unique_ptr<CaptureSource> open_source(std::string& error) {
@@ -151,13 +164,20 @@ void store_sample(uint8_t* to, float v, Format format) {
   }
 }
 
-// One channel: the mean of them all; one more than the device has: the last one again when it has only that
-// (upmix_to_stereo), else silence.
-void map_channels(const float* in, size_t frames, uint32_t from, uint32_t to, std::vector<float>& out) {
+// RecordBufferConverter. By their number, the device's own channels, silent when it does not have them. By their place,
+// one channel is the mean of them all, and the second is the first again when the device has only that.
+void map_channels(const float* in, size_t frames, uint32_t from, uint32_t to, uint32_t index_mask, std::vector<float>& out) {
   out.resize(frames * to);
   for (size_t f = 0; f < frames; f++) {
     const float* s = in + f * from;
     float* d = out.data() + f * to;
+    if (index_mask != 0) {
+      for (uint32_t left = index_mask, c = 0; c < to; c++, left &= left - 1) {
+        const uint32_t number = uint32_t(std::countr_zero(left));
+        d[c] = number < from ? s[number] : 0.0f;
+      }
+      continue;
+    }
     if (to == 1) {
       d[0] = std::accumulate(s, s + from, 0.0f) / float(from);
       continue;
@@ -271,7 +291,7 @@ struct Record::Impl {
     {
       std::lock_guard<std::mutex> guard(lock);
       if (!active || frames == 0) return;
-      map_channels(in, frames, channels, p.channels, mapped);
+      map_channels(in, frames, channels, p.channels, p.index_mask, mapped);
       if (microphone_muted() || record_silenced(p.port)) std::fill(mapped.begin(), mapped.end(), 0.0f);
       if (resampler.from() != rate) resampler.configure(rate, p.sample_rate, p.channels);
       resampler.process(mapped.data(), frames, waiting);
@@ -455,7 +475,7 @@ bool Record::start() {
   }
   if (input().add(impl_)) return true;
   std::lock_guard<std::mutex> guard(impl_->lock);
-  impl_->active = false;
+  impl_->active = impl_->dead = false;  // it did not record
   return false;
 }
 
@@ -588,15 +608,16 @@ bool microphone_muted() { return shared().muted != 0; }
 CaptureOptions parse_capture_options(const char* text) {
   CaptureOptions o;
   if (!text || !*text) return o;
-  unsigned hz = o.tone_hz, rate = o.sample_rate, channels = o.channels;
+  unsigned hz = o.tone_hz, rate = o.sample_rate, channels = o.channels, ms = o.lasts_ms;
   char kind[8] = {};
-  std::sscanf(text, "%7s %u %u %u", kind, &hz, &rate, &channels);
+  std::sscanf(text, "%7s %u %u %u %u", kind, &hz, &rate, &channels, &ms);
   o.kind = CaptureOptions::Kind::kNone;
   if (std::strcmp(kind, "tone") != 0 || rate < 4000 || rate > 192000 || hz > rate / 2 || channels < 1 || channels > kMaxChannels) return o;
   o.kind = CaptureOptions::Kind::kTone;
   o.tone_hz = hz;
   o.sample_rate = rate;
   o.channels = channels;
+  o.lasts_ms = ms;
   return o;
 }
 

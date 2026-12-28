@@ -2,8 +2,10 @@
 // AAudioAudio.cpp (frameworks/av/media/libaaudio, android-17.0.0_r1): what each checks itself, before the
 // builder (aaudio_types.h) or the stream (aaudio_stream.h).
 //
-// Not done: input streams, offloaded and compressed ones, a speed that differs from the pitch. The output
-// never changes: the error callback, the routing callback and the presentation's end are never called.
+// Not done: offloaded and compressed streams, a speed that differs from the pitch, a choice of device. The error
+// callback comes when the microphone goes away; the output never changes, and the routing callback and the
+// presentation's end are never called.
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -14,7 +16,6 @@
 
 #include "framework-bridge/aaudio_stream.h"
 #include "framework-bridge/aaudio_types.h"
-#include "framework-bridge/audio_flinger.h"
 #include "framework-bridge/internal.h"
 
 namespace aa::bridge::aaudio {
@@ -106,13 +107,14 @@ int32_t AA_SYSV request_start(Stream* s) { return s->start(); }
 int32_t AA_SYSV request_pause(Stream* s) { return s->pause(); }
 int32_t AA_SYSV request_flush(Stream* s) { return s->flush(); }
 int32_t AA_SYSV request_stop(Stream* s) { return s->stop(); }
-int32_t AA_SYSV get_state(Stream* s) { return s->state; }
+int32_t AA_SYSV get_state(Stream* s) { return s->shown_state(); }
 int32_t AA_SYSV wait_for_change(Stream* s, int32_t from, int32_t* next, int64_t timeout_ns) {
   return s->wait_for_change(from, next, timeout_ns);
 }
-int32_t AA_SYSV read(Stream*, void* buffer, int32_t frames, int64_t) {
+int32_t AA_SYSV read(Stream* s, void* buffer, int32_t frames, int64_t timeout_ns) {
   if (!buffer) return kErrorNull;
-  return frames < 0 ? kErrorIllegalArgument : frames == 0 ? kOk : kErrorUnimplemented;
+  if (frames < 0) return kErrorIllegalArgument;
+  return frames == 0 ? 0 : s->read(buffer, frames, timeout_ns);
 }
 int32_t AA_SYSV write(Stream* s, const void* buffer, int32_t frames, int64_t timeout_ns) {
   if (!buffer) return kErrorNull;
@@ -124,21 +126,25 @@ int32_t AA_SYSV write(Stream* s, const void* buffer, int32_t frames, int64_t tim
   return frames == 0 ? 0 : s->write(buffer, frames, timeout_ns);
 }
 int32_t AA_SYSV set_buffer_size(Stream* s, int32_t frames) { return s->set_buffer_size(frames); }
-int32_t AA_SYSV get_buffer_size(Stream* s) { return int32_t(s->track->buffer_size()); }
+int32_t AA_SYSV get_buffer_size(Stream* s) { return s->buffer_size(); }
 int32_t AA_SYSV get_burst(Stream* s) { return s->burst; }
-int32_t AA_SYSV get_xruns(Stream* s) { return int32_t(s->track->underruns()); }
+int32_t AA_SYSV get_xruns(Stream* s) { return s->xruns(); }
 template <int32_t Parameters::* kField>
 int32_t AA_SYSV get(Stream* s) {
   return s->p.*kField;
 }
-int32_t AA_SYSV get_hardware_rate(Stream*) { return int32_t(audio::kOutputSampleRate); }
-int32_t AA_SYSV get_hardware_channels(Stream*) { return int32_t(audio::kOutputChannels); }
-int32_t AA_SYSV get_hardware_format(Stream*) { return kI16; }
-int32_t AA_SYSV get_device_ids(Stream*, int32_t* ids, int32_t* count) {
+int32_t AA_SYSV get_hardware_rate(Stream* s) { return s->hardware().sample_rate; }
+int32_t AA_SYSV get_hardware_channels(Stream* s) { return s->hardware().channels; }
+int32_t AA_SYSV get_hardware_format(Stream* s) { return s->hardware().format; }
+int32_t AA_SYSV get_device_ids(Stream* s, int32_t* ids, int32_t* count) {
   if (!count) return kErrorIllegalArgument;
-  if (*count < 0) return kErrorOutOfRange;
-  if (!ids) return kErrorIllegalArgument;
-  return kOk;  // none is known
+  const int32_t there = int32_t(s->devices.size());
+  const bool room = *count >= there;
+  if (room && !ids) return kErrorIllegalArgument;
+  *count = there;
+  if (!room) return kErrorOutOfRange;
+  std::copy(s->devices.begin(), s->devices.end(), ids);
+  return kOk;
 }
 bool AA_SYSV is_spatialized(Stream* s) { return s->p.spatialized; }
 bool AA_SYSV is_privacy_sensitive(Stream* s) { return s->privacy_sensitive; }
@@ -160,9 +166,7 @@ int32_t AA_SYSV set_playback(Stream* s, const PlaybackParameters* parameters) {
   return parameters ? s->set_playback(*parameters) : kErrorNull;
 }
 int32_t AA_SYSV get_playback(Stream* s, PlaybackParameters* out) {
-  if (!out) return kErrorNull;
-  *out = s->playback_parameters();
-  return kOk;
+  return out ? s->playback_parameters(*out) : kErrorNull;
 }
 int32_t AA_SYSV obtain_tags(Stream* s, char*** out) {
   const std::set<std::string>& tags = s->p.tags;
