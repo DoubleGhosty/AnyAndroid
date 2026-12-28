@@ -233,36 +233,48 @@ public final class AppOpsService extends com.android.internal.app.IAppOpsService
 
   // --- The operations that last ----------------------------------------------------------------------------
 
-  /** AttributedOp.mInProgressEvents: how many times each client started "op uid package"; gone with the client. */
-  private final Map<IBinder, Map<String, Integer>> started = new HashMap<>();
+  /** AttributedOp.mInProgressEvents of a client: how many times it started "op uid package". */
+  private static final class InProgress {
+    final Map<String, Integer> times = new HashMap<>();
+    IBinder.DeathRecipient death;
+  }
+
+  /** By client, as long as it has one in progress and lives. */
+  private final Map<IBinder, InProgress> started = new HashMap<>();
 
   /** startOperationUnchecked: an operation that is not allowed is not started. */
   int start(IBinder clientId, int code, int uid, String packageName) {
     int mode = noteMode(code, uid, packageName);
     if (mode != MODE_ALLOWED || clientId == null) return mode;
     synchronized (started) {
-      Map<String, Integer> of = started.get(clientId);
+      InProgress of = started.get(clientId);
       if (of == null) {
+        InProgress added = new InProgress();
+        added.death = () -> {
+          synchronized (started) {
+            started.remove(clientId, added);
+          }
+        };
         try {
-          clientId.linkToDeath(() -> {
-            synchronized (started) {
-              started.remove(clientId);
-            }
-          }, 0);
+          clientId.linkToDeath(added.death, 0);
         } catch (RemoteException e) {
           return mode;
         }
-        started.put(clientId, of = new HashMap<>());
+        started.put(clientId, of = added);
       }
-      of.merge(code + " " + uid + " " + packageName, 1, Integer::sum);
+      of.times.merge(code + " " + uid + " " + packageName, 1, Integer::sum);
     }
     return mode;
   }
 
   void finish(IBinder clientId, int code, int uid, String packageName) {
     synchronized (started) {
-      Map<String, Integer> of = started.get(clientId);
-      if (of != null) of.computeIfPresent(code + " " + uid + " " + packageName, (k, n) -> n > 1 ? n - 1 : null);
+      InProgress of = started.get(clientId);
+      if (of == null) return;
+      of.times.computeIfPresent(code + " " + uid + " " + packageName, (k, n) -> n > 1 ? n - 1 : null);
+      if (!of.times.isEmpty()) return;
+      started.remove(clientId);
+      clientId.unlinkToDeath(of.death, 0);
     }
   }
 
@@ -296,7 +308,7 @@ public final class AppOpsService extends com.android.internal.app.IAppOpsService
     if (caller != uid && !holds(caller, "android.permission.WATCH_APPOPS")) return false;
     verifyIncomingOp(code);
     synchronized (started) {
-      for (Map<String, Integer> of : started.values()) if (of.containsKey(code + " " + uid + " " + packageName)) return true;
+      for (InProgress of : started.values()) if (of.times.containsKey(code + " " + uid + " " + packageName)) return true;
     }
     return false;
   }
