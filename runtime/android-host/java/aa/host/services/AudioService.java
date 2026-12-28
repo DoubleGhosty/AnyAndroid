@@ -165,8 +165,16 @@ public final class AudioService extends IAudioService.Stub {
     }
   }
 
+  /** The media session service's, as system_server's own AudioPlaybackCallback: every player, at each change. */
+  private java.util.function.Consumer<List<AudioPlaybackConfiguration>> monitor;
+
+  void setPlayerMonitor(java.util.function.Consumer<List<AudioPlaybackConfiguration>> newMonitor) {
+    monitor = newMonitor;
+  }
+
   /** PlaybackActivityMonitor.dispatchPlaybackChange: each listener is told outside the locks. */
   private void playbackChanged(boolean released) {
+    if (monitor != null) monitor.accept(configurations(true));
     List<PlaybackListener> to;
     synchronized (listeners) {
       if (listeners.isEmpty()) return;

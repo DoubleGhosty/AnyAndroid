@@ -156,6 +156,11 @@ final class PendingIntentController {
       this.uid = uid;
       this.ref = new WeakReference<>(this);
     }
+
+    /** PendingIntent.isActivity (ActivityManagerService.isIntentSenderAnActivity). */
+    boolean isActivity() {
+      return key.type == INTENT_SENDER_ACTIVITY;
+    }
   }
 
   private final PackageService packages;

@@ -117,7 +117,7 @@ public final class SystemServer {
     if (aa.host.webkit.WebViewHost.available()) {
       ServiceManager.addService("webviewupdate", new aa.host.services.WebViewUpdateService(packages));
     }
-    ServiceManager.addService("media_session", new aa.host.services.MediaSessionService(packages));
+    ServiceManager.addService("media_session", new aa.host.services.MediaSessionService(packages, audio));
     ServiceManager.addService("media_router", new aa.host.services.MediaRouterService(packages, audio));
     ServiceManager.addService("advanced_protection", new aa.host.services.AdvancedProtectionService(packages));
     ServiceManager.addService("domain_verification", new aa.host.services.DomainVerificationService(packages));

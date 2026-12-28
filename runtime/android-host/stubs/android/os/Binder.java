@@ -33,6 +33,10 @@ public class Binder implements IBinder {
     throw new RuntimeException("stub");
   }
 
+  public boolean unlinkToDeath(DeathRecipient recipient, int flags) {
+    throw new RuntimeException("stub");
+  }
+
   @Override
   public IInterface queryLocalInterface(String descriptor) {
     return null;

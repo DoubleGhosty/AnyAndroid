@@ -12,4 +12,6 @@ public class ParceledListSlice<T> {
   public List<T> getList() {
     throw new RuntimeException("stub");
   }
+
+  public void setInlineCountLimit(int maxCount) {}
 }

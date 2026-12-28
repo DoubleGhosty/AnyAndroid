@@ -27,6 +27,10 @@ public final class AudioPlaybackConfiguration {
     throw new RuntimeException("stub");
   }
 
+  public int getPlayerInterfaceId() {
+    throw new RuntimeException("stub");
+  }
+
   public int getPlayerType() {
     throw new RuntimeException("stub");
   }

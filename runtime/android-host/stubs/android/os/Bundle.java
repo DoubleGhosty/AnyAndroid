@@ -3,6 +3,8 @@ package android.os;
 public final class Bundle {
   public Bundle() {}
 
+  public Bundle(Bundle b) {}
+
   public Object get(String key) {
     throw new RuntimeException("stub");
   }
