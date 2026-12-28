@@ -1,0 +1,13 @@
+RGBA_8888 : prévenu 1, 64x48, format 0x1, espace 0x0, daté true, cadre Rect(0, 0 - 64, 48), 1 plan(s) [4/256, 12288 octets : ff0000ff 00ff00ff 0000ffff ffffffff], tampon 64x48 format 0x1
+RGB_565 : prévenu 1, 64x48, format 0x4, espace 0x0, daté true, cadre Rect(0, 0 - 64, 48), 1 plan(s) [2/128, 6144 octets : 00f8 e007 1f00 ffff], tampon 64x48 format 0x4
+YUV_420_888 : prévenu 1, 64x48, format 0x23, espace 0x8c20000, daté true, cadre Rect(0, 0 - 64, 48), 3 plan(s) [1/64, 3072 octets : 4c 96 1d ff] [1/32, 768 octets : 55 2c ff 80] [1/32, 768 octets : ff 15 6b 80], tampon 64x48 format 0x23
+YV12 : prévenu 1, 64x48, format 0x23, espace 0x8c20000, daté true, cadre Rect(0, 0 - 64, 48), 3 plan(s) [1/64, 3072 octets : 4c 96 1d ff] [1/32, 768 octets : 55 2c ff 80] [1/32, 768 octets : ff 15 6b 80], tampon 64x48 format 0x32315659
+PRIVATE : prévenu 1, 64x48, format 0x22, espace 0x0, daté true, cadre Rect(0, 0 - 64, 48), 0 plan(s), tampon 64x48 format 0x1
+format et espace de couleurs du constructeur : format 0x23, image 0x23, espace 0x8c20000
+images en attente : vide null et null ; suivante ff0000ff, dernière 0000ffff, puis null
+deux images au plus : 00ff00ff ; troisième : IllegalStateException ; une fermée, 0000ffff
+écrire dans une image : 01020304 puis 0x4030201
+image détachée : false puis true, largeur 64, compte encore : IllegalStateException, fermée : 00ff00ff
+image fermée : IllegalStateException ; plan : IllegalStateException ; octets gardés : IllegalStateException
+lecteur fermé : image : IllegalStateException ; suivante null ; surface valide false ; détacher : IllegalStateException
+arguments refusés : IllegalArgumentException ; IllegalArgumentException ; IllegalArgumentException

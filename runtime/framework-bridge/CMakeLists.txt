@@ -35,6 +35,8 @@ add_library(aa_bridge STATIC
   hardware_buffer.cpp
   egl_image.cpp
   native_image_reader.cpp
+  image_queue.cpp
+  framework_image_reader.cpp
   shared_frames.cpp
   host_notifications.cpp
   egl_core.cpp

@@ -2,16 +2,12 @@
 // of bytes. After frameworks/av/media/ndk/{NdkImageReader,NdkImage}.cpp and libs/ui/PublicFormat.cpp at
 // android-17.0.0_r1.
 //
-// The producers here (EGL, Canvas, video) all give RGBA images (QueuedImage): one becomes a buffer of the reader's
-// format when it is taken, so that those nobody takes cost nothing. As with a BufferQueue, a buffer comes back once its
-// image is deleted: an application that keeps an EGLImage per buffer finds the same few again.
+// Its queue is image_queue.h's, as android.media.ImageReader's.
 //
 // Not done: what only a camera or an encoder gives (JPEG, HEIC, RAW, depth), P010; the usage bits of the producer; a
 // window sent to another process (AImageReader_getWindowNativeHandle, which new devices refuse too).
 #include <algorithm>
-#include <chrono>
 #include <condition_variable>
-#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -28,6 +24,7 @@
 #include "common/log.h"
 #include "elf/elf_loader.h"  // AA_SYSV
 #include "framework-bridge/hardware_buffer.h"
+#include "framework-bridge/image_queue.h"
 #include "framework-bridge/internal.h"
 
 namespace aa::bridge {
@@ -38,62 +35,14 @@ constexpr const char* kTag = "NdkImageReader";
 // media_status_t (NdkMediaError.h).
 constexpr int32_t kOk = 0, kErrorUnknown = -10000, kErrorUnsupported = -10002, kErrorInvalidObject = -10003, kErrorInvalidParameter = -10004,
                   kNoBufferAvailable = -30001, kMaxImagesAcquired = -30002, kCannotLockImage = -30003;
-// AIMAGE_FORMAT_*, PublicFormat, for those that are not an AHARDWAREBUFFER_FORMAT_* of the same value.
-constexpr uint32_t kJpeg = 0x100, kDepthPointCloud = 0x101, kDepth16 = 0x44363159, kHeic = 0x48454946, kHeicUltraHdr = 0x1006,
-                   kJpegR = 0x1005, kDepthJpeg = 0x69656963, kRawDepth = 0x1002, kRawDepth10 = 0x1003, kRawPrivate = 0x24, kRaw10 = 0x25,
-                   kRaw12 = 0x26, kRaw14 = 0x2C;
-// android_dataspace.
-constexpr int32_t kSpaceArbitrary = 1, kSpaceDepth = 0x1000, kSpaceDynamicDepth = 0x1002, kSpaceHeif = 0x1004, kSpaceJpegR = 0x1005,
-                  kSpaceHeifUltraHdr = 0x1006, kSpaceJfif = 0x08C20000;
 constexpr uint64_t kCpuRead = 3;       // AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN
-constexpr int32_t kBufferSlots = 64;  // BufferQueueDefs::NUM_BUFFER_SLOTS
-
-uint32_t hal_format(uint32_t format) {  // mapPublicFormatToHalFormat
-  switch (format) {
-    case kJpeg: case kDepthPointCloud: case kDepthJpeg: case kHeic: case kHeicUltraHdr: case kJpegR: return kBufferBlob;
-    case kDepth16: return kBufferY16;
-    case kRawDepth: return kBufferRaw16;
-    case kRawDepth10: return kRaw10;
-    default: return format;
-  }
-}
-int32_t default_space(uint32_t format) {  // mapPublicFormatToHalDataspace
-  switch (format) {
-    case kJpeg: case kBufferYuv420: case kBufferNv21: case kBufferYv12: return kSpaceJfif;
-    case kDepthPointCloud: case kDepth16: case kRawDepth: case kRawDepth10: return kSpaceDepth;
-    case kBufferRaw16: case kRawPrivate: case kRaw10: case kRaw12: return kSpaceArbitrary;
-    case kDepthJpeg: return kSpaceDynamicDepth;
-    case kHeic: return kSpaceHeif;
-    case kHeicUltraHdr: return kSpaceHeifUltraHdr;
-    case kJpegR: return kSpaceJpegR;
-    default: return 0;
-  }
-}
-uint32_t public_format(uint32_t hal, int32_t space) {  // mapHalFormatDataspaceToPublicFormat
-  switch (hal) {
-    case kRaw10: return space == kSpaceDepth ? kRawDepth10 : kRaw10;
-    case kBufferRaw16: return space == kSpaceDepth ? kRawDepth : kBufferRaw16;
-    case kBufferY16: return space == kSpaceDepth ? kDepth16 : 0;
-    case kBufferBlob:
-      switch (space) {
-        case kSpaceDepth: return kDepthPointCloud;
-        case kSpaceJfif: return kJpeg;
-        case kSpaceHeif: return kHeic;
-        case kSpaceHeifUltraHdr: return kHeicUltraHdr;
-        case kSpaceDynamicDepth: return kDepthJpeg;
-        case kSpaceJpegR: return kJpegR;
-        default: return 0;
-      }
-    default: return hal;
-  }
-}
 
 int32_t planes_of(uint32_t format) {  // AImageReader::getNumPlanesForFormat
   switch (format) {
     case kBufferYuv420: case kBufferP010: return 3;
-    case kBufferRgba8888: case kBufferRgbx8888: case kBufferRgb888: case kBufferRgb565: case kBufferRgbaF16: case kJpeg: case kBufferRaw16:
-    case kRawDepth: case kRawPrivate: case kRaw10: case kRaw12: case kRaw14: case kDepth16: case kDepthPointCloud: case kBufferY8:
-    case kHeic: case kDepthJpeg: case kRawDepth10: return 1;
+    case kBufferRgba8888: case kBufferRgbx8888: case kBufferRgb888: case kBufferRgb565: case kBufferRgbaF16: case kPublicJpeg: case kBufferRaw16:
+    case kPublicRawDepth: case kPublicRawPrivate: case kPublicRaw10: case kPublicRaw12: case kPublicRaw14: case kPublicDepth16: case kPublicDepthPointCloud: case kBufferY8:
+    case kPublicHeic: case kPublicDepthJpeg: case kPublicRawDepth10: return 1;
     case kBufferImplementationDefined: return 0;  // AIMAGE_FORMAT_PRIVATE
     default: return -1;
   }
@@ -187,119 +136,48 @@ struct CropRect {  // AImageCropRect
 };
 
 // AImage. The reader's lock guards it.
-struct Image {
+struct Image : TakenImage {
   std::shared_ptr<Reader> reader;
-  std::shared_ptr<HardwareBuffer> buffer;  // null once closed
-  int32_t format = 0, planes = 0, width = 0, height = 0;
-  int64_t timestamp = 0;
-  int32_t data_space = 0, transform = 0;
-  bool locked = false;
+  int32_t format = 0, planes = 0;
 };
 
 // AImageReader.
-struct Reader final : ImageConsumer, std::enable_shared_from_this<Reader> {
+struct Reader final : ImageQueue, std::enable_shared_from_this<Reader> {
   Reader(int32_t w, int32_t h, uint32_t f, uint64_t u, int32_t max)
-      : width(w), height(h), format(f), hal(hal_format(f)), usage(u), max_images(max), planes(planes_of(f)), space(default_space(f)) {}
+      : ImageQueue(w, h, hal_format(f), u, max, default_data_space(f)), format(f), planes(planes_of(f)) {}
 
-  // --- The producers' side ---
-
-  bool default_size(int32_t& w, int32_t& h) override {
-    std::lock_guard<std::mutex> guard(lock);
-    w = width, h = height;
-    return open;
-  }
-  int32_t window_format() override {
-    return hal == kBufferRgbx8888 || hal == kBufferRgb565 ? int32_t(hal) : int32_t(kBufferRgba8888);
-  }
-
-  std::function<void(rt::Runtime&)> queue_image(QueuedImage image) override {
-    std::lock_guard<std::mutex> guard(lock);
-    if (!open || !image.pixels || image.width <= 0 || image.height <= 0) return nullptr;
-    // A producer that does not wait for room sees its last image replaced: nobody is told (onFrameReplaced).
-    if (queue.size() >= room() && queue.back().droppable) {
-      queue.back() = std::move(image);
-      return nullptr;
-    }
-    queue.push_back(std::move(image));
+  std::function<void(rt::Runtime&)> available() override {
     if (listener.available) callbacks->post([call = listener, this] { call.available(call.context, this); });
     return nullptr;
   }
-
-  bool has_room(int64_t nanos) override {
-    std::unique_lock<std::mutex> guard(lock);
-    return taken.wait_for(guard, std::chrono::nanoseconds(nanos), [&] { return !open || queue.size() < room(); });
+  void removed(std::shared_ptr<HardwareBuffer> buffer) override {
+    if (!removed_listener.removed) return;
+    callbacks->post([call = removed_listener, this, buffer = std::move(buffer)] { call.removed(call.context, this, buffer.get()); });
   }
 
   // --- The application's side, with the lock ---
 
-  size_t room() const { return size_t(std::max(max_images, 2)); }
-
   int32_t acquire(Image** out) {
     *out = nullptr;
-    if (int32_t(images.size()) >= max_images) {
-      log::warn(kTag, "Unable to acquire a lockedBuffer, very likely client tries to lock more than maxImages buffers");
-      return kMaxImagesAcquired;
-    }
-    if (queue.empty()) return kNoBufferAvailable;
-    const QueuedImage from = std::move(queue.front());
-    queue.pop_front();
-    taken.notify_all();
-    auto buffer = take_buffer(uint32_t(from.width), uint32_t(from.height));
-    if (!buffer) return kErrorUnknown;
-    const bool yuv = buffer->layout.yuv;
-    {
-      std::lock_guard<std::mutex> copying(buffer->copying);
-      if (from.pixels->data.size() < size_t(from.width) * size_t(from.height) || !set_buffer_rgba(*buffer, from.pixels->data.data(), true)) {
-        log::error(kTag, "[AnyAndroid] image RGBA sans conversion vers le format " + std::to_string(hal));
-        give_back(buffer);
-        return kErrorUnknown;
-      }
-    }
     auto image = std::make_unique<Image>();
+    switch (take(*image)) {
+      case Taken::kTooMany:
+        log::warn(kTag, "Unable to acquire a lockedBuffer, very likely client tries to lock more than maxImages buffers");
+        return kMaxImagesAcquired;
+      case Taken::kNothing: return kNoBufferAvailable;
+      case Taken::kFailed: return kErrorUnknown;
+      case Taken::kImage: break;
+    }
     image->reader = shared_from_this();
-    image->format = int32_t(buffer->description.format), image->planes = planes;
-    image->width = from.width, image->height = from.height;
-    image->timestamp = from.timestamp, image->transform = int32_t(from.transform);
-    image->data_space = yuv ? kSpaceJfif : from.data_space ? from.data_space : space;  // what the pixels were written as
-    buffer->data_space = image->data_space;
-    image->buffer = std::move(buffer);
+    image->format = int32_t(image->buffer->description.format), image->planes = planes;
     images.push_back(image.get());
     *out = image.release();
     return kOk;
   }
 
-  // One of the reader's buffers nobody has: the one given back first, or a new one.
-  std::shared_ptr<HardwareBuffer> take_buffer(uint32_t w, uint32_t h) {
-    // A PRIVATE reader gets what its producer makes: RGBA pictures.
-    BufferDescription d{w, h, 1, hal == kBufferImplementationDefined ? uint32_t(kBufferRgba8888) : hal, usage, 0, 0, 0};
-    for (size_t i = 0; i < free.size();) {
-      const BufferDescription& had = free[i]->description;
-      if (had.width == w && had.height == h && had.format == d.format && had.usage == d.usage) {
-        auto buffer = std::move(free[i]);
-        free.erase(free.begin() + ptrdiff_t(i));
-        return buffer;
-      }
-      remove_buffer(std::move(free[i]));  // of another size or format: the queue frees its slot
-      free.erase(free.begin() + ptrdiff_t(i));
-    }
-    HardwareBuffer* b = nullptr;
-    if (allocate_buffer(d, &b) != 0) return nullptr;
-    auto buffer = hold_buffer(b);
-    release_buffer(b);
-    return buffer;
-  }
-  void give_back(std::shared_ptr<HardwareBuffer> buffer) { free.push_back(std::move(buffer)); }
-  void remove_buffer(std::shared_ptr<HardwareBuffer> buffer) {
-    if (!removed_listener.removed) return;
-    callbacks->post([call = removed_listener, this, buffer = std::move(buffer)] { call.removed(call.context, this, buffer.get()); });
-  }
-
   // AImage::close.
-  void release(Image& image) {
-    if (!image.buffer) return;
-    if (open) give_back(std::move(image.buffer));
-    image.buffer = nullptr;
-    image.locked = false;
+  void release_image(Image& image) {
+    release(image);
     images.erase(std::remove(images.begin(), images.end(), &image), images.end());
   }
 
@@ -308,33 +186,23 @@ struct Reader final : ImageConsumer, std::enable_shared_from_this<Reader> {
     {
       std::lock_guard<std::mutex> guard(lock);
       if (!open) return;
-      open = false;
       listener = {};
       removed_listener = {};
       its_window = std::exchange(window, nullptr);
     }
-    taken.notify_all();
+    abandon();
     callbacks->stop();
     {
       std::lock_guard<std::mutex> guard(lock);
-      while (!images.empty()) release(*images.back());  // the application still deletes the AImage
-      queue.clear();
-      free.clear();
+      while (!images.empty()) release_image(*images.back());  // the application still deletes the AImage
     }
     release_native_window(its_window);
   }
 
-  std::mutex lock;
-  std::condition_variable taken;
-  bool open = true;
-  int32_t width, height;
-  uint32_t format, hal;
-  uint64_t usage;
-  int32_t max_images, planes, space;
-  void* window = nullptr;  // one reference
-  std::deque<QueuedImage> queue;
-  std::vector<Image*> images;                          // acquired
-  std::vector<std::shared_ptr<HardwareBuffer>> free;  // the first given back first
+  uint32_t format;
+  int32_t planes;
+  void* window = nullptr;      // one reference
+  std::vector<Image*> images;  // acquired
   ImageListener listener{};
   RemovedListener removed_listener{};
   std::shared_ptr<CallbackThread> callbacks = std::make_shared<CallbackThread>();
@@ -422,7 +290,7 @@ int32_t AA_SYSV ir_acquire_latest_async(Reader* r, Image** out, int32_t* fence) 
   Image* last = nullptr;
   if (const int32_t status = r->acquire(&last)) return status;
   for (Image* next = nullptr; r->acquire(&next) == kOk;) {
-    r->release(*last);
+    r->release_image(*last);
     delete last;
     last = next;
   }
@@ -454,7 +322,7 @@ int32_t AA_SYSV ir_set_usage(Reader* r, uint64_t usage) {
 int32_t AA_SYSV ir_set_max_images(Reader* r, int32_t max_images) {
   if (!r) return invalid("AImageReader_setMaxImages");
   std::lock_guard<std::mutex> guard(r->lock);
-  if (max_images < int32_t(r->images.size())) return invalid("AImageReader_setMaxImages");
+  if (max_images < r->taken_count) return invalid("AImageReader_setMaxImages");
   if (max_images < 1 || max_images > kBufferSlots) return kErrorUnknown;
   r->max_images = max_images;
   return kOk;
@@ -489,7 +357,7 @@ void AA_SYSV im_delete_async(Image* image, int32_t fence) {
   }
   {
     std::lock_guard<std::mutex> guard(image->reader->lock);
-    image->reader->release(*image);
+    image->reader->release_image(*image);
   }
   delete image;  // may end the reader
 }

@@ -759,6 +759,11 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-tone-generator CODE 0 GOLDEN host-tone-generator.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --audio-summary ${S}/hello-dex.apk aa.host.ToneProbe)
+      # ImageReader (ImageReaderProbe): pictures drawn by a Canvas, read back plane by plane in five formats; those that
+      # wait, the limit on those acquired, an image detached, a closed image and a closed reader.
+      aa_e2e(host-image-reader CODE 0 GOLDEN host-image-reader.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/hello-dex.apk aa.host.ImageReaderProbe)
       # MediaMetadataRetriever and ThumbnailUtils (RetrieverProbe), from platform-demo: the tags and covers of a video
       # and of a song whose texts are in an old encoding, a descriptor with an offset, a MediaDataSource, the
       # errors; then the pictures by time, by number, scaled, in RGB_565, turned as the file says (skipped without
