@@ -303,18 +303,23 @@ int queries(void) {
   CHECK(!memcmp(query, "\x12\x34\x56\x78\x9a\xbc", 6) && ns_get32(query + 2) == 0x56789abc);
   __res_nclose(&g_state);
 
-  // The end, then nobody: refused.
+  // The end, then nobody: refused. Windows does not always say it (nor does Linux, past icmp_ratelimit): asked again then.
   const int fd = socket(AF_INET, DATAGRAM, 0);
   CHECK(connect(fd, &address, sizeof address) == 0 && send(fd, "x", 1, 0) == 1 && pthread_join(thread, &ended) == 0 && ended == NULL);
   close(g_datagrams), close(g_streams);
-  CHECK(send(fd, "x", 1, 0) == 1);
   struct pollfd wait = {fd, 1, 0};
-  poll(&wait, 1, 1000);
+  for (int tries = 0;; ++tries) {
+    CHECK(tries < 50 && send(fd, "x", 1, 0) == 1);
+    if (poll(&wait, 1, 200) == 1) break;
+  }
   errno = 0;
   CHECK(recv(fd, query, sizeof query, 0) == -1 && errno == ECONNREFUSED);
-  g_state.retry = 1;
-  errno = 0;
-  CHECK(__res_nquery(&g_state, "small.test", 1, A, out, sizeof out) == -1 && h_errno == 2 && errno == ECONNREFUSED);  // TRY_AGAIN
+  g_state.retry = g_state.retrans = 1;
+  for (int tries = 0;; ++tries) {
+    errno = 0;
+    CHECK(tries < 10 && __res_nquery(&g_state, "small.test", 1, A, out, sizeof out) == -1 && h_errno == 2);  // TRY_AGAIN
+    if (errno == ECONNREFUSED) break;
+  }
   // connect(AF_UNSPEC): no peer any more.
   const struct sockaddr_in none = {AF_UNSPEC, 0, 0, {0}};
   CHECK(connect(fd, &none, sizeof none) == 0);
