@@ -514,7 +514,8 @@ TEST(media_video_filters) {
   const bool avx2 = __builtin_cpu_supports("avx2");
   if (!__builtin_cpu_supports("ssse3")) return;
   vpx_dsp_rtcd();  // the C version of two directions calls the others through it
-  constexpr int kStride = 96, kRows = 80, kAt = 8 * kStride + 8;
+  // The block is on a multiple of 16, as in a decoder's picture: the versions for 16 pixels and more store aligned.
+  constexpr int kStride = 96, kRows = 80, kAt = 8 * kStride + 16;
   std::minstd_rand noise(9);
   std::vector<uint8_t> in(kStride * kRows), before(in.size());
   std::vector<uint16_t> high_in(in.size()), high_before(in.size());
@@ -532,6 +533,7 @@ TEST(media_video_filters) {
           for (const auto& [w, h] : {std::pair{4, 4}, {4, 8}, {8, 4}, {8, 16}, {16, 8}, {32, 32}, {64, 64}}) {
             const auto run = [&](Convolve* f) {
               std::vector<uint8_t> out = before;
+              CHECK_EQ(reinterpret_cast<uintptr_t>(out.data() + kAt) % 16, uintptr_t(0));  // not every compiler's code minds
               f(in.data() + kAt, kStride, out.data() + kAt, kStride, filter, at, 16, 16 - at, 16, w, h);
               return out;
             };

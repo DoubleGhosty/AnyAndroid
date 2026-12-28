@@ -236,6 +236,9 @@ Pièges connus :
 - **AVX2 sous Windows** : GCC n'aligne pas la pile à 32 octets (bogue 54412). Les fichiers AVX2 de libvpx sont assemblés
   avec `-Wa,-muse-unaligned-vector-move` ; sans cela, plantage au hasard. `VPX_SIMD_CAPS=0` force le C, `0x3f` coupe AVX2.
   Sa configuration se régénère par `runtime/third_party/libvpx/config/x86_64/generate.py`.
+- **Accès alignés** : le GCC de MSYS2 16.2.0-6 (ce poste) remplace tout accès SSE aligné par un accès non aligné ; le
+  16.2.0-9 (la CI) ne le fait plus. Une adresse mal alignée passe donc ici et plante là-bas (28 décembre, un test des
+  filtres de libvpx). Pour voir la même chose : `cmake -DCMAKE_C_FLAGS=-malign-vector-insn` dans un dossier à part.
 - **`flush` d'un décodeur** : `media::drop_decoded`, jamais `pending.clear()` : un changement de format n'est annoncé
   qu'une fois.
 - **D8 et `--classpath`** : lui donner une archive, pas un dossier (10 s au lieu de 6 min).
