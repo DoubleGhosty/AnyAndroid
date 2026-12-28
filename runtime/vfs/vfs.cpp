@@ -2023,6 +2023,10 @@ void mount_application(Vfs& vfs, const LayoutOptions& o) {
   vfs.mount("/data/misc_de", host_mount(app / "misc_de", false));
   // /data/misc: the system's own state (keystore2's keys, /data/misc/keystore).
   vfs.mount("/data/misc", host_mount(app / "misc", false));
+  {
+    std::error_code ec;  // vold_prepare_subdirs; not created: the backup fails, as without it
+    std::filesystem::create_directories(app / "misc_ce" / "0" / "checkin", ec);
+  }
   vfs.mount("/data/misc_ce", host_mount(app / "misc_ce", false));
   // The shared storage: one for the device, whose applications share their photos and documents.
   // Also under the names the media provider uses: the file system below FUSE (/data/media), and

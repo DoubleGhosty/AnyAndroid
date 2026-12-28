@@ -3,6 +3,8 @@ package android.os;
 public class Handler {
   public Handler(Looper looper) {}
 
+  public void handleMessage(Message msg) {}
+
   public final Looper getLooper() {
     throw new RuntimeException("stub");
   }

@@ -332,6 +332,14 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
       ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
            ${AA_GMS_CORE} aa.host.ProcessLauncher com.google.android.gms --probe aa.host.GcmProbe
            --action com.android.settings.action.EXTRA_SETTINGS)
+    # An application asks GmsCore for a Cloud Messaging token (fcm-demo, FcmProbe), for a Firebase
+    # project that does not exist: Firebase refuses the key, then Google's registration server, which
+    # knows the device once it has checked in, the missing authorization (FIS_AUTH_ERROR).
+    aa_e2e(net-fcm-refused CODE 0
+      MATCH "fcm : Firebase refuse \\(400\\), API key not valid.*fcm : jeton demandé à GmsCore.*fcm : jeton refusé, FIS_AUTH_ERROR"
+      ARGS exec --system-server --push ${E}/data/fcm-no-project.json=/data/local/tmp/google-services.json
+           --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+           ${S}/fcm-demo.apk aa.host.ProcessLauncher dev.anyandroid.fcm --probe aa.host.FcmProbe)
   endif()
   # With a system_server of its own (ADR-012 M2e): GmsCore restarting itself ("Module config
   # changed, forcing restart") no longer ends the run.
@@ -1860,7 +1868,7 @@ add_test(NAME fuzz-hello-exec COMMAND aa_fuzz ${S}/hello-dex.apk 3000 3 Lcom/any
 # probes' waits): the first process plus its children, as their runs show (GmsCore in a single
 # process, many threads busy, counts for two).
 foreach(spec
-    "e2e-process-gmscore-add-account 4" "e2e-process-gmscore-add-account-single-process 4" "e2e-net-gmscore-fcm 4" "e2e-process-gmscore-settings 3"
+    "e2e-process-gmscore-add-account 4" "e2e-process-gmscore-add-account-single-process 4" "e2e-net-gmscore-fcm 4" "e2e-net-fcm-refused 5" "e2e-process-gmscore-settings 3"
     "e2e-process-gmscore-people-schema 3" "e2e-process-playstore-launch 6" "e2e-process-playstore-sign-in 6" "e2e-process-playstore-gmscore 6" "e2e-process-gmscore-signatures 2"
     "e2e-process-gmscore-cronet 2" "e2e-net-gmscore-cronet-quic 2" "e2e-process-microg-switch 2"
     "e2e-process-microg-login 2" "e2e-process-microg-accounts 2" "e2e-process-bind 2" "e2e-process-bind-webview 2"
@@ -1883,7 +1891,7 @@ endforeach()
 # alone). They never run together.
 get_property(aa_all_tests DIRECTORY PROPERTY TESTS)
 foreach(aa_test ${aa_all_tests})
-  if(aa_test MATCHES "gmscore|playstore")
+  if(aa_test MATCHES "gmscore|playstore|fcm")
     set_tests_properties(${aa_test} PROPERTIES RESOURCE_LOCK gmscore)
   endif()
 endforeach()

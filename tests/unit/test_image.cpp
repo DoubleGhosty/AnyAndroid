@@ -1608,6 +1608,9 @@ TEST(vfs_sandboxed_data_areas) {
   // Both Android paths of the private directory reach the same storage.
   v->write_file("/data/data/com.example.app/prefs.xml", bytes("<map/>"));
   CHECK_EQ(str(v->read_file("/data/user/0/com.example.app/prefs.xml")), std::string("<map/>"));
+  // GmsCore's checkin directory, which vold prepares.
+  v->write_file("/data/misc_ce/0/checkin/id", bytes("1"));
+  CHECK_EQ(str(v->read_file("/data/misc_ce/0/checkin/id")), std::string("1"));
   // Linux names Windows refuses are stored encoded and listed decoded.
   v->write_file("/data/local/tmp/aux:1?", bytes("x"));
   auto names = v->list("/data/local/tmp");

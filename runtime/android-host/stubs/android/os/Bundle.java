@@ -13,6 +13,12 @@ public final class Bundle {
 
   public void putString(String key, String value) {}
 
+  public Bundle getBundle(String key) {
+    throw new RuntimeException("stub");
+  }
+
+  public void putBundle(String key, Bundle value) {}
+
   public void putSerializable(String key, java.io.Serializable value) {}
 
   public java.io.Serializable getSerializable(String key) {
