@@ -1,14 +1,20 @@
 package aa.host.services;
 
 import aa.host.Reflect;
+import android.content.AttributionSource;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceAttributes;
 import android.media.AudioPlaybackConfiguration;
+import android.media.IAudioModeDispatcher;
 import android.media.IAudioService;
 import android.media.IPlaybackConfigDispatcher;
 import android.media.PlayerBase;
+import android.media.audiopolicy.AudioProductStrategy;
+import android.media.audiopolicy.AudioVolumeGroup;
 import android.os.Binder;
 import android.os.IBinder;
+import android.os.UserHandle;
+import android.view.KeyEvent;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -20,15 +26,25 @@ import java.util.Map;
  * process (PlayerBase: AudioTrack, MediaPlayer, SoundPool) register as with
  * PlaybackActivityMonitor: an id from AudioSystem.newAudioPlayerId, then their events (started,
  * paused, stopped) and attributes until they are released; AudioManager lists them and tells of
- * their changes.
+ * their changes. The volumes and the ringer mode are {@link StreamVolumes}', the mode of a call {@link AudioModes}'.
  */
 public final class AudioService extends IAudioService.Stub {
   private final PackageService packages;
+  final StreamVolumes volumes;
+  private final AudioModes modes;
 
   public AudioService(PackageService packages) {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
+    this.volumes = new StreamVolumes(packages);
+    this.modes = new AudioModes(volumes, uid -> plays(uid, false));
     AudioPlaybackConfiguration.sPlayerDeathMonitor = this::forget;
+  }
+
+  /** The device has started: its volumes are set before its first sound, its ringer mode announced. */
+  static void systemReady() {
+    AudioService audio = (AudioService) android.os.ServiceManager.getService("audio");
+    audio.volumes.handler().post(audio.volumes::ensureReady);
   }
 
   /** Set by SystemUI on a phone; false until then, as in AudioService. */
@@ -74,6 +90,7 @@ public final class AudioService extends IAudioService.Stub {
   /** PlaybackActivityMonitor.trackPlayer: a new player interface id. */
   @Override
   public int trackPlayer(PlayerBase.PlayerIdCard pic) {
+    volumes.ensureReady();
     int piid = (Integer) Reflect.callStatic(Reflect.type("android.media.AudioSystem"), "newAudioPlayerId");
     AudioPlaybackConfiguration player =
         new AudioPlaybackConfiguration(pic, piid, Binder.getCallingUid(), Binder.getCallingPid());
@@ -146,8 +163,29 @@ public final class AudioService extends IAudioService.Stub {
   }
 
   private boolean granted(String permission) {
-    int uid = Binder.getCallingUid();
-    return uid == 0 || uid == 1000 || packages.checkUidPermission("android.permission." + permission, uid) == 0;
+    return volumes.granted(permission, Binder.getCallingUid());
+  }
+
+  /** What the real Stub's checks throw (@EnforcePermission, PermissionEnforcer.enforcePermissionAnyOf). */
+  private void enforceAnyOf(String... permissions) {
+    StringBuilder names = new StringBuilder();
+    for (String p : permissions) {
+      if (granted(p)) return;
+      names.append(names.length() == 0 ? "" : ", ").append("android.permission.").append(p);
+    }
+    throw new SecurityException("Access denied, requires: " + (permissions.length == 1 ? names : "anyOf={" + names + "}"));
+  }
+
+  /** PlaybackActivityMonitor.isPlaybackActiveForUid; as in a call: USAGE_VOICE_COMMUNICATION and its signalling. */
+  private boolean plays(int uid, boolean voice) {
+    synchronized (players) {
+      for (AudioPlaybackConfiguration p : players.values()) {
+        if (!p.isActive() || p.getClientUid() != uid) continue;
+        int usage = p.getAudioAttributes().getUsage();
+        if (!voice || usage == 2 || usage == 3) return true;
+      }
+    }
+    return false;
   }
 
   /** Every player, or anonymizeForPublicConsumption: the active ones, without what tells whose they are. */
@@ -175,6 +213,7 @@ public final class AudioService extends IAudioService.Stub {
   /** PlaybackActivityMonitor.dispatchPlaybackChange: each listener is told outside the locks. */
   private void playbackChanged(boolean released) {
     if (monitor != null) monitor.accept(configurations(true));
+    modes.onPlaybackChanged(uid -> plays(uid, true));
     List<PlaybackListener> to;
     synchronized (listeners) {
       if (listeners.isEmpty()) return;
@@ -247,11 +286,7 @@ public final class AudioService extends IAudioService.Stub {
 
   @Override
   public List<AudioDeviceAttributes> getDevicesForAttributes(AudioAttributes attributes) {
-    if (!granted("MODIFY_AUDIO_ROUTING") && !granted("QUERY_AUDIO_STATE")
-        && !granted("MODIFY_AUDIO_SETTINGS_PRIVILEGED")) {
-      throw new SecurityException("Access denied, requires: anyOf={android.permission.MODIFY_AUDIO_ROUTING, "
-          + "android.permission.QUERY_AUDIO_STATE, android.permission.MODIFY_AUDIO_SETTINGS_PRIVILEGED}");
-    }
+    enforceAnyOf("MODIFY_AUDIO_ROUTING", "QUERY_AUDIO_STATE", "MODIFY_AUDIO_SETTINGS_PRIVILEGED");
     return getDevicesForAttributesUnprotected(attributes);
   }
 
@@ -267,20 +302,51 @@ public final class AudioService extends IAudioService.Stub {
     return speaker();
   }
 
-  /** AudioManager.RINGER_MODE_NORMAL: the ringer mode is never changed here. */
+  // --- ringer mode ---
+
   @Override
   public int getRingerModeExternal() {
-    return 2;
+    return volumes.ringerMode(true);
   }
 
   @Override
   public int getRingerModeInternal() {
-    return 2;
+    return volumes.ringerMode(false);
   }
 
   @Override
   public boolean isValidRingerMode(int ringerMode) {
-    return ringerMode >= 0 && ringerMode <= 2;
+    return StreamVolumes.isValidRingerMode(ringerMode);
+  }
+
+  @Override
+  public void setRingerModeExternal(int ringerMode, String caller) {
+    if (volumes.blocked("setRingerMode", null, Binder.getCallingUid())) return;
+    volumes.setRingerModeExternal(ringerMode, caller);
+  }
+
+  /** enforceVolumeController. */
+  @Override
+  public void setRingerModeInternal(int ringerMode, String caller) {
+    if (!granted("STATUS_BAR_SERVICE")) {
+      throw new SecurityException("Only SystemUI can setRingerModeInternal: Neither user " + Binder.getCallingUid()
+          + " nor current process has android.permission.STATUS_BAR_SERVICE.");
+    }
+    volumes.setRingerMode(ringerMode, caller, false);
+  }
+
+  /** Without a vibrator (mHasVibrator): AudioManager.VIBRATE_SETTING_OFF, and setting it does nothing. */
+  @Override
+  public int getVibrateSetting(int vibrateType) {
+    return 0;
+  }
+
+  @Override
+  public void setVibrateSetting(int vibrateType, int vibrateSetting) {}
+
+  @Override
+  public boolean shouldVibrate(int vibrateType) {
+    return false;
   }
 
   @Override
@@ -308,38 +374,302 @@ public final class AudioService extends IAudioService.Stub {
     return AUDIOFOCUS_REQUEST_GRANTED;
   }
 
-  /** AudioService.MAX_STREAM_VOLUME and MIN_STREAM_VOLUME, by stream type (phone defaults). */
-  private static final int[] MAX_STREAM_VOLUME = {5, 7, 7, 15, 7, 7, 15, 7, 15, 15, 15, 15};
-  private static final int[] MIN_STREAM_VOLUME = {1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0};
+  // --- mode ---
 
-  private static int clampStream(int streamType) {
-    if (streamType < 0 || streamType >= MAX_STREAM_VOLUME.length) {
-      throw new IllegalArgumentException("Bad stream type " + streamType);
-    }
-    return streamType;
-  }
-
-  /** getMode: AudioManager.MODE_NORMAL, no call or communication in progress. */
+  @Override
   public int getMode() {
-    return 0;
+    return modes.mode();
   }
 
-  /** The stream's volume index: AudioSystem.DEFAULT_STREAM_VOLUME until a volume is set. */
+  @Override
+  public void setMode(int mode, IBinder cb, String callingPackage) {
+    modes.setMode(mode, cb);
+  }
+
+  @Override
+  public void registerModeDispatcher(IAudioModeDispatcher dispatcher) {
+    modes.register(dispatcher);
+  }
+
+  @Override
+  public void unregisterModeDispatcher(IAudioModeDispatcher dispatcher) {
+    modes.unregister(dispatcher);
+  }
+
+  /** mIsCallScreeningModeSupported: the audio HAL of a device without telephony does not have it. */
+  @Override
+  public boolean isCallScreeningModeSupported() {
+    return false;
+  }
+
+  @Override
+  public boolean isSpeakerphoneOn() {
+    return modes.isSpeakerOn();
+  }
+
+  @Override
+  public void setSpeakerphoneOn(IBinder cb, boolean on, AttributionSource attributionSource) {
+    if (attributionSource != null) modes.setSpeaker(cb, on);
+  }
+
+  /** mBtScoOnByApp: what an application said, for the applications that ask; there is no Bluetooth to turn on. */
+  private volatile boolean btScoOnByApp;
+
+  @Override
+  public boolean isBluetoothScoOn() {
+    return btScoOnByApp;
+  }
+
+  @Override
+  public void setBluetoothScoOn(boolean on) {
+    int uid = Binder.getCallingUid();
+    if (!volumes.mayChangeSettings(uid)) {
+      System.err.println("W/AudioService: Audio Settings Permission Denial: setBluetoothScoOn() from uid=" + uid);
+      return;
+    }
+    if (uid % 100000 >= 10000) btScoOnByApp = on;
+  }
+
+  // --- volumes ---
+
   @Override
   public int getStreamVolume(int streamType) {
-    int[] defaults = (int[]) Reflect.getStatic(Reflect.type("android.media.AudioSystem"),
-        "DEFAULT_STREAM_VOLUME");
-    return defaults[clampStream(streamType)];
+    return volumes.volume(streamType);
   }
 
   @Override
   public int getStreamMaxVolume(int streamType) {
-    return MAX_STREAM_VOLUME[clampStream(streamType)];
+    return volumes.max(streamType);
   }
 
   @Override
   public int getStreamMinVolume(int streamType) {
-    return MIN_STREAM_VOLUME[clampStream(streamType)];
+    return volumes.min(streamType);
+  }
+
+  @Override
+  public int getLastAudibleStreamVolume(int streamType) {
+    enforceAnyOf("QUERY_AUDIO_STATE");
+    return volumes.lastAudible(streamType);
+  }
+
+  @Override
+  public boolean isStreamMute(int streamType) {
+    return volumes.isMuted(streamType);
+  }
+
+  @Override
+  public boolean isStreamAffectedByMute(int streamType) {
+    return StreamVolumes.isAffectedByMute(streamType);
+  }
+
+  @Override
+  public boolean isStreamMutableByUi(int streamType) {
+    return StreamVolumes.isMutableByUi(streamType);
+  }
+
+  @Override
+  public boolean isStreamAffectedByRingerMode(int streamType) {
+    return volumes.isAffectedByRinger(streamType);
+  }
+
+  @Override
+  public int getStreamTypeAlias(int streamType) {
+    enforceAnyOf("MODIFY_AUDIO_SETTINGS_PRIVILEGED");
+    return volumes.aliasOf(streamType);
+  }
+
+  @Override
+  public int getUiSoundsStreamType() {
+    return volumes.aliasOf(StreamVolumes.SYSTEM);
+  }
+
+  /** config_handleVolumeAliasesUsingVolumeGroups is false. */
+  @Override
+  public boolean isVolumeControlUsingVolumeGroups() {
+    enforceAnyOf("MODIFY_AUDIO_SETTINGS_PRIVILEGED");
+    return false;
+  }
+
+  @Override
+  public void setStreamVolume(int streamType, int index, int flags, String callingPackage) {
+    setStreamVolumeWithAttribution(streamType, index, flags, callingPackage, null);
+  }
+
+  @Override
+  public void setStreamVolumeWithAttribution(int streamType, int index, int flags, String callingPackage, String attributionTag) {
+    if (volumes.blocked("setStreamVolume", callingPackage, Binder.getCallingUid())) return;
+    volumes.setByCaller(streamType, index, flags, callingPackage);
+  }
+
+  @Override
+  public void adjustStreamVolume(int streamType, int direction, int flags, String callingPackage) {
+    adjustStreamVolumeWithAttribution(streamType, direction, flags, callingPackage, null);
+  }
+
+  @Override
+  public void adjustStreamVolumeWithAttribution(int streamType, int direction, int flags, String callingPackage,
+      String attributionTag) {
+    if (volumes.blocked("adjustStreamVolume", callingPackage, Binder.getCallingUid())) return;
+    volumes.adjustByCaller(streamType, direction, flags, callingPackage);
+  }
+
+  /** AudioManager.adjustVolume: to the media session that plays, else to the stream that is heard. */
+  @Override
+  public void adjustVolume(int direction, int flags) {
+    adjustThroughSessions("adjustVolume", StreamVolumes.USE_DEFAULT_STREAM_TYPE, direction, flags);
+  }
+
+  @Override
+  public void adjustSuggestedStreamVolume(int direction, int suggestedStreamType, int flags) {
+    adjustThroughSessions("adjustSuggestedStreamVolume", suggestedStreamType, direction, flags);
+  }
+
+  /** To MediaSessionManager.dispatchAdjustVolume, with the caller's own uid and package for its app operation. */
+  private void adjustThroughSessions(String method, int stream, int direction, int flags) {
+    int uid = Binder.getCallingUid();
+    if (volumes.blocked(method, null, uid)) return;
+    String[] own = packages.getPackagesForUid(uid);
+    String caller = own == null || own.length == 0 ? "android" : own[0];
+    MediaSessionService sessions = (MediaSessionService) android.os.ServiceManager.getService("media_session");
+    sessions.adjustVolume(caller, caller, Binder.getCallingPid(), uid, false, stream, direction, flags, false);
+  }
+
+  private static final int SYSTEM_UID = 1000;
+
+  private static void enforceSystem() {
+    if (Binder.getCallingUid() != SYSTEM_UID) throw new SecurityException("Should only be called from system process");
+  }
+
+  @Override
+  public void adjustSuggestedStreamVolumeForUid(int streamType, int direction, int flags, String packageName, int uid, int pid,
+      UserHandle userHandle, int targetSdkVersion) {
+    enforceSystem();
+    volumes.adjustSuggested(direction, streamType, flags, packageName, uid);
+  }
+
+  @Override
+  public void adjustStreamVolumeForUid(int streamType, int direction, int flags, String packageName, int uid, int pid,
+      UserHandle userHandle, int targetSdkVersion) {
+    enforceSystem();
+    volumes.adjust(streamType, direction, flags, packageName, uid);
+  }
+
+  @Override
+  public void setStreamVolumeForUid(int streamType, int index, int flags, String packageName, int uid, int pid,
+      UserHandle userHandle, int targetSdkVersion) {
+    enforceSystem();
+    volumes.set(streamType, index, flags, packageName, uid);
+  }
+
+  /** A volume key without a session to receive it: on the press; no television, whose steps go to an amplifier. */
+  @Override
+  public void handleVolumeKey(KeyEvent event, boolean isOnTv, String callingPackage, String caller) {
+    if (event.getAction() != 0) return;
+    int direction;
+    switch (event.getKeyCode()) {
+      case 24:  // KEYCODE_VOLUME_UP
+        direction = StreamVolumes.ADJUST_RAISE;
+        break;
+      case 25:  // KEYCODE_VOLUME_DOWN
+        direction = StreamVolumes.ADJUST_LOWER;
+        break;
+      case 164:  // KEYCODE_VOLUME_MUTE
+        if (event.getRepeatCount() != 0) return;
+        direction = StreamVolumes.ADJUST_TOGGLE_MUTE;
+        break;
+      default:
+        System.err.println("E/AudioService: Invalid key code " + event.getKeyCode() + " sent by " + callingPackage);
+        return;
+    }
+    volumes.adjustSuggested(direction, StreamVolumes.USE_DEFAULT_STREAM_TYPE,
+        StreamVolumes.FLAG_SHOW_UI | StreamVolumes.FLAG_PLAY_SOUND | StreamVolumes.FLAG_FROM_KEY, callingPackage, Binder.getCallingUid());
+  }
+
+  @Override
+  public boolean isMasterMute() {
+    return (Boolean) Reflect.callStatic(Reflect.type("android.media.AudioSystem"), "getMasterMute");
+  }
+
+  // --- volumes by attributes and by group ---
+
+  @Override
+  public int getVolumeGroupIdForAttributes(AudioAttributes attributes, int zoneId) {
+    enforceAnyOf("MODIFY_AUDIO_ROUTING", "QUERY_AUDIO_STATE", "MODIFY_AUDIO_SETTINGS_PRIVILEGED");
+    java.util.Objects.requireNonNull(attributes, "Audio attributes must not be null");
+    // getVolumeGroupIdForAudioAttributes asks this service for the strategies.
+    long token = Binder.clearCallingIdentity();
+    try {
+      return AudioProductStrategy.getVolumeGroupIdForAudioAttributes(attributes, zoneId, true);
+    } finally {
+      Binder.restoreCallingIdentity(token);
+    }
+  }
+
+  @Override
+  public List<AudioVolumeGroup> getAudioVolumeGroups() {
+    enforceAnyOf("MODIFY_AUDIO_SETTINGS_PRIVILEGED", "MODIFY_AUDIO_ROUTING");
+    return StreamVolumes.groups();
+  }
+
+  @Override
+  public List<AudioProductStrategy> getAudioProductStrategies(boolean filterInternal) {
+    enforceAnyOf("MODIFY_AUDIO_ROUTING", "QUERY_AUDIO_STATE", "MODIFY_AUDIO_SETTINGS_PRIVILEGED");
+    ArrayList<AudioProductStrategy> all = new ArrayList<>();
+    AudioProductStrategy.native_list_audio_product_strategies(all);
+    return filterInternal ? AudioProductStrategy.filterNonInternalStrategies(all) : all;
+  }
+
+  private static int groupStream(int groupId) {
+    int stream = StreamVolumes.streamOfGroup(groupId);
+    if (stream == -1) System.err.println("E/AudioService: no volume group found for id " + groupId);
+    return stream;
+  }
+
+  @Override
+  public void setVolumeGroupVolumeIndex(int groupId, int index, int flags, String callingPackage, String attributionTag) {
+    enforceAnyOf("MODIFY_AUDIO_SETTINGS_PRIVILEGED", "MODIFY_AUDIO_ROUTING");
+    int stream = groupStream(groupId);
+    if (stream != -1) volumes.set(stream, index, flags, callingPackage, Binder.getCallingUid());
+  }
+
+  @Override
+  public int getVolumeGroupVolumeIndex(int groupId) {
+    enforceAnyOf("MODIFY_AUDIO_SETTINGS_PRIVILEGED", "MODIFY_AUDIO_ROUTING");
+    int stream = groupStream(groupId);
+    return stream == -1 ? 0 : volumes.volume(stream);
+  }
+
+  @Override
+  public int getVolumeGroupMaxVolumeIndex(int groupId) {
+    enforceAnyOf("MODIFY_AUDIO_SETTINGS_PRIVILEGED", "MODIFY_AUDIO_ROUTING");
+    int stream = groupStream(groupId);
+    return stream == -1 ? 0 : volumes.max(stream);
+  }
+
+  @Override
+  public int getVolumeGroupMinVolumeIndex(int groupId) {
+    enforceAnyOf("MODIFY_AUDIO_SETTINGS_PRIVILEGED", "MODIFY_AUDIO_ROUTING");
+    int stream = groupStream(groupId);
+    return stream == -1 ? 0 : volumes.min(stream);
+  }
+
+  @Override
+  public int getLastAudibleVolumeForVolumeGroup(int groupId) {
+    enforceAnyOf("QUERY_AUDIO_STATE");
+    int stream = groupStream(groupId);
+    return stream == -1 ? 0 : volumes.lastAudible(stream);
+  }
+
+  @Override
+  public boolean isVolumeGroupMuted(int groupId) {
+    int stream = groupStream(groupId);
+    return stream != -1 && volumes.isMuted(stream);
+  }
+
+  @Override
+  public void adjustVolumeGroupVolume(int groupId, int direction, int flags, String callingPackage) {
+    volumes.adjustGroup(groupId, direction, flags, callingPackage);
   }
 
   /** Registered by SystemUI on a phone: none here, Ringtone plays with a local player. */

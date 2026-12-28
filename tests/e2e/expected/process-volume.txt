@@ -1,0 +1,23 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+volume : premier démarrage : musique 5/15, alarme 6, sonnerie 5, appel 4/15, mode de sonnerie 2
+volume : diffusion conservée : sonnerie 2
+volume : entendu : 15 -> 16384, 10 -> 3104, 5 -> 387, 1 -> 36, 0 -> 0, 15 -> 16384
+volume : prévenu : volume 3 5->15, volume 3 15->10, volume 3 10->5, volume 3 5->1, muet 3 true, volume 3 1->0, volume 3 0->15, muet 3 false
+volume : un autre flux : alarme 3, au moins 1, musique toujours 16384
+volume : pas à pas : 14, muet true 0 -> 0, rendu 14 -> 11632
+volume : appel sans son : ignoré, 4
+volume : flux inconnu : refusé (Bad stream type 42)
+volume : groupes : refusé (Access denied, requires: anyOf={android.permission.MODIFY_AUDIO_SETTINGS_PRIVILEGED, android.permission.MODIFY_AUDIO_ROUTING})
+volume : touches : volume 3 14->13, volume 3 13->14, muet 3 true, muet 3 false
+volume : session : volume 3 14->13, volume 3 13->8, lu 8
+volume : route : 8, puis 6
+volume : mode : appel ignoré 0, communication 3 3, haut-parleur true, normal 0 0, haut-parleur false, oreillette Bluetooth false
+volume : sonnerie : 5 -> 6017, silence refusé (Not allowed to change Do Not Disturb state), vibreur 0 sonnerie 0, 0 -> 0, retour refusé (Not allowed to change Do Not Disturb state)
+boucle principale quittée

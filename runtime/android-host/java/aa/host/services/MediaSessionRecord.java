@@ -32,8 +32,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * queue, extras), what the controllers read and are told of ({@link Controller}, on the handler of the service), and
  * their orders, given to the application's callback.
  *
- * Not done: the content: pictures of the metadata are not checked against the application's grants
- * (sanitizeMediaMetadata), the volume of the device is not changed by a controller of a local session.
+ * Not done: pictures of the metadata are not checked against the application's grants
+ * (sanitizeMediaMetadata).
  */
 final class MediaSessionRecord {
   /** PlaybackInfo.PLAYBACK_TYPE_LOCAL and _REMOTE, VolumeProvider.VOLUME_CONTROL_FIXED and _ABSOLUTE. */
@@ -156,6 +156,41 @@ final class MediaSessionRecord {
 
   boolean isPlaybackTypeLocal() {
     return volumeType == PLAYBACK_TYPE_LOCAL;
+  }
+
+  boolean canHandleVolumeKey() {
+    return isPlaybackTypeLocal() || volumeControlType != VOLUME_CONTROL_FIXED;
+  }
+
+  /**
+   * adjustVolume: of a local session the stream of its sound (with useSuggested, from a key, the one that is heard if it
+   * plays nothing), of a remote one what its application makes of it.
+   */
+  void adjustVolume(String caller, String opPackageName, int pid, int uid, boolean asSystemService, int direction, int flags,
+      boolean useSuggested) {
+    int flagPlaySound = flags & StreamVolumes.FLAG_PLAY_SOUND;
+    int kept = checkPlaybackActiveState(true) ? flags & ~flagPlaySound : flags;
+    if (isPlaybackTypeLocal()) {
+      int stream = volumeStream();
+      String by = asSystemService ? "android" : opPackageName;
+      int byUid = asSystemService ? SYSTEM_UID : uid;
+      StreamVolumes volumes = service.audio.volumes;
+      handler.post(() -> MediaSessionService.changeVolume(() -> {
+        if (!useSuggested) {
+          volumes.adjust(stream, direction, kept, by, byUid);
+        } else if (StreamVolumes.isStreamActive(stream)) {
+          volumes.adjustSuggested(direction, stream, kept, by, byUid);
+        } else {
+          volumes.adjustSuggested(direction, StreamVolumes.USE_DEFAULT_STREAM_TYPE, kept | flagPlaySound, by, byUid);
+        }
+      }));
+      return;
+    }
+    // Muting (AudioManager.ADJUST_MUTE, UNMUTE, TOGGLE_MUTE) is not for remote playback.
+    if (volumeControlType == VOLUME_CONTROL_FIXED || Math.abs(direction) > 1 || isClosed()) return;
+    tell("onAdjustVolume", () -> callback.onAdjustVolume(asSystemService ? "android" : caller,
+        asSystemService ? android.os.Process.myPid() : pid, asSystemService ? SYSTEM_UID : uid, direction));
+    showVolume((optimisticVolume < 0 ? currentVolume : optimisticVolume) + direction);
   }
 
   Receiver mediaButtonReceiver() {
@@ -536,19 +571,17 @@ final class MediaSessionRecord {
     }
 
     public void adjustVolume(String caller, String opPackageName, int direction, int volumeFlags) {
-      if (isPlaybackTypeLocal()) {
-        System.err.println("W/MediaSessionRecord: [AnyAndroid] volume de l'appareil : non fait");
-        return;
-      }
-      // Muting (AudioManager.ADJUST_MUTE, UNMUTE, TOGGLE_MUTE) is not for remote playback.
-      if (volumeControlType == VOLUME_CONTROL_FIXED || Math.abs(direction) > 1) return;
-      order("onAdjustVolume", () -> callback.onAdjustVolume(caller, pid(), uid(), direction));
-      showVolume((optimisticVolume < 0 ? currentVolume : optimisticVolume) + direction);
+      if (isClosed()) return;
+      MediaSessionRecord.this.adjustVolume(caller, opPackageName, pid(), uid(), false, direction, volumeFlags, false);
     }
 
     public void setVolumeTo(String caller, String opPackageName, int value, int volumeFlags) {
+      if (isClosed()) return;
       if (isPlaybackTypeLocal()) {
-        System.err.println("W/MediaSessionRecord: [AnyAndroid] volume de l'appareil : non fait");
+        int stream = volumeStream();
+        int uid = uid();
+        handler.post(() -> MediaSessionService.changeVolume(
+            () -> service.audio.volumes.set(stream, value, volumeFlags, opPackageName, uid)));
         return;
       }
       if (volumeControlType != VOLUME_CONTROL_ABSOLUTE) return;

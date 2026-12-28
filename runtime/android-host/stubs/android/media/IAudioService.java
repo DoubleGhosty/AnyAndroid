@@ -43,5 +43,51 @@ public interface IAudioService {
   void unregisterPlaybackCallback(IPlaybackConfigDispatcher pcdb);
   java.util.List getActiveRecordingConfigurations();
   boolean isBluetoothA2dpOn();
+  int getMode();
+  void setMode(int mode, android.os.IBinder cb, String callingPackage);
+  void registerModeDispatcher(IAudioModeDispatcher dispatcher);
+  void unregisterModeDispatcher(IAudioModeDispatcher dispatcher);
+  boolean isCallScreeningModeSupported();
+  boolean isSpeakerphoneOn();
+  void setSpeakerphoneOn(android.os.IBinder cb, boolean on, android.content.AttributionSource attributionSource);
+  boolean isBluetoothScoOn();
+  void setBluetoothScoOn(boolean on);
+  void setRingerModeExternal(int ringerMode, String caller);
+  void setRingerModeInternal(int ringerMode, String caller);
+  int getVibrateSetting(int vibrateType);
+  void setVibrateSetting(int vibrateType, int vibrateSetting);
+  boolean shouldVibrate(int vibrateType);
+  void setStreamVolume(int streamType, int index, int flags, String callingPackage);
+  void setStreamVolumeWithAttribution(int streamType, int index, int flags, String callingPackage, String attributionTag);
+  void setStreamVolumeForUid(int streamType, int index, int flags, String packageName, int uid, int pid,
+      android.os.UserHandle userHandle, int targetSdkVersion);
+  void adjustStreamVolume(int streamType, int direction, int flags, String callingPackage);
+  void adjustStreamVolumeWithAttribution(int streamType, int direction, int flags, String callingPackage, String attributionTag);
+  void adjustStreamVolumeForUid(int streamType, int direction, int flags, String packageName, int uid, int pid,
+      android.os.UserHandle userHandle, int targetSdkVersion);
+  void adjustVolume(int direction, int flags);
+  void adjustSuggestedStreamVolume(int direction, int suggestedStreamType, int flags);
+  void adjustSuggestedStreamVolumeForUid(int streamType, int direction, int flags, String packageName, int uid, int pid,
+      android.os.UserHandle userHandle, int targetSdkVersion);
+  void handleVolumeKey(android.view.KeyEvent event, boolean isOnTv, String callingPackage, String caller);
+  int getLastAudibleStreamVolume(int streamType);
+  boolean isStreamMute(int streamType);
+  boolean isStreamAffectedByMute(int streamType);
+  boolean isStreamMutableByUi(int streamType);
+  boolean isStreamAffectedByRingerMode(int streamType);
+  int getStreamTypeAlias(int streamType);
+  int getUiSoundsStreamType();
+  boolean isVolumeControlUsingVolumeGroups();
+  boolean isMasterMute();
+  int getVolumeGroupIdForAttributes(AudioAttributes attributes, int zoneId);
+  java.util.List<android.media.audiopolicy.AudioVolumeGroup> getAudioVolumeGroups();
+  java.util.List<android.media.audiopolicy.AudioProductStrategy> getAudioProductStrategies(boolean filterInternal);
+  void setVolumeGroupVolumeIndex(int groupId, int index, int flags, String callingPackage, String attributionTag);
+  int getVolumeGroupVolumeIndex(int groupId);
+  int getVolumeGroupMaxVolumeIndex(int groupId);
+  int getVolumeGroupMinVolumeIndex(int groupId);
+  int getLastAudibleVolumeForVolumeGroup(int groupId);
+  boolean isVolumeGroupMuted(int groupId);
+  void adjustVolumeGroupVolume(int groupId, int direction, int flags, String callingPackage);
   AudioRoutesInfo startWatchingRoutes(IAudioRoutesObserver observer);
 }

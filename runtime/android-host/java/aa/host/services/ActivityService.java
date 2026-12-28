@@ -349,6 +349,7 @@ public final class ActivityService extends IActivityManager.Stub {
     if (!bootCompleted) {
       bootCompleted = true;
       SystemBroadcasts.sendBootCompleted(this);
+      AudioService.systemReady();
     }
   }
 

@@ -11,6 +11,7 @@ import android.media.RoutingSessionInfo;
 import android.media.SuggestedDeviceInfo;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.RemoteCallbackList;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -36,6 +37,7 @@ public final class MediaRouterService extends IMediaRouterService.Stub {
   public MediaRouterService(PackageService packages, AudioService audio) {
     this.packages = packages;
     this.audio = audio;
+    audio.volumes.setMusicListener(this::musicVolumeChanged);
   }
 
   private void validatePackageName(String packageName, String error) {
@@ -103,13 +105,52 @@ public final class MediaRouterService extends IMediaRouterService.Stub {
         .build();
   }
 
-  /** The router learns the routes of the moment (UserHandler.notifyRouterRegistered); they never change. */
+  private final RemoteCallbackList<IMediaRouter2> routers = new RemoteCallbackList<>();
+
+  /** SystemMediaRoute2Provider.updateVolume: the default route has the volume of the music, its only change. */
+  private void musicVolumeChanged() {
+    List<MediaRoute2Info> routes = routes();
+    synchronized (routers) {
+      int n = routers.beginBroadcast();
+      for (int i = 0; i < n; i++) {
+        try {
+          routers.getBroadcastItem(i).notifyRoutesUpdated(routes);
+        } catch (Exception e) {  // its process died
+          System.err.println("W/MediaRouterService: notifyRoutesUpdated: " + e);
+        }
+      }
+      routers.finishBroadcast();
+    }
+  }
+
+  private boolean isRegistered(IMediaRouter2 router) {
+    synchronized (routers) {
+      boolean found = false;
+      for (int i = routers.beginBroadcast() - 1; i >= 0; i--) found |= routers.getBroadcastItem(i).asBinder() == router.asBinder();
+      routers.finishBroadcast();
+      return found;
+    }
+  }
+
+  /** SystemMediaRoute2Provider.setRouteVolume: the volume of the music, as the system sets it. */
+  public void setRouteVolumeWithRouter2(IMediaRouter2 router, MediaRoute2Info route, int volume) {
+    if (router == null) throw new NullPointerException("router must not be null");
+    if (route == null) throw new NullPointerException("route must not be null");
+    if ((PROVIDER_ID + ":" + DEFAULT_ROUTE_ID).equals(route.getId()) && isRegistered(router)) {
+      audio.volumes.set(STREAM_MUSIC, volume, 0, "android", 1000);
+    }
+  }
+
+  /** The router learns the routes of the moment (UserHandler.notifyRouterRegistered). */
   public void registerRouter2(IMediaRouter2 router, String packageName) {
     validatePackageName(packageName, "packageName must match the calling uid");
+    routers.register(router, null);
     router.notifyRouterRegistered(routes(), getSystemSessionInfo());
   }
 
-  public void unregisterRouter2(IMediaRouter2 router) {}
+  public void unregisterRouter2(IMediaRouter2 router) {
+    routers.unregister(router);
+  }
 
   /** No application suggests a device. */
   public Map<String, List<SuggestedDeviceInfo>> getDeviceSuggestionsWithRouter2(IMediaRouter2 router) {

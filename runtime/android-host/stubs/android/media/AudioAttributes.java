@@ -5,6 +5,10 @@ public final class AudioAttributes {
     throw new RuntimeException("stub");
   }
 
+  public int getUsage() {
+    throw new RuntimeException("stub");
+  }
+
   public int getVolumeControlStream() {
     throw new RuntimeException("stub");
   }

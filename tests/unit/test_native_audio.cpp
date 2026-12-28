@@ -261,3 +261,116 @@ TEST(aaudio_open_and_close) {
     CHECK(heard(before + 1).frames > 4800);
   });
 }
+
+namespace {
+
+// Half a scale held for 100 ms on a stream: what each period of the mixer rendered of it.
+std::vector<int16_t> held(int32_t stream, const std::function<void()>& halfway = {}) {
+  audio::TrackParams p;
+  p.sample_rate = 48000;
+  p.channels = 1;
+  p.frame_count = 4800;
+  p.is_static = true;
+  p.stream = stream;
+  const std::vector<int16_t> data(4800, 16384);
+  auto track = audio::create_track(p);
+  const int number = audio::track_count();
+  track->write(reinterpret_cast<const uint8_t*>(data.data()), data.size() * 2);
+  track->start();
+  const auto wait = [&](size_t frames) {
+    for (int i = 0; i < 2000 && audio::captured_samples(number).size() < frames * 2; ++i) Sleep(1);
+    CHECK(audio::captured_samples(number).size() >= frames * 2);
+  };
+  if (halfway) {
+    wait(480);
+    halfway();
+  }
+  wait(4800);
+  audio::release_track(track);
+  return audio::captured_samples(number);
+}
+
+// The volumes are of the process: the other tests are left without any.
+struct Volumes {
+  Volumes() {
+    audio::configure_output({true, true});
+    audio::set_stream_min(0, 1), audio::set_stream_max(0, 5);
+    audio::set_stream_min(3, 0), audio::set_stream_max(3, 15);
+    audio::set_stream_min(4, 0), audio::set_stream_max(4, 7);
+  }
+  ~Volumes() {
+    for (int32_t s : {0, 3, 4}) audio::set_stream_min(s, -1), audio::set_stream_max(s, -1);
+    audio::set_phone_state(0);
+    audio::set_master_mute(false);
+    audio::configure_output({});
+  }
+};
+
+bool near_to(int value, double expected) { return std::abs(value - expected) <= 1.0 + expected * 0.001; }
+
+}  // namespace
+
+// The curves of audio_policy_volumes.xml, computed by hand: 100 steps of the index over [1, 100].
+TEST(stream_volume_curves) {
+  Volumes v;
+  const auto db = [](int32_t stream, int32_t index) { return double(audio::stream_db(stream, index)); };
+  CHECK(std::abs(db(3, 15)) < 1e-4);
+  CHECK(std::abs(db(3, 5) - (-40 + 13 * 23.0 / 40)) < 1e-4);  // 33: between 20 and 60
+  CHECK(std::abs(db(3, 1) - (-58 + 5 * 18.0 / 19)) < 1e-4);   // 6: between 1 and 20
+  CHECK(db(3, 0) == audio::kVolumeMinDb);
+  CHECK(std::abs(db(4, 0) - -29.7) < 1e-4);  // an alarm is heard at 0, until AudioService mutes it
+  CHECK(std::isnan(audio::stream_db(5, 1)));  // without a range
+  CHECK(!audio::set_stream_index(3, 16, false, audio::kDeviceOutSpeaker));
+  CHECK(!audio::set_stream_index(3, -1, false, audio::kDeviceOutSpeaker));
+  CHECK(!audio::set_stream_index(15, 1, false, audio::kDeviceOutSpeaker));
+  CHECK(!audio::set_stream_index(3, 1, false, int32_t(0x80000004)));  // a microphone
+  CHECK(audio::set_stream_index(0, 0, false, audio::kDeviceOutSpeaker));  // below its minimum: mutes a call
+}
+
+TEST(stream_volume_is_heard) {
+  Volumes v;
+  const auto last = [](const std::vector<int16_t>& s) { return int(s.back()); };
+  const auto music = [](int32_t index, bool muted) {
+    CHECK(audio::set_stream_index(3, index, muted, audio::kDeviceOutSpeaker));
+  };
+  music(15, false);
+  CHECK(near_to(last(held(3)), 16384));
+  music(5, false);
+  CHECK(near_to(last(held(3)), 16384 * std::pow(10, (-40 + 13 * 23.0 / 40) / 20)));
+  music(0, false);
+  CHECK_EQ(last(held(3)), 0);
+  music(15, true);
+  CHECK_EQ(last(held(3)), 0);
+  // Another stream keeps its own.
+  CHECK(audio::set_stream_index(4, 7, false, audio::kDeviceOutSpeaker));
+  CHECK(near_to(last(held(4)), 16384));
+  // During the sound: down over one period, without a step louder than the ramp's.
+  music(15, false);
+  const std::vector<int16_t> s = held(3, [&] { music(0, false); });
+  CHECK(near_to(s.front(), 16384));
+  CHECK_EQ(last(s), 0);
+  int step = 0;
+  for (size_t i = 2; i < s.size(); i += 2) step = std::max(step, std::abs(s[i] - s[i - 2]));
+  CHECK(step > 0 && step <= 16384 / 480 + 2);
+  music(15, false);
+  audio::set_master_mute(true);
+  CHECK_EQ(last(held(3)), 0);
+  audio::set_master_mute(false);
+}
+
+// AudioPolicyManager::computeVolume: a call at its lowest (-24 dB) holds the music at 3 dB above.
+TEST(stream_volume_during_a_call) {
+  Volumes v;
+  CHECK(audio::set_stream_index(3, 15, false, audio::kDeviceOutSpeaker));
+  CHECK(audio::set_stream_index(0, 1, false, audio::kDeviceOutSpeaker));
+  CHECK(!audio::set_phone_state(8));
+  CHECK(audio::set_phone_state(3));  // IN_COMMUNICATION
+  CHECK(near_to(int(audio::stream_gain(3) * 16384), 16384 * std::pow(10, (-24 + 3) / 20.0)));
+  CHECK(audio::set_phone_state(0));
+  CHECK(near_to(int(audio::stream_gain(3) * 16384), 16384));
+  Sleep(200);  // past the sounds of the tests before
+  CHECK(!audio::stream_active(3, 0));
+  held(3);
+  CHECK(audio::stream_active(3, 1000));
+  CHECK(!audio::stream_active(5, 1000));
+}

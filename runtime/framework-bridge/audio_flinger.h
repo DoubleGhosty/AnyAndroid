@@ -20,6 +20,11 @@
 // The mix of more than two channels follows their places (channel_mask): the sides and the back at
 // -3 dB on their side, the centre at -3 dB on both, the low frequencies at -6 dB on both. These are the
 // usual coefficients; they were not compared with audio_utils' ChannelMix.
+//
+// The volumes of the streams are those of AudioPolicyManager: AudioService (Java) gives each stream its
+// range, its index per device and whether it is muted; the curve of the stream on the speaker turns the
+// index into decibels, and the mixer scales the tracks of the stream by them. One process holds
+// AudioService, each has its mixer: the volumes are in memory they share.
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -50,6 +55,7 @@ struct TrackParams {
   bool is_static = false;
   // AUDIO_CHANNEL_OUT_* bits, or kIndexMask and indices; 0: the usual places of that many channels.
   uint32_t channel_mask = 0;
+  int32_t stream = 3;  // audio_stream_type_t: whose volume applies; AUDIO_STREAM_MUSIC by default
 };
 
 // An event of a track for its owner (AudioTrack::EVENT_MARKER, EVENT_NEW_POS, EVENT_BUFFER_END).
@@ -142,11 +148,45 @@ struct OutputOptions {
 };
 void configure_output(const OutputOptions& options);
 // "sortie audio : piste 1 : 22050 Hz mono, 5512 trames lues, 12000 trames rendues, crête 16383,
-// somme 0x…" lines, one per track in creation order (released or not); empty without `summary`.
+// somme 0x…" lines, one per track in creation order (released or not); empty without `summary`. They are of
+// what the track gives the mixer, before the volume of its stream.
 std::vector<std::string> output_summary();
 // With `capture`: how many tracks were created, and what the one of that number (from 1) rendered, left
-// and right interleaved, after its volume.
+// and right interleaved, after its volume and the volume of its stream.
 int track_count();
 std::vector<int16_t> captured_samples(int number);
+// The loudest sample of the mix of this process (0 to 32767) since the last call, -1 if it has mixed nothing.
+int32_t take_mix_peak();
+
+// --- The volumes of the streams (AudioPolicyManager, its default engine) ------------------------
+
+constexpr int32_t kStreams = 15;  // AUDIO_STREAM_CNT: 12 public ones, REROUTING, PATCH, CALL_ASSISTANT
+constexpr int32_t kDeviceOutSpeaker = 0x2, kDeviceOutDefault = 0x40000000;
+constexpr float kVolumeMinDb = -758;  // VOLUME_MIN_DB: silence
+
+// What names the memory shared by the processes of the device; asked once, with the first volume or
+// track. Without it, or when it answers nothing, the volumes are this process's own.
+void set_volume_domain(std::function<std::string()> name);
+// setMinVolumeIndexForGroup, setMaxVolumeIndexForGroup; -1 until they are set.
+bool set_stream_min(int32_t stream, int32_t index);
+bool set_stream_max(int32_t stream, int32_t index);
+int32_t stream_min(int32_t stream);
+int32_t stream_max(int32_t stream);
+// setVolumeIndexForGroup: false (BAD_VALUE) out of the range, or for what is no output device.
+bool set_stream_index(int32_t stream, int32_t index, bool muted, int32_t device);
+int32_t stream_index(int32_t stream, int32_t device);
+// getStreamVolumeDB: the curve of the stream alone; NaN without a range.
+float stream_db(int32_t stream, int32_t index);
+// What the mixer multiplies the tracks of the stream by now; 1 for a stream without a range (a
+// program without AudioService).
+float stream_gain(int32_t stream);
+// setPhoneState (audio_mode_t), which caps the other streams during a call.
+bool set_phone_state(int32_t mode);
+void set_master_mute(bool mute);
+bool master_mute();
+bool set_master_volume(float volume);
+float master_volume();
+// isStreamActive: a track of the stream, of any process, was playing within the last `past_ms`.
+bool stream_active(int32_t stream, int32_t past_ms);
 
 }  // namespace aa::bridge::audio

@@ -922,6 +922,16 @@ if(AA_LIBCORE_DIR)
         MATCH "média : propres sessions : 0 active\nmédia : celles de tous : refusées \\(Missing permission to control media.\\)\nmédia : session : prévenue de 1, « sonde » de com.anyandroid.samples.platform, la même true\nmédia : titre : titre Morceau, lu Morceau\nmédia : état : état 3, lu 3 à 30100\nmédia : file : file 50, lu 50, dernier m49, puis file vide\nmédia : ordres : lecture, position 1234, morceau 12, action aimer 7, événement bonjour\nmédia : volume : type 1, 5/15\nmédia : touches : lecture, pause\nmédia : fin : fin, 0 active, état null, touche 126 0, touche 126 1"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.MediaSessionProbe)
+      # G5: the volumes (StreamVolumes, AudioModes): what each index does to the samples the process mixes, its
+      # broadcasts, the keys, a session, a route, the mode, the ringer; then the same device started again.
+      aa_e2e(process-volume CODE 0 GOLDEN process-volume.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.VolumeProbe)
+      aa_e2e(process-volume-restart CODE 0 GOLDEN process-volume-restart.txt DATA_OF process-volume
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.VolumeProbe)
+      set_tests_properties(e2e-process-volume PROPERTIES FIXTURES_SETUP volume)
+      set_tests_properties(e2e-process-volume-restart PROPERTIES FIXTURES_REQUIRED volume)
       # J3: local system services ("package" through the framework's PackageParser), and the
       # trace of the framework's calls to them.
       aa_e2e(host-services CODE 0 GOLDEN host-services.txt

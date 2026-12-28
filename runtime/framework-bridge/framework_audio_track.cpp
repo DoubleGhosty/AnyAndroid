@@ -4,7 +4,7 @@
 // native_setup makes an AudioFlinger track for the attributes, rate, channels, format and size
 // the Java side computed (MODE_STREAM: a ring buffer; MODE_STATIC: the shared buffer), gives it a
 // session (AudioSystem::newAudioUniqueId: a new one for AUDIO_SESSION_ALLOCATE) and the stream
-// type its usage maps to (AudioPolicyManager's streamTypefromAttributes). Writes follow
+// type of its attributes, whose volume it follows. Writes follow
 // writeToTrack: a stream track takes what fits, a blocking write waits (GIL released) for the
 // mixer to make room; a static track copies into its buffer from the start. Marker and periodic
 // position events come back as AudioTrackJniStorage's callback does: from a native thread allowed
@@ -18,12 +18,16 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "common/clock.h"
 #include "framework-bridge/audio_flinger.h"
@@ -124,35 +128,222 @@ std::optional<audio::Format> native_format(int32_t encoding) {
   }
 }
 
-// AudioPolicyManager::streamTypefromAttributes for the usages (audio_usage_t).
-int32_t stream_for_usage(int32_t usage) {
-  switch (usage) {
-    case 2:  // VOICE_COMMUNICATION
-      return 0;  // STREAM_VOICE_CALL
-    case 3:  // VOICE_COMMUNICATION_SIGNALLING
-      return 8;  // STREAM_DTMF
-    case 4:  // ALARM
-      return 4;
-    case 6:  // NOTIFICATION_TELEPHONY_RINGTONE
-      return 2;  // STREAM_RING
-    case 5:
-    case 7:
-    case 8:
-    case 9:
-    case 10:
-      return 5;  // STREAM_NOTIFICATION
-    case 11:  // ASSISTANCE_ACCESSIBILITY
-      return 10;
-    case 13:  // ASSISTANCE_SONIFICATION
-      return 1;  // STREAM_SYSTEM
-    case 16:  // ASSISTANT
-      return 11;  // STREAM_ASSISTANT
-    case 17:  // CALL_ASSISTANT
-      return 0;
-    default:
-      return 3;  // STREAM_MUSIC
+// --- The audio policy: which stream, which volume group -----------------------------------------
+//
+// The image has no /vendor, so no audio_policy_engine_configuration.xml: the engine falls back on
+// EngineDefaultConfig.h (gOrderedStrategies, gOrderedSystemStrategies) and the volumes on
+// audio_policy_volumes.xml, a group for each stream. BLUETOOTH_SCO is filtered out of both
+// (audio_stream_bt_sco_cleanup, enabled in the image: EngineBase::loadAudioPolicyEngineConfig).
+
+constexpr const char* kReservedTag = "reserved_internal_strategy";  // AUDIO_TAG_APM_RESERVED_INTERNAL
+constexpr int32_t kFlagsForStrategy = 0xD;                          // AUDIO_FLAGS_AFFECT_STRATEGY_SELECTION
+constexpr int32_t kStreamMusic = 3, kStreamSco = 6;
+constexpr int32_t kSourceInvalid = -1;  // AUDIO_SOURCE_INVALID
+
+struct PolicyAttributes {
+  int32_t strategy;  // AudioProductStrategyType: the table is in their order, as ProductStrategyMap
+  int32_t stream;
+  int32_t usage, content, flags;
+  const char* tags;
+};
+
+constexpr PolicyAttributes kPolicy[] = {
+    {0, 3, 1, 0, 0, ""},                // MEDIA, MUSIC: USAGE_MEDIA
+    {0, 3, 14, 0, 0, ""},               // USAGE_GAME
+    {0, 3, 12, 0, 0, ""},               // USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+    {0, 3, 0, 0, 0, ""},                // the default attributes: what nothing else takes
+    {0, 1, 13, 0, 0, ""},               // SYSTEM: USAGE_ASSISTANCE_SONIFICATION
+    {1, 0, 2, 0, 0, ""},                // PHONE, VOICE_CALL: USAGE_VOICE_COMMUNICATION
+    {2, 2, 6, 0, 0, ""},                // SONIFICATION, RING: USAGE_NOTIFICATION_RINGTONE
+    {2, 4, 4, 0, 0, ""},                // ALARM: USAGE_ALARM
+    {3, 5, 5, 0, 0, ""},                // SONIFICATION_RESPECTFUL, NOTIFICATION: USAGE_NOTIFICATION
+    {3, 5, 10, 0, 0, ""},               // USAGE_NOTIFICATION_EVENT
+    {4, 8, 3, 0, 0, ""},                // DTMF: USAGE_VOICE_COMMUNICATION_SIGNALLING
+    {5, 7, 0, 0, 0x1, ""},              // ENFORCED_AUDIBLE: FLAG_AUDIBILITY_ENFORCED
+    {6, 9, 0, 0, 0x8, ""},              // TRANSMITTED_THROUGH_SPEAKER, TTS: FLAG_BEACON
+    {6, 9, 0, 1997, 0, ""},             // CONTENT_TYPE_ULTRASOUND
+    {6, 9, 1004, 0, 0, ""},             // USAGE_SPEAKER_CLEANUP
+    // The tag also has the usages 1005 and 1006 (the sounds of vibrations) here; the framework.jar of the image
+    // was built without them (FLAG_VIBRATION_SOUND_USAGE) and AudioAttributes would refuse them.
+    {7, 10, 11, 0, 0, ""},              // ACCESSIBILITY: USAGE_ASSISTANCE_ACCESSIBILITY
+    {8, 12, 15, 0, 0, kReservedTag},    // REROUTING: USAGE_VIRTUAL_SOURCE
+    {9, 14, 17, 0, 0, ""},              // CALL_ASSISTANT: USAGE_CALL_ASSISTANT
+    {10, 13, 0, 0, 0, kReservedTag},    // PATCH
+    {11, 11, 16, 0, 0, ""},             // ASSISTANT: USAGE_ASSISTANT
+};
+
+constexpr const char* kStrategyNames[] = {
+    "STRATEGY_MEDIA", "STRATEGY_PHONE", "STRATEGY_SONIFICATION", "STRATEGY_SONIFICATION_RESPECTFUL",
+    "STRATEGY_DTMF", "STRATEGY_ENFORCED_AUDIBLE", "STRATEGY_TRANSMITTED_THROUGH_SPEAKER",
+    "STRATEGY_ACCESSIBILITY", "STRATEGY_REROUTING", "STRATEGY_CALL_ASSISTANT", "STRATEGY_PATCH",
+    "STRATEGY_ASSISTANT"};
+
+// The volume groups, whose ids (from 1) follow the order of their names.
+struct PolicyGroup {
+  const char* name;
+  int32_t stream;
+};
+
+constexpr PolicyGroup kGroups[] = {
+    {"AUDIO_STREAM_ACCESSIBILITY", 10}, {"AUDIO_STREAM_ALARM", 4},        {"AUDIO_STREAM_ASSISTANT", 11},
+    {"AUDIO_STREAM_DTMF", 8},           {"AUDIO_STREAM_ENFORCED_AUDIBLE", 7}, {"AUDIO_STREAM_MUSIC", 3},
+    {"AUDIO_STREAM_NOTIFICATION", 5},   {"AUDIO_STREAM_PATCH", 13},       {"AUDIO_STREAM_REROUTING", 12},
+    {"AUDIO_STREAM_RING", 2},           {"AUDIO_STREAM_SYSTEM", 1},       {"AUDIO_STREAM_TTS", 9},
+    {"AUDIO_STREAM_VOICE_CALL", 0},     {"AUDIO_STREAM_CALL_ASSISTANT", 14}};
+
+// -1 for what is no group.
+int32_t stream_of_group(int32_t group) {
+  return group >= 1 && group <= int32_t(std::size(kGroups)) ? kGroups[group - 1].stream : -1;
+}
+
+int32_t group_of_stream(int32_t stream) {
+  for (size_t i = 0; i < std::size(kGroups); i++) {
+    if (kGroups[i].stream == stream) return int32_t(i) + 1;
+  }
+  return -1;
+}
+
+// getVolumeGroupForStreamType: a stream without strategy falls back on the default group.
+int32_t policy_stream(int32_t stream) { return stream == kStreamSco ? kStreamMusic : stream; }
+
+// ProductStrategyMap::getVolumeGroupAttributesForAttributes, attributesMatchesScore.
+int32_t stream_for(int32_t usage, int32_t content, int32_t flags, const std::string& tags) {
+  // AudioAttributes.Builder turns these deprecated usages into USAGE_NOTIFICATION; objects that come by
+  // another way (a Parcel of an older version) keep their number.
+  if (usage >= 7 && usage <= 9) usage = 5;
+  flags &= kFlagsForStrategy;
+  int32_t best = -1, stream = kStreamMusic;
+  for (const PolicyAttributes& p : kPolicy) {
+    if (p.usage == usage && p.content == content && p.flags == flags && tags == p.tags) return p.stream;
+    int32_t score = 0;
+    if (p.usage != 0) {
+      if (p.usage != usage) continue;
+      score |= 2;  // MATCH_ON_USAGE_SCORE
+    }
+    if (p.content != 0) {
+      if (p.content != content) continue;
+      score |= 1;  // MATCH_ON_CONTENT_TYPE_SCORE
+    }
+    if (p.tags[0] != '\0') {
+      if (tags != p.tags) continue;
+      score |= 8;  // MATCH_ON_TAGS_SCORE
+    }
+    if (p.flags != 0) {
+      if ((flags & p.flags) != p.flags) continue;
+      score |= 4;  // MATCH_ON_FLAGS_SCORE
+    }
+    if (score > best) {
+      best = score;
+      stream = p.stream;
+    }
+  }
+  return stream;
+}
+
+// The stream of a Java AudioAttributes (nativeFromJava, then getStreamTypeForAttributes).
+int32_t stream_for_attributes(Runtime& rt, Handle attributes) {
+  rt::Object& o = rt.nonnull(attributes, "AudioAttributes");
+  rt::Field* f = find_field(o.klass, "mFormattedTags", "Ljava/lang/String;");
+  if (!f || f->is_static()) rt.throw_new("Ljava/lang/NoSuchFieldError;", "mFormattedTags");
+  const Handle tags = o.fields.at(f->slot);
+  return stream_for(int_field(rt, attributes, "mUsage"), int_field(rt, attributes, "mContentType"),
+                    int_field(rt, attributes, "mFlags"), tags != kNull ? rt.string_utf8(tags) : std::string());
+}
+
+void set_element(Runtime& rt, Handle array, size_t index, Handle value) {
+  std::memcpy(rt.array(array, "Object[]").data.data() + index * sizeof(Handle), &value, sizeof(Handle));
+}
+
+// nativeAudioAttributesToJavaAudioAttributesBuilder.
+void fill_builder(Runtime& rt, Handle builder, const PolicyAttributes& p, int32_t source) {
+  const char* self = "Landroid/media/AudioAttributes$Builder;";
+  const std::string by_int = std::string("(I)") + self;
+  const bool system = rt.call_static("Landroid/media/AudioAttributes;", "isSystemUsage", "(I)Z", {uint32_t(p.usage)}) != 0;
+  rt.call_virtual(builder, system ? "setSystemUsage" : "setUsage", by_int.c_str(), {uint32_t(p.usage)});
+  rt.call_virtual(builder, "setInternalCapturePreset", by_int.c_str(), {uint32_t(source)});
+  rt.call_virtual(builder, "setInternalContentType", by_int.c_str(), {uint32_t(p.content)});
+  rt.call_virtual(builder, "replaceFlags", by_int.c_str(), {uint32_t(p.flags)});
+  rt::GlobalRef tags(rt, rt.new_string_utf8(p.tags));
+  rt.call_virtual(builder, "addTag", (std::string("(Ljava/lang/String;)") + self).c_str(), {tags.get()});
+}
+
+// An AudioAttributes[] of the entries of the policy that `takes`.
+template <typename Takes>
+Handle attributes_array(Runtime& rt, Takes takes) {
+  std::vector<const PolicyAttributes*> taken;
+  for (const PolicyAttributes& p : kPolicy) {
+    if (takes(p)) taken.push_back(&p);
+  }
+  rt::GlobalRef array(rt, rt.new_array("[Landroid/media/AudioAttributes;", int32_t(taken.size())));
+  for (size_t i = 0; i < taken.size(); i++) {
+    rt::GlobalRef builder(rt, construct(rt, "Landroid/media/AudioAttributes$Builder;", "()V", {}));
+    fill_builder(rt, builder.get(), *taken[i], kSourceInvalid);
+    const Handle built = Handle(rt.call_virtual(builder.get(), "build", "()Landroid/media/AudioAttributes;", {}));
+    set_element(rt, array.get(), i, built);
+  }
+  return array.get();
+}
+
+// AudioProductStrategy.native_list_audio_product_strategies: convertAudioProductStrategiesFromNative.
+void list_strategies(Runtime& rt, Handle list) {
+  for (int32_t id = 0; id < int32_t(std::size(kStrategyNames)); id++) {
+    std::vector<int32_t> streams;
+    for (const PolicyAttributes& p : kPolicy) {
+      if (p.strategy == id && (streams.empty() || streams.back() != p.stream)) streams.push_back(p.stream);
+    }
+    rt::GlobalRef groups(rt, rt.new_array("[Landroid/media/audiopolicy/AudioProductStrategy$AudioAttributesGroup;",
+                                          int32_t(streams.size())));
+    for (size_t i = 0; i < streams.size(); i++) {
+      rt::GlobalRef attributes(rt, attributes_array(rt, [&](const PolicyAttributes& p) {
+        return p.strategy == id && p.stream == streams[i];
+      }));
+      set_element(rt, groups.get(), i,
+                  construct(rt, "Landroid/media/audiopolicy/AudioProductStrategy$AudioAttributesGroup;",
+                            "(III[Landroid/media/AudioAttributes;)V",
+                            {uint32_t(group_of_stream(streams[i])), uint32_t(streams[i]), uint32_t(id), attributes.get()}));
+    }
+    rt::GlobalRef name(rt, rt.new_string_utf8(kStrategyNames[id]));
+    rt::GlobalRef strategy(
+        rt, construct(rt, "Landroid/media/audiopolicy/AudioProductStrategy;",
+                      "(Ljava/lang/String;II[Landroid/media/audiopolicy/AudioProductStrategy$AudioAttributesGroup;)V",
+                      {name.get(), uint32_t(id), 0u, groups.get()}));  // DEFAULT_ZONE_ID
+    rt.call_virtual(list, "add", "(Ljava/lang/Object;)Z", {strategy.get()});
   }
 }
+
+// AudioVolumeGroup.native_list_audio_volume_groups: convertAudioVolumeGroupsFromNative.
+void list_volume_groups(Runtime& rt, Handle list) {
+  for (size_t i = 0; i < std::size(kGroups); i++) {
+    const int32_t stream = kGroups[i].stream;
+    rt::GlobalRef attributes(rt, attributes_array(rt, [&](const PolicyAttributes& p) { return p.stream == stream; }));
+    rt::GlobalRef streams(rt, rt.new_array("[I", 1));
+    std::memcpy(rt.array(streams.get(), "int[]").data.data(), &stream, 4);
+    rt::GlobalRef name(rt, rt.new_string_utf8(kGroups[i].name));
+    rt::GlobalRef group(rt, construct(rt, "Landroid/media/audiopolicy/AudioVolumeGroup;",
+                                      "(Ljava/lang/String;I[Landroid/media/AudioAttributes;[I)V",
+                                      {name.get(), uint32_t(i + 1), attributes.get(), streams.get()}));
+    rt.call_virtual(list, "add", "(Ljava/lang/Object;)Z", {group.get()});
+  }
+}
+
+// The name of the memory of the volumes: the directory of the device's data, hashed (FNV-1a), so that
+// two AnyAndroid on other data never share it. Without one, the process keeps its volumes.
+std::string volume_domain() {
+  std::string area;
+  if (auto& v = libcore_config().vfs) {
+    const std::u8string u = v->host_area().u8string();
+    area.assign(u.begin(), u.end());
+  }
+  if (area.empty()) return area;
+  uint64_t h = 1469598103934665603ULL;
+  for (char c : area) h = (h ^ uint8_t(c)) * 1099511628211ULL;
+  char buf[32];
+  std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(h));
+  return std::string("Local\\anyandroid-volume-") + buf;
+}
+
+// check_AudioSystem_Command: kAudioStatusOk, kAudioStatusError.
+uint64_t command(bool ok) { return rt::ret_int(ok ? 0 : 1); }
 
 // AudioTrackJniStorage's callback thread: events of the mixer go to Java from a thread attached
 // to the runtime.
@@ -397,46 +588,112 @@ void register_framework_audio_track(rt::NativeRegistry& r) {
   r.bind(events, "native_setup", "(Ljava/lang/Object;)V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(events, "native_finalize", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
 
-  // AudioSystem::getAttributesForStreamType: the attributes of the first group of the product
-  // strategy of the stream, in AudioPolicyManager's default engine configuration
-  // (audio_policy_engine_default_stream_volumes / product_strategies): the usage of the stream.
-  r.bind("Landroid/media/audiopolicy/AudioProductStrategy;", "native_get_audio_attributes_for_legacy_stream",
-         "(ILandroid/media/AudioAttributes$Builder;)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-           static const int32_t kUsageForStream[] = {
-               2,   // VOICE_CALL: USAGE_VOICE_COMMUNICATION
-               13,  // SYSTEM: USAGE_ASSISTANCE_SONIFICATION
-               6,   // RING: USAGE_NOTIFICATION_RINGTONE
-               1,   // MUSIC: USAGE_MEDIA
-               4,   // ALARM: USAGE_ALARM
-               5,   // NOTIFICATION: USAGE_NOTIFICATION
-               2,   // BLUETOOTH_SCO: USAGE_VOICE_COMMUNICATION
-               13,  // ENFORCED_AUDIBLE: USAGE_ASSISTANCE_SONIFICATION
-               3,   // DTMF: USAGE_VOICE_COMMUNICATION_SIGNALLING
-               0,   // TTS: USAGE_UNKNOWN (flag BEACON)
-               11,  // ACCESSIBILITY: USAGE_ASSISTANCE_ACCESSIBILITY
-               16,  // ASSISTANT: USAGE_ASSISTANT
-           };
-           int32_t stream = a.i32(0);
-           Handle builder = a.h(1);
-           if (builder == kNull) return rt::ret_int(kBadValue);
-           if (stream < 0 || stream >= int32_t(std::size(kUsageForStream))) return rt::ret_int(kBadValue);
-           rt.call_virtual(builder, "setUsage", "(I)Landroid/media/AudioAttributes$Builder;",
-                           {uint32_t(kUsageForStream[stream])});
+  // AudioSystem::getAttributesForStreamType: the first attributes of the stream; none for one without strategy.
+  const char* strategies = "Landroid/media/audiopolicy/AudioProductStrategy;";
+  r.bind(strategies, "native_get_audio_attributes_for_legacy_stream", "(ILandroid/media/AudioAttributes$Builder;)I",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           const int32_t stream = a.i32(0);
+           if (a.h(1) == kNull || stream < 0 || stream >= audio::kStreams) return rt::ret_int(kBadValue);
+           for (const PolicyAttributes& p : kPolicy) {
+             if (p.stream != stream) continue;
+             fill_builder(rt, a.h(1), p, kSourceInvalid);
+             return rt::ret_int(kSuccess);
+           }
+           fill_builder(rt, a.h(1), {0, stream, 0, 0, 0, ""}, 0);
+           return rt::ret_int(kSuccess);
+         });
+  r.bind(strategies, "native_get_legacy_stream_for_audio_attributes", "(Landroid/media/AudioAttributes;)I",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           return rt::ret_int(a.h(0) == kNull ? -1 : stream_for_attributes(rt, a.h(0)));  // AUDIO_STREAM_DEFAULT
+         });
+  r.bind(strategies, "native_list_audio_product_strategies", "(Ljava/util/ArrayList;)I",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           if (a.h(0) == kNull) return rt::ret_int(kBadValue);
+           list_strategies(rt, a.h(0));
+           return rt::ret_int(kSuccess);
+         });
+  r.bind("Landroid/media/audiopolicy/AudioVolumeGroup;", "native_list_audio_volume_groups", "(Ljava/util/ArrayList;)I",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           if (a.h(0) == kNull) return rt::ret_int(kBadValue);
+           list_volume_groups(rt, a.h(0));
            return rt::ret_int(kSuccess);
          });
 
-  // AudioSystem::getStreamTypeForAttributes: the stream of the strategy the attributes match;
-  // the enforced-audible, SCO and beacon flags first, then the usage.
-  r.bind("Landroid/media/audiopolicy/AudioProductStrategy;", "native_get_legacy_stream_for_audio_attributes",
-         "(Landroid/media/AudioAttributes;)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-           Handle attributes = a.h(0);
-           if (attributes == kNull) return rt::ret_int(3);  // AUDIO_STREAM_MUSIC
-           int32_t flags = int_field(rt, attributes, "mFlags");
-           if (flags & 0x1) return rt::ret_int(7);  // FLAG_AUDIBILITY_ENFORCED: STREAM_SYSTEM_ENFORCED
-           if (flags & 0x4) return rt::ret_int(6);  // FLAG_SCO: STREAM_BLUETOOTH_SCO
-           if (flags & 0x8) return rt::ret_int(9);  // FLAG_BEACON: STREAM_TTS
-           return rt::ret_int(stream_for_usage(int_field(rt, attributes, "mUsage")));
+  // The volumes (AudioPolicyManager), which the mixers of all the processes follow (audio_flinger.h).
+  audio::set_volume_domain(volume_domain);
+  r.bind(as, "initStreamVolume", "(III)I", [](Runtime&, NativeArgs& a) -> uint64_t {
+    // The error is only logged; a stream without group is left alone.
+    if (a.i32(1) >= 0 && a.i32(2) >= 0 && a.i32(0) != kStreamSco) {
+      audio::set_stream_min(a.i32(0), a.i32(1));
+      audio::set_stream_max(a.i32(0), a.i32(2));
+    }
+    return command(true);
+  });
+  r.bind(as, "setStreamVolumeIndex", "(IIZI)I", [](Runtime&, NativeArgs& a) -> uint64_t {
+    return command(audio::set_stream_index(policy_stream(a.i32(0)), a.i32(1), a.z(2), a.i32(3)));
+  });
+  r.bind(as, "getStreamVolumeIndex", "(II)I", [](Runtime&, NativeArgs& a) -> uint64_t {
+    return rt::ret_int(audio::stream_index(policy_stream(a.i32(0)), a.i32(1)));
+  });
+  r.bind(as, "getStreamVolumeDB", "(III)F", [](Runtime&, NativeArgs& a) -> uint64_t {
+    // The curve of the category of the device: there is a speaker only.
+    return rt::ret_float(audio::stream_db(policy_stream(a.i32(0)), a.i32(1)));
+  });
+  r.bind(as, "setVolumeIndexForAttributes", "(Landroid/media/AudioAttributes;IZI)I",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           if (a.h(0) == kNull) return rt::ret_int(kBadValue);
+           return command(audio::set_stream_index(stream_for_attributes(rt, a.h(0)), a.i32(1), a.z(2), a.i32(3)));
          });
+  r.bind(as, "getVolumeIndexForAttributes", "(Landroid/media/AudioAttributes;I)I",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           if (a.h(0) == kNull) return rt::ret_int(kBadValue);
+           return rt::ret_int(audio::stream_index(stream_for_attributes(rt, a.h(0)), a.i32(1)));
+         });
+  r.bind(as, "getMinVolumeIndexForAttributes", "(Landroid/media/AudioAttributes;)I",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           if (a.h(0) == kNull) return rt::ret_int(kBadValue);
+           return rt::ret_int(audio::stream_min(stream_for_attributes(rt, a.h(0))));
+         });
+  r.bind(as, "getMaxVolumeIndexForAttributes", "(Landroid/media/AudioAttributes;)I",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           if (a.h(0) == kNull) return rt::ret_int(kBadValue);
+           return rt::ret_int(audio::stream_max(stream_for_attributes(rt, a.h(0))));
+         });
+  // The groups: the group, the caller's uid, the index, muted, the device. An unknown group is BAD_VALUE.
+  r.bind(as, "setVolumeIndexForGroup", "(IIIZI)I", [](Runtime&, NativeArgs& a) -> uint64_t {
+    return command(audio::set_stream_index(stream_of_group(a.i32(0)), a.i32(2), a.z(3), a.i32(4)));
+  });
+  r.bind(as, "getVolumeIndexForGroup", "(II)I", [](Runtime&, NativeArgs& a) -> uint64_t {
+    return rt::ret_int(audio::stream_index(stream_of_group(a.i32(0)), a.i32(1)));
+  });
+  r.bind(as, "getMinVolumeIndexForGroup", "(I)I",
+         [](Runtime&, NativeArgs& a) -> uint64_t { return rt::ret_int(audio::stream_min(stream_of_group(a.i32(0)))); });
+  r.bind(as, "getMaxVolumeIndexForGroup", "(I)I",
+         [](Runtime&, NativeArgs& a) -> uint64_t { return rt::ret_int(audio::stream_max(stream_of_group(a.i32(0)))); });
+  r.bind(as, "setMinVolumeIndexForGroup", "(II)I", [](Runtime&, NativeArgs& a) -> uint64_t {
+    return command(audio::set_stream_min(stream_of_group(a.i32(0)), a.i32(1)));
+  });
+  r.bind(as, "setMaxVolumeIndexForGroup", "(II)I", [](Runtime&, NativeArgs& a) -> uint64_t {
+    return command(audio::set_stream_max(stream_of_group(a.i32(0)), a.i32(1)));
+  });
+  r.bind(as, "isStreamActive", "(II)Z", [](Runtime&, NativeArgs& a) -> uint64_t {
+    return rt::ret_bool(audio::stream_active(policy_stream(a.i32(0)), a.i32(1)));
+  });
+  // The state (audio_mode_t) and the uid of its owner.
+  r.bind(as, "setPhoneState", "(II)I",
+         [](Runtime&, NativeArgs& a) -> uint64_t { return command(audio::set_phone_state(a.i32(0))); });
+  r.bind(as, "setMasterMute", "(Z)I", [](Runtime&, NativeArgs& a) -> uint64_t {
+    audio::set_master_mute(a.z(0));
+    return command(true);
+  });
+  r.bind(as, "getMasterMute", "()Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(audio::master_mute()); });
+  r.bind(as, "setMasterVolume", "(F)I",
+         [](Runtime&, NativeArgs& a) -> uint64_t { return command(audio::set_master_volume(a.f32(0))); });
+  r.bind(as, "getMasterVolume", "()F",
+         [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_float(audio::master_volume()); });
+  // For the probe of the volumes: what this process has mixed.
+  r.bind("Laa/host/VolumeProbe;", "takeMixPeak", "()I",
+         [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(audio::take_mix_peak()); });
 
   const char* at = "Landroid/media/AudioTrack;";
   r.bind(at, "native_setup",
@@ -460,6 +717,7 @@ void register_framework_audio_track(rt::NativeRegistry& r) {
            p.format = *format;
            p.frame_count = size_t(std::max(size, 0)) / (p.channels * audio::bytes_per_sample(p.format));
            p.is_static = mode == kModeStatic;
+           p.stream = stream_for_attributes(rt, attributes);
            if (p.frame_count == 0) return rt::ret_int(kSetupNativeInitFailed);
            auto e = std::make_shared<TrackEntry>();
            e->track = audio::create_track(p);
@@ -473,7 +731,7 @@ void register_framework_audio_track(rt::NativeRegistry& r) {
            std::memcpy(rt.array(rates, "int[]").data.data(), &actual, 4);
            listen(rt, e);
            set_long_field(rt, thiz, "mNativeTrackInJavaObj", tracks().add(e));
-           set_int_field(rt, thiz, "mStreamType", stream_for_usage(int_field(rt, attributes, "mUsage")));
+           set_int_field(rt, thiz, "mStreamType", p.stream);
            return rt::ret_int(kSuccess);
          });
   auto release = [](Runtime& rt, NativeArgs& a) -> uint64_t {

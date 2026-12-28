@@ -31,7 +31,9 @@ import java.util.Set;
  * ({@link MediaSessionRecord}), in their order of priority, those who are told of the active ones, and the media keys,
  * which go to the session of the application that played last, or once it has gone to the receiver it had named.
  *
- * Not done: the volume keys (AudioService changes no volume), the voice search of a long press (no application answers it),
+ * The volume keys go to the session that plays, else to the stream that is heard.
+ *
+ * Not done: the long press of a volume key (IOnVolumeKeyLongPressListener), the voice search of a long press (no application answers it),
  * notification listeners allowed to control media (none can be enabled), the session of a call, sessions of media2, the
  * receiver remembered from one start to the next.
  */
@@ -507,6 +509,113 @@ public final class MediaSessionService extends ISessionManager.Stub {
   private void dispatched(KeyEvent event, String packageName, MediaSession.Token token) {
     for (IOnMediaKeyEventDispatchedListener l : new ArrayList<>(keyListeners.values())) {
       handler().post(() -> tell(() -> l.onMediaKeyEventDispatched(event, packageName, token)));
+    }
+  }
+
+  // --- volume keys ---
+
+  /** AudioManager.FLAG_*, ADJUST_*. */
+  private static final int FLAG_SHOW_UI = 1, FLAG_PLAY_SOUND = 4, FLAG_VIBRATE = 16, FLAG_FROM_KEY = 4096;
+  private static final int ADJUST_LOWER = -1, ADJUST_RAISE = 1, ADJUST_TOGGLE_MUTE = 101;
+  private static final int KEYCODE_VOLUME_UP = 24;
+  private static final int KEYCODE_VOLUME_DOWN = 25;
+  private static final int KEYCODE_VOLUME_MUTE = 164;
+  private static final int STREAM_MUSIC = 3;
+  private static final int STREAM_NOTIFICATION = 5;
+
+  public void dispatchAdjustVolume(String packageName, String opPackageName, int suggestedStream, int delta, int flags) {
+    adjustVolume(packageName, opPackageName, Binder.getCallingPid(), Binder.getCallingUid(), false, suggestedStream, delta, flags,
+        false);
+  }
+
+  public void dispatchVolumeKeyEvent(String packageName, String opPackageName, boolean asSystemService, KeyEvent event, int stream,
+      boolean musicOnly) {
+    if (event == null || volumeDirection(event) == 0) {
+      System.err.println("W/MediaSessionService: Attempted to dispatch null or non-volume key event.");
+      return;
+    }
+    volumeKey(packageName, opPackageName, Binder.getCallingPid(), Binder.getCallingUid(), asSystemService, event, stream, musicOnly);
+  }
+
+  private static int volumeDirection(KeyEvent event) {
+    switch (event.getKeyCode()) {
+      case KEYCODE_VOLUME_UP:
+        return ADJUST_RAISE;
+      case KEYCODE_VOLUME_DOWN:
+        return ADJUST_LOWER;
+      case KEYCODE_VOLUME_MUTE:
+        return ADJUST_TOGGLE_MUTE;  // ADJUST_MUTE on a desktop (FEATURE_PC)
+      default:
+        return 0;
+    }
+  }
+
+  /** dispatchVolumeKeyEventLocked: a press moves the volume, its release only plays the sound of the volume it reached. */
+  private void volumeKey(String packageName, String opPackageName, int pid, int uid, boolean asSystemService, KeyEvent event,
+      int stream, boolean musicOnly) {
+    boolean down = event.getAction() == ACTION_DOWN;
+    if (!down && event.getAction() != ACTION_UP) return;
+    int flags = FLAG_FROM_KEY;
+    if (!musicOnly) flags |= FLAG_VIBRATE | (down ? FLAG_SHOW_UI : FLAG_PLAY_SOUND);
+    int direction = volumeDirection(event);
+    if (direction == ADJUST_TOGGLE_MUTE) {
+      if (!down || event.getRepeatCount() != 0) return;
+    } else if (!down) {
+      direction = 0;
+    }
+    adjustVolume(packageName, opPackageName, pid, uid, asSystemService, stream, direction, flags, musicOnly);
+  }
+
+  /** To one session, for the system's own; a session that takes no volume leaves the key to the others. */
+  public void dispatchVolumeKeyEventToSessionAsSystemService(String packageName, String opPackageName, KeyEvent event,
+      MediaSession.Token token) {
+    int pid = Binder.getCallingPid();
+    int uid = Binder.getCallingUid();
+    MediaSessionRecord session = null;
+    synchronized (lock) {
+      for (MediaSessionRecord s : sessions) if (s.token.equals(token)) session = s;
+    }
+    if (session == null || !session.canHandleVolumeKey()) {
+      volumeKey(packageName, opPackageName, pid, uid, true, event, StreamVolumes.USE_DEFAULT_STREAM_TYPE, false);
+    } else if (event.getAction() == ACTION_DOWN) {
+      session.adjustVolume(packageName, opPackageName, pid, uid, true, volumeDirection(event), FLAG_SHOW_UI, false);
+    } else if (event.getAction() == ACTION_UP) {
+      session.adjustVolume(packageName, opPackageName, pid, uid, true, 0, FLAG_PLAY_SOUND | FLAG_VIBRATE | FLAG_FROM_KEY, false);
+    }
+  }
+
+  /** dispatchAdjustVolumeLocked: the first session that plays, unless the caller plays itself or names a stream that is heard. */
+  void adjustVolume(String packageName, String opPackageName, int pid, int uid, boolean asSystemService, int suggestedStream,
+      int direction, int flags, boolean musicOnly) {
+    boolean preferSuggested = suggestedStream >= 0 && suggestedStream <= STREAM_NOTIFICATION
+        && StreamVolumes.isStreamActive(suggestedStream);
+    MediaSessionRecord session = null;
+    synchronized (lock) {
+      // MediaSessionStack.getDefaultVolumeSession.
+      for (MediaSessionRecord s : activeSessions()) {
+        if (!s.checkPlaybackActiveState(true)) continue;
+        session = s;
+        break;
+      }
+      // hasUidPlayedAudioLast.
+      if (session != null && session.ownerUid != uid && !sortedUids.isEmpty() && sortedUids.get(0) == uid) session = null;
+    }
+    if (session != null && !preferSuggested) {
+      session.adjustVolume(packageName, opPackageName, pid, uid, asSystemService, direction, flags, true);
+      return;
+    }
+    if (musicOnly && !StreamVolumes.isStreamActive(STREAM_MUSIC)) return;
+    String by = asSystemService ? "android" : opPackageName;
+    int byUid = asSystemService ? 1000 : uid;
+    handler().post(() -> changeVolume(() -> audio.volumes.adjustSuggested(direction, suggestedStream, flags, by, byUid)));
+  }
+
+  /** A volume changed on the handler: what the caller may not do is said here, it is no longer there to be told. */
+  static void changeVolume(Runnable change) {
+    try {
+      change.run();
+    } catch (IllegalArgumentException | SecurityException e) {
+      System.err.println("E/MediaSessionService: Cannot adjust volume: " + e);
     }
   }
 

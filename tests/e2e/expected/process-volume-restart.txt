@@ -1,0 +1,11 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+volume : redémarrage : musique 6/15, alarme 3, sonnerie 0, appel 4/15, mode de sonnerie 0
+volume : entendu : 616
+boucle principale quittée

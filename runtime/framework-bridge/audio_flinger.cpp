@@ -8,7 +8,9 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <mutex>
+#include <span>
 #include <thread>
 
 #include <windows.h>
@@ -106,7 +108,270 @@ Gains gains_of(const TrackParams& p) {
   return g;
 }
 
+// --- The volumes of the streams ----------------------------------------------------------------
+
+// A point of a VolumeCurve: the index from 0 to 100, the attenuation in hundredths of a decibel.
+struct CurvePoint {
+  int32_t index, mb;
+};
+
+// The DEVICE_CATEGORY_SPEAKER curves of audio_policy_volumes.xml and default_volume_tables.xml
+// (frameworks/av/services/audiopolicy/config, android-17.0.0_r1), by stream.
+std::span<const CurvePoint> speaker_curve(int32_t stream) {
+  static constexpr CurvePoint kVoice[] = {{0, -2400}, {33, -1600}, {66, -800}, {100, 0}};
+  static constexpr CurvePoint kSystem[] = {{1, -2400}, {33, -1800}, {66, -1200}, {100, -600}};
+  static constexpr CurvePoint kRing[] = {{1, -2970}, {33, -2010}, {66, -1020}, {100, 0}};
+  static constexpr CurvePoint kMusic[] = {{1, -5800}, {20, -4000}, {60, -1700}, {100, 0}};
+  static constexpr CurvePoint kAlarm[] = {{0, -2970}, {33, -2010}, {66, -1020}, {100, 0}};
+  static constexpr CurvePoint kFullScale[] = {{0, 0}, {100, 0}};
+  static constexpr CurvePoint kAccessibility[] = {{0, -5800}, {20, -4000}, {60, -1700}, {100, 0}};
+  static constexpr CurvePoint kAssistant[] = {{1, -4700}, {20, -3200}, {60, -1500}, {100, 0}};
+  switch (stream) {
+    case 0:  // VOICE_CALL
+    case 6:  // BLUETOOTH_SCO
+      return kVoice;
+    case 1:  // SYSTEM
+    case 7:  // ENFORCED_AUDIBLE
+    case 8:  // DTMF
+      return kSystem;
+    case 2:  // RING
+    case 5:  // NOTIFICATION
+      return kRing;
+    case 3:  // MUSIC
+      return kMusic;
+    case 4:  // ALARM
+      return kAlarm;
+    case 10:  // ACCESSIBILITY
+      return kAccessibility;
+    case 11:  // ASSISTANT
+      return kAssistant;
+    default:  // TTS, REROUTING, PATCH; CALL_ASSISTANT has no curve of its own and takes PATCH's
+      return kFullScale;
+  }
+}
+
+constexpr int32_t kPublicStreams = 12;
+constexpr int32_t kModeRingtone = 1;
+constexpr int32_t kModes = 8;  // AUDIO_MODE_CNT
+
+// What the processes share. A new mapping is zeroed: no range, every index 0, as VolumeCurves begins.
+struct SharedVolumes {
+  static constexpr size_t kDevices = 48;  // more than AUDIO_DEVICE_OUT_* has
+  struct Stream {
+    std::atomic<int32_t> has_min, has_max, min, max;
+    std::atomic<int32_t> muted;
+    std::atomic<int32_t> default_index;  // AUDIO_DEVICE_OUT_DEFAULT_FOR_VOLUME: where a device has none
+    struct {
+      std::atomic<int32_t> device, index;
+    } devices[kDevices];
+    std::atomic<int64_t> active;  // when a track of the stream last played, on the monotonic clock
+  } streams[kStreams];
+  std::atomic<int32_t> phone_state;
+  std::atomic<int32_t> master_mute;
+  std::atomic<float> master_attenuation;  // 1 - the master volume
+};
+static_assert(std::atomic<int32_t>::is_always_lock_free && std::atomic<int64_t>::is_always_lock_free &&
+              std::atomic<float>::is_always_lock_free);
+
+std::function<std::string()>& volume_domain() {
+  static auto* f = new std::function<std::string()>();  // never destroyed
+  return *f;
+}
+
+SharedVolumes& volumes() {
+  static SharedVolumes* v = [] {
+    const std::string name = volume_domain() ? volume_domain()() : std::string();
+    if (!name.empty()) {
+      HANDLE file = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, DWORD(sizeof(SharedVolumes)), name.c_str());
+      if (file) {
+        // Held until the process ends, as its view.
+        if (void* view = MapViewOfFile(file, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedVolumes))) {
+          return static_cast<SharedVolumes*>(view);
+        }
+        CloseHandle(file);
+      }
+    }
+    return new SharedVolumes();
+  }();
+  return *v;
+}
+
+bool valid_stream(int32_t stream) { return stream >= 0 && stream < kStreams; }
+
+// VolumeCurve::volIndexToDb.
+float curve_db(std::span<const CurvePoint> curve, int32_t index, int32_t min, int32_t max) {
+  if (min < 0 || max < 0) return std::numeric_limits<float>::quiet_NaN();
+  if (index < min) {
+    if (index == 0) return kVolumeMinDb;  // a request to mute
+    index = min;
+  } else if (index > max) {
+    index = max;
+  }
+  int32_t at = min;
+  if (min != max) {
+    const int32_t steps = 1 + curve.back().index - curve.front().index;
+    at = steps * (index - min) / (max - min);
+  }
+  const auto next = std::lower_bound(curve.begin(), curve.end(), at,
+                                     [](const CurvePoint& p, int32_t value) { return p.index < value; });
+  if (next == curve.end()) return float(curve.back().mb) / 100.0f;
+  if (next == curve.begin()) return at != next->index ? kVolumeMinDb : float(next->mb) / 100.0f;
+  const CurvePoint &a = *(next - 1), &b = *next;
+  return float(a.mb) / 100.0f + float(at - a.index) * ((float(b.mb) / 100.0f - float(a.mb) / 100.0f) / float(b.index - a.index));
+}
+
+// is_state_in_call: IN_CALL, IN_COMMUNICATION, CALL_REDIRECT, COMMUNICATION_REDIRECT.
+bool in_call(int32_t mode) { return mode == 2 || mode == 3 || mode == 5 || mode == 6; }
+
+// A playing track marks its stream every period of 10 ms: this much without a mark, and none plays.
+constexpr int64_t kActiveFor = 60'000'000;
+
+bool active_within(const SharedVolumes& v, int32_t stream, int64_t nanos) {
+  const int64_t last = v.streams[stream].active;
+  return last != 0 && clock::monotonic_nanos() - last <= nanos + kActiveFor;
+}
+
+void mark_active(int32_t stream) {
+  if (valid_stream(stream)) volumes().streams[stream].active = clock::monotonic_nanos();
+}
+
+// AudioPolicyManager::computeVolume on the speaker (the rules for headsets do not apply to it).
+float compute_db(const SharedVolumes& v, int32_t stream, int32_t index) {
+  constexpr int32_t kVoiceCall = 0, kRing = 2, kAccessibility = 10;
+  constexpr float kInCallHeadroomDb = 3;  // IN_CALL_EARPIECE_HEADROOM_DB
+  float db = stream_db(stream, index);
+  const int32_t mode = v.phone_state;
+  if (stream == kAccessibility && mode == kModeRingtone && active_within(v, kRing, 0)) {
+    // Not much below the ringtone. rescaleVolumeIndex, whose ranges are those of the two streams.
+    const int32_t min = stream_min(stream), max = stream_max(stream), ring_min = stream_min(kRing), ring_max = stream_max(kRing);
+    int32_t ring = 0;
+    if (index >= min || index != 0) {
+      const float at = float(std::clamp(index, min, max) - min);
+      ring = max == min ? ring_min : int32_t(float(ring_min) + at * float(ring_max - ring_min) / float(max - min));
+    }
+    const float ring_db = stream_db(kRing, ring);
+    return ring_db - 4 > db ? ring_db - 4 : db;
+  }
+  // SYSTEM, RING, MUSIC, ALARM, NOTIFICATION, ENFORCED_AUDIBLE, DTMF, ACCESSIBILITY.
+  const bool capped = (stream >= 1 && stream <= 5) || stream == 7 || stream == 8 || stream == kAccessibility;
+  if (capped && (in_call(mode) || active_within(v, kVoiceCall, 0))) {
+    const int32_t voice = stream_index(kVoiceCall, kDeviceOutSpeaker);
+    const float most = stream_db(kVoiceCall, voice) + kInCallHeadroomDb;
+    const bool exempt = (stream == kRing || stream == kAccessibility) && voice == 0;
+    if (db > most && !exempt) db = most;
+  }
+  return db;
+}
+
 }  // namespace
+
+void set_volume_domain(std::function<std::string()> name) { volume_domain() = std::move(name); }
+
+bool set_stream_min(int32_t stream, int32_t index) {
+  if (!valid_stream(stream)) return false;
+  volumes().streams[stream].min = index;
+  volumes().streams[stream].has_min = 1;
+  return true;
+}
+
+bool set_stream_max(int32_t stream, int32_t index) {
+  if (!valid_stream(stream)) return false;
+  volumes().streams[stream].max = index;
+  volumes().streams[stream].has_max = 1;
+  return true;
+}
+
+// deserializeLegacyVolumeCollection: -1 until AudioService sets it, 0 to 100 for the private streams.
+int32_t stream_min(int32_t stream) {
+  if (!valid_stream(stream)) return -1;
+  const auto& s = volumes().streams[stream];
+  return s.has_min ? s.min.load() : stream < kPublicStreams ? -1 : 0;
+}
+
+int32_t stream_max(int32_t stream) {
+  if (!valid_stream(stream)) return -1;
+  const auto& s = volumes().streams[stream];
+  return s.has_max ? s.max.load() : stream < kPublicStreams ? -1 : 100;
+}
+
+// AudioPolicyManager::setVolumeCurveIndex.
+bool set_stream_index(int32_t stream, int32_t index, bool muted, int32_t device) {
+  if (!valid_stream(stream)) return false;
+  // A voice call has a minimum above 0 and is muted by 0.
+  if ((index < stream_min(stream) && !(stream == 0 && index == 0)) || index > stream_max(stream)) return false;
+  if (device <= 0) return false;  // audio_is_output_device: the input devices have the sign bit
+  auto& s = volumes().streams[stream];
+  if (device == kDeviceOutDefault) {
+    s.default_index = index;
+  } else {
+    // Only AudioService writes, one call at a time; a mixer reads the device once its index is there.
+    bool stored = false;
+    for (auto& d : s.devices) {
+      const int32_t known = d.device;
+      if (known != 0 && known != device) continue;
+      d.index = index;
+      d.device = device;
+      stored = true;
+      break;
+    }
+    if (!stored) return false;
+  }
+  s.muted = muted ? 1 : 0;
+  return true;
+}
+
+int32_t stream_index(int32_t stream, int32_t device) {
+  if (!valid_stream(stream)) return -1;
+  // The device of every stream is the speaker.
+  if (device == kDeviceOutDefault) device = kDeviceOutSpeaker;
+  const auto& s = volumes().streams[stream];
+  for (const auto& d : s.devices) {
+    const int32_t known = d.device;
+    if (known == 0) break;
+    if (known == device) return d.index;
+  }
+  return s.default_index;
+}
+
+float stream_db(int32_t stream, int32_t index) {
+  if (!valid_stream(stream)) return std::numeric_limits<float>::quiet_NaN();
+  // EngineBase::setPhoneState: during a call, the keys sound on the curve of the voice.
+  const bool voice = stream == 8 && in_call(volumes().phone_state);
+  return curve_db(speaker_curve(voice ? 0 : stream), index, stream_min(stream), stream_max(stream));
+}
+
+float stream_gain(int32_t stream) {
+  const SharedVolumes& v = volumes();
+  if (v.master_mute) return 0;
+  const float master = 1.0f - v.master_attenuation;
+  if (!valid_stream(stream) || stream_min(stream) < 0 || stream_max(stream) < 0) return master;
+  if (stream >= kPublicStreams) return master;  // full scale, whatever the index
+  if (v.streams[stream].muted) return 0;
+  const float db = compute_db(v, stream, stream_index(stream, kDeviceOutSpeaker));
+  // Volume::DbToAmpl.
+  return db <= kVolumeMinDb ? 0.0f : std::exp(db * 0.115129f) * master;
+}
+
+bool set_phone_state(int32_t mode) {
+  if (mode < 0 || mode >= kModes) return false;
+  volumes().phone_state = mode;
+  return true;
+}
+
+void set_master_mute(bool mute) { volumes().master_mute = mute ? 1 : 0; }
+bool master_mute() { return volumes().master_mute != 0; }
+
+bool set_master_volume(float volume) {
+  if (!(volume >= 0.0f && volume <= 1.0f)) return false;
+  volumes().master_attenuation = 1.0f - volume;
+  return true;
+}
+
+float master_volume() { return 1.0f - volumes().master_attenuation; }
+
+bool stream_active(int32_t stream, int32_t past_ms) {
+  return valid_stream(stream) && active_within(volumes(), stream, int64_t(std::max(past_ms, 0)) * 1'000'000);
+}
 
 struct Track::Impl {
   mutable std::mutex lock;
@@ -145,6 +410,7 @@ struct Track::Impl {
   uint64_t checksum = 1469598103934665603ull;  // FNV-1a
   bool capture = false;
   std::vector<int16_t> captured;
+  float stream_volume = -1;  // the gain of its stream at the end of the last period; -1 before the first
 
   // Source frame k frames after the read point, as float samples; false when there is none.
   bool frame(size_t k, float* out) const {
@@ -225,8 +491,11 @@ struct Track::Impl {
     }
   }
 
-  // Renders up to `frames` output frames into out (stereo, added); returns how many.
-  uint32_t render(float* out, uint32_t frames) {
+  // Renders up to `frames` output frames into out (stereo, added); returns how many. The volume of the
+  // stream moves to `gain` over the period (AudioMixer's volume ramp).
+  uint32_t render(float* out, uint32_t frames, float gain) {
+    const float from = stream_volume < 0 ? gain : stream_volume;
+    stream_volume = gain;
     const double step = double(p.sample_rate) / double(kOutputSampleRate);
     uint32_t n = 0;
     float a[2], b[2];
@@ -243,12 +512,13 @@ struct Track::Impl {
       }
       float l = float(a[0] + (b[0] - a[0]) * frac) * volume[0];
       float r = float(a[1] + (b[1] - a[1]) * frac) * volume[1];
-      out[n * 2] += l;
-      out[n * 2 + 1] += r;
+      const float g = from + (gain - from) * float(n) / float(frames);
+      out[n * 2] += l * g;
+      out[n * 2 + 1] += r * g;
       for (float v : {l, r}) {
         int32_t s = int32_t(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f));
         peak = std::max(peak, std::abs(s));
-        if (capture) captured.push_back(int16_t(s));
+        if (capture) captured.push_back(int16_t(std::lround(std::clamp(v * g, -1.0f, 1.0f) * 32767.0f)));
         uint16_t u = uint16_t(int16_t(s));
         for (int byte = 0; byte < 2; byte++) {
           checksum ^= (u >> (8 * byte)) & 0xff;
@@ -295,6 +565,7 @@ struct Output {
   bool capture = false;
   int created = 0;
   std::atomic<bool> opened{false};  // the device, or known to be none
+  std::atomic<int32_t> mix_peak{-1};
 };
 
 // The host's device, the mixer thread's own.
@@ -381,7 +652,8 @@ void mixer_loop() {
         if (t->state != Track::State::kPlaying && t->state != Track::State::kStopping) continue;
         std::fill(part.begin(), part.end(), 0.0f);
         const uint32_t head = t->position;
-        uint32_t n = t->render(part.data(), kPeriodFrames);
+        mark_active(t->p.stream);
+        uint32_t n = t->render(part.data(), kPeriodFrames, stream_gain(t->p.stream));
         if (t->position != head) t->moved = clock::monotonic_nanos();
         if (n > 0) audible = true;
         for (size_t s = 0; s < size_t(n) * kOutputChannels; s++) mix[s] += part[s];
@@ -406,6 +678,12 @@ void mixer_loop() {
         if (wake && t->listener) notify = t->listener;
       }
       if (notify) notify();
+    }
+    if (audible) {
+      float loudest = 0;
+      for (float v : mix) loudest = std::max(loudest, std::abs(v));
+      const int32_t peak = int32_t(std::lround(std::min(loudest, 1.0f) * 32767.0f));
+      if (peak > o.mix_peak) o.mix_peak = peak;  // this thread alone raises it
     }
     if (audible && !summary) play(device, mix.data());
   }
@@ -452,6 +730,7 @@ void Track::start() {
   Impl& t = *impl_;
   std::lock_guard<std::mutex> guard(t.lock);
   t.state = State::kPlaying;
+  mark_active(t.p.stream);
 }
 
 void Track::stop() {
@@ -686,6 +965,8 @@ void configure_output(const OutputOptions& options) {
   o.summary = options.summary;
   o.capture = options.capture;
 }
+
+int32_t take_mix_peak() { return output().mix_peak.exchange(-1); }
 
 int track_count() {
   Output& o = output();
