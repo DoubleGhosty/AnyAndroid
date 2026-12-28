@@ -1230,6 +1230,13 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nsettle 1500\nquit"
              ${S}/accounts-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.accounts)
+      # 300 questions (getAccountsByTypeAndFeatures) from three threads at once: each one binds the
+      # authenticator's service, asks it and unbinds, so the service is stopped, started and bound
+      # by several at the same time (AccountQuestionsProbe). None may stay without an answer.
+      aa_e2e(process-accounts-questions CODE 0 MATCH "questions : 200 avec le compte, 100 sans, 0 sans réponse"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/accounts-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.accounts
+             --probe aa.host.AccountQuestionsProbe)
       # J10: startActivityForResult. The result set before finish() reaches onActivityResult of
       # the activity that asked, before its onResume (ActivityResultItem); an activity that
       # finishes without setResult gives RESULT_CANCELED and no data.

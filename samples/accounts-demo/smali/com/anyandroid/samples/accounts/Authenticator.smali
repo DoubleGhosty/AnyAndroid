@@ -19,7 +19,12 @@
 #     @Override public Bundle confirmCredentials(AccountAuthenticatorResponse r, Account a, Bundle o) { return null; }
 #     @Override public String getAuthTokenLabel(String t) { return null; }
 #     @Override public Bundle updateCredentials(AccountAuthenticatorResponse r, Account a, String t, Bundle o) { return null; }
-#     @Override public Bundle hasFeatures(AccountAuthenticatorResponse r, Account a, String[] f) { return null; }
+#     // Tous les services sont connus, sauf « service_absent ».
+#     @Override public Bundle hasFeatures(AccountAuthenticatorResponse r, Account a, String[] f) {
+#       Bundle result = new Bundle();
+#       result.putBoolean(AccountManager.KEY_BOOLEAN_RESULT, !"service_absent".equals(f[0]));
+#       return result;
+#     }
 #   }
 
 .class public Lcom/anyandroid/samples/accounts/Authenticator;
@@ -88,7 +93,16 @@
 .end method
 
 .method public hasFeatures(Landroid/accounts/AccountAuthenticatorResponse;Landroid/accounts/Account;[Ljava/lang/String;)Landroid/os/Bundle;
-    .registers 4
+    .registers 8
     const/4 v0, 0x0
+    aget-object v1, p3, v0
+    const-string v2, "service_absent"
+    invoke-virtual {v2, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v1
+    xor-int/lit8 v1, v1, 0x1
+    new-instance v0, Landroid/os/Bundle;
+    invoke-direct {v0}, Landroid/os/Bundle;-><init>()V
+    const-string v2, "booleanResult"
+    invoke-virtual {v0, v2, v1}, Landroid/os/Bundle;->putBoolean(Ljava/lang/String;Z)V
     return-object v0
 .end method

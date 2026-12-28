@@ -1042,8 +1042,14 @@ public final class AccountService extends IAccountManager.Stub {
       if (component != null) {
         Intent intent = new Intent(ACTION_AUTHENTICATOR_INTENT);
         intent.setComponent(component);
-        bound = activity.activeServices().bindService(intent, null, connection, BIND_AUTO_CREATE) != 0;
-        if (bound) return;
+        // Before the call: the answer may come before bindService returns, and it unbinds.
+        synchronized (this) {
+          bound = true;
+        }
+        if (activity.activeServices().bindService(intent, null, connection, BIND_AUTO_CREATE) != 0) return;
+        synchronized (this) {
+          bound = false;
+        }
         System.err.println("W/AccountManagerService: bindService to " + component + " failed");
       }
       onError(ERROR_CODE_REMOTE_EXCEPTION, "bind failure");
@@ -1051,13 +1057,16 @@ public final class AccountService extends IAccountManager.Stub {
 
     /** getResponseAndClose: the response, once; the authenticator is unbound. */
     IAccountManagerResponse getResponseAndClose() {
-      IAccountManagerResponse r = response;
-      if (r == null) return null;
-      response = null;
-      if (bound) {
+      IAccountManagerResponse r;
+      boolean unbind;
+      synchronized (this) {
+        r = response;
+        if (r == null) return null;
+        response = null;
+        unbind = bound;
         bound = false;
-        activity.activeServices().unbindService(connection);
       }
+      if (unbind) activity.activeServices().unbindService(connection);
       authenticator = null;
       return r;
     }
