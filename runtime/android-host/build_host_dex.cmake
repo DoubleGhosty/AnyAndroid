@@ -28,6 +28,10 @@ file(GLOB_RECURSE classes "${WORK}/classes/*.class" "${WORK}/gen/*.class")
 # D8's own argument file, one argument a line: a Windows command line holds 32,767 characters.
 list(JOIN classes "\n" classes)
 file(WRITE "${WORK}/classes.args" "${classes}\n")
-run("${JAVA}" -cp "${R8}" com.android.tools.r8.D8 --release --min-api 33 --classpath "${WORK}/stubs"
+# The stubs in an archive: D8 lists a whole directory again for each class it looks up (six minutes here, for ten
+# seconds and the same DEX).
+execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf "${WORK}/stubs.jar" --format=zip .
+  WORKING_DIRECTORY "${WORK}/stubs" COMMAND_ERROR_IS_FATAL ANY)
+run("${JAVA}" -cp "${R8}" com.android.tools.r8.D8 --release --min-api 33 --classpath "${WORK}/stubs.jar"
     --output "${WORK}/dex" "@${WORK}/classes.args")
 file(COPY_FILE "${WORK}/dex/classes.dex" "${OUT}")
