@@ -191,6 +191,9 @@ static int answer(const uint8_t* query, int length, uint8_t* out, int stream) {
 }
 
 static int g_datagrams, g_streams, g_asked[2];
+// The server's address, 127.x.y.z with this process's number: a port that one test closes is soon another's.
+extern int getpid(void);
+static unsigned here(void) { return 127 | (unsigned)getpid() << 8; }
 static void* serve(void* unused) {
   static uint8_t query[1024], out[1024];
   (void)unused;
@@ -227,12 +230,12 @@ static void* serve(void* unused) {
 static int g_hooks[2];
 static int before(struct sockaddr_in* const* to, const uint8_t** query, int* length, uint8_t* out, int size, int* used) {
   (void)out, (void)size, (void)used;
-  g_hooks[0] += (*to)->address == LOOPBACK && *length >= 12 && (*query)[5] == 1;
+  g_hooks[0] += (*to)->address == here() && *length >= 12 && (*query)[5] == 1;
   return 0;  // res_goahead
 }
 static int after(const struct sockaddr_in* from, const uint8_t* query, int length, uint8_t* out, int size, int* used) {
   (void)size;
-  g_hooks[1] += from->address == LOOPBACK && length >= 12 && query[0] == out[0] && *used >= 12;
+  g_hooks[1] += from->address == here() && length >= 12 && query[0] == out[0] && *used >= 12;
   return 3;  // res_done
 }
 // Gives the answer itself: nothing is sent.
@@ -248,13 +251,13 @@ int queries(void) {
   static struct ns_msg message;
   static struct ns_rr record;
   static char text[1024];
-  struct sockaddr_in address = {AF_INET, 0, LOOPBACK, {0}};
+  struct sockaddr_in address = {AF_INET, 0, here(), {0}};
   unsigned size = sizeof address;
   long thread;
   void* ended = (void*)1;
-  // A port that is free for both.
+  // A port that is free for both. Windows gives them in turn, and may keep several hundred in a row for itself.
   for (int tries = 0;; ++tries) {
-    CHECK(tries < 20);
+    CHECK(tries < 2000);
     address.port = 0;
     g_datagrams = socket(AF_INET, DATAGRAM, 0), g_streams = socket(AF_INET, STREAM, 0);
     CHECK(bind(g_streams, &address, sizeof address) == 0 && getsockname(g_streams, &address, &size) == 0 && address.port);

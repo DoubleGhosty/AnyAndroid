@@ -13,7 +13,8 @@ composées, envoyées et analysées. Appelé par `runtime/bionic/resolver.cpp`.
   (constantes, structures et `errno` de Linux) et mène les sockets, les flux et l'environnement à ceux de
   l'application (`aa_dns_*`) ; les autres en-têtes n'existent que pour être trouvés. `exports.cpp` est la table
   des fonctions exportées, dans la convention d'appel de l'application.
-- **Compilation** : `-DANDROID_CHANGES -DINET6`, comme `Android.bp`, sans les avertissements du projet.
+- **Compilation** : `-DANDROID_CHANGES -DINET6`, comme `Android.bp`, sans les avertissements du projet ; `-ftrivial-auto-var-init=zero`, comme tout
+  Android 17 (`build/soong`), dont `res_nsend` dépend : sans lui, son attente a une durée quelconque.
 
 Empreintes SHA-256 :
 

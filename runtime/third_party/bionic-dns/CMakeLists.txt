@@ -31,7 +31,9 @@ add_library(aa_dns STATIC
   openbsd/res_random.c)
 target_compile_definitions(aa_dns PRIVATE ANDROID_CHANGES INET6)
 # -mno-ms-bitfields: the structures the application gives (struct __res_state) are laid out as on Linux.
-target_compile_options(aa_dns PRIVATE -w -mno-ms-bitfields "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/compat/aa_host.h")
+# -ftrivial-auto-var-init=zero: Android's default (build/soong, cc/config/global.go), which res_nsend relies on: for a
+# network without a cache it reads the parameters and statistics that nobody filled, among them the time to wait.
+target_compile_options(aa_dns PRIVATE -w -mno-ms-bitfields -ftrivial-auto-var-init=zero "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/compat/aa_host.h")
 target_include_directories(aa_dns PRIVATE compat include include/arpa isc resolv nameser)
 set_target_properties(aa_dns PROPERTIES
   C_STANDARD 99
