@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j5                               # 208 suites, environ 25 min ; rien d'autre sur la machine
+ctest -j5                               # 232 suites, environ 24 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -253,15 +253,15 @@ Pièges connus :
   `platform/external/skia/+/refs/heads/main/src/core/...`. Range-les dans un dossier de travail
   hors du dépôt.
 
-## 8. Où en est le projet (27 décembre 2026)
+## 8. Où en est le projet (28 décembre 2026)
 
-Cette section dit l'état **vérifié** au 27 décembre. Le détail
+Cette section dit l'état **vérifié** au 28 décembre. Le détail
 des preuves est dans [STATUS.md](STATUS.md), la liste longue de ce qui manque dans
 [RESTE-A-FAIRE.md](RESTE-A-FAIRE.md). L'ancien relevé d'octobre suit au §8.6.
 
 **Pour reprendre**, dans cet ordre :
-1. **Finir les bibliothèques NDK** : `libc`, `libm`, `libdl`, `liblog` et `libz` ont tout ce que le NDK offre ; restent
-   `libjnigraphics`, `libandroid`, et un vrai `dlclose`. Modèles : `runtime/bionic/calendar.cpp` (code d'après la source de bionic) et
+1. **Finir les bibliothèques NDK** : `libc`, `libm`, `libdl`, `liblog`, `libz` et `libjnigraphics` ont tout ce que le NDK
+   offre ; restent `libandroid` (59 symboles, dont `ASurfaceControl`), `libmediandk` (106), et un vrai `dlclose`. Modèles : `runtime/bionic/calendar.cpp` (code d'après la source de bionic) et
    `tests/native/elf/ndk_time.c` (test compilé pour les deux architectures). Mesure : `tools/dev/ndk_coverage.py`.
 2. **Fin des plantages** : dialogue d'une application qui plante sans cesse, processus « mauvais » (`AppErrors`).
 3. Les points 6, 8, 9 et 10 du §9.
@@ -279,13 +279,18 @@ test automatique.
 | Applications AOSP | DeskClock, Calendar, Settings, Contacts, Dialer, Messaging, DocumentsUI, Browser2 | e2e `process-deskclock*`, `process-calendar*`, `process-settings*`, etc. |
 | Processus (ADR-011, 012) | un processus Windows par `android:process`, `system_server` à part, Binder, fenêtres et entrées des enfants | e2e `host-processes`, `process-bind*` |
 | Comptes Google | connexion d'un vrai compte dans GmsCore, Play Store connecté, arrivé sur `AssetBrowserActivity` | **à la main** le 22 décembre ; e2e jusqu'à l'écran de connexion |
-| Cloud Messaging | checkin, connexion à `mtalk.google.com` ; une application demande un jeton, refusé faute de projet | e2e `net-gmscore-fcm`, `net-fcm-refused` (réseau) |
+| Cloud Messaging | checkin, connexion à `mtalk.google.com` ; une application obtient un jeton et **reçoit un message** | **à la main** le 28 décembre (projet du propriétaire) ; e2e `net-gmscore-fcm`, `net-fcm-refused` (réseau) |
+| Maps, YouTube | sans compte : carte, recherche, fiche d'un lieu ; accueil, recherche, vidéo lue sur sa page | **à la main** le 28 décembre |
+| Sessions multimédias, routes audio | `MediaSession`, contrôleurs, touches ; `MediaRouter`, lecteurs actifs | e2e `process-media-session`, `process-media-router` |
+| Octrois d'URI | fichier d'un fournisseur non exporté donné à une autre application, puis repris | e2e `process-providers`, `-refused` |
 | Installation | sessions de `PackageInstaller`, APK **local** installé puis lancé | e2e `process-install` |
 | Permissions | vrai dialogue du `PermissionController`, accord gardé au redémarrage, refus | e2e `process-permission-*` |
 | Code natif x86_64 | ELF, bionic, JNI, TLS, fils, sockets, signaux nés des fautes, `setjmp` | tests `elf_*`, `bionic_*`, e2e `process-native-lib` |
 | Code natif ARM64 (ADR-013) | traduction par dynarmic ; MuPDF, Vanilla, Square Chess, CrossWords, GoDroid jouables | e2e `process-*-arm64` |
 | Exécutables natifs | `ProcessBuilder` lance un ELF de l'application (GnuGo dans GoDroid) | e2e `host-exec`, `host-exec-arm64` |
 | Mémoire partagée | `SharedMemory`, `memfd`, `ASharedMemory`, grands blobs de `Parcel` | e2e `host-processes`, test `bionic_shared_memory` |
+| Images partagées | `AHardwareBuffer`, `HardwareBuffer`, `EGLImage`, `AImageReader`, `ASurfaceTexture` | tests `native_buffers_*`, e2e `process-gl-native`, `-arm64` |
+| `libjnigraphics`, polices | `AImageDecoder`, tous les formats de `Bitmap` ; `AFont`, `ASystemFontIterator` | e2e `process-native-images`, `process-native-system`, `-arm64` |
 | Descripteurs surveillés | `MessageQueue.addOnFileDescriptorEventListener` (sockets, tubes) | e2e `host-fd-events` |
 | Images | GIF et WebP par Skia, animés compris (`image_animation.h`, `AnimatedImageDrawable`, `Movie`) ; PNG par notre décodeur ; JPEG, BMP, ICO et HEIF par WIC ; `compress` en JPEG, PNG et WebP ; `BitmapFactory`, `BitmapRegionDecoder` et `ImageDecoder` avec leurs options | tests `graphics_platform_codecs_*`, `image_animation_*`, `animated_image_*`, e2e `host-images`, `process-animated-image` |
 | Photos | `/sdcard` commun à l'appareil, analysé par MediaProvider dans MediaStore ; Gallery2 : album, grille, photo en plein écran, glissement, zoom | e2e `process-gallery-album`, `-photo` |
@@ -304,9 +309,9 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **208 suites** en configuration complète (202 e2e) et **443 tests unitaires**. La CI
+- `main` compte **232 suites** en configuration complète (226 e2e) et **463 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **Dernière campagne** (`ctest -j5`) : 28 décembre (1609 s), 206 suites sur 208, aucune sautée ; `e2e-process-crash-second-screen` et `e2e-process-video-view` se sont arrêtés trop tôt, un jeu occupant la machine : attentes allongées, verts trois fois depuis. Un service ajouté à `SystemServer` change trois
+- **Dernière campagne** (`ctest -j5`) : 232 sur 232 le 28 décembre, 1222,70 s (`-j6`). Celle d'avant, le même jour : 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
   références : `host-services`, `host-platform` s'il y est sondé, et `host-probe`, qui les liste tous.
 - `process-gmscore-add-account-single-process` a échoué une fois le 25 décembre, cause inconnue ; vert depuis.
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
@@ -338,10 +343,12 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
   une mise à jour, une désinstallation, un achat. Aucun e2e : il faudrait un compte.
 - **Gemini** : charge son contenu, mais un lancement a vu toutes ses requêtes expirer. Le défaut qui le bloquait est
   corrigé le 28 décembre (e2e `process-accounts-questions`), pas encore revu avec lui. Pas vérifié : une réponse à un message. La voix ne peut pas marcher (pas de micro).
-- **Un message FCM reçu**, critère de sortie de G5 : jamais essayé. Tout est prêt jusqu'à l'accord de Google : il faut le
-  `google-services.json` d'un projet Firebase dont l'application est `dev.anyandroid.fcm`, poussé dans
-  `/data/local/tmp/google-services.json` (`fcm-demo`, sonde `FcmProbe`, image Google). Jamais dans le dépôt.
-- **Maps, YouTube** : jamais lancés. **Gmail** : la liste des messages s'affiche (27 décembre, à la main) ; rien d'autre.
+- **Message FCM** : reçu le 28 décembre, une fois, application ouverte. Jamais essayés : application fermée, connexion tenue
+  des heures. Pour recommencer : le `google-services.json` d'un projet Firebase dont l'application est `dev.anyandroid.fcm`,
+  poussé dans `/data/local/tmp/google-services.json` (`fcm-demo`, sonde `FcmProbe`, image Google). Jamais dans le dépôt, ni
+  lui, ni le jeton, ni le nom du projet.
+- **Maps** : itinéraires, navigation et position jamais essayés. **YouTube** : son jamais écouté ; plein écran, compte et longue
+  lecture jamais essayés. Tous deux sans compte, et sans e2e (réseau, contenu qui change). **Gmail** : la liste des messages s'affiche (27 décembre, à la main) ; rien d'autre.
 - **Clic sur une notification Windows** : le code envoie le `contentIntent`, personne n'a cliqué.
 - **Gallery2** : ses deux tests couvrent les photos. Jamais essayés : une vidéo, l'éditeur (`FilterShowActivity`,
   RenderScript), le partage, la suppression, un album de centaines de photos, une photo de plus de 12 Mpx.
@@ -446,7 +453,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
   Android.
 - `eglCreateSync` attend le pilote (`glFinish`) : la barrière est signalée dès sa création.
   `eglPresentationTimeANDROID` donne l'heure à une `SurfaceTexture` ; une fenêtre montre l'image tout de suite.
-  Images EGL et `HardwareBuffer` : refusés.
+  Images EGL et `HardwareBuffer` : faits le 28 décembre, par copie.
 
 5. ~~Framebuffers de `resize_surface` jamais libérés~~ : corrigé le 24 décembre.
 6. ~~MediaProvider échoue sur « FOREIGN KEY constraint failed » (787) en planifiant une tâche
@@ -559,7 +566,7 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 4. ~~**GL4** : Gallery2 en e2e, relecture asynchrone des images~~ : faits le 25 décembre.
 5. ~~**`SurfaceTexture`**, sortie vidéo de `MediaCodec` et d'`AMediaCodec` sur une `Surface`~~ : faits le
    25 décembre, puis la vidéo de `MediaPlayer` et de `VideoView` (`file_player.cpp`).
-6. **G4** : `libjnigraphics` et `libandroid` complètes (§8, « Pour reprendre »), fautes dans les fonctions de l'hôte, `dlclose`
+6. **G4** : `libandroid` et `libmediandk` complètes (§8, « Pour reprendre »), fautes dans les fonctions de l'hôte, `dlclose`
    et un espace de noms par chargeur de classes, état AF_UNIX entre processus.
 7. **Média** : extracteur MPEG-2 TS (MP4, MP3, Ogg, WAV, FLAC, Matroska et WebM sont faits), décodeurs VP8, VP9, AV1 et
    HEVC, pistes et fragments chiffrés, encodeurs ; dans `MediaPlayer`, décodage au fil de l'eau, vitesse de lecture,
@@ -578,13 +585,13 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
 Le détail, l'effort estimé et les risques de chaque sujet sont dans [RESTE-A-FAIRE.md](RESTE-A-FAIRE.md)
 §2 et §4. **L'ordre du travail est celui d'ici**, pas celui de son §3, plus ancien.
 
-**Avec le propriétaire** (compte ou projet Firebase) : recevoir un message FCM (critère de sortie de G5) ;
-revoir Gemini, dont le blocage est corrigé (RESTE-A-FAIRE §2.2).
+**Avec le propriétaire** (compte) : revoir Gemini, dont le blocage est corrigé (RESTE-A-FAIRE §2.2) ; Maps et YouTube avec un
+compte. Le message FCM, critère de sortie de G5, est reçu depuis le 28 décembre.
 
 **Décisions du propriétaire** : licence du projet, lanceur et installateur, isolation par AppContainer,
 rendu matériel des vues (`TextureView`), ARM 32 bits, téléchargement d'ANGLE.
 
-Pourcentages : G0 à G3 100 %, G4 94 %, G5 55 %, total ≈ 89 % (89,5 calculés, arrondis vers le bas). OpenGL, le média et la vitesse ne comptent dans
+Pourcentages : G0 à G3 100 %, G4 95 %, G5 66 %, total ≈ 91 % (91,95 calculés, arrondis vers le bas). OpenGL, le média et la vitesse ne comptent dans
 aucune étape.
 
 ### 9.1 Historique détaillé des étapes (jusqu'au 23 décembre)
@@ -1006,6 +1013,17 @@ liste ci-dessus fait foi : une « suite » annoncée ci-dessous est souvent déj
   correspondre à `framework.jar` (vérifie avec `jarapi.py` ; `ServicesProbe.checkOverrides`
   signale les orphelines). Une méthode d'interface non implémentée apparaît « (non implémentée) »
   dans la trace et renvoie une valeur neutre.
+- **Symboles du NDK qui dépendent du framework** : ils passent par `bridge::platform_symbol` (`native_symbols.h` ;
+  `native_fonts.cpp`, `native_families.cpp`, `native_services.cpp`). `with_native_runtime` prend le verrou global et ne
+  laisse sortir aucune exception. Un test qui attache son propre `bionic::Process` met `p.symbols =
+  &bridge::platform_symbol`. La table de polices vient de `Typeface.loadNativeSystemFonts()`, appelé à la première lecture.
+- **Appeler le code d'une bibliothèque** : `elf::commit_stack` avant d'y entrer sur un nouveau fil. Sans elle, une grande
+  trame dépasse la page de garde de Windows et le processus disparaît sans message (0xC0000005 ou rien). Au-delà de huit
+  registres, une bibliothèque arm64 reçoit ses arguments du traducteur (`Runtime::set_translated_calls`).
+- **Un processus qui meurt** : cherche « Fatal signal » dans sa sortie, puis son code de fin, écrit par le processus parent.
+  `lldb` plante sur ce programme et fige la cible : ne t'en sers pas.
+- **Lignes de commande** : Windows s'arrête à 32 767 caractères. `build_host_dex.cmake` donne ses classes à D8, et ses
+  sources à javac, dans un fichier `@…`.
 - **Temps et attentes** : toujours `aa::clock::monotonic_nanos()` / `unix_millis()` ; les
   attentes passent par `Runtime::park` (fin d'attente par pas de 1 ms sur minuteur haute
   résolution). Un test de durée se juge sur un quantile bas (machine chargée), pas sur la

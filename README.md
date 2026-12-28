@@ -8,7 +8,7 @@
 Pas d'émulateur, pas de machine virtuelle, pas de Linux caché : AnyAndroid lit l'APK et exécute
 directement son code, avec le vrai framework d'Android 17.
 
-> **Avancement : ≈ 89 % vers « Android natif sur Windows »** · détail dans
+> **Avancement : ≈ 91 % vers « Android natif sur Windows »** · détail dans
 > [docs/STATUS.md](docs/STATUS.md).
 >
 > **Prototype de recherche.** Plusieurs applications d'Android 17 fonctionnent déjà, mais
@@ -22,6 +22,9 @@ directement son code, avec le vrai framework d'Android 17.
 - **Un vrai compte Google** dans [microG](https://microg.org/) (l'alternative libre aux services
   Google) : connexion par la page de Google, enregistrement de l'appareil, connexion des
   notifications push (Cloud Messaging).
+- **De vraies applications Google**, avec l'image de Google et ses Play Services : le Play Store installe des
+  applications, Gmail montre les messages ; sans compte, Google Maps affiche sa carte et cherche un lieu, YouTube cherche
+  et lit une vidéo. Une application reçoit un message Firebase. Essais faits à la main : tout n'y marche pas.
 - **Les pages web dans les applications** (`WebView`), rendues par le moteur Edge de Windows.
 - **Le code natif x86_64** des applications (bibliothèques `.so`), le son, les bases SQLite, le
   réseau et HTTPS, les fichiers, les notifications, les alarmes, la rotation de l'écran.
@@ -30,7 +33,7 @@ Le code natif **ARM64 seulement** (la plupart des jeux et beaucoup d'application
 tourne par traduction (option `AA_ARM64`) : la lecture de PDF MuPDF, dont le code natif n'existe
 qu'en ARM, ouvre et affiche un document ; d'autres applications de ce type restent à essayer.
 
-Ce qui ne marche pas encore : Vulkan, l'essentiel des vrais Google Play Services, les vérifications
+Ce qui ne marche pas encore : Vulkan, une partie des vrais Google Play Services, les vérifications
 d'intégrité des applications bancaires. L'OpenGL ES fonctionne dans nos exemples et dans la galerie de photos
 d'Android, mais aucun vrai jeu n'a encore été essayé. Voir [Limites](#limites).
 
@@ -188,8 +191,8 @@ le code d'un APK, `run` demande une confirmation.
   rencontrent encore un manque.
 - **Vrais Google Play Services à leurs débuts** : microG fonctionne (connexion à un compte Google,
   Cloud Messaging) ; avec le GmsCore de Google tiré d'une image GMS, le vrai Play Store se
-  connecte à un compte Google ; parcourir le catalogue et installer des applications restent à
-  essayer.
+  connecte à un compte Google et installe des applications ; mises à jour, désinstallation et
+  achats n'ont pas été essayés.
 - **Plus lent qu'un téléphone** : le bytecode est interprété (pas de compilation à la volée).
 
 ## Avancement
@@ -200,8 +203,8 @@ le code d'un APK, `run` demande une confirmation.
 | G1 | La machine virtuelle : fils, mémoire, réflexion, JNI | terminée |
 | G2 | La vraie bibliothèque Java d'Android (libcore) | terminée |
 | G3 | Le vrai framework : activités, fenêtres, dessin, texte, son | terminée |
-| G4 | Le code natif des applications (`.so`) | 94 % |
-| G5 | Les services Google : microG, puis les GApps | 55 % |
+| G4 | Le code natif des applications (`.so`) | 95 % |
+| G5 | Les services Google : microG, puis les GApps | 66 % |
 
 Chaque avancée est prouvée par des tests automatiques sur les vraies applications d'Android ; le
 détail, jour après jour, est dans [docs/STATUS.md](docs/STATUS.md).

@@ -18,9 +18,9 @@ qu'il doit accepter, ou une décision qui lui revient.
 | G1 Runtime | 100 % | fait |
 | G2 libcore AOSP | 100 % | fait (0 native manquante) |
 | G3 framework.jar, application AOSP | 100 % | fait (DeskClock, Calendar, Settings…) |
-| G4 Couche native ELF | 94 % | `libandroid`, le reste de `libjnigraphics`, un vrai `dlclose`, un espace de noms par chargeur de classes |
-| G5 microG puis GApps | 55 % | critère de l'ADR-002 : « GSF + GmsCore démarrent, connexion d'un compte de test, **notification FCM reçue** » ; puis le Play Store qui installe |
-| **Total pondéré** | **≈ 89 %** | |
+| G4 Couche native ELF | 95 % | le reste de `libandroid` et de `libmediandk`, un vrai `dlclose`, un espace de noms par chargeur de classes |
+| G5 microG puis GApps | 66 % | critère de l'ADR-002 rempli le 28 décembre (**notification FCM reçue**) ; restent la solidité (Gemini, Maps et YouTube avec un compte, mises à jour et désinstallation), les services incomplets, les écarts entre processus |
+| **Total pondéré** | **≈ 91 %** | |
 
 Le but (README, STATUS) : un APK s'ouvre comme un programme Windows ordinaire, dans sa fenêtre,
 sans machine virtuelle ni émulateur, Google Play Services compris. Les pourcentages mesurent le
@@ -31,7 +31,7 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 
 ## 2. Par étape
 
-### 2.1 G4 : code natif (94 %)
+### 2.1 G4 : code natif (95 %)
 
 **ABI ARM64 incomplète** (STATUS G4 « Pas encore », ADR-013 « Écarts connus »).
 - *Manque* : les structures de plus de 16 octets passées ou rendues par valeur (AAPCS64 : par
@@ -47,7 +47,7 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 
 **Fautes et signaux de l'invité.**
 - *Fait* : fautes des bibliothèques x86_64 (22 décembre), minuteries dans les deux architectures (26), fautes de
-  l'invité ARM64 et `sigaltstack` pour lui (27).
+  l'invité ARM64 et `sigaltstack` pour lui (27). Un processus qui en meurt dit où (28, e2e `native-host-fault`).
 - *Manque* : une faute dans une fonction de l'hôte appelée par une bibliothèque (`memcpy(NULL, …)`, `strlen` d'un
   pointeur faux) termine le processus au lieu d'être un signal, dans les deux architectures. `sigaltstack` en x86_64 :
   un débordement de pile y reste fatal. Pas d'exception C++ qui traverse des cadres de l'hôte. Aucun signal ne vient
@@ -72,7 +72,8 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 **Mémoire partagée.**
 - *Fait le 23 décembre* : ashmem, `memfd_create`, `android.os.SharedMemory` et les blobs de
   `Parcel` (plus de 16 Kio : région partagée passée par descripteur, e2e `host-processes`).
-- *Manque* : `AHardwareBuffer`. Une projection `mmap`
+- *Fait le 28 décembre* : `AHardwareBuffer` et `EGLImage`, dans un seul processus.
+- *Manque* : un `AHardwareBuffer` ou une `Surface` envoyés à un autre processus. Une projection `mmap`
   partagée ne voit pas les écritures faites ensuite par un descripteur (ADR-009). Une
   `CursorWindow` de plus de 16 Kio voyage copiée.
 - *Pourquoi* : les grands `Bitmap` passés par Binder (notifications, partage), les gros curseurs,
@@ -90,24 +91,25 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 
 **Bibliothèques NDK de la plateforme.**
 - *Mesure* : `tools/dev/ndk_coverage.py` compare les symboles des vraies bibliothèques de l'image aux
-  nôtres (une bibliothèque dont un symbole manque ne se charge pas). Le 27 décembre : `libm` 286/286,
+  nôtres (une bibliothèque dont un symbole manque ne se charge pas). Le 28 décembre : `libm` 286/286,
   `libaaudio` 89/89, `libOpenSLES` 56/56, `libc` 1454/1454, `libz` 97/99, `liblog` 19/56, `libdl` 12/12,
-  `libjnigraphics` 3/39, `libandroid` 285/459, `libmediandk` 237/379, GLES 2/3 409/846 ; rien pour `libvulkan`, `libbinder_ndk`,
+  `libjnigraphics` 39/39, `libandroid` 400/459, `libmediandk` 273/379, `libEGL` 54/79, GLES 2/3 409/846 ; rien pour `libvulkan`, `libbinder_ndk`,
   `libcamera2ndk`, `libamidi` et `libsync`. L'image exporte aussi des symboles que le NDK n'offre pas aux
   applications (marqués `systemapi` ou `llndk` dans les fichiers `.map.txt` d'AOSP) : les deux qui manquent à `libz`
   et les 37 qui manquent à `liblog`.
 - *Manque à `libc`* : aucun symbole, mais `fork`, `popen` et `system` échouent (pas de shell, pas de copie d'un
   processus), et `exec` ne marche que dans un programme lancé seul. Des fichiers : dates d'accès et
   fractions de seconde, droit d'exécution, vrais verrous `fcntl` et `FileChannel.lock`.
-- *Manque au son natif* : enregistrement (`AudioRecord`, permission `RECORD_AUDIO`), sources URI, descripteur et
+- *Manque au son natif* : enregistrement (l'appareil n'a pas de microphone ; permission `RECORD_AUDIO`), sources URI, descripteur et
   `AndroidBufferQueue` d'OpenSL ES, effets, `AcquireJavaProxy`, vitesse sans changement de hauteur, liste des
   périphériques (`getDeviceIds`), rappels de déconnexion et de routage, essai d'un jeu réel sous Oboe ou FMOD.
-- *Manque* : `libjnigraphics` ne gère que les `Bitmap` ARGB_8888. `libandroid` a
+- *Manque* : dans `libjnigraphics`, plus de 8 bits par composante pour F16, 1010102 et les PNG de 16 bits, et les
+  `Bitmap` HARDWARE. `AStorageManager` ne monte aucun OBB (`StorageService.mountObb`). `libandroid` a
   `ALooper`, `ANativeWindow`, `ANativeActivity`, `AInputQueue`, `AAssetManager`, `AConfiguration`,
-  `AChoreographer` et `ASensorManager` (sans capteur) depuis le 24 décembre ; il lui manque
-  `AHardwareBuffer`, `ASurfaceControl`, `AFont`… `libmediandk` a
+  `AChoreographer` et `ASensorManager` (sans capteur) depuis le 24 décembre ; les
+  polices, `AHardwareBuffer` et les petites familles depuis le 28 ; il lui manque surtout `ASurfaceControl`. `libmediandk` a
   `AMediaFormat`, `AMediaCodec` et `AMediaExtractor` depuis le même jour, et la sortie vers une `Surface` depuis le
-  25 décembre ; il lui manque les encodeurs, `AMediaMuxer`, `AMediaCrypto`, `AMediaDrm` et `AImageReader`. Relevé du
+  25 décembre ; `AImageReader` depuis le 28 ; il lui manque les encodeurs, `AMediaMuxer`, `AMediaCrypto` et `AMediaDrm`. Relevé du
   24 décembre : CameraX, Mapbox, OpenCV et WebRTC se chargent ; il manque `libdataloader.so` à une
   bibliothèque du Play Store.
 - *Comment* : `runtime/bionic/jnigraphics.cpp` et `looper.cpp` servent de modèles ;
@@ -115,8 +117,7 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 - *Effort* : M pour `libandroid`. Le reste de `libmediandk` dépend des codecs (§2.3). *Utilisateur* : non.
 
 **Chargeur ELF.** `dlclose` ne décharge rien. Il n'y a qu'un espace de noms par processus (un par chargeur de
-classes sur Android), et les `DT_NEEDED` ne sont pas cherchés dans `/system`. Une méthode native qui reçoit plus de
-16 arguments sur la pile n'est pas prise en charge (`jni.cpp`). *Effort* : M. *Utilisateur* : non.
+classes sur Android), et les `DT_NEEDED` ne sont pas cherchés dans `/system`. *Effort* : M. *Utilisateur* : non.
 
 **`libquadmath`.** Les `long double` de `libm`, de `printf` et de `strtold` passent par la bibliothèque de GCC, sous LGPL
 (version 2 ou suivante) et liée statiquement (`math_long.cpp`, `format.cpp`, `locale.cpp` et `scan.cpp` de
@@ -137,7 +138,7 @@ périmètre.
 **Performance de la traduction** : de l'ordre de ×2 à ×5 (ADR-013). Rien n'a été mesuré ni
 optimisé. *Effort* : L.
 
-### 2.2 G5 : services Google (55 %)
+### 2.2 G5 : services Google (66 %)
 
 **Le Play Store installe des applications.**
 - *État* : connecté à un compte le 22 décembre, à la main (M3 de l'ADR-012). Le 27 décembre, avec le
@@ -164,11 +165,9 @@ liés »). *Manque* : le lancer plusieurs fois avec le compte, puis lui poser un
 l'application Google de l'image, sans compte, ne pose pas ces questions : il ne peut pas servir. *Effort* : S.
 *Utilisateur* : **oui**.
 
-**Message FCM reçu par une application** : c'est le critère de sortie de G5 dans l'ADR-002. La
-connexion MCS est prouvée (`net-gmscore-fcm`), et `fcm-demo` demande un jeton jusqu'au refus de Google, faute de projet
-(`net-fcm-refused`). Il manque le `google-services.json` d'un projet Firebase (application `dev.anyandroid.fcm`) : avec lui,
-lire le jeton dans la sortie, l'envoyer par « Send test message » de la console, voir le message dans l'application.
-*Effort* : S. *Utilisateur* : **oui** (projet Firebase, gratuit).
+**Message FCM reçu par une application** : critère de sortie de G5 dans l'ADR-002, **fait le 28 décembre**, à la main, avec
+le projet Firebase du propriétaire (STATUS, « Un message Cloud Messaging reçu »). *Manque* : un message reçu application
+fermée, les messages de données en grand nombre, la durée. *Effort* : S. *Utilisateur* : oui, pour l'envoi.
 
 **Connexion MCS persistante.** Le heartbeat de 300 s est vu. Pas vérifiés : la tenue sur des
 heures, la reconnexion quand l'hôte perd le réseau. `ConnectivityService` ne suit ni les adresses,
@@ -181,10 +180,17 @@ partie du streaming) **resteront refusées**. Ce qu'il reste à faire : faire to
 honnêtement (`__progname` lui est déjà fourni) et dire dans le README quel verdict on obtient.
 *Utilisateur* : l'enregistrement officiel de l'identifiant GSF auprès de Google est sa décision.
 
-**Applications Google : Maps et YouTube jamais essayées.** Gmail montre les messages du compte (27 décembre,
-à la main avec le propriétaire ; ni envoi ni pièce jointe essayés). Maps demande OpenGL ES. YouTube demande MediaCodec
-(H.264, VP9 ou AV1) et la vidéo sur `Surface`. *Effort* : M par application, sans compter GL et
-les codecs. *Utilisateur* : APK venus de l'image GMS ou fournis par lui, et un compte.
+**Applications Google.** Gmail montre les messages du compte (27 décembre, à la main avec le propriétaire ; ni envoi ni
+pièce jointe essayés). Maps et YouTube marchent sans compte (28 décembre, à la main ; STATUS, « Google Maps et YouTube »).
+*Manque* : leur compte ; dans Maps, itinéraires et position ; dans YouTube, le son écouté et le plein écran. Appels de
+service encore sans réponse dans YouTube : spatialisation et volume sonore (`AudioService`), `updateRequestedVisibleTypes`
+(barres du système), `getImeTrackerService`, `startWatchingActive` (`appops`), `getHistoricalProcessStartReasons`,
+`requestPackageChecksums`. *Effort* : S à M. *Utilisateur* : un compte.
+
+**Services récents, écarts connus.** Sessions multimédias : touches de volume, écouteurs de notifications, media2. Octrois
+d'URI persistants (`uri_grants`). Visibilité des paquets : aucun filtre. Trafic et batterie : aucune mesure dans le temps.
+Heure et fuseau : seulement ceux de Windows. `blob_store` absent. *Effort* : M.
+*Utilisateur* : non.
 
 **Écarts des processus multiples (ADR-011, ADR-012).**
 - Les diffusions implicites exemptées (`BOOT_COMPLETED`…) ne vont qu'à l'application lancée
@@ -207,7 +213,7 @@ les codecs. *Utilisateur* : APK venus de l'image GMS ou fournis par lui, et un c
 `process-gl-*`). Depuis le 24 décembre, `libEGL`, `libGLESv2` et `ANativeWindow` servent aussi le code
 natif x86_64 et arm64, et `NativeActivity` fonctionne (e2e `process-gl-native*`, `process-native-activity*`).
 Gallery2 et `SurfaceTexture` aussi depuis le 25 décembre (e2e `process-gallery-*`, `process-surface-texture`).
-Restent : un vrai jeu (critère de GL3), les images EGL, `TextureView` (décision), Vulkan. Défauts connus : HANDOFF §8.5. *Effort* : XL.
+Restent : un vrai jeu (critère de GL3), `TextureView` (décision), Vulkan. Défauts connus : HANDOFF §8.5. *Effort* : XL.
 
 **Codecs média.** `MediaCodec` décode AAC et H.264 sur Media Foundation depuis le 23 décembre
 (`framework_media_codec.cpp`, `media_codec_mf.cpp`, e2e `host-media-codec`), et MP3 sans elle depuis le
@@ -217,7 +223,9 @@ aussi), M4A, ADTS, MP3, Ogg (Vorbis, Opus), WAV, FLAC, Matroska et WebM (e2e `ho
 `process-native-video*`), celle de `MediaPlayer` et de `VideoView` aussi (e2e `process-video-view`,
 `process-media-player-video`). Restent : MPEG-2 TS, le décodage au fil de l'eau, la vitesse de lecture et les
 sous-titres de `MediaPlayer`, ses flux réseau, les encodeurs, VP8/VP9,
-AV1, HEVC, `VolumeShaper`, les effets. *Comment* : Media Foundation de Windows, ou libvpx
+AV1, HEVC, `VolumeShaper`, les effets. Classes de `android.media` encore sans code natif : `MediaMetadataRetriever`,
+`MediaMuxer`, `ImageReader`, `ImageWriter`, `AudioEffect`, `Visualizer`, `ToneGenerator`, `MediaSync`, `MediaDrm`,
+`MediaCrypto`, `JetPlayer`, `MediaRecorder`. *Comment* : Media Foundation de Windows, ou libvpx
 et dav1d. *Effort* : L à XL.
 
 **Matériel.**
@@ -335,8 +343,8 @@ entières d'applications.
     « Codecs média »).
 13. **Le Play Store : parcourir le catalogue, installer une application gratuite** (M, après le
     point 3). **Avec l'utilisateur** (compte, réseau).
-14. **Un message FCM reçu par une application d'exemple** : critère de sortie de G5 (M). **Avec
-    l'utilisateur** (projet Firebase).
+14. **Un message FCM reçu par une application d'exemple** : critère de sortie de G5 (M). **Fait le 28 décembre**, à la
+    main, avec le projet Firebase de l'utilisateur.
 15. **Gmail, depuis l'image GMS** (M). **Avec l'utilisateur** (compte).
 16. **Profilage et chemins rapides de l'interpréteur**, puis étude d'un JIT ou d'une image
     préchargée (XL). Sans utilisateur.
