@@ -414,6 +414,7 @@ final class ActiveServices {
     // Before the lock: a provider may have to be asked.
     UriGrants.Needed needed =
         uriGrants == null ? null : uriGrants.checkGrantFromIntent(service, callingUid, info.packageName);
+    boolean inFront = ForegroundUids.top(callingUid);  // ActivityTaskService has its own lock
     ServiceRecord r;
     synchronized (byName) {
       r = record(info);
@@ -424,7 +425,7 @@ final class ActiveServices {
       }
       r.startRequested = true;
       r.fgRequired = fgRequired;
-      r.whileInUse |= ForegroundUids.top(callingUid);
+      r.whileInUse |= inFront;
       // ServiceRecord.StartItem: taskRemoved false, the start id, no flags (first delivery); sent
       // once the service is created (sendServiceArgsLocked after realStartServiceLocked).
       r.pendingStarts.add(Reflect.newInstance(Reflect.type("android.app.ServiceStartArgs"), false, ++r.lastStartId, 0,
