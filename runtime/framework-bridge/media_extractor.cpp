@@ -26,6 +26,7 @@
 #include "framework-bridge/media_mp3.h"
 #include "framework-bridge/media_mp4_tags.h"
 #include "framework-bridge/media_ogg.h"
+#include "framework-bridge/media_picture.h"
 #include "framework-bridge/media_wav.h"
 
 namespace aa::bridge::media {
@@ -311,6 +312,54 @@ void set_aac_profile(const std::vector<uint8_t>& csd, Format& f) {
 
 namespace {
 
+// isHdr10or10Plus.
+bool is_hdr10(const Format& f) {
+  const FormatValue* transfer = f.find("color-transfer");
+  return transfer ? transfer->number == 6 : f.find("hdr-static-info") != nullptr;  // kColorTransferST2084
+}
+
+}  // namespace
+
+void set_hevc_hdr10(Format& f) {
+  if (const FormatValue* profile = f.find("profile"); profile && profile->number == 2 && is_hdr10(f)) {
+    f.set_int32("profile", 0x1000);  // HEVCProfileMain10HDR10
+  }
+}
+
+// parseVp9ProfileLevelFromCsd: features of an id, a length and a value.
+void set_vp9_profile(const std::vector<uint8_t>& csd, Format& f) {
+  for (size_t at = 0; csd.size() - at >= 2;) {
+    const uint8_t id = csd[at], length = csd[at + 1];
+    at += 2;
+    if (length > csd.size() - at) break;
+    if (id == 1 && length >= 1 && csd[at] <= 3) {
+      f.set_int32("profile", is_hdr10(f) && csd[at] >= 2 ? 0x400 << csd[at] : 1 << csd[at]);  // VP9Profile2HDR is 0x1000
+    } else if (id == 2 && length >= 1) {
+      static constexpr uint8_t kLevels[] = {10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 52, 60, 61, 62};
+      const auto* level = std::find(std::begin(kLevels), std::end(kLevels), csd[at]);
+      if (level != std::end(kLevels)) f.set_int32("level", 1 << (level - kLevels));
+    }
+    at += length;
+  }
+}
+
+// parseAV1ProfileLevelFromCsd.
+void set_av1_profile(const std::vector<uint8_t>& csd, Format& f) {
+  if (csd.size() < 4 || csd[0] != 0x81) return;
+  const bool ten_bits = csd[2] & 0x40;
+  if (csd[1] >> 5 == 0) f.set_int32("profile", !ten_bits ? 1 : is_hdr10(f) ? 0x1000 : 2);  // AV1ProfileMain8, Main10HDR10, Main10
+  if (const int level = csd[1] & 0x1f; level <= 23) f.set_int32("level", 1 << level);
+}
+
+void set_colors(int primaries, int transfer, int matrix, bool full_range, Format& f) {
+  const PlatformColors colors = platform_colors(primaries, transfer, matrix, full_range);
+  f.set_int32("color-range", colors.range);
+  if (colors.standard != 0) f.set_int32("color-standard", colors.standard);
+  if (colors.transfer != 0) f.set_int32("color-transfer", colors.transfer);
+}
+
+namespace {
+
 // --- MP4 ---------------------------------------------------------------------------------------
 
 // What gapless playback takes from a track's edit list.
@@ -347,6 +396,12 @@ struct TrakInfo {
   std::optional<int32_t> aac_profile;
   std::optional<int32_t> bitrate, max_bitrate;
   std::vector<uint8_t> avcc, hvcc, esds;
+  std::vector<uint8_t> csd0;  // of an av1C, or made from a vpcC
+  struct Colors {
+    int primaries, transfer, matrix;
+    bool full_range;
+  };
+  std::optional<Colors> colors;
   bool has_esds = false;
   // stbl
   bool has_stbl = false;
@@ -622,6 +677,8 @@ bool Mp4Parser::parse_box(uint32_t type, std::span<const uint8_t> b, int depth, 
     case fourcc("avc1"):
     case fourcc("hvc1"):
     case fourcc("hev1"):
+    case fourcc("vp09"):
+    case fourcc("av01"):
     case fourcc("mp4a"):
       return parse_sample_entry(type, b, depth, path);
     case fourcc("avcC"):
@@ -631,6 +688,25 @@ bool Mp4Parser::parse_box(uint32_t type, std::span<const uint8_t> b, int depth, 
     case fourcc("hvcC"):
       if (!trak_) return false;
       trak_->hvcc.assign(b.begin(), b.end());
+      return true;
+    case fourcc("av1C"):
+      if (!trak_) return false;
+      trak_->csd0.assign(b.begin(), b.end());
+      return true;
+    case fourcc("vpcC"):
+      // MakeVP9CodecPrivateFromVpcC: version 1, then the profile, the level, the depth and the
+      // subsampling, as WebM's CodecPrivate has them.
+      if (!trak_ || b.size() < 12 || be32(&b[0]) != 0x01000000) return false;
+      trak_->csd0 = {1, 1, b[4], 2, 1, b[5], 3, 1, uint8_t(b[6] >> 4), 4, 1, uint8_t(b[6] >> 1 & 7)};
+      return true;
+    case fourcc("colr"):
+      // Of a visual sample entry only, and the first of them.
+      if (depth < 2 || path.size() < 3 || path[path.size() - 3] != fourcc("stsd")) return true;
+      if (!trak_ || b.size() < 4) return false;
+      if ((be32(&b[0]) == fourcc("nclx") && b.size() >= 11) || (be32(&b[0]) == fourcc("nclc") && b.size() >= 10)) {
+        const bool full = be32(&b[0]) == fourcc("nclx") && (b[10] & 128);
+        if (!trak_->colors) trak_->colors = TrakInfo::Colors{be16(&b[4]), be16(&b[6]), be16(&b[8]), full};
+      }
       return true;
     case fourcc("esds"): {
       if (!trak_ || b.size() < 4 || be32(&b[0]) != 0) return false;
@@ -760,7 +836,10 @@ bool Mp4Parser::parse_sample_entry(uint32_t type, std::span<const uint8_t> b, in
   }
   if (b.size() < 78) return false;  // basic VisualSampleEntry
   uint16_t width = be16(&b[24]), height = be16(&b[26]);
-  trak_->mime = type == fourcc("avc1") ? "video/avc" : "video/hevc";
+  trak_->mime = type == fourcc("avc1")   ? "video/avc"
+                : type == fourcc("vp09") ? "video/x-vnd.on2.vp9"
+                : type == fourcc("av01") ? "video/av01"
+                                         : "video/hevc";
   trak_->width = width ? width : 352;
   trak_->height = height ? height : 288;
   return parse_children(b.subspan(78), depth + 1, path);
@@ -903,6 +982,7 @@ void Mp4Parser::finish_track() {
   if (!t.track_id) t.skip = true;
   if (t.mime == "video/avc" && t.avcc.empty()) t.skip = true;
   if (t.mime == "video/hevc" && t.hvcc.empty()) t.skip = true;
+  if ((t.mime == "video/av01" || t.mime == "video/x-vnd.on2.vp9") && t.csd0.empty()) t.skip = true;
   if (t.mime == "audio/mp4a-latm" && !t.has_esds) t.skip = true;
   if (!t.has_stbl || !t.has_mdhd || !t.has_sizes) t.skip = true;
   if (t.skip) return;
@@ -1039,10 +1119,15 @@ void Mp4Parser::finish_track() {
       f.set_int32("frame-rate", int32_t(t.timescale / trex->second));
     }
   }
+  if (t.colors) set_colors(t.colors->primaries, t.colors->transfer, t.colors->matrix, t.colors->full_range, f);
+  if (!t.csd0.empty()) f.set_buffer("csd-0", t.csd0);
+  if (t.mime == "video/x-vnd.on2.vp9") set_vp9_profile(t.csd0, f);
+  if (t.mime == "video/av01") set_av1_profile(t.csd0, f);
   if (!t.avcc.empty()) {
     if (!set_avc_config(t.avcc, f)) track.format_valid = false;  // BAD_VALUE
   } else if (!t.hvcc.empty() && t.mime == "video/hevc") {
     if (!set_hevc_config(t.hvcc, f)) track.format_valid = false;
+    set_hevc_hdr10(f);
   } else if (t.has_esds && t.mime == "audio/mp4a-latm") {
     Esds esds = parse_esds(t.esds);
     if (esds.ok) {

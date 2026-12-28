@@ -455,7 +455,7 @@ Codec* create(const std::function<bool(const media::CodecDescription&)>& match, 
 
 Codec* AA_SYSV codec_by_name(const char* name) {
   if (!name) return nullptr;
-  return create([&](const media::CodecDescription& d) { return std::string_view(name) == d.name || std::string_view(name) == d.alias; },
+  return create([&](const media::CodecDescription& d) { return media::named(d, name); },
                 name);
 }
 Codec* AA_SYSV codec_decoder(const char* mime) {

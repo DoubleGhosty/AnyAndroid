@@ -38,6 +38,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -577,7 +578,7 @@ void release(Runtime& rt, Handle thiz) {
 const media::CodecDescription* find_codec(const std::string& name, bool name_is_type, bool encoder) {
   if (encoder) return nullptr;  // decoders only
   for (const auto& d : media::codec_descriptions()) {
-    bool match = name_is_type ? same_type(name, d.mime) : (name == d.name || name == d.alias);
+    bool match = name_is_type ? same_type(name, d.mime) : media::named(d, name);
     if (match && media::decoder_available(d.mime)) return &d;
   }
   return nullptr;
@@ -600,6 +601,36 @@ const media::CodecDescription& codec_at(Runtime& rt, int32_t index) {
   return *list[size_t(index)];
 }
 
+struct ProfileLevel {
+  int32_t profile, level;  // MediaCodecInfo.CodecProfileLevel
+};
+
+// What a video decoder takes: Codec2InfoBuilder's profiles and levels, from what the component
+// declares, and the limits of its XML entry (media_codecs_google_c2_video.xml, for a CPU that is not slow).
+struct VideoLimits {
+  std::vector<ProfileLevel> levels;
+  const char *alignment, *block, *size, *blocks, *blocks_per_second, *bitrate;
+};
+
+const VideoLimits& video_limits(const char* mime) {
+  // C2SoftAvcDec's profiles up to AVCLevel51, the Media Foundation decoder's limit.
+  static const VideoLimits avc = {{{0x10000, 0x8000}, {1, 0x8000}, {2, 0x8000}, {0x80000, 0x8000}, {8, 0x8000}},
+                                  "2x2", "16x16", "2x2-4080x4080", "1-32768", "1-1966080", "1-48000000"};
+  // Main and MainStill, HEVCHighTierLevel52.
+  static const VideoLimits hevc = {{{1, 0x80000}, {4, 0x80000}}, "2x2", "8x8", "2x2-4096x4096", "1-196608", "1-2000000", "1-10000000"};
+  // VP8ProfileMain, VP8Level_Version0.
+  static const VideoLimits vp8 = {{{1, 1}}, "1x1", "16x16", "2x2-2048x2048", "1-16384", "1-1000000", "1-40000000"};
+  // VP9Profile0, 2, 2HDR and 2HDR10Plus, VP9Level5.
+  static const VideoLimits vp9 = {{{1, 0x100}, {4, 0x100}, {0x1000, 0x100}, {0x4000, 0x100}},
+                                  "1x1", "16x16", "2x2-2048x2048", "1-16384", "1-500000", "1-40000000"};
+  // AV1ProfileMain8, Main10HDR10, Main10HDR10Plus and Main10, AV1Level53.
+  static const VideoLimits av1 = {{{1, 0x8000}, {0x1000, 0x8000}, {0x2000, 0x8000}, {2, 0x8000}},
+                                  "1x1", "16x16", "2x2-2048x2048", "1-8192", "1-245760", "1-40000000"};
+  const std::string_view name = mime;
+  return name == "video/hevc" ? hevc : name == "video/x-vnd.on2.vp8" ? vp8 : name == "video/x-vnd.on2.vp9" ? vp9
+         : name == "video/av01" ? av1 : avc;
+}
+
 // MediaCodecInfo.CodecCapabilities of a codec, as getCodecCapabilities builds it: its profiles
 // and levels, color formats, default format and the details of its XML entry
 // (media_codecs_google_c2_audio.xml, media_codecs_google_c2_video.xml), read by
@@ -608,14 +639,12 @@ Handle capabilities(Runtime& rt, const media::CodecDescription& d) {
   bool audio = std::strncmp(d.mime, "audio/", 6) == 0, mp3 = std::strcmp(d.mime, "audio/mpeg") == 0,
        raw = std::strcmp(d.mime, "audio/raw") == 0, vorbis = std::strcmp(d.mime, "audio/vorbis") == 0,
        flac = std::strcmp(d.mime, "audio/flac") == 0, opus = std::strcmp(d.mime, "audio/opus") == 0;
-  struct Level {
-    int32_t profile, level;
-  };
-  // AACObjectLC, AACObjectHE, AACObjectHE_PS (what the Media Foundation decoder decodes); the
-  // H.264 profiles of C2SoftAvcDec up to AVCLevel51, the Media Foundation decoder's limit.
-  // FLAC, MP3, Opus, raw and Vorbis have none.
-  std::vector<Level> levels = flac || mp3 || opus || raw || vorbis ? std::vector<Level>{} : audio ? std::vector<Level>{{2, 0}, {5, 0}, {29, 0}}
-                                    : std::vector<Level>{{0x10000, 0x8000}, {1, 0x8000}, {2, 0x8000}, {0x80000, 0x8000}, {8, 0x8000}};
+  // AACObjectLC, AACObjectHE, AACObjectHE_PS (what the Media Foundation decoder decodes).
+  // FLAC, MP3, Opus, raw and Vorbis have none. The other video decoders: video_limits.
+  const VideoLimits* video = audio ? nullptr : &video_limits(d.mime);
+  std::vector<ProfileLevel> levels;
+  if (video) levels = video->levels;
+  else if (std::strcmp(d.mime, "audio/mp4a-latm") == 0) levels = {{2, 0}, {5, 0}, {29, 0}};
   const char* level_class = "Landroid/media/MediaCodecInfo$CodecProfileLevel;";
   Handle level_array = rt.new_array("[Landroid/media/MediaCodecInfo$CodecProfileLevel;", int32_t(levels.size()));
   rt::GlobalRef keep_levels(rt, level_array);
@@ -661,12 +690,12 @@ Handle capabilities(Runtime& rt, const media::CodecDescription& d) {
     put_string(rt, details, "sample-rate-ranges", "7350,8000,11025,12000,16000,22050,24000,32000,44100,48000");
     put_string(rt, details, "bitrate-range", "8000-960000");
   } else {
-    put_string(rt, details, "alignment", "2x2");
-    put_string(rt, details, "block-size", "16x16");
-    put_string(rt, details, "size-range", "2x2-4080x4080");
-    put_string(rt, details, "block-count-range", "1-32768");
-    put_string(rt, details, "blocks-per-second-range", "1-1966080");
-    put_string(rt, details, "bitrate-range", "1-48000000");
+    put_string(rt, details, "alignment", video->alignment);
+    put_string(rt, details, "block-size", video->block);
+    put_string(rt, details, "size-range", video->size);
+    put_string(rt, details, "block-count-range", video->blocks);
+    put_string(rt, details, "blocks-per-second-range", video->blocks_per_second);
+    put_string(rt, details, "bitrate-range", video->bitrate);
   }
   Handle impl = construct(rt, "Landroid/media/MediaCodecInfo$CodecCapabilities$CodecCapsLegacyImpl;",
                           "([Landroid/media/MediaCodecInfo$CodecProfileLevel;[IZLjava/util/Map;Ljava/util/Map;)V",
@@ -698,7 +727,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     int64_t old = swap_context(rt, a.h(0), codecs().add(std::move(c)));
     if (old != 0) codecs().remove(old);
     return 0;
-  }, rt::ApiStatus::kPartial, "décodeurs FLAC, MP3, PCM et Vorbis, et AAC et H.264 sur Media Foundation ; pas d'encodeur");
+  }, rt::ApiStatus::kPartial, "décodeurs FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1 et HEVC, et AAC et H.264 sur Media Foundation ; pas d'encodeur");
   r.bind(mc, "native_release", "()V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     release(rt, a.h(0));
     return 0;
@@ -1017,7 +1046,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
   r.bind(list, "native_init", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(list, "native_getCodecCount", "()I", [](Runtime&, NativeArgs&) -> uint64_t {
     return rt::ret_int(int32_t(available_codecs().size()));
-  }, rt::ApiStatus::kPartial, "décodeurs FLAC, MP3, PCM et Vorbis, et AAC et H.264 quand Media Foundation les a");
+  }, rt::ApiStatus::kPartial, "décodeurs FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1 et HEVC, et AAC et H.264 quand Media Foundation les a");
   r.bind(list, "getCodecName", "(I)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     return rt::ret_obj(rt.new_string_utf8(codec_at(rt, a.i32(0)).name));
   });
@@ -1041,7 +1070,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     std::string name = rt.string_utf8(a.h(0));
     const auto& codecs = available_codecs();
     for (size_t i = 0; i < codecs.size(); ++i) {
-      if (name == codecs[i]->name || name == codecs[i]->alias) return rt::ret_int(int32_t(i));
+      if (media::named(*codecs[i], name)) return rt::ret_int(int32_t(i));
     }
     return rt::ret_int(-1);
   });

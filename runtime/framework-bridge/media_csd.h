@@ -38,6 +38,15 @@ class BitReader {
 bool set_avc_config(const std::vector<uint8_t>& avcc, Format& f);
 // An hvcC: csd-0, profile and level.
 bool set_hevc_config(const std::vector<uint8_t>& hvcc, Format& f);
+// The profile and level a vpcC (as MakeVP9CodecPrivateFromVpcC and the first frame give it) or a CodecPrivate
+// of VP9 says (parseVp9ProfileLevelFromCsd), and an av1C (parseAV1ProfileLevelFromCsd). After the
+// colours: HDR10 has profiles of its own.
+void set_vp9_profile(const std::vector<uint8_t>& csd, Format& f);
+void set_av1_profile(const std::vector<uint8_t>& csd, Format& f);
+// The same for a HEVC track: Main 10 becomes HEVCProfileMain10HDR10.
+void set_hevc_hdr10(Format& f);
+// convertIsoColorAspectsToPlatformAspects into "color-range", "color-standard" and "color-transfer".
+void set_colors(int primaries, int transfer, int matrix, bool full_range, Format& f);
 // The profile an AudioSpecificConfig says.
 void set_aac_profile(const std::vector<uint8_t>& csd, Format& f);
 

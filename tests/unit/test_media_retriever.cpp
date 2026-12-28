@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <random>
 #include <string>
@@ -214,8 +215,24 @@ TEST(media_retriever_containers) {
   CHECK(parts->frame_at_time(0, 0, fragments, &why));
   CHECK(mp4.pixels == fragments.pixels);
   CHECK(parts->frame_at_time(-1, 2, fragments, &why));
-  // No decoder here for that one.
-  CHECK(!retriever(read_file("testsrc2-vp9-opus.webm"))->frame_at_time(0, 0, fragments, &why));
+  // The other codecs: the last picture of the same clip, white, blue / green, red.
+  const auto near = [](uint32_t pixel, int r, int g, int b) {
+    return std::abs(int(pixel & 255) - r) < 28 && std::abs(int(pixel >> 8 & 255) - g) < 28 && std::abs(int(pixel >> 16 & 255) - b) < 28;
+  };
+  for (const char* name : {"quadrants-vp8.webm", "quadrants-vp9.webm", "quadrants-av1.mp4", "quadrants-hevc.mp4"}) {
+    VideoFrame last;
+    if (!retriever(read_file(name))->frame_at_time(1900000, 3, last, &why)) throw test::Failure(name + (" : " + why));
+    CHECK_EQ(last.width, 96);
+    CHECK_EQ(last.height, 64);
+    const auto at = [&](int x, int y) { return last.pixels[size_t(y * 96 + x)]; };
+    if (std::string(name).ends_with(".webm")) {  // MatroskaExtractor goes no further than the cue's key frame, black
+      CHECK(near(at(20, 10), 0, 0, 0) && near(at(70, 50), 0, 0, 0));
+      continue;
+    }
+    CHECK(near(at(20, 10), 255, 255, 255) && near(at(70, 10), 0, 0, 255) && near(at(20, 50), 0, 255, 0) && near(at(70, 50), 255, 0, 0));
+    CHECK(retriever(read_file(name))->frame_at_time(0, 2, last, &why));
+    CHECK(near(at(20, 10), 0, 0, 0));
+  }
 }
 
 TEST(media_id3_versions) {

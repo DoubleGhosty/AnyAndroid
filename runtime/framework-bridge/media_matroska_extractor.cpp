@@ -211,43 +211,10 @@ bool parse_cues(std::span<const uint8_t> data, std::vector<MatroskaCue>& out) {
 
 // --- The formats (addTracks, then Utils.cpp's convertMessageToMetaData and convertMetaDataToMessage) ---
 
-// isHdr10or10Plus.
-bool is_hdr10(const Format& f) {
-  const FormatValue* transfer = f.find("color-transfer");
-  return transfer ? transfer->number == 6 : f.find("hdr-static-info") != nullptr;  // kColorTransferST2084
-}
-
-// getColorInformation, over ColorUtils' tables of what MediaFormat has a number for.
+// getColorInformation: limited, whatever else than full the range says.
 void set_colour(const Colour& c, Format& f) {
   const auto aspect = [](const std::optional<uint64_t>& v) { return v && *v <= INT32_MAX ? int(*v) : 2; };  // 2: unspecified
-  const int primaries = aspect(c.primaries), transfer = aspect(c.transfer), matrix = aspect(c.matrix);
-  f.set_int32("color-range", c.range == 2 ? 1 : 2);  // full, or limited whatever else it says
-  const bool bt709 = matrix == 1, bt601 = matrix == 5 || matrix == 6, smpte240 = matrix == 7, bt2020 = matrix == 9;
-  int32_t standard = 0;
-  switch (primaries) {
-    case 1: standard = bt709 ? 1 : 0; break;
-    case 4: standard = matrix == 4 ? 8 : 0; break;
-    case 5: standard = bt601 ? 2 : bt709 ? 3 : 0; break;
-    case 6:
-    case 7: standard = bt601 ? 4 : smpte240 ? 5 : 0; break;
-    case 8: standard = bt2020 ? 9 : 0; break;
-    case 9: standard = bt2020 ? 6 : matrix == 10 ? 7 : 0; break;
-    case 12: standard = bt601 ? 10 : 0; break;
-    default: break;
-  }
-  if (standard != 0) f.set_int32("color-standard", standard);
-  int32_t curve = 0;
-  switch (transfer) {
-    case 1: case 6: case 14: case 15: curve = 3; break;  // SMPTE 170M
-    case 4: curve = 4; break;
-    case 5: curve = 5; break;
-    case 8: curve = 1; break;
-    case 13: curve = 2; break;
-    case 16: curve = 6; break;  // ST 2084
-    case 18: curve = 7; break;  // HLG
-    default: break;
-  }
-  if (curve != 0) f.set_int32("color-transfer", curve);
+  set_colors(aspect(c.primaries), aspect(c.transfer), aspect(c.matrix), c.range == 2, f);
 
   // HDRStaticInfo of type 1: red, green, blue and white in 50000ths, the luminances (the least in 10000ths).
   uint16_t info[12] = {};
@@ -295,31 +262,6 @@ void set_mpeg4_profile(const ByteVector& csd, Format& f) {
     f.set_int32("profile", row.profile);
     f.set_int32("level", row.level);
   }
-}
-
-// parseVp9ProfileLevelFromCsd: features of an id, a length and a value.
-void set_vp9_profile(const ByteVector& csd, Format& f) {
-  for (size_t at = 0; csd.size() - at >= 2;) {
-    const uint8_t id = csd[at], length = csd[at + 1];
-    at += 2;
-    if (length > csd.size() - at) break;
-    if (id == 1 && length >= 1 && csd[at] <= 3) {
-      f.set_int32("profile", is_hdr10(f) && csd[at] >= 2 ? 0x400 << csd[at] : 1 << csd[at]);  // VP9Profile2HDR is 0x1000
-    } else if (id == 2 && length >= 1) {
-      static constexpr uint8_t kLevels[] = {10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 52, 60, 61, 62};
-      const auto* level = std::find(std::begin(kLevels), std::end(kLevels), csd[at]);
-      if (level != std::end(kLevels)) f.set_int32("level", 1 << (level - kLevels));
-    }
-    at += length;
-  }
-}
-
-// parseAV1ProfileLevelFromCsd.
-void set_av1_profile(const ByteVector& csd, Format& f) {
-  if (csd.size() < 4 || csd[0] != 0x81) return;
-  const bool ten_bits = csd[2] & 0x40;
-  if (csd[1] >> 5 == 0) f.set_int32("profile", !ten_bits ? 1 : is_hdr10(f) ? 0x1000 : 2);  // AV1ProfileMain8, Main10HDR10, Main10
-  if (const int level = csd[1] & 0x1f; level <= 23) f.set_int32("level", 1 << level);
 }
 
 // A csd-0 that travels as an ESDS (reassembleESDS), whose bit rates come out on the other side.
@@ -596,9 +538,7 @@ bool describe_video(ByteSource& source, const TrackEntry& t, MatroskaStream& str
     stream.kind = MatroskaStream::Kind::kLengthPrefixed;
     if (p.size() > 21) stream.nal_length_size = 1 + (p[21] & 3);
     track.format_valid = set_hevc_config(p, f);
-    if (const FormatValue* profile = f.find("profile"); profile && profile->number == 2 && is_hdr10(f)) {
-      f.set_int32("profile", 0x1000);  // HEVCProfileMain10HDR10
-    }
+    set_hevc_hdr10(f);
   } else if (track.mime == "video/x-vnd.on2.vp9") {
     const ByteVector csd = from_frame ? synthesize_vp9(frame()) : p;
     if (!csd.empty()) {

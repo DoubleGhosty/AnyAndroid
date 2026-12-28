@@ -1,11 +1,14 @@
-// Media Foundation decoders behind MediaCodec (media_codec_mf.h).
+// The list of the decoders behind MediaCodec, and those of Media Foundation (media_codec_mf.h).
 #include "framework-bridge/media_codec_mf.h"
 
+#include "framework-bridge/media_dav1d.h"
 #include "framework-bridge/media_flac.h"
 #include "framework-bridge/media_gapless.h"
+#include "framework-bridge/media_hevc.h"
 #include "framework-bridge/media_mp3.h"
 #include "framework-bridge/media_opus.h"
 #include "framework-bridge/media_vorbis.h"
+#include "framework-bridge/media_vpx.h"
 #include "framework-bridge/media_wav.h"
 
 #include <algorithm>
@@ -17,6 +20,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -36,14 +40,22 @@ const std::vector<CodecDescription>& codec_descriptions() {
   // The names and aliases of media_codecs_google_c2_audio.xml and media_codecs_google_c2_video.xml.
   static const std::vector<CodecDescription> list = {
       {"c2.android.aac.decoder", "OMX.google.aac.decoder", "audio/mp4a-latm"},
+      {"c2.android.av1-dav1d.decoder", nullptr, "video/av01"},
       {"c2.android.avc.decoder", "OMX.google.h264.decoder", "video/avc"},
       {"c2.android.flac.decoder", "OMX.google.flac.decoder", "audio/flac"},
+      {"c2.android.hevc.decoder", "OMX.google.hevc.decoder", "video/hevc"},
       {"c2.android.mp3.decoder", "OMX.google.mp3.decoder", "audio/mpeg"},
       {"c2.android.opus.decoder", "OMX.google.opus.decoder", "audio/opus"},
       {"c2.android.raw.decoder", "OMX.google.raw.decoder", "audio/raw"},
       {"c2.android.vorbis.decoder", "OMX.google.vorbis.decoder", "audio/vorbis"},
+      {"c2.android.vp8.decoder", "OMX.google.vp8.decoder", "video/x-vnd.on2.vp8"},
+      {"c2.android.vp9.decoder", "OMX.google.vp9.decoder", "video/x-vnd.on2.vp9"},
   };
   return list;
+}
+
+bool named(const CodecDescription& codec, std::string_view name) {
+  return name == codec.name || (codec.alias && name == codec.alias);
 }
 
 int32_t input_buffer_size(const CodecConfig& config, int32_t asked) {
@@ -52,7 +64,12 @@ int32_t input_buffer_size(const CodecConfig& config, int32_t asked) {
   if (config.mime == "audio/flac") size = 32 * 1024;
   if (config.mime == "audio/opus") size = 960 * 6;
   if (config.mime == "audio/raw") size = 64 * 1024;
-  if (config.mime.rfind("video/", 0) == 0) size = 2 << 20;  // C2SoftAvcDec: at least its kMinInputBufferSize
+  if (config.mime.rfind("video/", 0) == 0) size = 2 << 20;  // the components' kMinInputBufferSize
+  if (size == 2 << 20 && config.mime != "video/avc") {
+    // MaxInputSizeSetter of C2SoftVpxDec, C2SoftDav1dDec and C2SoftHevcDec.
+    const auto blocks = [](int32_t side) { return (uint64_t(std::clamp(side, 0, 4096)) + 63) / 64; };
+    size = std::max(size, size_t(blocks(config.width) * blocks(config.height) * 3072));
+  }
   size = std::max({size, config.csd0.size(), config.csd1.size(), config.csd2.size()});
   return int32_t(std::max<size_t>(std::min<size_t>(size, INT32_MAX), size_t(std::max(asked, 0))));
 }
@@ -93,7 +110,16 @@ CreateDecoder own_decoder(const std::string& mime) {
   if (mime == "audio/opus") return &create_opus_decoder;
   if (mime == "audio/raw") return &create_raw_decoder;
   if (mime == "audio/vorbis") return &create_vorbis_decoder;
+  if (mime == "video/av01") return &create_dav1d_decoder;
+  if (mime == "video/hevc") return &create_hevc_decoder;
+  if (mime == "video/x-vnd.on2.vp8" || mime == "video/x-vnd.on2.vp9") return &create_vpx_decoder;
   return nullptr;
+}
+
+std::unique_ptr<Decoder> start(CreateDecoder create, const CodecConfig& config, std::string* error) {
+  auto decoder = create(config);
+  if (!decoder && error) *error = "le décodeur de " + config.mime + " ne démarre pas";
+  return decoder;
 }
 
 // The bits of a parameter set, its emulation prevention bytes (00 00 03) taken out.
@@ -816,7 +842,7 @@ bool decoder_available(const std::string& mime, std::string* why) {
 }
 
 std::unique_ptr<Decoder> Decoder::create(const CodecConfig& config, std::string* error) {
-  if (const auto create_own = own_decoder(config.mime)) return create_own(config);
+  if (const auto create_own = own_decoder(config.mime)) return start(create_own, config, error);
   auto decoder = std::make_unique<MfDecoder>(config);
   if (!decoder->init(error)) return nullptr;
   return decoder;
@@ -831,7 +857,7 @@ bool decoder_available(const std::string& mime, std::string* why) {
 }
 
 std::unique_ptr<Decoder> Decoder::create(const CodecConfig& config, std::string* error) {
-  if (const auto create_own = own_decoder(config.mime)) return create_own(config);
+  if (const auto create_own = own_decoder(config.mime)) return start(create_own, config, error);
   if (error) *error = "pas de Media Foundation hors de Windows";
   return nullptr;
 }

@@ -6,6 +6,8 @@
 // c2.android.mp3.decoder, c2.android.opus.decoder, c2.android.raw.decoder and c2.android.vorbis.decoder
 // are AOSP's own (media_mp3.h, media_opus.h, media_wav.h, media_vorbis.h), and c2.android.flac.decoder is written here
 // (media_flac.h): they are there on any Windows.
+// So are the video decoders, on AOSP's libraries: c2.android.vp8.decoder and c2.android.vp9.decoder
+// (media_vpx.h), c2.android.av1-dav1d.decoder (media_dav1d.h) and c2.android.hevc.decoder (media_hevc.h).
 //
 // - AAC (audio/mp4a-latm): raw access units after the AudioSpecificConfig (csd-0, or a buffer
 //   flagged BUFFER_FLAG_CODEC_CONFIG), or ADTS frames with "is-adts" = 1, as C2SoftAacDec takes
@@ -26,11 +28,12 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace aa::bridge::media {
 
-// One codec of the list MediaCodecList reports (its name, the OMX alias phones keep, its type).
+// One codec of the list MediaCodecList reports (its name, the OMX alias phones keep or null, its type).
 struct CodecDescription {
   const char* name;
   const char* alias;
@@ -38,6 +41,8 @@ struct CodecDescription {
 };
 // Every codec this build knows, available or not.
 const std::vector<CodecDescription>& codec_descriptions();
+// Whether `name` is the codec's name or its alias.
+bool named(const CodecDescription& codec, std::string_view name);
 
 // Whether the platform decoder for `mime` can be created here; otherwise false and the reason
 // (French) in *why. Cached after the first answer.
@@ -61,7 +66,7 @@ struct CodecConfig {
   int32_t width = 0;          // video
   int32_t height = 0;
   int32_t color_format = 0;   // 0: not asked
-  std::vector<uint8_t> csd0;  // AudioSpecificConfig, the SPS, Vorbis's identification header, OpusHead, or FLAC's metadata
+  std::vector<uint8_t> csd0;  // AudioSpecificConfig, the SPS, HEVC's parameter sets, Vorbis's identification header, OpusHead, or FLAC's metadata
   std::vector<uint8_t> csd1;  // the PPS, Vorbis's setup header, or Opus's codec delay
   std::vector<uint8_t> csd2;  // Opus's seek pre-roll
 };
@@ -79,7 +84,7 @@ struct OutputFormat {
   int32_t stride = 0;
   int32_t slice_height = 0;
   int32_t color_format = 0;
-  // The colours the H.264 stream gives, as MediaFormat's KEY_COLOR_STANDARD, KEY_COLOR_RANGE and
+  // The colours the stream gives (H.264, HEVC, AV1), as MediaFormat's KEY_COLOR_STANDARD, KEY_COLOR_RANGE and
   // KEY_COLOR_TRANSFER name them; 0 when it does not say.
   int32_t color_standard = 0;
   int32_t color_range = 0;
@@ -90,7 +95,8 @@ struct OutputFormat {
 };
 
 // One result of the decoder, in output order: a format change, a decoded buffer, or the end of
-// the stream (a buffer flagged BUFFER_FLAG_END_OF_STREAM: empty, or MP3's last sound).
+// the stream (a buffer flagged BUFFER_FLAG_END_OF_STREAM: empty, MP3's last sound, or the picture of the
+// last input for VP8, VP9 and AV1).
 struct DecodedBuffer {
   bool format_change = false;
   OutputFormat format;
