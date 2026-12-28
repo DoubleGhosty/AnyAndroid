@@ -50,6 +50,9 @@
     <!-- Un fournisseur du même processus : ses curseurs traversent les processus. -->
     <provider android:name=".RemoteProvider" android:process=":remote" android:exported="false"
         android:authorities="com.anyandroid.samples.bind.remote"/>
+    <!-- Désactivé : Android ne l'installe pas au démarrage. Sa classe manque : l'installer arrêterait l'application. -->
+    <provider android:name=".DisabledProvider" android:enabled="false" android:exported="false"
+        android:authorities="com.anyandroid.samples.bind.disabled"/>
     <!-- Un récepteur trop lent : la file de diffusion passe outre au bout du délai. -->
     <receiver android:name=".SlowReceiver" android:process=":remote" android:exported="false">
       <intent-filter>

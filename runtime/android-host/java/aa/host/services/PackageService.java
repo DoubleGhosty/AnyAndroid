@@ -1015,8 +1015,8 @@ public final class PackageService extends IPackageManager.Stub {
 
   /**
    * ComputerEngine.queryContentProviders: the application's providers running in the process
-   * (all processes for null), carrying metaDataKey when one is given, sorted by initOrder,
-   * highest first (ComponentResolver's mProviderInitOrderSorter). ActivityManagerService asks for
+   * (all processes for null), carrying metaDataKey when one is given, unless disabled, sorted by
+   * initOrder, highest first (ComponentResolver's mProviderInitOrderSorter). ActivityManagerService asks for
    * them to install the process's providers when it binds the application.
    */
   @Override
@@ -1053,7 +1053,8 @@ public final class PackageService extends IPackageManager.Stub {
   private void addProviders(PackageParser.Package owner, String processName, long flags, String metaDataKey,
       List<ProviderInfo> out) {
     for (PackageParser.Provider p : owner.providers) {
-      ProviderInfo info = PackageParser.generateProviderInfo(p, (int) flags, FrameworkPackageUserState.DEFAULT, 0);
+      ProviderInfo info = visible(PackageParser.generateProviderInfo(p, (int) flags, FrameworkPackageUserState.DEFAULT, 0),
+          p.className, flags);
       if (info == null) continue;
       if (processName != null && !processName.equals(info.processName)) continue;
       if (metaDataKey != null && (info.metaData == null || !info.metaData.containsKey(metaDataKey))) continue;
