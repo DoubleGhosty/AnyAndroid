@@ -223,6 +223,8 @@ int64_t current_message_queue();
 // Neither needs the runtime's lock. What the post returns, when it is not empty, is to be called
 // once with it: the listeners of the transactions shown with this frame.
 bool native_surface_size(int64_t handle, int32_t& width, int32_t& height);
+// ValidateFrameRate (libgui, for an application): the frame rate of a surface, its compatibility and change strategy.
+bool valid_frame_rate(float rate, int32_t compatibility, int32_t strategy);
 std::function<void(rt::Runtime&)> post_native_surface_frame(int64_t handle, std::shared_ptr<PixelBuffer> pixels,
                                                             int32_t width, int32_t height);
 // A reference of a Surface's native object (Surface::incStrong, decStrong), which outlives

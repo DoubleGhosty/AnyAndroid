@@ -262,11 +262,11 @@ int32_t AA_SYSV aw_set_transform(NativeWindow* w, int32_t transform) {
 }
 int32_t AA_SYSV aw_set_data_space(NativeWindow* w, int32_t) { return w ? 0 : kBadValue; }
 int32_t AA_SYSV aw_data_space(NativeWindow* w) { return w ? 0 : kBadValue; }
-int32_t AA_SYSV aw_set_frame_rate(NativeWindow* w, float rate, int8_t compatibility) {
-  return !w || !(rate >= 0) || compatibility < 0 || compatibility > 1 ? kBadValue : 0;
-}
 int32_t AA_SYSV aw_set_frame_rate_strategy(NativeWindow* w, float rate, int8_t compatibility, int8_t strategy) {
-  return strategy < 0 || strategy > 1 ? kBadValue : aw_set_frame_rate(w, rate, compatibility);
+  return w && valid_frame_rate(rate, compatibility, strategy) ? 0 : kBadValue;
+}
+int32_t AA_SYSV aw_set_frame_rate(NativeWindow* w, float rate, int8_t compatibility) {
+  return aw_set_frame_rate_strategy(w, rate, compatibility, 0);
 }
 void AA_SYSV aw_allocate(NativeWindow*) {}
 

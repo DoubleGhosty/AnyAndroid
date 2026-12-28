@@ -220,6 +220,16 @@ public final class SurfaceTextureProbe {
 
   private static void errors(OffscreenGl gl) throws Exception {
     SurfaceTexture texture = new SurfaceTexture(OffscreenGl.texture());
+    // What a video player asks of its surface: the display's frame rate (FIXED_SOURCE; AT_LEAST, only if seamless), then
+    // values out of range; how a buffer of another size is shown; whether its frames wait.
+    Surface asked = new Surface(texture);
+    asked.setFrameRate(59.94f, 1);
+    asked.setFrameRate(0f, 2, 0);
+    asked.setScalingMode(2);
+    System.out.println("fréquence : " + thrown(() -> asked.setFrameRate(-1f, 0)) + ", " + thrown(() -> asked.setFrameRate(Float.NaN, 0)) + ", "
+        + thrown(() -> asked.setFrameRate(30f, 3)) + ", " + thrown(() -> asked.setFrameRate(30f, 0, 2)) + " ; échelle "
+        + thrown(() -> asked.setScalingMode(4)) + " ; en retard " + asked.isConsumerRunningBehind());
+    asked.release();
     texture.updateTexImage();
     gl.makeNothingCurrent();
     String nothing = thrown(texture::updateTexImage);

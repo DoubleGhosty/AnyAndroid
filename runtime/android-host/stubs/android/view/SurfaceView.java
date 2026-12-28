@@ -8,6 +8,10 @@ public class SurfaceView extends View {
     super(context);
   }
 
+  public SurfaceControl getSurfaceControl() {
+    throw new RuntimeException("stub");
+  }
+
   public SurfaceHolder getHolder() {
     throw new RuntimeException("stub");
   }

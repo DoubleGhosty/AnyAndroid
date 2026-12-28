@@ -184,6 +184,7 @@ struct BufferQueue {
   std::unique_ptr<SharedFrameReader> remote;
   const uint32_t* remote_pixels = nullptr;
   bool has_frame = false;            // a frame of the current size was posted
+  bool throttled = true;             // Surface.setProducerThrottlingEnabled
   std::shared_ptr<ImageConsumer> consumer;  // instead of a layer: it takes the images
   std::vector<LayerOp> next_frame_ops;  // mergeWithNextTransaction
   Callbacks next_frame_callbacks;
@@ -616,6 +617,42 @@ void add_layer(const std::shared_ptr<Layer>& l) {
   if (!in_child()) old = std::exchange(layer_tree()[l->id], l);
 }
 
+int32_t next_layer_id() {
+  static std::atomic<int32_t> next{1};
+  return next.fetch_add(1);
+}
+
+// SurfaceComposerClient::createSurface, for this process.
+std::shared_ptr<Layer> create_layer(std::string name, int32_t width, int32_t height, int32_t format, int32_t flags,
+                                    int32_t parent) {
+  // SurfaceControl's HIDDEN, NOT_ADD_TO_ROOT, FX_SURFACE_MASK, FX_SURFACE_EFFECT.
+  constexpr int32_t kHidden = 0x4, kNotAddToRoot = 0x8000, kFxMask = 0xF0000, kFxEffect = 0x20000;
+  auto l = std::make_shared<Layer>();
+  // A child's layers have ids of its own range (ADR-012 M2a).
+  l->id = in_child() ? child_layer_base(GetCurrentProcessId()) + (next_layer_id() & 0xFFFF) : next_layer_id();
+  l->name = std::move(name);
+  l->width = width, l->height = height, l->format = format;
+  l->create_flags = flags;
+  l->parent = parent;
+  if (flags & kHidden) l->state_flags |= 0x01;  // layer_state_t::eLayerHidden
+  l->hidden = (l->state_flags & 0x01) != 0;
+  l->offscreen = parent == 0 && (flags & kNotAddToRoot) != 0;
+  l->effect = (flags & kFxMask) == kFxEffect;
+  add_layer(l);
+  if (in_child()) {  // the compositor's tree gets it too
+    std::string m(1, char(kLayerCreated));
+    put_u32(m, uint32_t(l->id));
+    put_u32(m, uint32_t(l->parent));
+    put_u32(m, uint32_t(l->width));
+    put_u32(m, uint32_t(l->height));
+    put_u32(m, uint32_t(l->format));
+    put_u32(m, uint32_t(l->create_flags));
+    put_str(m, l->name);
+    surface_send_to_parent(m);
+  }
+  return l;
+}
+
 // What a SurfaceControl of this process has of a layer: where the display is composed, the last
 // copy counts as one release.
 std::shared_ptr<Layer> held_here(std::shared_ptr<Layer> l) {
@@ -1017,6 +1054,76 @@ void present_display() {
   (*listener)(frame);
 }
 
+// BLASTBufferQueue::update.
+void update_queue(BufferQueue& q, const std::shared_ptr<Layer>& l, int32_t width, int32_t height, int32_t format) {
+  {
+    std::lock_guard<std::mutex> guard(q.lock);
+    q.layer = l;
+    q.format = format;
+    if (q.width != width || q.height != height) {
+      q.width = width, q.height = height;
+      // A new buffer: a canvas still drawing keeps the old one.
+      q.pixels = std::make_shared<PixelBuffer>(PixelBuffer{std::vector<uint32_t>(size_t(width) * size_t(height), 0)});
+      q.has_frame = false;
+    }
+  }
+  std::lock_guard<std::mutex> guard(l->lock);
+  l->buffer_width = width, l->buffer_height = height;
+}
+
+// The buffer queue a SurfaceControl makes for the Surface asked of it (SurfaceControl::generateSurfaceLocked), on a layer
+// of its own under the control's: it lives as long as the control, by whose handle it is known.
+std::mutex control_queues_lock;
+std::map<int64_t, std::shared_ptr<BufferQueue>>& control_queues() {
+  static auto* m = new std::map<int64_t, std::shared_ptr<BufferQueue>>;  // never destroyed
+  return *m;
+}
+
+std::shared_ptr<BufferQueue> control_queue(int64_t control, const std::shared_ptr<Layer>& l) {
+  constexpr int32_t kOpaque = 0x400, kCursorWindow = 0x2000;  // ISurfaceComposerClient
+  std::lock_guard<std::mutex> guard(control_queues_lock);
+  auto& q = control_queues()[control];
+  if (q) return q;
+  q = std::make_shared<BufferQueue>();
+  int32_t width, height, format, flags;
+  {
+    std::lock_guard<std::mutex> lguard(l->lock);
+    q->name = "[BBQ] " + l->name;
+    width = std::clamp(l->width, 0, 16384), height = std::clamp(l->height, 0, 16384), format = l->format;
+    flags = l->create_flags & (kOpaque | kCursorWindow);
+  }
+  update_queue(*q, held_here(create_layer(q->name, 0, 0, format, flags, l->id)), width, height, format);
+  std::lock_guard<std::mutex> aguard(active_buffer_queues_lock);
+  active_buffer_queues.push_back(q);
+  return q;
+}
+
+// SurfaceControl::updateDefaultBufferSize.
+void resize_control_queue(int64_t control, int32_t width, int32_t height) {
+  std::shared_ptr<BufferQueue> q;
+  {
+    std::lock_guard<std::mutex> guard(control_queues_lock);
+    if (auto it = control_queues().find(control); it != control_queues().end()) q = it->second;
+  }
+  if (!q || width < 0 || height < 0 || width > 16384 || height > 16384) return;
+  std::shared_ptr<Layer> l;
+  int32_t format;
+  {
+    std::lock_guard<std::mutex> guard(q->lock);
+    l = q->layer, format = q->format;
+  }
+  if (l) update_queue(*q, l, width, height, format);
+}
+
+void drop_control_queue(int64_t control) {
+  std::shared_ptr<BufferQueue> gone;  // destroyed without the lock
+  std::lock_guard<std::mutex> guard(control_queues_lock);
+  if (auto it = control_queues().find(control); it != control_queues().end()) {
+    gone = std::move(it->second);
+    control_queues().erase(it);
+  }
+}
+
 void register_buffer_queue(rt::NativeRegistry& r) {
   const char* bq = "Landroid/graphics/BLASTBufferQueue;";
   r.bind(bq, "nativeCreate", "(Ljava/lang/String;Z)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -1050,21 +1157,7 @@ void register_buffer_queue(rt::NativeRegistry& r) {
     auto l = layer(rt, a.i64(2));
     int64_t w = a.i64(4), h = a.i64(6);
     if (w < 0 || h < 0 || w > 16384 || h > 16384) rt.throw_new("Ljava/lang/IllegalArgumentException;", "taille de tampon");
-    {
-      std::lock_guard<std::mutex> guard(q->lock);
-      q->layer = l;
-      q->format = a.i32(8);
-      if (q->width != int32_t(w) || q->height != int32_t(h)) {
-        q->width = int32_t(w);
-        q->height = int32_t(h);
-        // A new buffer: a canvas still drawing keeps the old one.
-        q->pixels = std::make_shared<PixelBuffer>(PixelBuffer{std::vector<uint32_t>(size_t(w) * size_t(h), 0)});
-        q->has_frame = false;
-      }
-    }
-    std::lock_guard<std::mutex> guard(l->lock);
-    l->buffer_width = int32_t(w);
-    l->buffer_height = int32_t(h);
+    update_queue(*q, l, int32_t(w), int32_t(h), a.i32(8));
     return 0;
   });
   r.bind(bq, "nativeGetSurface", "(JZ)Landroid/view/Surface;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -1135,6 +1228,44 @@ void register_buffer_queue(rt::NativeRegistry& r) {
     s->queue = std::move(q);
     return rt::ret_long(surfaces().add(std::move(s)));
   });
+  // new Surface(SurfaceControl) and Surface.copyFrom(SurfaceControl).
+  r.bind(sf, "nativeGetFromSurfaceControl", "(JJ)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto q = control_queue(a.i64(2), layer(rt, a.i64(2)));
+    if (auto self = surfaces().get(a.i64(0)); self && self->queue == q) return rt::ret_long(a.i64(0));
+    auto s = std::make_shared<NativeSurface>();
+    s->queue = std::move(q);
+    return rt::ret_long(surfaces().add(std::move(s)));
+  });
+  r.bind(sf, "nativeCreateFromSurfaceControl", "(J)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto s = std::make_shared<NativeSurface>();
+    s->queue = control_queue(a.i64(0), layer(rt, a.i64(0)));
+    return rt::ret_long(surfaces().add(std::move(s)));
+  });
+  // Surface.destroy(), before the release: a surface here has nothing of its layer beyond its queue.
+  r.bind(sf, "nativeDestroy", "(J)V", with_surface([](Runtime&, std::shared_ptr<NativeSurface>, NativeArgs&) -> uint64_t { return 0; }));
+  // BufferQueueProducer::disconnect(AllLocal): no error, whoever is connected or nobody.
+  r.bind(sf, "nativeForceScopedDisconnect", "(J)I",
+         with_surface([](Runtime&, std::shared_ptr<NativeSurface>, NativeArgs&) { return rt::ret_int(0); }), S::kPartial,
+         "une file ne retient pas quel producteur y est connecté");
+  // The queue's buffer is allocated with its size.
+  r.bind(sf, "nativeAllocateBuffers", "(J)V", with_surface([](Runtime&, std::shared_ptr<NativeSurface>, NativeArgs&) -> uint64_t { return 0; }));
+  r.bind(sf, "nativeSetProducerThrottlingEnabled", "(JZ)I", with_surface([](Runtime&, std::shared_ptr<NativeSurface> s, NativeArgs& a) {
+    if (!s || !s->queue) return rt::ret_int(-19);  // NO_INIT
+    std::lock_guard<std::mutex> guard(s->queue->lock);
+    s->queue->throttled = a.z(2);
+    return rt::ret_int(0);
+  }), S::kPartial, "une image postée est prise aussitôt : aucun producteur n'attend");
+  r.bind(sf, "nativeIsProducerThrottlingEnabled", "(J)I", with_surface([](Runtime&, std::shared_ptr<NativeSurface> s, NativeArgs&) {
+    if (!s || !s->queue) return rt::ret_int(-19);
+    std::lock_guard<std::mutex> guard(s->queue->lock);
+    return rt::ret_int(s->queue->throttled);
+  }));
+  // One buffer shared by both ends is what a queue has here; it is shown at each post.
+  for (const char* name : {"nativeSetSharedBufferModeEnabled", "nativeSetAutoRefreshEnabled"}) {
+    r.bind(sf, name, "(JZ)I", with_surface([](Runtime&, std::shared_ptr<NativeSurface> s, NativeArgs&) {
+      return rt::ret_int(s && s->queue ? 0 : -19);
+    }), S::kPartial, "l'image n'est montrée qu'une fois postée");
+  }
   // new Surface(SurfaceTexture).
   r.bind(sf, "nativeCreateFromSurfaceTexture", "(Landroid/graphics/SurfaceTexture;)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     const int64_t surface = another_native_surface(surface_texture_producer(rt, a.h(0)));
@@ -1164,6 +1295,22 @@ void register_buffer_queue(rt::NativeRegistry& r) {
     if (!s || !s->queue) return rt::ret_long(0);
     std::lock_guard<std::mutex> guard(s->queue->lock);
     return rt::ret_long(s->queue->frame_number + 1);
+  }));
+  // Surface::setFrameRate: BAD_VALUE for what ValidateFrameRate refuses. A hint for the display's mode, which is
+  // the only one here.
+  r.bind(sf, "nativeSetFrameRate", "(JFII)I", with_surface([](Runtime&, std::shared_ptr<NativeSurface> s, NativeArgs& a) {
+    if (!s || !s->queue) return rt::ret_int(-19);  // NO_INIT
+    return rt::ret_int(valid_frame_rate(a.f32(2), a.i32(3), a.i32(4)) ? 0 : -22);
+  }), S::kPartial, "un seul mode d'affichage : la fréquence demandée est vérifiée puis ignorée");
+  // Surface::setScalingMode: kept with the buffers, for a buffer that is not of the layer's size. A queue here has
+  // always its layer's size.
+  r.bind(sf, "nativeSetScalingMode", "(JI)I", [](Runtime&, NativeArgs& a) -> uint64_t {
+    return rt::ret_int(a.i32(2) >= 0 && a.i32(2) <= 3 ? 0 : -22);
+  }, S::kPartial, "un tampon a toujours la taille de sa couche : le mode est vérifié puis ignoré");
+  // The consumer takes each frame as it is posted.
+  r.bind(sf, "nativeIsConsumerRunningBehind", "(J)Z", with_surface([](Runtime& rt, std::shared_ptr<NativeSurface> s, NativeArgs&) {
+    if (!s || !s->queue) rt.throw_new("Ljava/lang/IllegalArgumentException;");
+    return rt::ret_bool(false);
   }));
   // Surface::lock: the dirty rectangle within the buffer, the whole buffer
   // when no frame of this size can be copied back; the canvas draws into
@@ -1272,6 +1419,11 @@ std::shared_ptr<PixelBuffer> PixelBufferPool::take(size_t pixels) {
   return b;
 }
 
+bool valid_frame_rate(float rate, int32_t compatibility, int32_t strategy) {
+  // DEFAULT, FIXED_SOURCE or AT_LEAST; ONLY_IF_SEAMLESS or ALWAYS.
+  return std::isfinite(rate) && rate >= 0 && compatibility >= 0 && compatibility <= 2 && (strategy == 0 || strategy == 1);
+}
+
 bool native_surface_size(int64_t handle, int32_t& width, int32_t& height) {
   auto s = surfaces().get(handle);
   if (!s || !s->queue) return false;
@@ -1338,11 +1490,6 @@ std::function<void(Runtime&)> post_native_surface_frame(int64_t handle, std::sha
 }
 
 namespace {
-
-int32_t next_layer_id() {
-  static std::atomic<int32_t> next{1};
-  return next.fetch_add(1);
-}
 
 // Queues a change of a layer in a transaction (argument 0), the layer
 // being argument 2.
@@ -1678,7 +1825,10 @@ void register_framework_surface(rt::NativeRegistry& r) {
   register_host_notifications(r);
 
   const char* sc = "Landroid/view/SurfaceControl;";
-  static const int64_t layer_free = register_free_function([](int64_t h) { layers().remove(h); });
+  static const int64_t layer_free = register_free_function([](int64_t h) {
+    drop_control_queue(h);
+    layers().remove(h);
+  });
   static const int64_t transaction_free = register_free_function([](int64_t h) { transactions().remove(h); });
   r.bind(sc, "nativeGetNativeSurfaceControlFinalizer", "()J",
          [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_long(layer_free); });
@@ -1689,34 +1839,9 @@ void register_framework_surface(rt::NativeRegistry& r) {
   // the window manager puts it in the tree under the window's own layer.
   r.bind(sc, "nativeCreate", "(Landroid/view/SurfaceSession;Ljava/lang/String;IIIIJLandroid/os/Parcel;)J",
          [](Runtime& rt, NativeArgs& a) -> uint64_t {
-           // SurfaceControl's HIDDEN, NOT_ADD_TO_ROOT, FX_SURFACE_MASK, FX_SURFACE_EFFECT.
-           constexpr int32_t kHidden = 0x4, kNotAddToRoot = 0x8000, kFxMask = 0xF0000, kFxEffect = 0x20000;
-           auto l = std::make_shared<Layer>();
-           // A child's layers have ids of its own range (ADR-012 M2a).
-           l->id = in_child() ? child_layer_base(GetCurrentProcessId()) + (next_layer_id() & 0xFFFF) : next_layer_id();
-           l->name = rt.string_utf8(Handle(a.h(1)));
-           l->width = a.i32(2);
-           l->height = a.i32(3);
-           l->format = a.i32(4);
-           l->create_flags = a.i32(5);
-           if (int64_t parent = a.i64(6)) l->parent = layer(rt, parent)->id;
-           if (l->create_flags & kHidden) l->state_flags |= 0x01;  // layer_state_t::eLayerHidden
-           l->hidden = (l->state_flags & 0x01) != 0;
-           l->offscreen = l->parent == 0 && (l->create_flags & kNotAddToRoot) != 0;
-           l->effect = (l->create_flags & kFxMask) == kFxEffect;
-           add_layer(l);
-           if (in_child()) {  // the compositor's tree gets it too
-             std::string m(1, char(kLayerCreated));
-             put_u32(m, uint32_t(l->id));
-             put_u32(m, uint32_t(l->parent));
-             put_u32(m, uint32_t(l->width));
-             put_u32(m, uint32_t(l->height));
-             put_u32(m, uint32_t(l->format));
-             put_u32(m, uint32_t(l->create_flags));
-             put_str(m, l->name);
-             surface_send_to_parent(m);
-           }
-           return rt::ret_long(layers().add(held_here(std::move(l))));
+           const int64_t parent = a.i64(6);
+           return rt::ret_long(layers().add(held_here(create_layer(rt.string_utf8(a.h(1)), a.i32(2), a.i32(3), a.i32(4), a.i32(5),
+                                                                   parent ? layer(rt, parent)->id : 0))));
          }, S::kPartial, "couche de l'arbre composé en logiciel, sans métadonnées");
   // SurfaceControl and Transaction in a Parcel (ADR-012 M2a): a layer as its id (and name), a
   // transaction as its changes; its listeners stay with the process that added them.
@@ -1800,9 +1925,12 @@ void register_framework_surface(rt::NativeRegistry& r) {
   });
   r.bind(sc, "nativeUpdateDefaultBufferSize", "(JII)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto l = layer(rt, a.i64(0));
-    std::lock_guard<std::mutex> guard(l->lock);
-    l->buffer_width = a.i32(2);
-    l->buffer_height = a.i32(3);
+    {
+      std::lock_guard<std::mutex> guard(l->lock);
+      l->width = l->buffer_width = a.i32(2);
+      l->height = l->buffer_height = a.i32(3);
+    }
+    resize_control_queue(a.i64(0), a.i32(2), a.i32(3));
     return 0;
   });
   r.bind(sc, "nativeCreateTransaction", "()J", [](Runtime&, NativeArgs&) -> uint64_t {

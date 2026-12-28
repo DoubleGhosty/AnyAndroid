@@ -34,6 +34,14 @@ public final class SurfaceControl {
       throw new RuntimeException("stub");
     }
 
+    public Builder setParent(SurfaceControl parent) {
+      throw new RuntimeException("stub");
+    }
+
+    public Builder setBufferSize(int width, int height) {
+      throw new RuntimeException("stub");
+    }
+
     public Builder setCallsite(String callsite) {
       throw new RuntimeException("stub");
     }
@@ -49,6 +57,14 @@ public final class SurfaceControl {
     }
 
     public Transaction setPosition(SurfaceControl sc, float x, float y) {
+      throw new RuntimeException("stub");
+    }
+
+    public Transaction setVisibility(SurfaceControl sc, boolean visible) {
+      throw new RuntimeException("stub");
+    }
+
+    public Transaction setBufferSize(SurfaceControl sc, int w, int h) {
       throw new RuntimeException("stub");
     }
 

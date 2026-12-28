@@ -643,6 +643,14 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.SurfaceTextureProbe)
       set_tests_properties(e2e-process-surface-texture PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # Surfaces made from a SurfaceControl (SurfaceControlProbe), under a SurfaceView's own (blue): a layer drawn
+      # red, resized by a transaction then drawn green, one drawn yellow over it, one drawn white then removed.
+      aa_e2e(process-surface-control CODE 0
+        MATCH "surfaces de couches : 300x200 100x100 300x200 puis 500x200, copie valide true, producteur retenu true puis false.*après destroy : false, l'autre surface de la couche true"
+        FRAME 1080x1920 "110,360,#00FF00" "590,540,#00FF00" "200,450,#FFFF00" "90,360,#0000FF" "610,540,#0000FF" "200,800,#0000FF"
+        ARGS exec --input "after-frames 1\nsleep 3000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+             --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.SurfaceControlProbe)
       # The framework's VideoView (VideoViewProbe) plays an MP4 with sound to its end, at the video's
       # shape in the view; its last picture (white, blue / green, red) stays. Skipped without Media
       # Foundation, as the next one.
