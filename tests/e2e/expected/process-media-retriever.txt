@@ -1,0 +1,37 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+processus attaché : com.android.providers.media.module (un autre processus Windows : true)
+vidéo : 0=3/7 | 1=Vidéos d'essai | 2=AnyAndroid | 5=20261228T063000.000Z | 6=Test | 7=Vingt images | 8=2026 | 9=2000 | 10=2 | 12=video/mp4 | 16=yes | 17=yes | 18=96 | 19=64 | 20=51564 | 24=90 | 32=20 | 38=48000 | 40=video/avc | pochette 98 octets, PNG
+chanson : 0=5/12 | 1=Лучшие записи нашего города | 2=Неизвестный исполнитель | 6=Rock | 7=Утренняя песня о весне | 8=1998 | 9=549 | 10=1 | 12=audio/mpeg | 13=Разные исполнители | 14=1/2 | 16=yes | 20=48000 | 38=44100 | pochette 98 octets, PNG
+application : com.android.providers.media.MediaApplication
+sans étiquette : 5=19040101T000000.000Z | 9=500 | 10=2 | 12=video/mp4 | 16=yes | 17=yes | 18=80 | 19=60 | 20=82672 | 24=0 | 32=5 | 38=44100 | 40=video/avc | pochette aucune
+descripteur avec décalage : Утренняя песня о весне, 549 ms
+MediaDataSource : Неизвестный исполнитель, fermée 0 fois
+MediaDataSource après release : fermée 1 fois
+deux sources : Утренняя песня о весне, puis Vingt images
+sans source : null, null
+fichier absent : java.lang.IllegalArgumentException: /data/local/tmp/absent.mp4 does not exist
+ni son ni image : java.lang.RuntimeException: setDataSource failed: status = 0x80000000
+source refusée, l'autre reste : RuntimeException, Утренняя песня о весне
+décalage au-delà du fichier : java.lang.RuntimeException: setDataSource failed: status = 0xFFFFFFEA
+relâché : java.lang.IllegalStateException: No retriever available
+image d'un fichier qui n'en a pas : java.lang.IllegalStateException: Does not contain still images
+photo d'une chanson : aucune
+ThumbnailUtils, chanson : 8x8 ff1e5e9f
+sans heure : n° 10 64x128 ARGB_8888
+950 ms, les quatre options : n° 0 64x128 ARGB_8888 ; n° 10 64x128 ARGB_8888 ; n° 10 64x128 ARGB_8888 ; n° 10 64x128 ARGB_8888
+740 ms au plus près : n° 7 64x128 ARGB_8888
+par numéro : n° 7 64x128 ARGB_8888 ; n° 8 64x128 ARGB_8888 ; n° 1 64x128 ARGB_8888
+cinq de suite : n° 9 64x128 ARGB_8888 ; n° 10 64x128 ARGB_8888 ; n° 11 64x128 ARGB_8888 ; n° 12 64x128 ARGB_8888 ; n° 13 64x128 ARGB_8888
+numéro 20 : java.lang.IllegalArgumentException: Invalid frameIndex or numFrames: 20, 1
+dans 40x40 : n° 15 20x40 ARGB_8888
+RGB_565 : n° 5 64x128 RGB_565, annoncé RGB_565
+ThumbnailUtils, vidéo sans pochette : 40x30
+ThumbnailUtils, vidéo avec pochette : 8x8 ff1e5e9f
+boucle principale quittée

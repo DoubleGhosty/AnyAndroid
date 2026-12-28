@@ -117,6 +117,9 @@ class MatroskaStream {
   Status read(ByteSource& source, MatroskaCursor& cursor, int64_t seek_us, Sample& sample) const;
   // At most `most` bytes of the first frame, as stored; empty when there is none.
   std::vector<uint8_t> first_frame(ByteSource& source, size_t most) const;
+  // MatroskaExtractor::findThumbnails: the time of the largest of the first twenty key blocks, of those of the
+  // first twenty seconds once there is one.
+  int64_t thumbnail_us(ByteSource& source) const;
 
   std::shared_ptr<const MatroskaSegment> segment;
   uint64_t number = 0;

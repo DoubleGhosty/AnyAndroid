@@ -24,6 +24,7 @@
 #include "framework-bridge/media_fragments.h"
 #include "framework-bridge/media_matroska.h"
 #include "framework-bridge/media_mp3.h"
+#include "framework-bridge/media_mp4_tags.h"
 #include "framework-bridge/media_ogg.h"
 #include "framework-bridge/media_wav.h"
 
@@ -367,7 +368,7 @@ struct TrakInfo {
 class Mp4Parser {
  public:
   Mp4Parser(Container& out, bool quicktime, uint64_t source_size)
-      : out_(out), quicktime_(quicktime), source_size_(source_size) {}
+      : out_(out), tags_(out.metadata), quicktime_(quicktime), source_size_(source_size) {}
   bool parse_moov(std::span<const uint8_t> moov, std::string* error);
   // The first moof before any mdat: the tracks' samples are those of the fragments.
   void set_fragments(uint64_t first_moof, const std::vector<Segment>& segments);
@@ -387,6 +388,7 @@ class Mp4Parser {
   bool parse_comment(uint32_t type, std::span<const uint8_t> body);
 
   Container& out_;
+  Mp4Tags tags_;
   bool quicktime_;  // mIsQT: the ftyp's major brand is "qt  "
   uint64_t source_size_;
   uint32_t header_timescale_ = 0;
@@ -395,6 +397,11 @@ class Mp4Parser {
   std::vector<std::pair<uint32_t, uint32_t>> trex_;  // the tracks and their default sample durations
   std::string comment_mean_, comment_name_, comment_data_;  // of a '----' box
 };
+
+// moov/meta/ilst, where QuickTime keeps its own (underQTMetaPath): the values of the names in moov/meta/keys.
+bool under_quicktime_ilst(const std::vector<uint32_t>& path) {
+  return path.size() >= 3 && path[0] == fourcc("moov") && path[1] == fourcc("meta") && path[2] == fourcc("ilst");
+}
 
 // moov/udta/meta/ilst, where iTunes keeps its metadata (underMetaDataPath).
 bool under_ilst(const std::vector<uint32_t>& path) {
@@ -434,21 +441,38 @@ bool Mp4Parser::parse_box(uint32_t type, std::span<const uint8_t> b, int depth, 
     return parse_children(b, depth + 1, path);
   }
   switch (type) {
-    // The movie's own metadata only: what tracks have there is of no use here.
-    case fourcc("udta"):
-      return path.size() == 2 ? parse_children(b, depth + 1, path) : true;
-    case fourcc("meta"):
+    case fourcc("udta"):  // the movie's, or a track's
+      return path.size() <= 3 ? parse_children(b, depth + 1, path) : true;
+    case fourcc("meta"):  // the movie's: a track's is not looked into
+      if (path.size() == 2) return parse_children(b, depth + 1, path);
       if (path.size() != 3 || path[1] != fourcc("udta")) return true;
       if (b.size() < 4) return false;
       if (be32(&b[0]) != 0) return true;  // not a meta box of MPEG-4: skipped
       return parse_children(b.subspan(4), depth + 1, path);
     case fourcc("ilst"):
-      return path.size() == 4 && path[2] == fourcc("meta") ? parse_children(b, depth + 1, path) : true;
+      return (path.size() == 4 && path[2] == fourcc("meta")) || (path.size() == 3 && path[1] == fourcc("meta"))
+                 ? parse_children(b, depth + 1, path)
+                 : true;
+    case fourcc("keys"):
+      return path.size() == 3 && path[1] == fourcc("meta") ? tags_.keys(b) : true;
     case fourcc("mean"):
     case fourcc("name"):
     case fourcc("data"):
       if (path.size() != 6 || !under_ilst(path)) return true;
-      return path[4] == fourcc("----") ? parse_comment(type, b) : b.empty() || b.size() >= 4;
+      return path[4] == fourcc("----") ? parse_comment(type, b) : tags_.itunes(path[4], b);
+    case fourcc("covr"):
+      return tags_.cover(b);
+    case fourcc("titl"):
+    case fourcc("perf"):
+    case fourcc("auth"):
+    case fourcc("gnre"):
+    case fourcc("albm"):
+    case fourcc("yrrc"):
+      return tags_.third_generation(type, b);
+    case fourcc("\251xyz"):
+      return tags_.location(b);
+    case fourcc("ID32"):
+      return tags_.id32(b);
     case fourcc("mvex"):
       return parse_children(b, depth + 1, path);
     case fourcc("trex"):
@@ -485,6 +509,7 @@ bool Mp4Parser::parse_box(uint32_t type, std::span<const uint8_t> b, int depth, 
     case fourcc("mvhd"): {
       if (depth != 1 || b.size() < 32 || b[0] > 1) return false;
       const bool wide = b[0] == 1;
+      tags_.date(wide ? be64(&b[4]) : be32(&b[4]));
       header_timescale_ = be32(&b[wide ? 20 : 12]);
       uint64_t duration = wide ? be64(&b[24]) : be32(&b[16]);
       if (duration == (wide ? UINT64_MAX : uint64_t(UINT32_MAX))) duration = 0;
@@ -710,6 +735,8 @@ bool Mp4Parser::parse_box(uint32_t type, std::span<const uint8_t> b, int depth, 
       return true;
     }
     default:
+      // Under QuickTime's ilst, the type of a box is the number of its name.
+      if (path.size() == 4 && under_quicktime_ilst(path)) return tags_.key_value(type, b);
       return true;  // skipped, as MPEG4Extractor skips the boxes it does not know
   }
 }
@@ -1376,6 +1403,18 @@ int64_t rescale_us(uint64_t ticks, uint32_t timescale) {
   return int64_t(std::min<uint64_t>(scale_down(ticks, 1000000, timescale), uint64_t(INT64_MAX)));
 }
 
+// The composition time a presentation time stands for, by the elst's shifts.
+int64_t unshifted_us(const Track& t, int64_t time_us) {
+  if (t.elst_initial_empty_edit_ticks > 0) {
+    time_us = std::max<int64_t>(time_us - rescale_us(t.elst_initial_empty_edit_ticks, t.timescale), 0);
+  }
+  if (t.elst_shift_start_ticks > 0) {
+    const int64_t shift = rescale_us(t.elst_shift_start_ticks, t.timescale);
+    time_us = time_us > INT64_MAX - shift ? INT64_MAX : time_us + shift;
+  }
+  return time_us;
+}
+
 }  // namespace
 
 Extractor::Extractor(std::shared_ptr<ByteSource> source, Container container)
@@ -1473,17 +1512,8 @@ void Extractor::fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode) {
       Find flags = mode == SeekMode::kPreviousSync ? Find::kBefore
                  : mode == SeekMode::kNextSync     ? Find::kAfter
                                                    : Find::kClosest;
-      int64_t seek_us = time_us;
-      if (t.elst_initial_empty_edit_ticks > 0) {
-        seek_us -= rescale_us(t.elst_initial_empty_edit_ticks, t.timescale);
-        if (seek_us < 0) seek_us = 0;
-      }
-      if (t.elst_shift_start_ticks > 0) {
-        int64_t shift = rescale_us(t.elst_shift_start_ticks, t.timescale);
-        seek_us = seek_us > INT64_MAX - shift ? INT64_MAX : seek_us + shift;
-      }
       uint32_t index = 0, sync = 0;
-      bool ok = find_sample_at_time(t, uint64_t(seek_us), flags, &index);
+      bool ok = find_sample_at_time(t, uint64_t(unshifted_us(t, time_us)), flags, &index);
       sync = index;
       // Every audio sample is a sync sample (stss of audio tracks is not trusted).
       if (ok && !t.audio) ok = find_sync_sample_near(t, index, flags, &sync);
@@ -1502,6 +1532,59 @@ void Extractor::fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode) {
   } else {
     s.final = Status::kEndOfStream;
   }
+}
+
+int64_t Extractor::thumbnail_us(size_t track) {
+  if (track >= container_.tracks.size()) return 0;
+  const Track& t = container_.tracks[track];
+  if (t.matroska) return t.matroska->thumbnail_us(*source_);
+  if (t.fragments) {
+    const FormatValue* duration = t.format.find("durationUs");
+    return duration ? duration->number / 4 : 0;
+  }
+  // SampleTable::findThumbnailSample, and the composition time as it is.
+  uint32_t best = 0;
+  uint32_t most = 0;
+  for (size_t i = 0; t.has_sync_table && i < std::min<size_t>(t.sync_samples.size(), 20); ++i) {
+    const uint32_t sample = t.sync_samples[i];
+    if (sample < t.samples.size() && t.samples[sample].size > most) {
+      most = t.samples[sample].size;
+      best = sample;
+    }
+  }
+  for (const Track::TimeEntry& e : t.by_time) {
+    if (e.sample == best) return t.timescale ? int64_t(e.composition_time * 1000000) / t.timescale : 0;
+  }
+  return 0;
+}
+
+bool Extractor::seek_to_frame(int64_t target, bool by_index, int64_t* wanted_us) {
+  *wanted_us = -1;
+  if (selected_.size() != 1) return false;
+  Selected& s = selected_[0];
+  const Track& t = container_.tracks[s.track];
+  if (t.matroska || t.fragments) {
+    if (t.matroska && by_index) return false;
+    seek_to(target, SeekMode::kPreviousSync);
+    return s.has_head;
+  }
+  // The closest sample, whatever it is, then the sync sample at or before it, even if the next one is closer.
+  uint32_t index = 0, sync = 0;
+  bool ok = target >= 0;
+  if (ok && by_index) {
+    ok = uint64_t(target) < t.by_time.size();
+    if (ok) index = t.by_time[size_t(target)].sample;
+  } else if (ok) {
+    ok = find_sample_at_time(t, uint64_t(unshifted_us(t, target)), Find::kClosest, &index);
+  }
+  ok = ok && find_sync_sample_near(t, index, Find::kBefore, &sync) && index < t.samples.size() && sync < t.samples.size();
+  s.has_head = ok;
+  s.final = ok ? Status::kOk : Status::kEndOfStream;
+  if (!ok) return false;
+  s.head = sync;
+  s.position = size_t(sync) + 1;
+  *wanted_us = std::max<int64_t>(t.samples[index].time_us, 0);
+  return true;
 }
 
 const Sample& Extractor::head(const Selected& s) const {

@@ -331,6 +331,26 @@ std::vector<uint8_t> MatroskaStream::first_frame(ByteSource& source, size_t most
   return bytes;
 }
 
+int64_t MatroskaStream::thumbnail_us(ByteSource& source) const {
+  Position position;
+  MatroskaCursor::Block block;
+  int64_t best = 0;
+  uint64_t most = 0;
+  for (int keys = 0; keys < 20 && next_block(source, position, block);) {
+    if (block.key) {
+      ++keys;
+      uint64_t size = 0;
+      for (const MatroskaCursor::Frame& f : block.frames) size += f.size;
+      if (size > most) {
+        most = size;
+        best = block.time_us;
+      }
+    }
+    if (block.time_us > 20'000'000 && most > 0) break;
+  }
+  return best;
+}
+
 // --- Seeking (BlockIterator::seek) ----------------------------------------------------------------
 
 // The position to start from: of this track when it is video, else of the first video track the cue has.

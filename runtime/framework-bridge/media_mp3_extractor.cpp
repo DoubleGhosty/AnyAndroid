@@ -5,12 +5,12 @@
 #include <cstring>
 #include <initializer_list>
 #include <memory>
-#include <optional>
 #include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "framework-bridge/media_id3.h"
 #include "framework-bridge/media_mp3.h"
 
 namespace aa::bridge::media {
@@ -18,7 +18,6 @@ namespace aa::bridge::media {
 namespace {
 
 uint32_t be16(const uint8_t* p) { return uint32_t(p[0]) << 8 | p[1]; }
-uint32_t be24(const uint8_t* p) { return uint32_t(p[0]) << 16 | be16(p + 1); }
 uint32_t be32(const uint8_t* p) { return be16(p) << 16 | be16(p + 2); }
 
 // Everything must match except for protection, bitrate, padding, private bits, mode, mode extension,
@@ -94,136 +93,6 @@ bool resync(ByteSource& source, uint32_t match_header, int64_t& position, int64_
   }
   return false;
 }
-
-// --- ID3v2 (media/module/id3/ID3.cpp), for the comment iTunes keeps its gapless values in ----------
-
-class Id3v2 {
- public:
-  bool parse(ByteSource& source) {
-    uint8_t h[10];
-    if (!read_exactly(source, 0, h) || std::memcmp(h, "ID3", 3) != 0 || h[3] == 0xff || h[4] == 0xff) return false;
-    version_ = h[3];
-    const uint8_t flags = h[5];
-    // Flags of an unknown meaning, or version 2's compression.
-    if (version_ < 2 || version_ > 4 || (flags & (version_ == 2 ? 0x7f : version_ == 3 ? 0x1f : 0x0f))) return false;
-    size_t size = 0;
-    constexpr size_t kMaxMetadataSize = 3 * 1024 * 1024;
-    if (!syncsafe(h + 6, size) || size > kMaxMetadataSize) return false;
-    data_.resize(size);
-    if (!read_exactly(source, sizeof h, data_)) return false;
-    const bool unsynchronized = flags & 0x80;
-    if (unsynchronized && version_ != 4) data_ = synchronized(data_);
-
-    if (version_ == 3 && (flags & 0x40)) {
-      if (data_.size() < 4) return false;
-      const uint64_t extended = uint64_t(be32(data_.data())) + 4;
-      if (extended > data_.size()) return false;
-      first_ = size_t(extended);
-      if (extended >= 10) {
-        const uint32_t padding = be32(&data_[6]);
-        if (padding > data_.size() - first_) return false;
-        data_.resize(data_.size() - padding);
-      }
-    } else if (version_ == 4 && (flags & 0x40)) {
-      size_t extended = 0;
-      if (data_.size() < 4 || !syncsafe(data_.data(), extended) || extended < 6 || extended > data_.size()) return false;
-      first_ = extended;
-    }
-    if (version_ != 4) return true;
-    std::vector<uint8_t> clean;
-    if (!clean_frames(false, unsynchronized, clean) && !clean_frames(true, unsynchronized, clean)) return false;
-    data_ = std::move(clean);
-    return true;
-  }
-
-  // The value of the comment described as `description`, whatever its language. Only in the 8-bit
-  // encodings: a UTF-16 one starts after the three letters of the language, which ID3::Iterator
-  // reads as part of it, so that MP3Extractor never recognises it.
-  std::optional<std::string> comment(const char* description) const {
-    const size_t id_size = version_ == 2 ? 3 : 4, header = version_ == 2 ? 6 : 10;
-    for (size_t at = first_; at + header <= data_.size();) {
-      const uint8_t* frame = &data_[at];
-      if (std::all_of(frame, frame + id_size, [](uint8_t c) { return c == 0; })) break;
-      size_t size = 0;
-      if (version_ == 2) size = be24(frame + 3);
-      else if (version_ == 3) size = be32(frame + 4);
-      else if (!syncsafe(frame + 4, size)) break;
-      if (size == 0 || size > data_.size() - at - header) break;
-      at += header + size;
-      // Compressed or encrypted.
-      if (version_ > 2 && (be16(frame + 8) & (version_ == 4 ? 0x000c : 0x00c0))) continue;
-      if (std::memcmp(frame, version_ == 2 ? "COM" : "COMM", id_size) != 0) continue;
-      // The encoding, the language, the description, a zero, the value.
-      const std::span<const uint8_t> body(frame + header, size);
-      if ((body[0] != 0 && body[0] != 3) || body.size() < 6) continue;
-      const auto text = body.subspan(4);
-      const auto zero = std::find(text.begin(), text.end(), uint8_t(0));
-      if (zero == text.end() || std::string(text.begin(), zero) != description) continue;
-      return std::string(zero + 1, std::find(zero + 1, text.end(), uint8_t(0)));
-    }
-    return std::nullopt;
-  }
-
- private:
-  static bool syncsafe(const uint8_t* p, size_t& value) {
-    value = 0;
-    for (int i = 0; i < 4; ++i) {
-      if (p[i] & 0x80) return false;
-      value = value << 7 | p[i];
-    }
-    return true;
-  }
-
-  // Without the zero put after each 0xff.
-  static std::vector<uint8_t> synchronized(std::span<const uint8_t> bytes) {
-    std::vector<uint8_t> out;
-    out.reserve(bytes.size());
-    for (size_t i = 0; i < bytes.size(); ++i) {
-      if (i == 0 || bytes[i - 1] != 0xff || bytes[i] != 0) out.push_back(bytes[i]);
-    }
-    return out;
-  }
-
-  // removeUnsynchronizationV2_4: the frames without their data length and their unsynchronization.
-  // `plain_sizes`: written by an iTunes that did not make them syncsafe.
-  bool clean_frames(bool plain_sizes, bool unsynchronized, std::vector<uint8_t>& out) const {
-    out.assign(data_.begin(), data_.begin() + long(first_));
-    size_t at = first_;
-    while (data_.size() - at >= 10) {
-      const uint8_t* frame = &data_[at];
-      if (be32(frame) == 0) break;
-      size_t size = be32(frame + 4);
-      if (!plain_sizes && !syncsafe(frame + 4, size)) return false;
-      if (size > data_.size() - at - 10) return false;
-      at += 10 + size;
-      std::span<const uint8_t> body(frame + 10, size);
-      const uint32_t old_flags = be16(frame + 8);
-      uint32_t flags = old_flags;
-      if (flags & 1) {
-        if (body.size() < 4) return false;
-        body = body.subspan(4);
-        flags &= ~1u;
-      }
-      std::vector<uint8_t> bytes(body.begin(), body.end());
-      if (unsynchronized || (flags & 2)) bytes = synchronized(body);
-      flags &= ~2u;
-      const size_t header = out.size();
-      out.insert(out.end(), frame, frame + 10);
-      if (flags != old_flags || plain_sizes) {
-        for (int i = 0; i < 4; ++i) out[header + 4 + size_t(i)] = uint8_t(bytes.size() >> (7 * (3 - i)) & 0x7f);
-        out[header + 8] = uint8_t(flags >> 8);
-        out[header + 9] = uint8_t(flags);
-      }
-      out.insert(out.end(), bytes.begin(), bytes.end());
-    }
-    out.insert(out.end(), data_.begin() + long(at), data_.end());
-    return true;
-  }
-
-  int version_ = 0;
-  size_t first_ = 0;  // the first frame, after an extended header
-  std::vector<uint8_t> data_;
-};
 
 // The formats whose extractors MediaExtractorFactory prefers to this one (a higher confidence than
 // its 0.2), and which this build has no extractor for: they are not to be taken for MP3 because of
@@ -471,7 +340,8 @@ bool open_mp3(ByteSource& source, Container& out, std::string* error) {
     f.set_int32("encoder-delay", stream->encoder_delay_);
     f.set_int32("encoder-padding", stream->encoder_padding_);
   }
-  if (Id3v2 id3; id3.parse(source)) {
+  if (Id3 id3; id3.parse(source, false)) {
+    add_id3_metadata(id3, out.metadata, false);
     unsigned delay = 0, padding = 0;
     const auto gapless = id3.comment("iTunSMPB");
     if (gapless && std::sscanf(gapless->c_str(), " %*x %x %x %*x", &delay, &padding) == 2) {

@@ -94,6 +94,37 @@ std::shared_ptr<media::ByteSource> file_source(int32_t own_fd, int64_t offset, i
   return std::make_shared<FileSource>(own_fd, at, n);
 }
 
+std::shared_ptr<media::ByteSource> data_source_copy(Runtime& rt, Handle source) {
+  constexpr int64_t kMax = int64_t(256) << 20;
+  std::vector<uint8_t> bytes;
+  try {
+    const int64_t size = int64_t(rt.call_virtual(source, "getSize", "()J"));
+    const Handle buffer = rt.new_array("[B", 65536);
+    rt::GlobalRef keep(rt, buffer);
+    while (int64_t(bytes.size()) < (size >= 0 ? std::min(size, kMax) : kMax)) {
+      const uint64_t at = bytes.size();
+      const int64_t left = (size >= 0 ? size : kMax) - int64_t(at);
+      const int32_t want = int32_t(std::min<int64_t>(65536, left));
+      const int32_t n = int32_t(rt.call_virtual(source, "readAt", "(J[BII)I",
+                                                {uint32_t(at), uint32_t(at >> 32), buffer, 0u, uint32_t(want)}));
+      if (n <= 0) break;
+      const auto& data = rt.array(buffer, "byte[]").data;
+      bytes.insert(bytes.end(), data.begin(), data.begin() + std::min(n, want));
+    }
+  } catch (const rt::JavaThrow&) {
+    aa::log::write_standard(2, "W/JMediaDataSource: An exception occurred in readAt()\n");
+  }
+  return std::make_shared<media::MemorySource>(std::move(bytes));
+}
+
+void close_data_source(Runtime& rt, Handle source) {
+  try {
+    rt.call_virtual(source, "close", "()V");
+  } catch (const rt::JavaThrow&) {
+    aa::log::write_standard(2, "W/JMediaDataSource: An exception occurred in close()\n");
+  }
+}
+
 namespace {
 
 struct Entry {
@@ -164,15 +195,6 @@ bool try_attach(Entry& e, std::shared_ptr<media::ByteSource> source) {
 // The same, or the JNI's IOException.
 void attach(Runtime& rt, Entry& e, std::shared_ptr<media::ByteSource> source) {
   if (!try_attach(e, std::move(source))) failed_to_instantiate(rt);
-}
-
-// JMediaDataSource::close.
-void close_data_source(Runtime& rt, Handle source) {
-  try {
-    rt.call_virtual(source, "close", "()V");
-  } catch (const rt::JavaThrow&) {
-    log_line("W/JMediaDataSource: An exception occurred in close()\n");
-  }
 }
 
 void release(Runtime& rt, Handle thiz) {
@@ -324,26 +346,7 @@ void register_framework_media_extractor(rt::NativeRegistry& r) {
     Handle callback = a.h(1);
     if (callback == kNull) illegal_argument(rt);
     if (e->extractor) failed_to_instantiate(rt);
-    constexpr int64_t kMax = int64_t(256) << 20;
-    std::vector<uint8_t> bytes;
-    try {
-      int64_t size = int64_t(rt.call_virtual(callback, "getSize", "()J"));
-      Handle buffer = rt.new_array("[B", 65536);
-      rt::GlobalRef keep(rt, buffer);
-      while (int64_t(bytes.size()) < (size >= 0 ? std::min(size, kMax) : kMax)) {
-        uint64_t at = bytes.size();
-        int64_t left = (size >= 0 ? size : kMax) - int64_t(at);
-        int32_t want = int32_t(std::min<int64_t>(65536, left));
-        int32_t n = int32_t(rt.call_virtual(callback, "readAt", "(J[BII)I",
-                                            {uint32_t(at), uint32_t(at >> 32), buffer, 0u, uint32_t(want)}));
-        if (n <= 0) break;
-        const auto& data = rt.array(buffer, "byte[]").data;
-        bytes.insert(bytes.end(), data.begin(), data.begin() + std::min(n, want));
-      }
-    } catch (const rt::JavaThrow&) {
-      log_line("W/JMediaDataSource: An exception occurred in readAt()\n");
-    }
-    if (!try_attach(*e, std::make_shared<media::MemorySource>(std::move(bytes)))) {
+    if (!try_attach(*e, data_source_copy(rt, callback))) {
       // The bridge is cleared first: the application's source is closed before the IOException.
       close_data_source(rt, callback);
       failed_to_instantiate(rt);

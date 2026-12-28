@@ -31,6 +31,7 @@ add_executable(aa_unit_tests
   unit/test_media_ogg_wav.cpp
   unit/test_media_opus.cpp
   unit/test_media_mkv.cpp
+  unit/test_media_retriever.cpp
   unit/test_image_animation.cpp
   unit/test_mediandk.cpp
   unit/test_native_audio.cpp
@@ -752,6 +753,20 @@ if(AA_LIBCORE_DIR)
              ${mp4_push} ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
              --probe aa.host.Mp4Probe)
       set_tests_properties(e2e-process-media-player-mp4 PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # MediaMetadataRetriever and ThumbnailUtils (RetrieverProbe), from platform-demo: the tags and covers of a video
+      # and of a song whose texts are in an old encoding, a descriptor with an offset, a MediaDataSource, the
+      # errors; then the pictures by time, by number, scaled, in RGB_565, turned as the file says (skipped without
+      # Media Foundation). The numbers are those of tests/unit/test_media_retriever.cpp.
+      set(retriever_push)
+      foreach(f numbered-tags.mp4 cyrillic-tags.mp3 testsrc2-sine440.mp4)
+        list(APPEND retriever_push --push ${E}/data/media/${f}=/data/local/tmp/${f})
+      endforeach()
+      aa_e2e(process-media-retriever CODE 0 GOLDEN process-media-retriever.txt
+        UNORDERED "com[.]android[.]providers[.]media"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${retriever_push} ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
+             --probe aa.host.RetrieverProbe)
+      set_tests_properties(e2e-process-media-retriever PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # MP3 (Mp3Probe): MediaExtractor on a constant bit rate, a Xing table and an ID3v2 tag with
       # LAME's Info frame (formats, samples, seekTo in its three modes), bytes that are no MP3, then
       # MediaCodec's c2.android.mp3.decoder: 22050 samples of the 440 Hz sine, encoder delay and

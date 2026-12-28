@@ -24,8 +24,8 @@
 // text and metadata tracks' own keys, sample entries other than avc1, hvc1, hev1 and mp4a (mime
 // application/octet-stream, samples as stored, where MPEG4Extractor also knows mp4v, s263, samr,
 // sawb, Opus, fLaC, av01, vp09...), the colr box's color keys, HEVC's HDR
-// keys and its range extensions profiles, iTunes metadata (udta/meta) but iTunSMPB, and the other
-// extractors (MPEG-2 TS).
+// keys and its range extensions profiles, and the other extractors (MPEG-2 TS). The file's own tags: see
+// media_mp4_tags.h, media_id3.h and media_vorbis.h.
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -287,6 +287,14 @@ class Extractor {
   Status current(size_t* track, const Sample** sample);
   // Drops the next sample (NuMediaExtractor::advance).
   Status advance();
+
+  // For MediaMetadataRetriever: kKeyThumbnailTime of a video track, the time of a picture that says something (the
+  // largest of the first sync samples); a quarter of the way in a fragmented file.
+  int64_t thumbnail_us(size_t track);
+  // ReadOptions::SEEK_CLOSEST, to a time in us, and SEEK_FRAME_INDEX, to the number of a picture in the order
+  // shown, of the only track selected: to the sync sample its decoding starts from. `wanted_us`: when that
+  // picture is shown (kKeyTargetTime), or -1: the first one decoded is meant. False when there is none.
+  bool seek_to_frame(int64_t target, bool by_index, int64_t* wanted_us);
 
  private:
   struct Selected {
