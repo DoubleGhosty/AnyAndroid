@@ -167,6 +167,14 @@ static void call_many(JNIEnv* env, jclass cls) {
                       r == expected + 3 ? "attendu" : "faux");
 }
 
+// A frame of 600 KB whose first byte used is the lowest: the whole stack is there on Linux, without a page touched
+// in order. The compiler must not split the write from the frame.
+__attribute__((noinline)) static int large_frame(int value) {
+  volatile char block[600 * 1024];
+  block[0] = (char)value;
+  return block[0] + 1;
+}
+
 static __thread int calls;
 static long reload_thread;  // started by JNI_OnLoad (load_again)
 extern int pthread_join(long, void**);
@@ -178,6 +186,7 @@ jstring Java_com_anyandroid_samples_nativelib_MainActivity_stringFromJNI(JNIEnv*
     __android_log_print(ANDROID_LOG_INFO, "native-lib", "second chargement : %ld", (long)after_load);
   }
   call_many(env, cls);
+  __android_log_print(ANDROID_LOG_INFO, "native-lib", "trame de 600 Ko : %d", large_frame(41));
   char* text = malloc(128);
   if (!text) return NULL;
   snprintf(text, 128, "Bonjour du code natif : %d (%s)", value, kAbi);

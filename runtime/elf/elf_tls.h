@@ -32,8 +32,14 @@ namespace aa::elf {
 // bionic's x86_64 slots (bionic/libc/platform/bionic/tls_defines.h, android-17.0.0_r1).
 constexpr int kTlsSlotSelf = 0, kTlsSlotThreadId = 1, kTlsSlotStackGuard = 5, kBionicTlsSlots = 10;
 
-// The calling thread's bionic thread area, set up once per thread (idempotent, cheap).
+// The calling thread's bionic thread area, set up once per thread (idempotent, cheap), and the stack a library may
+// count on from here (commit_stack: an ART thread's, 1 MiB). Called each time a thread enters library code.
 void attach_thread();
+// Makes `room` bytes of the calling thread's stack below this call usable at once, or all of it. Windows commits a
+// stack page by page as its guard page is touched, and its compilers touch every page of a large frame in order; those
+// of Linux do not, since the whole stack is there. A frame past the guard page would end the process without a word:
+// the exception itself has no stack to be delivered on.
+void commit_stack(size_t room);
 // The process's stack guard (bionic's __stack_chk_guard, in every thread's slot).
 uintptr_t stack_guard();
 // Where it is kept, the symbol __stack_chk_guard.

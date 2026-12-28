@@ -196,7 +196,30 @@ AA_SYSV void reset_stack_guard() {
   }
 }
 
+void commit_stack(size_t room) {
+  constexpr uintptr_t kPage = 4096;
+  auto* tib = reinterpret_cast<NT_TIB*>(NtCurrentTeb());
+  const auto committed = reinterpret_cast<uintptr_t>(tib->StackLimit);  // the lowest page in use; the guard page is below
+  const auto here = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+  if (here - committed >= room) return;
+  ULONG_PTR low = 0, high = 0;
+  GetCurrentThreadStackLimits(&low, &high);
+  // Windows keeps the last pages: the one never used, its guard page, and what an overflow's handler runs on.
+  const uintptr_t least = low + 8 * kPage;
+  const uintptr_t wanted = here - low > room ? std::max(least, (here - room) & ~(kPage - 1)) : least;
+  if (wanted >= committed) return;
+  // As its own handling of the guard page does, for all the pages at once: they are only counted, not touched.
+  DWORD before = 0;
+  if (!VirtualAlloc(reinterpret_cast<void*>(wanted - kPage), committed - wanted + kPage, MEM_COMMIT, PAGE_READWRITE) ||
+      !VirtualProtect(reinterpret_cast<void*>(wanted), committed - wanted, PAGE_READWRITE, &before) ||
+      !VirtualProtect(reinterpret_cast<void*>(wanted - kPage), kPage, PAGE_READWRITE | PAGE_GUARD, &before)) {
+    return;  // no memory left: page by page, as before
+  }
+  tib->StackLimit = reinterpret_cast<void*>(wanted);
+}
+
 void attach_thread() {
+  commit_stack(size_t(1) << 20);
   if (t_area) return;
   const Indices& ids = indices();
   t_area = std::make_unique<ThreadArea>();

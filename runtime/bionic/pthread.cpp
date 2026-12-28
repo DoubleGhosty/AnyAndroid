@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -84,6 +85,7 @@ DWORD WINAPI thread_main(void* p) {
   auto* t = static_cast<Thread*>(p);
   t_self = t;
   set_signal_mask(t->signal_mask);
+  elf::commit_stack(SIZE_MAX);
   elf::attach_thread();
   void* result = t->start(t->arg);
   finish(t, result);
@@ -178,8 +180,10 @@ int AA_SYSV bi_create(Thread** out, const Attr* attr, StartFn start, void* arg) 
   t->arg = arg;
   t->signal_mask = signal_mask();
   if (t->attr.flags & kAttrDetached) t->state = 1;
-  // The handle is kept open until the thread is joined, or until it ends if detached.
-  t->handle = CreateThread(nullptr, t->attr.stack_size + t->attr.guard_size, thread_main, t,
+  // The handle is kept open until the thread is joined, or until it ends if detached. The host's functions take more
+  // stack than those of Linux.
+  constexpr size_t kHostRoom = 256 << 10;
+  t->handle = CreateThread(nullptr, t->attr.stack_size + t->attr.guard_size + kHostRoom, thread_main, t,
                            STACK_SIZE_PARAM_IS_A_RESERVATION | CREATE_SUSPENDED, &t->tid);
   if (!t->handle) {
     delete t;

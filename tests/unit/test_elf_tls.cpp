@@ -3,6 +3,9 @@
 // and ELF TLS (-fno-emulated-tls), loaded by the Linker on the bionic shims. Its functions read
 // bionic's %fs slots, which fault on Windows and are patched on their first run, and its __thread
 // variables through __tls_get_addr, one block per thread.
+#include <windows.h>
+
+#include <cstdint>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -103,6 +106,36 @@ TEST(elf_tls_slots_stack_protector_and_thread_variables) {
   CHECK_EQ(other_guard, elf::stack_guard());
   CHECK(other_zeroed != zeroed);
   CHECK_EQ(get(), 7);
+}
+
+// The stack a library may count on: every page of it is there, whichever is written first, and Windows goes on adding
+// pages below when it is all used.
+size_t use_stack(size_t bytes) {
+  volatile char frame[2048];
+  frame[0] = 1;
+  return bytes <= sizeof frame ? size_t(frame[0]) : size_t(frame[0]) + use_stack(bytes - sizeof frame);
+}
+TEST(elf_threads_have_their_stack_committed) {
+  bool committed = true, deeper = false, caught = false;
+  std::thread([&] {
+    elf::attach_thread();
+    const uintptr_t here = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+    for (size_t down = (size_t(1) << 20) - 8192; down >= 4096; down -= 4096) {
+      MEMORY_BASIC_INFORMATION page{};
+      VirtualQuery(reinterpret_cast<const void*>(here - down), &page, sizeof page);
+      committed = committed && page.State == MEM_COMMIT && page.Protect == PAGE_READWRITE;
+    }
+    if (committed) *reinterpret_cast<volatile char*>(here - (size_t(1) << 20) + 8192) = 1;
+    deeper = use_stack(size_t(4) << 20) >= 2048;
+    try {
+      throw 1;
+    } catch (int) {
+      caught = true;
+    }
+  }).join();
+  CHECK(committed);
+  CHECK(deeper);
+  CHECK(caught);
 }
 
 // A TLS variable defined by a dependency: the user's relocations name the dependency's module,
