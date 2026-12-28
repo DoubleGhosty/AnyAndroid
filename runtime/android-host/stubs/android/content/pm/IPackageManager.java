@@ -72,4 +72,8 @@ public interface IPackageManager extends IInterface {
   ParceledListSlice queryIntentReceivers(android.content.Intent intent, String resolvedType, long flags, int userId);
 
   boolean isProtectedBroadcast(String actionName);
+
+  int checkSignatures(String pkg1, String pkg2, int userId);
+
+  ParceledListSlice getSharedLibraries(String packageName, long flags, int userId);
 }

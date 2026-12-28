@@ -1,0 +1,24 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+signatures : com.anyandroid.samples.platform, com.anyandroid.samples.platform : 1
+signatures : com.android.settings, android : 0
+signatures : com.android.deskclock, com.android.calendar : 0
+signatures : com.android.deskclock, com.android.settings : -3
+signatures : com.anyandroid.samples.platform, com.android.deskclock : -1
+signatures : com.anyandroid.samples.platform, paquet.absent : -4
+bibliothèques : plusieurs true, utilisées par ce paquet 0
+org.apache.http.legacy : type 0, version -1, native false, déclarée par android 0, [/system/framework/org.apache.http.legacy.jar]
+restrictions de l'image : 0
+restriction : false, démonstration : false, profil restreint : false
+restriction de l'utilisateur 10 : SecurityException : You need INTERACT_ACROSS_USERS or MANAGE_USERS permission to: check hasUserRestriction
+démonstration de l'utilisateur 10 : SecurityException : You need MANAGE_USERS permission to query if u=10 is a demo user
+profil restreint de l'utilisateur 10 : SecurityException : You either need MANAGE_USERS, CREATE_USERS, or QUERY_USERS permission to: query isRestricted for user 10
+chargeur d'une session : SecurityException : Access denied, requires: com.android.permission.USE_INSTALLER_V2
+chargeur demandé : SecurityException : Access denied, requires: com.android.permission.USE_INSTALLER_V2
+boucle principale quittée

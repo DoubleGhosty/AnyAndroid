@@ -1329,6 +1329,12 @@ if(AA_LIBCORE_DIR)
         ARGS exec --system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE}
              --host-dex ${AA_HOST_DEX} ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind
              --probe aa.host.NotificationDelegateProbe --action com.anyandroid.samples.bind.PING_OTHER)
+      # Packages and users (PackageFactsProbe): signatures compared, shared libraries, restrictions,
+      # the data loader of an install session; refused to an application, answered to Settings
+      # (uid 1000).
+      aa_e2e(process-package-facts CODE 0 GOLDEN process-package-facts.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.PackageFactsProbe)
       # Then BACK: the key goes to the :remote activity, whose finish request comes back across
       # processes (onBackPressed, requestFinish); it finishes there and OpenRemote, of the first
       # process, resumes. Probe: OpenRemote's background where the :remote window was.
@@ -1734,6 +1740,12 @@ quit"
              --input "after-frames 1\nsettle 6000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings)
       set_tests_properties(e2e-process-settings PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      aa_e2e(process-package-facts-system CODE 0
+        MATCH "chargeur d'une session : null\nchargeur demandé : type 1, lieu"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings
+             --probe aa.host.PackageFactsProbe)
+      set_tests_properties(e2e-process-package-facts-system PROPERTIES FIXTURES_REQUIRED gsi-apps)
       # Settings runs as android.uid.system (its sharedUserId), as on a phone. A tap on Display
       # opens SubSettings with DisplaySettings: the "lock_settings" (no screen lock),
       # "color_display" (no color management), "device_policy" (no admin) and

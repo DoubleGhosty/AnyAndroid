@@ -70,6 +70,73 @@ final class SharedLibraries {
     }
   }
 
+  /**
+   * ComputerEngine.getSharedLibraries: every library of the image (SharedLibrariesImpl.getAll), the
+   * native ones of the partitions' public.libraries files too, each with the packages that use it
+   * (getPackagesUsingSharedLibrary), among those given: the ones the caller sees. A library a
+   * package declares itself (&lt;library&gt;, &lt;static-library&gt;, &lt;sdk-library&gt;) is not listed.
+   */
+  static List<Object> all(List<PackageParser.Package> visible) {
+    List<Object> out = new ArrayList<>();
+    for (String name : declared().keySet()) out.add(listed(name, declared().get(name)[0], false, visible));
+    for (String name : nativeLibraries()) {
+      if (!declared().containsKey(name)) out.add(listed(name, name, true, visible));
+    }
+    return out;
+  }
+
+  private static Object listed(String name, String path, boolean isNative, List<PackageParser.Package> visible) {
+    try {
+      Class<?> type = Class.forName("android.content.pm.SharedLibraryInfo");
+      Class<?> versioned = Class.forName("android.content.pm.VersionedPackage");
+      Object declaring = versioned.getConstructor(String.class, long.class).newInstance("android", 0L);
+      List<Object> users = null;
+      for (PackageParser.Package p : visible) {
+        boolean uses = p.usesLibraries != null && p.usesLibraries.contains(name)
+            || p.usesOptionalLibraries != null && p.usesOptionalLibraries.contains(name);
+        if (!uses) continue;
+        if (users == null) users = new ArrayList<>();
+        users.add(versioned.getConstructor(String.class, long.class)
+            .newInstance(p.packageName, (Long) aa.host.Reflect.call(p, "getLongVersionCode")));
+      }
+      Object pair = Class.forName("android.util.Pair").getConstructor(Object.class, Object.class).newInstance(users, null);
+      return type.getConstructor(String.class, String.class, List.class, String.class, long.class, int.class, versioned,
+              List.class, boolean.class, Class.forName("android.util.Pair"))
+          .newInstance(path, null, null, name, -1L, 0, declaring,
+              isNative ? null : aa.host.Reflect.call(info(name, new ArrayList<>()), "getDependencies"), isNative, pair);
+    } catch (ReflectiveOperationException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /** SystemConfig.readPublicNativeLibrariesList. */
+  private static List<String> nativeLibraries() {
+    List<String> out = new ArrayList<>();
+    readNativeList(new File("/vendor/etc/public.libraries.txt"), out);
+    for (String dir : new String[] {"/system/etc", "/system_ext/etc", "/product/etc"}) {
+      String[] names = new File(dir).list();
+      if (names == null) continue;
+      Arrays.sort(names);
+      for (String n : names) {
+        if (n.startsWith("public.libraries-") && n.endsWith(".txt")) readNativeList(new File(dir, n), out);
+      }
+    }
+    return out;
+  }
+
+  /** readPublicLibrariesListFile: "&lt;soname&gt; [abi]" on each line. */
+  private static void readNativeList(File file, List<String> out) {
+    try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(file))) {
+      for (String line; (line = r.readLine()) != null; ) {
+        if (line.isEmpty() || line.startsWith("#")) continue;
+        String name = line.trim().split(" ")[0];
+        if (!out.contains(name)) out.add(name);
+      }
+    } catch (java.io.IOException e) {
+      // No such list on this image.
+    }
+  }
+
   /** What PackageManagerService completes after parsing: the libraries the package uses. */
   static void attach(PackageParser.Package p) {
     List<String> wanted = new ArrayList<>();
@@ -109,7 +176,8 @@ final class SharedLibraries {
     try {
       Class<?> type = Class.forName("android.content.pm.SharedLibraryInfo");
       Class<?> versioned = Class.forName("android.content.pm.VersionedPackage");
-      Object declaring = versioned.getConstructor(String.class, long.class).newInstance(name, -1L);
+      // addBuiltInSharedLibraryLPw: declared by the platform's package.
+      Object declaring = versioned.getConstructor(String.class, long.class).newInstance("android", 0L);
       return type.getConstructor(String.class, String.class, List.class, String.class, long.class, int.class,
               versioned, List.class, List.class, boolean.class)
           .newInstance(entry[0], null, null, name, -1L, 0, declaring, null, dependencies, false);

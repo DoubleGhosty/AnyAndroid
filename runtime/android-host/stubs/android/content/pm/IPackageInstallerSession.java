@@ -5,4 +5,6 @@ public interface IPackageInstallerSession {
   abstract class Stub extends android.os.Binder implements IPackageInstallerSession {
     public Stub() {}
   }
+
+  DataLoaderParamsParcel getDataLoaderParams();
 }

@@ -1378,6 +1378,79 @@ public final class PackageService extends IPackageManager.Stub {
   }
 
   /**
+   * ComputerEngine.getSharedLibraries. The packages that use each library are the ones the caller
+   * sees: an ordinary application, only itself (package visibility).
+   */
+  @Override
+  public ParceledListSlice getSharedLibraries(String packageName, long flags, int userId) {
+    if (userId < 0) throw new IllegalArgumentException("userId must be >= 0");
+    if (userId != 0) return null;
+    int uid = android.os.Binder.getCallingUid();
+    List<PackageParser.Package> visible = new ArrayList<>();
+    for (String name : new String[] {packageName(), getNameForUid(uid)}) {
+      PackageParser.Package p = name == null ? null : anyPackage(name);
+      if (p != null && p.applicationInfo.uid == uid && !visible.contains(p)) visible.add(p);
+    }
+    List<Object> all = SharedLibraries.all(visible);
+    return all.isEmpty() ? null : new ParceledListSlice<>(all);
+  }
+
+  // --- Signatures (ComputerEngine.checkSignatures, PackageManagerServiceUtils) -----------------------
+
+  /** PackageManager.SIGNATURE_*. */
+  private static final int SIGNATURE_MATCH = 0, SIGNATURE_NEITHER_SIGNED = 1, SIGNATURE_FIRST_NOT_SIGNED = -1,
+      SIGNATURE_SECOND_NOT_SIGNED = -2, SIGNATURE_NO_MATCH = -3, SIGNATURE_UNKNOWN_PACKAGE = -4;
+
+  /** The platform's package, for its signature only. */
+  private PackageParser.Package platform;
+
+  /** The SigningDetails of a package, its certificates read; null for an unknown package. */
+  private Object signingDetails(String packageName) {
+    PackageParser.Package p;
+    if ("android".equals(packageName)) {
+      synchronized (this) {
+        if (platform == null) {
+          // Only its certificates: PackageParser refuses the manifest of framework-res.apk.
+          Object o = Reflect.newInstance(Reflect.type("android.content.pm.PackageParser$Package"), "android");
+          platform = (PackageParser.Package) o;
+          platform.applicationInfo = platformApplicationInfo();
+          Reflect.set(platform, "baseCodePath", platform.applicationInfo.sourceDir);
+        }
+        p = platform;
+      }
+    } else {
+      p = anyPackage(packageName);
+    }
+    if (p == null) return null;
+    ensureCertificates(p);
+    return Reflect.get(p, "mSigningDetails");
+  }
+
+  /** compareSignatureArrays: the same set of certificates. */
+  private static int compareSignatures(Object[] s1, Object[] s2) {
+    if (s1 == null) return s2 == null ? SIGNATURE_NEITHER_SIGNED : SIGNATURE_FIRST_NOT_SIGNED;
+    if (s2 == null) return SIGNATURE_SECOND_NOT_SIGNED;
+    if (s1.length != s2.length) return SIGNATURE_NO_MATCH;
+    return new java.util.HashSet<>(java.util.Arrays.asList(s1)).equals(new java.util.HashSet<>(java.util.Arrays.asList(s2)))
+        ? SIGNATURE_MATCH : SIGNATURE_NO_MATCH;
+  }
+
+  /** getSignatures, or the oldest signer of a rotated key (checkSignaturesInternal's second try). */
+  private static Object[] signatures(Object details, boolean oldest) {
+    Object[] past = (Object[]) Reflect.get(details, "pastSigningCertificates");
+    return oldest && past != null && past.length > 0 ? new Object[] {past[0]} : (Object[]) Reflect.get(details, "signatures");
+  }
+
+  @Override
+  public int checkSignatures(String pkg1, String pkg2, int userId) {
+    Object d1 = signingDetails(pkg1), d2 = signingDetails(pkg2);
+    if (d1 == null || d2 == null) return SIGNATURE_UNKNOWN_PACKAGE;
+    int result = compareSignatures(signatures(d1, false), signatures(d2, false));
+    // With a rotated key, the callers expect the answer of before the rotation.
+    return result == SIGNATURE_MATCH ? result : compareSignatures(signatures(d1, true), signatures(d2, true));
+  }
+
+  /**
    * getPropertyAsUser: a &lt;property&gt; of a package's manifest (or of one of its components).
    * PackageParser of this version keeps none, so none is found (PackageManager.getProperty then
    * throws NameNotFoundException, as for an undeclared property).

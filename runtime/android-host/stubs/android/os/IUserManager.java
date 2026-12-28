@@ -14,4 +14,10 @@ public interface IUserManager {
   boolean isUserUnlocked(int userId);
 
   boolean isUserUnlockingOrUnlocked(int userId);
+
+  boolean hasUserRestriction(String restrictionKey, int userId);
+
+  boolean isDemoUser(int userId);
+
+  boolean isRestricted(int userId);
 }

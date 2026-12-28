@@ -141,6 +141,41 @@ public final class UserService extends IUserManager.Stub {
     return new android.os.Bundle();
   }
 
+  /**
+   * hasUserRestriction: none is in force (getUserRestrictions), and another user does not exist;
+   * asking for one needs INTERACT_ACROSS_USERS or MANAGE_USERS all the same.
+   */
+  @Override
+  public boolean hasUserRestriction(String restrictionKey, int userId) {
+    int uid = android.os.Binder.getCallingUid();
+    if (userId != 0 && !holds("android.permission.MANAGE_USERS", uid)
+        && !holds("android.permission.INTERACT_ACROSS_USERS", uid)) {
+      throw new SecurityException("You need INTERACT_ACROSS_USERS or MANAGE_USERS permission to: check hasUserRestriction");
+    }
+    return false;
+  }
+
+  /** isDemoUser: user 0 is not a retail demo user (UserInfo.FLAG_DEMO). */
+  @Override
+  public boolean isDemoUser(int userId) {
+    if (userId != 0 && !holds("android.permission.MANAGE_USERS", android.os.Binder.getCallingUid())) {
+      throw new SecurityException("You need MANAGE_USERS permission to query if u=" + userId + " is a demo user");
+    }
+    return false;
+  }
+
+  /** isRestricted: user 0 is a full user, not a restricted profile. */
+  @Override
+  public boolean isRestricted(int userId) {
+    int uid = android.os.Binder.getCallingUid();
+    if (userId != 0 && !holds("android.permission.MANAGE_USERS", uid) && !holds("android.permission.CREATE_USERS", uid)
+        && !holds("android.permission.QUERY_USERS", uid)) {
+      throw new SecurityException("You either need MANAGE_USERS, CREATE_USERS, or QUERY_USERS permission to: "
+          + "query isRestricted for user " + userId);
+    }
+    return false;
+  }
+
   /** isMainUser: user 0, the system user of a phone that is not headless, is the main user. */
   public boolean isMainUser(int userId) {
     return userId == 0;

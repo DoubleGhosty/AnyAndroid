@@ -223,6 +223,18 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
       this.stage = stage;
     }
 
+    /** getDataLoaderParams (USE_INSTALLER_V2): the data loader the session was asked for, null without one. */
+    @Override
+    public android.content.pm.DataLoaderParamsParcel getDataLoaderParams() {
+      int caller = Binder.getCallingUid();
+      if (caller != 0 && caller != 1000
+          && packages.checkUidPermission("com.android.permission.USE_INSTALLER_V2", caller) != 0) {
+        throw new SecurityException("Access denied, requires: com.android.permission.USE_INSTALLER_V2");
+      }
+      Object loader = aa.host.Reflect.get(params, "dataLoaderParams");
+      return loader == null ? null : (android.content.pm.DataLoaderParamsParcel) aa.host.Reflect.call(loader, "getData");
+    }
+
     PackageInstaller.SessionInfo info() {
       PackageInstaller.SessionInfo i = new PackageInstaller.SessionInfo();
       i.sessionId = id;
