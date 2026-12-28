@@ -19,8 +19,8 @@ qu'il doit accepter, ou une décision qui lui revient.
 | G2 libcore AOSP | 100 % | fait (0 native manquante) |
 | G3 framework.jar, application AOSP | 100 % | fait (DeskClock, Calendar, Settings…) |
 | G4 Couche native ELF | 94 % | `libandroid`, le reste de `libjnigraphics`, un vrai `dlclose`, un espace de noms par chargeur de classes |
-| G5 microG puis GApps | 52 % | critère de l'ADR-002 : « GSF + GmsCore démarrent, connexion d'un compte de test, **notification FCM reçue** » ; puis le Play Store qui installe |
-| **Total pondéré** | **≈ 88 %** | |
+| G5 microG puis GApps | 55 % | critère de l'ADR-002 : « GSF + GmsCore démarrent, connexion d'un compte de test, **notification FCM reçue** » ; puis le Play Store qui installe |
+| **Total pondéré** | **≈ 89 %** | |
 
 Le but (README, STATUS) : un APK s'ouvre comme un programme Windows ordinaire, dans sa fenêtre,
 sans machine virtuelle ni émulateur, Google Play Services compris. Les pourcentages mesurent le
@@ -31,7 +31,7 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 
 ## 2. Par étape
 
-### 2.1 G4 : code natif (93 %)
+### 2.1 G4 : code natif (94 %)
 
 **ABI ARM64 incomplète** (STATUS G4 « Pas encore », ADR-013 « Écarts connus »).
 - *Manque* : les structures de plus de 16 octets passées ou rendues par valeur (AAPCS64 : par
@@ -58,6 +58,16 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
   à son appelant pour les fonctions sans verrou (`mem*`, `str*`). Entre processus : une trame sur le canal de
   `process_ipc.cpp`.
 - *Effort* : M. *Utilisateur* : non.
+
+**Constructeurs d'une bibliothèque sous le verrou du runtime.**
+- *Fait le 28 décembre* : `JNI_OnLoad` tourne sans le verrou (STATUS G4).
+- *Manque* : les fonctions de `DT_INIT` et `DT_INIT_ARRAY` (objets C++ globaux) tournent encore avec, que la
+  bibliothèque soit chargée par Java ou par `dlopen`. Un constructeur qui lance un fil et l'attend se bloque si ce fil
+  touche à un fichier, à un socket ou à JNI. Aucune application essayée ne le fait.
+- *Comment* : `Linker::construct` sans le verrou, et un verrou récursif propre au `Linker`, comme `g_dl_mutex` de
+  bionic : il protège la liste des bibliothèques et fait attendre celui qui demande une bibliothèque en construction.
+  Ne jamais attendre ce verrou-là en tenant celui du runtime.
+- *Effort* : S. *Utilisateur* : non.
 
 **Mémoire partagée.**
 - *Fait le 23 décembre* : ashmem, `memfd_create`, `android.os.SharedMemory` et les blobs de
@@ -127,12 +137,12 @@ périmètre.
 **Performance de la traduction** : de l'ordre de ×2 à ×5 (ADR-013). Rien n'a été mesuré ni
 optimisé. *Effort* : L.
 
-### 2.2 G5 : services Google (52 %)
+### 2.2 G5 : services Google (55 %)
 
 **Le Play Store installe des applications.**
 - *État* : connecté à un compte le 22 décembre, à la main (M3 de l'ADR-012). Le 27 décembre, avec le
   propriétaire et à la main, Gemini et Google Tasks installés depuis le Play Store ; Tasks s'affiche,
-  Gemini charge son contenu, mais pas à chaque lancement (sujet suivant). Aucun e2e ne refait ce parcours.
+  Gemini charge son contenu, sauf un lancement (sujet suivant). Aucun e2e ne refait ce parcours.
 - *Fait le 22 décembre* : les sessions et l'installation d'un APK local (e2e `process-install`). Le texte
   qui suit est l'analyse d'origine.
 - *Manquait* : `PackageInstallerService` ne faisait pas les sessions (« Not done: sessions
@@ -147,36 +157,18 @@ optimisé. *Effort* : L.
 - *Effort* : L, puis M pour le parcours du Play Store. *Utilisateur* : non pour les sessions ;
   oui pour l'essai du Play Store (compte, réseau).
 
-**Gemini ne se connecte pas à chaque lancement.** Cause probable trouvée le 27 décembre, ni reproduite ni
-corrigée.
-- *Vu* : même version, même profil ; un lancement où toutes les requêtes expirent, les suivants normaux.
-  Dans le lancement raté, la vérification d'éligibilité du compte ne se termine jamais. Elle attend, avant la
-  première ligne qui manque au journal, trois questions posées ensemble et sans délai :
-  `AccountManager.getAccountsByTypeAndFeatures` (`service_uca`, `service_usm`, `service_hgp`).
-- *Hypothèse* : chaque question lie le service d'authentification de GmsCore
-  (`AccountService.FeatureSession`), et `ActiveServices` relâche son verrou entre les étapes, là où AOSP garde celui d'AMS du début à la fin :
-  `bringUp` note le service créé avant d'envoyer `scheduleCreateService` (la préparation du paquet est entre
-  les deux), donc un autre fil peut envoyer `scheduleBindService` avant, et ActivityThread ignore ce
-  message ; `bindService` peut aussi s'attacher à un service qu'`unbindService` est en train d'arrêter. Dans
-  les deux cas `connected` n'arrive jamais, et la question reste sans réponse.
-- *Vu aussi en relisant* : `Session.bind` écrit `bound` après le retour de `bindService` ; une réponse
-  arrivée avant laisse la connexion ouverte.
-- *Écarté* : l'écran Gemini de l'application Google de l'image, sans compte, ne pose pas ces questions
-  (quatre lancements complets, tous normaux) : il ne peut pas servir à reproduire la panne.
-- *Comment* : d'abord un test qui échoue (`accounts-demo` : plusieurs `getAccountsByTypeAndFeatures`
-  simultanés, répétés, avec un délai) ; puis un seul verrou pour chaque opération d'`ActiveServices`,
-  envois vers les processus compris, les connexions locales prévenues après, dans l'ordre. *Effort* : S à M. *Utilisateur* : pour
-  l'essai final de Gemini.
-
-**Test en échec : `e2e-process-gmscore-add-account-single-process`.** Le sélecteur de compte
-s'ouvre au lieu de l'écran d'ajout, et cela arrive aussi avec l'ancien code. Hypothèse à
-vérifier, non établie : un compte ou un état gardé dans un dossier de données que le test partage
-avec les essais manuels. *Effort* : S à M. *Utilisateur* : non.
+**Revoir Gemini avec le propriétaire.** Le 27 décembre, un lancement a vu toutes ses requêtes expirer : la vérification
+d'éligibilité du compte attendait sans fin trois `AccountManager.getAccountsByTypeAndFeatures` posées ensemble. Le défaut
+d'`ActiveServices` qui perdait ces questions est reproduit et corrigé le 28 (STATUS, « Questions perdues aux services
+liés »). *Manque* : le lancer plusieurs fois avec le compte, puis lui poser une question. L'écran Gemini de
+l'application Google de l'image, sans compte, ne pose pas ces questions : il ne peut pas servir. *Effort* : S.
+*Utilisateur* : **oui**.
 
 **Message FCM reçu par une application** : c'est le critère de sortie de G5 dans l'ADR-002. La
-connexion MCS est prouvée (`net-gmscore-fcm`), mais aucun message n'a été poussé. Il faut un
-projet Firebase (identifiants d'expéditeur) et une application d'exemple qui s'enregistre.
-*Effort* : M. *Utilisateur* : **oui** (projet Firebase).
+connexion MCS est prouvée (`net-gmscore-fcm`), et `fcm-demo` demande un jeton jusqu'au refus de Google, faute de projet
+(`net-fcm-refused`). Il manque le `google-services.json` d'un projet Firebase (application `dev.anyandroid.fcm`) : avec lui,
+lire le jeton dans la sortie, l'envoyer par « Send test message » de la console, voir le message dans l'application.
+*Effort* : S. *Utilisateur* : **oui** (projet Firebase, gratuit).
 
 **Connexion MCS persistante.** Le heartbeat de 300 s est vu. Pas vérifiés : la tenue sur des
 heures, la reconnexion quand l'hôte perd le réseau. `ConnectivityService` ne suit ni les adresses,

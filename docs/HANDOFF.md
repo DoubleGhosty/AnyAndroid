@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j5                               # 205 suites, environ 25 min ; rien d'autre sur la machine
+ctest -j5                               # 208 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -279,7 +279,7 @@ test automatique.
 | Applications AOSP | DeskClock, Calendar, Settings, Contacts, Dialer, Messaging, DocumentsUI, Browser2 | e2e `process-deskclock*`, `process-calendar*`, `process-settings*`, etc. |
 | Processus (ADR-011, 012) | un processus Windows par `android:process`, `system_server` à part, Binder, fenêtres et entrées des enfants | e2e `host-processes`, `process-bind*` |
 | Comptes Google | connexion d'un vrai compte dans GmsCore, Play Store connecté, arrivé sur `AssetBrowserActivity` | **à la main** le 22 décembre ; e2e jusqu'à l'écran de connexion |
-| Cloud Messaging | checkin, connexion à `mtalk.google.com` | e2e `net-gmscore-fcm` (réseau) |
+| Cloud Messaging | checkin, connexion à `mtalk.google.com` ; une application demande un jeton, refusé faute de projet | e2e `net-gmscore-fcm`, `net-fcm-refused` (réseau) |
 | Installation | sessions de `PackageInstaller`, APK **local** installé puis lancé | e2e `process-install` |
 | Permissions | vrai dialogue du `PermissionController`, accord gardé au redémarrage, refus | e2e `process-permission-*` |
 | Code natif x86_64 | ELF, bionic, JNI, TLS, fils, sockets, signaux nés des fautes, `setjmp` | tests `elf_*`, `bionic_*`, e2e `process-native-lib` |
@@ -287,7 +287,7 @@ test automatique.
 | Exécutables natifs | `ProcessBuilder` lance un ELF de l'application (GnuGo dans GoDroid) | e2e `host-exec`, `host-exec-arm64` |
 | Mémoire partagée | `SharedMemory`, `memfd`, `ASharedMemory`, grands blobs de `Parcel` | e2e `host-processes`, test `bionic_shared_memory` |
 | Descripteurs surveillés | `MessageQueue.addOnFileDescriptorEventListener` (sockets, tubes) | e2e `host-fd-events` |
-| Images | PNG, JPEG, WebP, GIF, BMP, ICO, HEIF lus par WIC ; `compress` en JPEG et PNG ; `BitmapFactory`, `BitmapRegionDecoder` et `ImageDecoder` avec leurs options | tests `graphics_platform_codecs_*`, e2e `host-images` |
+| Images | GIF et WebP par Skia, animés compris (`image_animation.h`, `AnimatedImageDrawable`, `Movie`) ; PNG par notre décodeur ; JPEG, BMP, ICO et HEIF par WIC ; `compress` en JPEG, PNG et WebP ; `BitmapFactory`, `BitmapRegionDecoder` et `ImageDecoder` avec leurs options | tests `graphics_platform_codecs_*`, `image_animation_*`, `animated_image_*`, e2e `host-images`, `process-animated-image` |
 | Photos | `/sdcard` commun à l'appareil, analysé par MediaProvider dans MediaStore ; Gallery2 : album, grille, photo en plein écran, glissement, zoom | e2e `process-gallery-album`, `-photo` |
 | Média | `MediaCodec` AAC, H.264, MP3, Vorbis, Opus, FLAC et PCM (les cinq derniers sans Media Foundation), `MediaExtractor` MP4/M4A/ADTS/MP3/Ogg/WAV/FLAC/Matroska/WebM, `MediaPlayer` : les mêmes conteneurs, vidéo H.264 | e2e `host-media-*`, `process-media-player-*` |
 | Vidéo sur une `Surface` | `MediaCodec` et `AMediaCodec` vers une fenêtre ou une `SurfaceTexture` : heure, rotation, couleurs, `onFrameRendered` | e2e `process-video`, `process-video-texture`, `process-native-video`, `-arm64` ; tests `video_output_*` |
@@ -304,10 +304,9 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **205 suites** en configuration complète (199 e2e) et **425 tests unitaires**. La CI
+- `main` compte **208 suites** en configuration complète (202 e2e) et **443 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **Dernière campagne : 204 suites sur 205** (27 décembre au soir, `ctest -j5`, 1355 s, aucune sautée) ; `e2e-host-probe` avait
-  une référence périmée, corrigée depuis et verte trois fois. Un service ajouté à `SystemServer` change trois
+- **Dernière campagne** (`ctest -j5`) : 28 décembre (1609 s), 206 suites sur 208, aucune sautée ; `e2e-process-crash-second-screen` et `e2e-process-video-view` se sont arrêtés trop tôt, un jeu occupant la machine : attentes allongées, verts trois fois depuis. Un service ajouté à `SystemServer` change trois
   références : `host-services`, `host-platform` s'il y est sondé, et `host-probe`, qui les liste tous.
 - `process-gmscore-add-account-single-process` a échoué une fois le 25 décembre, cause inconnue ; vert depuis.
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
@@ -337,15 +336,17 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
 
 - **Play Store** : deux applications installées à la main le 27 décembre (Gemini, Google Tasks). Pas essayés :
   une mise à jour, une désinstallation, un achat. Aucun e2e : il faudrait un compte.
-- **Gemini** : charge son contenu, mais un lancement a vu toutes ses requêtes expirer. Cause probable et suite :
-  RESTE-A-FAIRE §2.2. Pas vérifié : une réponse à un message. La voix ne peut pas marcher (pas de micro).
-- **Un message FCM reçu**, critère de sortie de G5 : jamais essayé (projet Firebase nécessaire).
+- **Gemini** : charge son contenu, mais un lancement a vu toutes ses requêtes expirer. Le défaut qui le bloquait est
+  corrigé le 28 décembre (e2e `process-accounts-questions`), pas encore revu avec lui. Pas vérifié : une réponse à un message. La voix ne peut pas marcher (pas de micro).
+- **Un message FCM reçu**, critère de sortie de G5 : jamais essayé. Tout est prêt jusqu'à l'accord de Google : il faut le
+  `google-services.json` d'un projet Firebase dont l'application est `dev.anyandroid.fcm`, poussé dans
+  `/data/local/tmp/google-services.json` (`fcm-demo`, sonde `FcmProbe`, image Google). Jamais dans le dépôt.
 - **Maps, YouTube** : jamais lancés. **Gmail** : la liste des messages s'affiche (27 décembre, à la main) ; rien d'autre.
 - **Clic sur une notification Windows** : le code envoie le `contentIntent`, personne n'a cliqué.
 - **Gallery2** : ses deux tests couvrent les photos. Jamais essayés : une vidéo, l'éditeur (`FilterShowActivity`,
   RenderScript), le partage, la suppression, un album de centaines de photos, une photo de plus de 12 Mpx.
-- **Images** : un WebP avec pertes ou animé, un HEIF tourné par son conteneur, un GIF animé par
-  `ImageDecoder` (`AnimatedImageDrawable`) ; `host-images` n'a que des PNG, des JPEG et des WebP unis.
+- **Images** : un HEIF tourné par son conteneur, un WebP animé dans une vraie fenêtre (tests unitaires seulement ;
+  le GIF a son e2e), `Movie` lu depuis une ressource.
 - **MediaProvider** : l'analyse n'a servi qu'au démarrage, sur des photos ; ni la musique ou la vidéo posées
   ensuite, ni `MediaStore.createWriteRequest`, ni le sélecteur de photos.
 - **GLES11, GLES31, GLES32 et les classes `Ext`** : liaisons générées, jamais appelées. GLES10 : seuls les
@@ -373,8 +374,8 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
 - **`AChoreographer`** : 60 Hz fixes, une seule échéance par image (Android en donne jusqu'à 7).
 - **GPU** : la machine a une NVIDIA RTX 3050 et un AMD Radeon. Lequel a servi n'a pas été relevé ;
   aucun essai sur Intel. Aucune mesure d'images par seconde.
-- **HEIF, ICO, HE-AAC, `WEBP` sur Windows Server** : HEIF, ICO et HE-AAC sans échantillon de test ;
-  WebP rend null sur Windows Server.
+- **HEIF, ICO, HE-AAC** : sans échantillon de test. Le WebP ne dépend plus de Windows, mais n'a pas été essayé
+  sur Windows Server hors de la CI.
 - **`copyFrom(BLASTBufferQueue)`** : exercé par GoDroid et les tests GL seulement.
 - **ARM64** : une faute dans une fonction de l'hôte (`memcpy(NULL, …)`) n'est pas un signal ; vitesse jamais mesurée
   sur une application. **ARM 32 bits** : non pris en charge.
@@ -463,7 +464,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 
 ### 8.6 Relevé antérieur (octobre à mi-décembre) et étiquettes
 
-Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x114C** (0x1143 `AnimatedImageDrawable` et 0x1144 `Movie` sont réservées aux images animées, en cours).
+Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x114C**.
 
 - G0-G2 : runtime Dalvik complet, threads, GC, JNI, libcore d'AOSP réelle, VFS, images.
 - G3/J0-J2 : DEX d'hôte (javac + D8), `ServiceManager` local, vrais `PathClassLoader`.
@@ -542,7 +543,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 UnixNativeDispatcher), 0x112D interpolateurs natifs de HWUI (`NativeInterpolatorFactory`), 0x112E
 ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`, 0x1130 connexions SQLite, 0x1131 instructions SQLite, 0x1132
 `CursorWindow`, 0x1133 `VelocityTracker`, 0x1134 `MediaPlayer`, 0x1135 analyseurs Expat (`ExpatParser`), 0x1136 jeux d'attributs Expat. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
-(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL, 0x1141 `BitmapRegionDecoder`, 0x1142 `SurfaceTexture`, 0x1143 et 0x1144 réservées (images animées), 0x1145 `Picture`, 0x1146 `PathIterator`, 0x1147 `RenderEffect`, 0x1148 `RenderNodeAnimator`, 0x1149 axes des polices variables, 0x114A archives de `StrictJarFile`, 0x114B leurs parcours. **Suivante : 0x114C.**
+(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL, 0x1141 `BitmapRegionDecoder`, 0x1142 `SurfaceTexture`, 0x1143 `AnimatedImageDrawable`, 0x1144 `Movie`, 0x1145 `Picture`, 0x1146 `PathIterator`, 0x1147 `RenderEffect`, 0x1148 `RenderNodeAnimator`, 0x1149 axes des polices variables, 0x114A archives de `StrictJarFile`, 0x114B leurs parcours. **Suivante : 0x114C.**
 
 ## 9. Prochaines étapes, dans l'ordre
 
@@ -578,12 +579,12 @@ Le détail, l'effort estimé et les risques de chaque sujet sont dans [RESTE-A-F
 §2 et §4. **L'ordre du travail est celui d'ici**, pas celui de son §3, plus ancien.
 
 **Avec le propriétaire** (compte ou projet Firebase) : recevoir un message FCM (critère de sortie de G5) ;
-revoir Gemini après la correction de RESTE-A-FAIRE §2.2.
+revoir Gemini, dont le blocage est corrigé (RESTE-A-FAIRE §2.2).
 
 **Décisions du propriétaire** : licence du projet, lanceur et installateur, isolation par AppContainer,
 rendu matériel des vues (`TextureView`), ARM 32 bits, téléchargement d'ANGLE.
 
-Pourcentages : G0 à G3 100 %, G4 93 %, G5 52 %, total ≈ 88 %. OpenGL, le média et la vitesse ne comptent dans
+Pourcentages : G0 à G3 100 %, G4 94 %, G5 55 %, total ≈ 89 % (89,5 calculés, arrondis vers le bas). OpenGL, le média et la vitesse ne comptent dans
 aucune étape.
 
 ### 9.1 Historique détaillé des étapes (jusqu'au 23 décembre)
