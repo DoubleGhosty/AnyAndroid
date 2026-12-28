@@ -308,12 +308,16 @@ int queries(void) {
   CHECK(connect(fd, &address, sizeof address) == 0 && send(fd, "x", 1, 0) == 1 && pthread_join(thread, &ended) == 0 && ended == NULL);
   close(g_datagrams), close(g_streams);
   struct pollfd wait = {fd, 1, 0};
-  for (int tries = 0;; ++tries) {
-    CHECK(tries < 50 && send(fd, "x", 1, 0) == 1);
-    if (poll(&wait, 1, 200) == 1) break;
+  int refused = 0;
+  for (int tries = 0; !refused && tries < 50; ++tries) {
+    errno = 0;
+    if (send(fd, "x", 1, 0) == -1) refused = errno == ECONNREFUSED;  // what became of the one before, said late
+    else if (poll(&wait, 1, 200) == 1) refused = recv(fd, query, sizeof query, 0) == -1 && errno == ECONNREFUSED;
+    else continue;
+    CHECK(refused);
   }
-  errno = 0;
-  CHECK(recv(fd, query, sizeof query, 0) == -1 && errno == ECONNREFUSED);
+  CHECK(refused);
+  while (poll(&wait, 1, 0) == 1) recv(fd, query, sizeof query, 0);
   g_state.retry = g_state.retrans = 1;
   for (int tries = 0;; ++tries) {
     errno = 0;
