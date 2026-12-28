@@ -258,7 +258,8 @@ le [résolveur DNS de bionic](runtime/third_party/bionic-dns/README.md) (ISC, BS
 les [caractères fréquents](runtime/third_party/frequent-characters/README.md) du détecteur d'encodages d'AOSP
 (Apache 2.0, mis en forme),
 les [sons du téléphone](runtime/third_party/tone-tables/README.md) d'AOSP (Apache 2.0, mis en forme),
-[libopus](runtime/third_party/libopus/README.md) (BSD),
+[libopus](runtime/third_party/libopus/README.md) (BSD), [libvpx](runtime/third_party/libvpx/README.md) (BSD),
+[dav1d](runtime/third_party/libdav1d/README.md) (BSD), [libhevc](runtime/third_party/libhevc/README.md) (Apache 2.0),
 [BoringSSL](runtime/third_party/boringssl/README.md) (Apache 2.0, OpenSSL, ISC) et
 [conscrypt](runtime/third_party/conscrypt/README.md) (Apache 2.0), et pour l'option `AA_ARM64`
 [dynarmic](runtime/third_party/dynarmic/README.aa.md) (0BSD, avec fmt, mcl, tsl-robin-map, xbyak,
