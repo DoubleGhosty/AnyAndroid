@@ -1,0 +1,20 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+fuseau : SecurityException : manage time and time zone detection: uid N does not have android.permission.MANAGE_TIME_AND_ZONE_DETECTION.
+réglages du fuseau : SecurityException : manage time and time zone detection: uid N does not have android.permission.MANAGE_TIME_AND_ZONE_DETECTION.
+domicile : SecurityException : manage time and time zone detection: uid N does not have android.permission.MANAGE_TIME_AND_ZONE_DETECTION.
+confirmé : SecurityException : manage time and time zone detection: uid N does not have android.permission.MANAGE_TIME_AND_ZONE_DETECTION.
+choisi : SecurityException : manage time and time zone detection: uid N does not have android.permission.MANAGE_TIME_AND_ZONE_DETECTION.
+heure : SecurityException : manage time and time zone detection: uid N does not have android.permission.MANAGE_TIME_AND_ZONE_DETECTION.
+réglages de l'heure : SecurityException : manage time and time zone detection: uid N does not have android.permission.MANAGE_TIME_AND_ZONE_DETECTION.
+heure confirmée : SecurityException : manage time and time zone detection: uid N does not have android.permission.MANAGE_TIME_AND_ZONE_DETECTION.
+heure choisie : SecurityException : manage time and time zone detection: uid N does not have android.permission.MANAGE_TIME_AND_ZONE_DETECTION.
+réglage changé : SecurityException : manage time and time zone detection: uid N does not have android.permission.MANAGE_TIME_AND_ZONE_DETECTION.
+réglages ensuite : SecurityException : manage time and time zone detection: uid N does not have android.permission.MANAGE_TIME_AND_ZONE_DETECTION.
+boucle principale quittée

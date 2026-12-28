@@ -1,0 +1,13 @@
+package android.provider;
+
+public final class Settings {
+  public static final class Global {
+    public static int getInt(android.content.ContentResolver cr, String name, int def) {
+      throw new RuntimeException("stub");
+    }
+
+    public static boolean putInt(android.content.ContentResolver cr, String name, int value) {
+      throw new RuntimeException("stub");
+    }
+  }
+}

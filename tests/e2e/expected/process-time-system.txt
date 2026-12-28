@@ -1,0 +1,20 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.android.settings (un autre processus Windows : true)
+application : com.android.settings.SettingsApplication
+cycle : Settings.onCreate
+cycle : Settings.onStart
+cycle : Settings.onResume
+activité au premier plan
+fuseau : TimeZoneState{mZoneId=Europe/Paris, mUserShouldConfirmId=false}
+réglages du fuseau : TimeZoneCapabilitiesAndConfig{mDetectorStatus=TimeZoneDetectorStatus{mDetectorStatus=NOT_SUPPORTED, mTelephonyTimeZoneAlgorithmStatus=TelephonyTimeZoneAlgorithmStatus{mAlgorithmStatus=NOT_SUPPORTED}, mLocationTimeZoneAlgorithmStatus=LocationTimeZoneAlgorithmStatus{mAlgorithmStatus=NOT_SUPPORTED, mPrimaryProviderStatus=NOT_PRESENT, mSecondaryProviderStatus=NOT_PRESENT}}, mCapabilities=TimeZoneDetectorCapabilities{mUserHandle=UserHandle{0}, mConfigureAutoDetectionEnabledCapability=10, mUseLocationEnabled=false, mConfigureGeoDetectionEnabledCapability=10, mSetManualTimeZoneCapability=40, mConfigureNotificationsEnabledCapability=40, mConfigureTimeZoneOffsetChangeNotificationsEnabledCapability=40}, mConfiguration=TimeZoneConfiguration{mBundle=Bundle[{timeZoneOffsetChangeNotificationsEnabled=true, geoDetectionEnabled=false, notificationsEnabled=true, autoDetectionEnabled=true}]}}
+domicile : null
+confirmé : true, un autre false
+choisi : true, un autre false
+heure : celle de l'horloge true, à confirmer false
+réglages de l'heure : TimeCapabilitiesAndConfig{mCapabilities=TimeCapabilities{mUserHandle=UserHandle{0}, mConfigureAutoDetectionEnabledCapability=40, mSetManualTimeCapability=30}, mConfiguration=TimeConfiguration{mBundle=Bundle[{autoDetectionEnabled=true}]}}
+heure confirmée : true, une heure plus tard false
+heure choisie : false
+réglage changé : automatique refusé true, avis de changement d'heure true, prévenu true
+réglages ensuite : TimeZoneConfiguration{mBundle=Bundle[{timeZoneOffsetChangeNotificationsEnabled=false, geoDetectionEnabled=false, notificationsEnabled=true, autoDetectionEnabled=true}]}
+boucle principale quittée

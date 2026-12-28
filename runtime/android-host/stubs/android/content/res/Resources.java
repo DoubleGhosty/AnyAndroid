@@ -17,6 +17,14 @@ public class Resources {
     throw new RuntimeException("stub");
   }
 
+  public boolean getBoolean(int id) {
+    throw new RuntimeException("stub");
+  }
+
+  public String[] getStringArray(int id) {
+    throw new RuntimeException("stub");
+  }
+
   public int getColor(int id) {
     throw new RuntimeException("stub");
   }

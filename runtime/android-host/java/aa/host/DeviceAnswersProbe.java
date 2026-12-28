@@ -24,7 +24,7 @@ public final class DeviceAnswersProbe {
     return Boolean.FALSE;
   }
 
-  private interface Work {
+  interface Work {
     Object run() throws Exception;
   }
 

@@ -1346,6 +1346,11 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
              --probe aa.host.DeviceAnswersProbe)
+      # The clock and the time zone (TimeProbe): refused to an application, answered to Settings
+      # (uid 1000, process-time-system).
+      aa_e2e(process-time CODE 0 GOLDEN process-time.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.TimeProbe)
       set(recovery_push "")
       foreach(f cert.xml sig.xml cert-old.xml sig-old.xml root.der)
         list(APPEND recovery_push --push ${CMAKE_SOURCE_DIR}/samples/recovery-certificates/${f}=/data/local/tmp/recovery-${f})
@@ -1781,6 +1786,12 @@ quit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings
              --probe aa.host.DeviceAnswersProbe)
       set_tests_properties(e2e-process-device-answers-system PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      aa_e2e(process-time-system CODE 0 GOLDEN process-time-system.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --timezone Europe/Paris
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings
+             --probe aa.host.TimeProbe)
+      set_tests_properties(e2e-process-time-system PROPERTIES FIXTURES_REQUIRED gsi-apps)
       aa_e2e(process-recovery CODE 0 GOLDEN process-recovery.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${recovery_push}
