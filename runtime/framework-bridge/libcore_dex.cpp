@@ -163,17 +163,21 @@ rt::Class* define_from_set(Runtime& rt, const DexSet& set, const std::string& de
   return nullptr;
 }
 
-// "com.example.Foo" (binary name) or "[Ljava.lang.String;" -> descriptor;
-// empty when the name cannot name a class.
+// ART's DotToDescriptor: "com.example.Foo" or "[Ljava.lang.String;" -> descriptor. A name with slashes passes, and
+// ClassLoader.loadClass takes one: Chromium's libraries look up their classes that way (jni_zero).
+std::string dot_to_descriptor(const std::string& name) {
+  if (name.empty()) return {};
+  if (name[0] != '[') return text::java_to_descriptor(name);
+  std::string d = name;
+  std::replace(d.begin(), d.end(), '.', '/');
+  return d;
+}
+
+// The same for Class.forName, which refuses what is not a binary name (IsValidBinaryClassName): empty then.
 std::string binary_name_descriptor(const std::string& name) {
-  if (name.empty() || name.find('/') != std::string::npos) return {};
-  if (name[0] == '[') {
-    std::string d = name;
-    std::replace(d.begin(), d.end(), '.', '/');
-    return d;
-  }
-  if (name.find_first_of(";[") != std::string::npos) return {};
-  return text::java_to_descriptor(name);
+  if (name.find('/') != std::string::npos) return {};
+  if (!name.empty() && name[0] != '[' && name.find_first_of(";[") != std::string::npos) return {};
+  return dot_to_descriptor(name);
 }
 
 Handle object_field(Runtime& rt, Handle obj, std::string_view name, std::string_view type, bool& found) {
@@ -510,7 +514,7 @@ void register_dex_file(rt::NativeRegistry& r) {
          "(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/lang/Object;Ldalvik/system/DexFile;)Ljava/lang/Class;",
          [](Runtime& rt, NativeArgs& a) -> uint64_t {
            if (a.h(0) == kNull) rt.throw_npe("name");
-           std::string desc = binary_name_descriptor(rt.string_utf8(a.h(0)));
+           std::string desc = dot_to_descriptor(rt.string_utf8(a.h(0)));
            auto set = dex_set(rt, a.h(2));
            if (desc.empty() || desc[0] == '[') return kNull;
            rt::Class* c = define_from_set(rt, *set, desc, a.h(1));
@@ -577,7 +581,7 @@ rt::Handle class_loader_of(rt::Runtime& rt, rt::Class* cls, bool boot_as_null) {
 }
 
 rt::Class* find_loaded_class(rt::Runtime& rt, rt::Handle loader, const std::string& name) {
-  std::string desc = binary_name_descriptor(name);
+  std::string desc = dot_to_descriptor(name);
   if (desc.empty()) return nullptr;
   if (is_boot_loader(rt, loader)) return rt.lookup_boot_class(desc);
   if (rt::Class* c = rt.loaded_class(desc); c && Runtime::in_boot_space(c)) return c;
@@ -590,7 +594,7 @@ rt::Class* find_loaded_class(rt::Runtime& rt, rt::Handle loader, const std::stri
 rt::Class* class_for_name(rt::Runtime& rt, rt::Handle name, rt::Handle loader) {
   std::string n = rt.string_utf8(name);
   std::string desc = binary_name_descriptor(n);
-  if (desc.empty()) rt.throw_new("Ljava/lang/ClassNotFoundException;", n);
+  if (desc.empty()) rt.throw_new("Ljava/lang/ClassNotFoundException;", "Invalid name: " + n);
   rt::Class* c = nullptr;
   try {
     if (!rt.libcore_mode()) {

@@ -58,6 +58,8 @@ InMemoryDexClassLoader, tampon du tas : Abx par InMemoryDexClassLoader, même ch
 InMemoryDexClassLoader, tampon direct : AppWidget par InMemoryDexClassLoader, même chargeur true, main [class [Ljava.lang.String;]
 setReadOnly, chmod, unlink : inscriptible true, setReadOnly true puis false, écriture FileNotFoundException (/data/local/tmp/aa-chmod.txt: open failed: EACCES (Permission denied)), chmod 644 true, access(W_OK) ErrnoException (access failed: EACCES (Permission denied)), supprimé en lecture seule true
 DexClassLoader, DEX inscriptible : inscriptible : SecurityException (Writable dex file '/data/local/tmp/aa-dcl.dex' is not allowed.) ; lecture seule : Abx
+loadClass, nom avec des barres : com.android.commands.abx.Abx, la même true, java.lang.String ; absente : ClassNotFoundException (com/android/commands/abx/Absente) ; forName : ClassNotFoundException (Invalid name: com/android/commands/abx/Abx)
+Unsafe, mot au bout d'un tableau : octet lu 5, tableau [1, 2, 3, 4, 9]
 finaliseurs : au moins 17 sur 20 exécutés true, fil FinalizerDaemon, références faibles des finalisés effacées true, finaliseurs qui lèvent une exception passés true, ressuscité avec son enfant true
 SAX sur Expat : ExpatReader : dtd(racine) pi(cible,données) ns(=urn:a) ns(b=urn:b) <{urn:a}racine/racine {urn:b}attr/b:attr=v1,{}simple/simple=v2> attr b:attr=v1 {urn:b}attr=v1 index simple=1 absent=-1 commentaire[note] <{urn:b}enfant/b:enfant> texte[bonjour] texte[é 𝄞] </b:enfant> cdata( texte[<brut>] ) résout(ext.xml) <{urn:a}ext/ext {}a/a=1> texte[externe] </ext> </racine>
 SAX, attributs gardés : 2 : b:attr=v1, simple=v2

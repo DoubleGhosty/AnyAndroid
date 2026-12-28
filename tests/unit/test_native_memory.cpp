@@ -357,6 +357,29 @@ TEST(native_memory_unsafe_never_forges_references) {
   bridge::native_free(rt, addr);
 }
 
+// The aligned int or long that holds the last bytes of a primitive array: ART's objects end on 8 bytes. Protobuf's
+// UnsafeUtil writes a byte that way.
+TEST(native_memory_unsafe_value_over_the_end_of_an_array) {
+  Vm vm;
+  rt::Runtime& rt = *vm.rt;
+  const char* u = "Lsun/misc/Unsafe;";
+  const char *get_int = "(Ljava/lang/Object;J)I", *get_long = "(Ljava/lang/Object;J)J", *put_int = "(Ljava/lang/Object;JI)V";
+  rt::Handle unsafe = rt.alloc(rt.find_class("Ljava/lang/Object;"));
+  rt::Handle bytes = rt.new_array("[B", 13);
+  auto& data = rt.array(bytes, "byte[]").data;
+  for (int i = 0; i < 13; ++i) data[size_t(i)] = uint8_t(i + 1);
+  CHECK_EQ(call(rt, u, "getInt", get_int, {unsafe, bytes, 16 + 12, 0}), uint64_t(13));
+  CHECK_EQ(call(rt, u, "getLong", get_long, {unsafe, bytes, 16 + 8, 0}), uint64_t(0x0D0C0B0A09));
+  call(rt, u, "putInt", put_int, {unsafe, bytes, 16 + 12, 0, 0x11223344});
+  CHECK_EQ(data.size(), size_t(13));
+  CHECK_EQ(data[12], uint8_t(0x44));
+  CHECK_EQ(data[11], uint8_t(12));
+  // Not aligned, or all of it beyond.
+  CHECK_EQ(failure(rt, u, "getInt", get_int, {unsafe, bytes, 16 + 11, 0}), kArrayOutOfBounds);
+  CHECK_EQ(failure(rt, u, "getInt", get_int, {unsafe, bytes, 16 + 16, 0}), kArrayOutOfBounds);
+  CHECK_EQ(failure(rt, u, "putInt", put_int, {unsafe, rt.new_array("[B", 0), 16, 0, 1}), kArrayOutOfBounds);
+}
+
 TEST(native_memory_unsafe_reads_read_only_mappings) {
   Vm vm;
   rt::Runtime& rt = *vm.rt;

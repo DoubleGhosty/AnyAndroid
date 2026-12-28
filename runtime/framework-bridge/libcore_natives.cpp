@@ -24,6 +24,7 @@
 #include <set>
 #include <sstream>
 #include <thread>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -1736,6 +1737,7 @@ constexpr int64_t kArrayBase = 16;
 struct Access {
   bool write = false;
   bool reference = false;  // Object/Reference accessors (one 4-byte handle)
+  bool value = false;      // one value: see locate
 };
 
 [[noreturn]] void bad_unsafe(Runtime& rt, const std::string& why, int64_t offset) {
@@ -1747,13 +1749,14 @@ bool is_ref_slot(const rt::Class* cls, uint64_t slot) {
 }
 
 // `size` bytes at (obj, offset), checked against the object, its kind of
-// storage and `access`.
-uint8_t* locate(Runtime& rt, Handle obj, int64_t offset, uint64_t size, Access access) {
+// storage and `access`. Fewer for one aligned value at the end of a primitive array: ART's objects end on 8 bytes, and
+// protobuf writes a byte by changing the aligned int around it. The rest is that padding: read as zeros, not written.
+std::span<uint8_t> locate(Runtime& rt, Handle obj, int64_t offset, uint64_t size, Access access) {
   if (obj == kNull) {
     // `offset` is an absolute address of the emulated native memory, which
     // holds bytes, never references.
     if (access.reference) bad_unsafe(rt, "référence lue ou écrite hors d'un objet", offset);
-    return native_span(rt, offset, size, access.write).data();
+    return native_span(rt, offset, size, access.write);
   }
   rt::Object& o = rt.nonnull(obj, "Unsafe");
   if (auto* arr = dynamic_cast<rt::ArrayObject*>(&o)) {
@@ -1762,13 +1765,13 @@ uint8_t* locate(Runtime& rt, Handle obj, int64_t offset, uint64_t size, Access a
     if (access.write && !access.reference && refs) {
       bad_unsafe(rt, "octets écrits dans un tableau de références", offset);
     }
-    if (offset < kArrayBase || uint64_t(offset - kArrayBase) > arr->data.size() ||
-        size > arr->data.size() - uint64_t(offset - kArrayBase)) {
+    const uint64_t at = uint64_t(offset - kArrayBase), length = arr->data.size();
+    if (offset >= kArrayBase && at < length && size > length - at && access.value && !refs && at % size == 0) size = length - at;
+    if (offset < kArrayBase || at > length || size > length - at) {
       rt.throw_new("Ljava/lang/ArrayIndexOutOfBoundsException;", "Unsafe");
     }
-    uint64_t at = uint64_t(offset - kArrayBase);
     if (access.reference && at % 4) bad_unsafe(rt, "référence non alignée", offset);
-    return arr->data.data() + at;
+    return {arr->data.data() + at, size_t(size)};
   }
   uint64_t bytes = uint64_t(o.fields.size()) * 4;
   if (offset < kFieldBase || (offset - kFieldBase) % 4 || uint64_t(offset - kFieldBase) > bytes ||
@@ -1783,19 +1786,21 @@ uint8_t* locate(Runtime& rt, Handle obj, int64_t offset, uint64_t size, Access a
       if (is_ref_slot(o.klass, slot)) bad_unsafe(rt, "octets écrits dans un champ référence", offset);
     }
   }
-  return reinterpret_cast<uint8_t*>(o.fields.data()) + at;
+  return {reinterpret_cast<uint8_t*>(o.fields.data()) + at, size_t(size)};
 }
 
 template <typename T>
 T load(Runtime& rt, Handle obj, int64_t off, bool reference = false) {
-  T v;
-  std::memcpy(&v, locate(rt, obj, off, sizeof(T), Access{false, reference}), sizeof(T));
+  T v{};
+  const auto from = locate(rt, obj, off, sizeof(T), Access{false, reference, true});
+  std::memcpy(&v, from.data(), from.size());
   return v;
 }
 
 template <typename T>
 void store(Runtime& rt, Handle obj, int64_t off, T v, bool reference = false) {
-  std::memcpy(locate(rt, obj, off, sizeof(T), Access{true, reference}), &v, sizeof(T));
+  const auto to = locate(rt, obj, off, sizeof(T), Access{true, reference, true});
+  std::memcpy(to.data(), &v, to.size());
 }
 
 // Register form of a narrow value (sign-extended byte and short,
@@ -2052,8 +2057,8 @@ void register_unsafe(rt::NativeRegistry& r) {
          // (Object, long) pairs: an object and an offset in it, or null and an address.
          uint64_t bytes = check_unsafe_size(rt, a.i64(7), true);
          if (bytes == 0) return 0;
-         uint8_t* src = locate(rt, a.h(1), a.i64(2), bytes, Access{false, false});
-         uint8_t* dst = locate(rt, a.h(4), a.i64(5), bytes, Access{true, false});
+         uint8_t* src = locate(rt, a.h(1), a.i64(2), bytes, Access{false, false}).data();
+         uint8_t* dst = locate(rt, a.h(4), a.i64(5), bytes, Access{true, false}).data();
          std::memmove(dst, src, size_t(bytes));
          return 0;
        }},

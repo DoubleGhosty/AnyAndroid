@@ -1095,6 +1095,29 @@ public final class LibcoreProbe {
       dex.delete();
       return "inscriptible : " + writable + " ; lecture seule : " + c.getSimpleName();
     });
+    // The DEX files' loaders take a name with slashes, as Chromium's native code gives it; Class.forName does not.
+    check("loadClass, nom avec des barres", () -> {
+      ClassLoader path = (ClassLoader) Class.forName("dalvik.system.PathClassLoader")
+          .getConstructor(String.class, ClassLoader.class).newInstance("/system/framework/abx.jar", String.class.getClassLoader());
+      ClassLoader child = new ClassLoader(path) {};
+      Class<?> c = child.loadClass("com/android/commands/abx/Abx");
+      return c.getName() + ", la même " + (c == path.loadClass("com.android.commands.abx.Abx"))
+          + ", " + child.loadClass("java/lang/String").getName()
+          + " ; absente : " + tried(() -> child.loadClass("com/android/commands/abx/Absente").getName())
+          + " ; forName : " + tried(() -> Class.forName("com/android/commands/abx/Abx", false, path).getName());
+    });
+    // An aligned int around the last bytes of an array: protobuf writes a byte that way.
+    check("Unsafe, mot au bout d'un tableau", () -> {
+      Class<?> type = Class.forName("sun.misc.Unsafe");
+      java.lang.reflect.Field field = type.getDeclaredField("theUnsafe");
+      field.setAccessible(true);
+      Object unsafe = field.get(null);
+      byte[] b = {1, 2, 3, 4, 5};
+      long at = (int) type.getMethod("arrayBaseOffset", Class.class).invoke(unsafe, byte[].class) + 4L;
+      int read = (int) type.getMethod("getInt", Object.class, long.class).invoke(unsafe, b, at);
+      type.getMethod("putInt", Object.class, long.class, int.class).invoke(unsafe, b, at, (read & ~0xff) | 9);
+      return "octet lu " + (read & 0xff) + ", tableau " + Arrays.toString(b);
+    });
   }
 
   // --- Character and locales outside ASCII (ICU data of the i18n module) -------------------
