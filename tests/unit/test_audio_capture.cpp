@@ -275,6 +275,23 @@ TEST(capture_without_a_microphone_does_not_start) {
   use("none");
 }
 
+// A start that failed does not end the one that follows it at once, nor leave the input open behind it.
+TEST(capture_starts_again_right_after_a_failure) {
+  audio::Record record(params(48000, 1, audio::Format::kPcm16, 2880));
+  for (int i = 0; i < 20; i++) {
+    use("none");
+    CHECK(!record.start());
+    use("tone 1000 48000 1");
+    CHECK(record.start());
+    record.wait(1, 1000);
+    CHECK(record.active());
+    CHECK(!record.dead());
+    CHECK(record.available() > 0);
+    record.stop();
+  }
+  use("none");
+}
+
 TEST(capture_ends_when_the_microphone_is_unplugged) {
   use("tone 1000 48000 1 100");
   audio::Record record(params(48000, 1, audio::Format::kPcm16, 48000));

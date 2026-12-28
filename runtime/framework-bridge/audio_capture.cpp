@@ -277,6 +277,7 @@ struct Record::Impl {
   Resampler resampler;
   std::vector<float> mapped;
   bool active = false, dead = false, overrunning = false;
+  uint64_t run = 0;                // counts the starts
   uint32_t marker = 0, period = 0, next_period = 0, overruns = 0;
   bool marker_reached = false;
   int64_t when = 0;
@@ -336,11 +337,12 @@ struct Record::Impl {
     }
   }
 
-  void fail() {
+  // The device of the start number `of` is gone; a start made since then has its own.
+  void fail(uint64_t of) {
     std::function<void()> tell;
     {
       std::lock_guard<std::mutex> guard(lock);
-      if (!active) return;
+      if (!active || run != of) return;
       active = false;
       dead = true;
       tell = listener;
@@ -355,14 +357,20 @@ namespace {
 // --- The input's thread ----------------------------------------------------------------------------------
 
 struct Input {
+  // A recording, and which of its starts this is.
+  struct Started {
+    std::shared_ptr<Record::Impl> record;
+    uint64_t run;
+  };
+
   std::mutex lock;
   std::condition_variable changed;
-  std::vector<std::shared_ptr<Record::Impl>> active;
+  std::vector<Started> active;
   bool started = false, running = false;
   uint64_t failures = 0;
 
   void loop();
-  bool add(const std::shared_ptr<Record::Impl>& record);
+  bool add(const std::shared_ptr<Record::Impl>& record, uint64_t run);
   void remove(const std::shared_ptr<Record::Impl>& record);
 };
 
@@ -371,13 +379,13 @@ Input& input() {
   return *i;
 }
 
-bool Input::add(const std::shared_ptr<Record::Impl>& record) {
+bool Input::add(const std::shared_ptr<Record::Impl>& record, uint64_t run) {
   std::unique_lock<std::mutex> guard(lock);
   if (!started) {
     started = true;
     std::thread([this] { loop(); }).detach();
   }
-  active.push_back(record);
+  active.push_back({record, run});
   const uint64_t before = failures;
   changed.notify_all();
   changed.wait(guard, [&] { return running || failures != before; });
@@ -386,7 +394,7 @@ bool Input::add(const std::shared_ptr<Record::Impl>& record) {
 
 void Input::remove(const std::shared_ptr<Record::Impl>& record) {
   std::lock_guard<std::mutex> guard(lock);
-  std::erase(active, record);
+  std::erase_if(active, [&](const Started& s) { return s.record == record; });
 }
 
 void Input::loop() {
@@ -407,7 +415,7 @@ void Input::loop() {
       failures++;
       guard.unlock();
       changed.notify_all();
-      for (const auto& record : failed) record->fail();
+      for (const auto& [record, run] : failed) record->fail(run);
       guard.lock();
       continue;
     }
@@ -424,8 +432,8 @@ void Input::loop() {
       int64_t when = 0;
       alive = source->pull(frames, when);
       gave = gave || !frames.empty();
-      for (const auto& record : records) {
-        record->deliver(frames.data(), frames.size() / source->channels(), source->sample_rate(), source->channels(), when);
+      for (const auto& s : records) {
+        s.record->deliver(frames.data(), frames.size() / source->channels(), source->sample_rate(), source->channels(), when);
       }
       guard.lock();
     }
@@ -461,6 +469,7 @@ Record::~Record() {
 }
 
 bool Record::start() {
+  uint64_t run;
   {
     std::lock_guard<std::mutex> guard(impl_->lock);
     Impl& r = *impl_;
@@ -472,8 +481,9 @@ bool Record::start() {
     r.next_period = r.period;
     r.when = 0;
     r.active = true;
+    run = ++r.run;
   }
-  if (input().add(impl_)) return true;
+  if (input().add(impl_, run)) return true;
   std::lock_guard<std::mutex> guard(impl_->lock);
   impl_->active = impl_->dead = false;  // it did not record
   return false;
