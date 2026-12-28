@@ -10,7 +10,8 @@ import java.util.List;
  * the "media_router" service (MediaRouterService), with the answers of "audio" and "display" they need. The device has
  * one route, its speaker: it is the default one, selected by both, with the volume of the music stream; the display
  * manager knows no wireless display; another package's name is refused. AudioManager names the device a sound goes to,
- * and tells a listener of the players that start and stop. One line per check.
+ * and tells a listener of the players that start and stop. AudioRecord, without a microphone, stays
+ * uninitialized. One line per check.
  */
 public final class MediaRouterProbe {
   private MediaRouterProbe() {}
@@ -155,6 +156,25 @@ public final class MediaRouterProbe {
         } catch (SecurityException e) {
           return "refusé (" + e.getMessage() + ")";
         }
+      });
+      check("micro", () -> {
+        Class<?> c = Class.forName("android.media.AudioRecord");
+        Method size = c.getMethod("getMinBufferSize", int.class, int.class, int.class);
+        // MIC, 48 kHz, CHANNEL_IN_MONO, ENCODING_PCM_16BIT; then a rate no input has.
+        Object bytes = size.invoke(null, 48000, 16, 2);
+        Object record = c.getConstructor(int.class, int.class, int.class, int.class, int.class).newInstance(1, 48000, 16, 2, bytes);
+        String start;
+        try {
+          call(record, "startRecording");
+          start = "accepté";
+        } catch (IllegalStateException e) {
+          start = "refusé";
+        }
+        Object read = c.getMethod("read", byte[].class, int.class, int.class).invoke(record, new byte[64], 0, 64);
+        String line = "tampon " + bytes + ", " + size.invoke(null, 1000, 16, 2) + " sans format, état " + call(record, "getState")
+            + ", démarrage " + start + ", lecture " + read;
+        call(record, "release");
+        return line;
       });
     } catch (Throwable t) {
       System.out.println("routes : échec " + cause(t));

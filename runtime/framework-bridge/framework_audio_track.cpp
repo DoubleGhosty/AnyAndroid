@@ -342,8 +342,8 @@ void register_framework_audio_track(rt::NativeRegistry& r) {
   r.bind(as, "newAudioRecorderId", "()I",
          [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(new_unique_id(kUseClient)); });
 
-  // AudioManager.getDevices, registerAudioDeviceCallback: the speaker alone. A microphone will be
-  // listed with AudioRecord. The type asked for: 0 everything, 1 the devices, 2 the mixes (none).
+  // AudioManager.getDevices, registerAudioDeviceCallback: the speaker alone; no microphone
+  // (framework_audio_record.cpp). The type asked for: 0 everything, 1 the devices, 2 the mixes (none).
   r.bind(as, "listAudioPorts", "(Ljava/util/ArrayList;[II)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (a.h(0) == kNull || !set_generation(rt, a.h(1))) return rt::ret_int(kBadValue);
     if (a.i32(2) == 0 || a.i32(2) == 1) {

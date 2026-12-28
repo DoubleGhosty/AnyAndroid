@@ -44,6 +44,7 @@ add_library(aa_bridge STATIC
   framework_vector_drawable.cpp
   file_player.cpp
   framework_media_player.cpp
+  framework_audio_record.cpp
   framework_audio_track.cpp
   framework_sound_pool.cpp
   audio_flinger.cpp
