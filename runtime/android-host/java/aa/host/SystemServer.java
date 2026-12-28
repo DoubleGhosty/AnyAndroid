@@ -60,7 +60,7 @@ public final class SystemServer {
     ServiceManager.addService("display", new DisplayService());
     ServiceManager.addService("input", new InputService());
     ServiceManager.addService("input_method", new InputMethodService());
-    ServiceManager.addService("accessibility", new AccessibilityService());
+    ServiceManager.addService("accessibility", new AccessibilityService(packages));
     ServiceManager.addService("trust", new TrustService());
     ServiceManager.addService("supervision", new aa.host.services.SupervisionService());
     ServiceManager.addService("rollback", new aa.host.services.RollbackService(packages));
@@ -126,7 +126,7 @@ public final class SystemServer {
     ServiceManager.addService("location", new aa.host.services.LocationService(packages));
     ServiceManager.addService("deviceidle", new aa.host.services.DeviceIdleService(packages));
     ServiceManager.addService("legacy_permission", new aa.host.services.LegacyPermissionService(packages));
-    ServiceManager.addService("role", new aa.host.services.RoleService());
+    ServiceManager.addService("role", new aa.host.services.RoleService(packages));
     ServiceManager.addService("ecm_enhanced_confirmation", new aa.host.services.EnhancedConfirmationService());
     ServiceManager.addService("crossprofileapps", new aa.host.services.CrossProfileAppsService(packages));
     ServiceManager.addService("uimode", new aa.host.services.UiModeService());

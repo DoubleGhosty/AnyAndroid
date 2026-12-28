@@ -15,4 +15,8 @@ public interface IAccessibilityManager {
   long getRecommendedTimeoutMillis();
   int getFocusStrokeWidth();
   int getFocusColor();
+
+  android.content.pm.ParceledListSlice getInstalledAccessibilityServiceList(int userId);
+
+  java.util.List getEnabledAccessibilityServiceList(int feedbackType, int userId);
 }

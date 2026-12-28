@@ -14,4 +14,10 @@ public interface IRoleManager extends IInterface {
       return this;
     }
   }
+
+  void addOnRoleHoldersChangedListenerAsUser(IOnRoleHoldersChangedListener listener, int userId);
+
+  void removeOnRoleHoldersChangedListenerAsUser(IOnRoleHoldersChangedListener listener, int userId);
+
+  String getBrowserRoleHolder(int userId);
 }

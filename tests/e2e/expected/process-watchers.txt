@@ -1,0 +1,19 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+service d'accessibilité installé : com.anyandroid.samples.platform/.LectureService
+activés : []
+installés pour l'utilisateur 10 : SecurityException : Call from user 0 as user 10 without permission INTERACT_ACROSS_USERS or INTERACT_ACROSS_USERS_FULL not allowed.
+activés pour l'utilisateur 10 : SecurityException : Call from user 0 as user 10 without permission INTERACT_ACROSS_USERS or INTERACT_ACROSS_USERS_FULL not allowed.
+navigateur : null, de l'utilisateur 10 : SecurityException : Neither user N nor current process has android.permission.INTERACT_ACROSS_USERS_FULL.
+suivre les rôles : SecurityException : addOnRoleHoldersChangedListenerAsUser: Neither user N nor current process has android.permission.OBSERVE_ROLE_HOLDERS.
+ne plus les suivre : null
+suivre la protection avancée : null
+prévenu : onAdvancedProtectionChanged false
+ne plus la suivre : null
+boucle principale quittée

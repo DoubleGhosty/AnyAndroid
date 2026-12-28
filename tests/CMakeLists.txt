@@ -1335,6 +1335,11 @@ if(AA_LIBCORE_DIR)
       aa_e2e(process-package-facts CODE 0 GOLDEN process-package-facts.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.PackageFactsProbe)
+      # Accessibility services, role holders, Advanced Protection (WatchersProbe): an application, then
+      # Settings (uid 1000), which may also watch the roles.
+      aa_e2e(process-watchers CODE 0 GOLDEN process-watchers.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.WatchersProbe)
       # Then BACK: the key goes to the :remote activity, whose finish request comes back across
       # processes (onBackPressed, requestFinish); it finishes there and OpenRemote, of the first
       # process, resumes. Probe: OpenRemote's background where the :remote window was.
@@ -1746,6 +1751,12 @@ quit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings
              --probe aa.host.PackageFactsProbe)
       set_tests_properties(e2e-process-package-facts-system PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      aa_e2e(process-watchers-system CODE 0
+        MATCH "navigateur : null, de l'utilisateur 10 : null\nsuivre les rôles : null\nne plus les suivre : null\nsuivre la protection avancée : null\nprévenu : onAdvancedProtectionChanged false"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings
+             --probe aa.host.WatchersProbe)
+      set_tests_properties(e2e-process-watchers-system PROPERTIES FIXTURES_REQUIRED gsi-apps)
       # Settings runs as android.uid.system (its sharedUserId), as on a phone. A tap on Display
       # opens SubSettings with DisplaySettings: the "lock_settings" (no screen lock),
       # "color_display" (no color management), "device_policy" (no admin) and
