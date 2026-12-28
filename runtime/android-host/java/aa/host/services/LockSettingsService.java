@@ -19,9 +19,11 @@ public final class LockSettingsService extends com.android.internal.widget.ILock
 
   private final PackageService packages;
   private final Map<String, String> storage = new HashMap<>();
+  private final RecoveryAgents recovery;
 
   public LockSettingsService(PackageService packages) {
     this.packages = packages;
+    recovery = new RecoveryAgents(packages);
   }
 
   private boolean hasSecureStorage() {
@@ -105,15 +107,47 @@ public final class LockSettingsService extends com.android.internal.widget.ILock
     return true;
   }
 
-  /**
-   * getRecoverySecretTypes (RecoverableKeyStoreManager, RECOVER_KEYSTORE): the lock screen
-   * secret types the caller's recovery agent registered; none was (setRecoverySecretTypeList).
-   */
+  // --- Key recovery (RecoveryController; RECOVER_KEYSTORE) ---------------------------------------------
+
+  @Override
   public int[] getRecoverySecretTypes() {
-    int uid = android.os.Binder.getCallingUid();
-    if (uid != 1000 && packages.checkUidPermission("android.permission.RECOVER_KEYSTORE", uid) != 0) {
-      throw new SecurityException("Caller " + uid + " doesn't have RecoverKeyStore permission.");
-    }
-    return new int[0];
+    return recovery.secretTypes();
+  }
+
+  @Override
+  public void setRecoverySecretTypes(int[] secretTypes) {
+    recovery.setSecretTypes(secretTypes);
+  }
+
+  @Override
+  public void initRecoveryServiceWithSigFile(String rootCertificateAlias, byte[] recoveryServiceCertFile,
+      byte[] recoveryServiceSigFile) {
+    recovery.initialise(rootCertificateAlias, recoveryServiceCertFile, recoveryServiceSigFile);
+  }
+
+  @Override
+  public android.security.keystore.recovery.KeyChainSnapshot getKeyChainSnapshot() {
+    recovery.requireSnapshot();
+    return null;
+  }
+
+  @Override
+  public void setSnapshotCreatedPendingIntent(android.app.PendingIntent intent) {
+    recovery.setSnapshotListener(intent);
+  }
+
+  @Override
+  public void setServerParams(byte[] serverParams) {
+    recovery.setServerParams(serverParams);
+  }
+
+  @Override
+  public void setRecoveryStatus(String alias, int status) {
+    recovery.setStatus(alias);
+  }
+
+  @Override
+  public Map getRecoveryStatus() {
+    return recovery.statuses();
   }
 }

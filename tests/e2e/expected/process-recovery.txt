@@ -1,0 +1,24 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.android.settings (un autre processus Windows : true)
+application : com.android.settings.SettingsApplication
+cycle : Settings.onCreate
+cycle : Settings.onStart
+cycle : Settings.onResume
+activité au premier plan
+instantané : null, du service : ServiceSpecificException : null
+secrets : []
+écran verrouillé seul : [100]
+sans secrets : NullPointerException : secretTypes is null
+serveur : null
+prévenir d'un instantané : null, ne plus prévenir : null
+clés : [], {}
+certificats sans signature : NullPointerException : recoveryServiceSigFile is null
+signature illisible : erreur 25, org.xml.sax.SAXParseException: Unexpected token (position:TEXT rien@N:5 in java.io.InputStreamReader@N)
+racine inconnue : erreur 28, The provided root certificate alias is invalid
+garantis par une autre racine : erreur 28, sun.security.provider.certpath.SunCertPathBuilderException: unable to find valid certification path to requested target
+racine de confiance, fichier modifié : erreur 28, The signature is invalid
+racine de confiance : accepté
+la même série : accepté
+une série plus ancienne : erreur 29, The cert file serial number is older than the one in database.
+boucle principale quittée

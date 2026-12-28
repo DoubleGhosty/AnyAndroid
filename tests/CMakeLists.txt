@@ -1346,6 +1346,18 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
              --probe aa.host.DeviceAnswersProbe)
+      set(recovery_push "")
+      foreach(f cert.xml sig.xml cert-old.xml sig-old.xml root.der)
+        list(APPEND recovery_push --push ${CMAKE_SOURCE_DIR}/samples/recovery-certificates/${f}=/data/local/tmp/recovery-${f})
+      endforeach()
+      # The recovery of the keys (RecoveryProbe): refused without RECOVER_KEYSTORE; answered to
+      # Settings (uid 1000) with the signed files of samples/recovery-certificates.
+      aa_e2e(process-recovery-refused CODE 0
+        MATCH "secrets : SecurityException : Caller N doesn't have RecoverKeyStore permission"
+        REJECT "erreur [0-9]|accepté"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${recovery_push}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.RecoveryProbe)
       # Then BACK: the key goes to the :remote activity, whose finish request comes back across
       # processes (onBackPressed, requestFinish); it finishes there and OpenRemote, of the first
       # process, resumes. Probe: OpenRemote's background where the :remote window was.
@@ -1769,6 +1781,12 @@ quit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings
              --probe aa.host.DeviceAnswersProbe)
       set_tests_properties(e2e-process-device-answers-system PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      aa_e2e(process-recovery CODE 0 GOLDEN process-recovery.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${recovery_push}
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings
+             --probe aa.host.RecoveryProbe)
+      set_tests_properties(e2e-process-recovery PROPERTIES FIXTURES_REQUIRED gsi-apps)
       # Settings runs as android.uid.system (its sharedUserId), as on a phone. A tap on Display
       # opens SubSettings with DisplaySettings: the "lock_settings" (no screen lock),
       # "color_display" (no color management), "device_policy" (no admin) and
