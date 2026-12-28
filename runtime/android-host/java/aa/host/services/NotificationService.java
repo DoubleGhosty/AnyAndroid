@@ -110,7 +110,7 @@ public final class NotificationService extends INotificationManager.Stub {
   @Override
   public void enqueueNotificationWithTag(String pkg, String opPkg, String tag, int id, Notification notification,
       int userId) {
-    enqueueNotificationInternal(pkg, opPkg, Binder.getCallingUid(), android.os.Process.myPid(), tag, id,
+    enqueueNotificationInternal(pkg, opPkg, Binder.getCallingUid(), Binder.getCallingPid(), tag, id,
         notification, userId, false);
   }
 
@@ -124,9 +124,7 @@ public final class NotificationService extends INotificationManager.Stub {
       throw new IllegalArgumentException("null not allowed: pkg=" + pkg + " id=" + id + " notification=" + notification);
     }
     int userId = handleIncomingUser(incomingUserId, callingUid);
-    // resolveNotificationUid: the system posts for any package, an application for its own.
-    int pkgUid = packages.getPackageUid(pkg, 0, userId);
-    int notificationUid = callingUid == SYSTEM_UID || callingUid == 0 || pkgUid == callingUid ? pkgUid : -1;
+    int notificationUid = resolveNotificationUid(opPkg, pkg, callingUid, userId);
     if (notificationUid == -1) {
       throw new SecurityException("Caller " + opPkg + ":" + callingUid + " trying to post for invalid pkg " + pkg
           + " in user " + incomingUserId);
@@ -269,9 +267,41 @@ public final class NotificationService extends INotificationManager.Stub {
   /** An application cannot cancel the notification of its foreground service or job. */
   @Override
   public void cancelNotificationWithTag(String pkg, String opPkg, String tag, int id, int userId) {
-    int uid = checkCallerIsSameApp(pkg);
+    int uid = Binder.getCallingUid();
     int user = handleIncomingUser(userId, uid);
+    if (resolveNotificationUid(opPkg, pkg, uid, user) == -1) {
+      System.err.println("W/NotificationService: " + opPkg + ":" + uid + " trying to cancel notification for nonexistent pkg "
+          + pkg + " in user " + userId);
+      return;
+    }
+    if (!pkg.equals(opPkg)) {  // a delegate cancels what it posted, nothing else
+      synchronized (this) {
+        for (StatusBarNotification n : notifications) {
+          if (n.getPackageName().equals(pkg) && n.getId() == id && n.getUserId() == user
+              && java.util.Objects.equals(n.getTag(), tag) && !n.getOpPkg().equals(opPkg)) {
+            throw new SecurityException(opPkg + " does not have permission to cancel a notification they did not post "
+                + tag + " " + id);
+          }
+        }
+      }
+    }
     cancelNotificationInternal(pkg, tag, id, user, FLAG_FOREGROUND_SERVICE | FLAG_USER_INITIATED_JOB);
+  }
+
+  /**
+   * resolveNotificationUid: an application acts for itself, the system for any package, a delegate
+   * for the package that named it. -1 when the package is not installed.
+   */
+  private int resolveNotificationUid(String callingPkg, String targetPkg, int callingUid, int userId) {
+    int targetUid = packages.getPackageUid(targetPkg, 0, userId);
+    if (targetUid == -1 || callingUid == SYSTEM_UID || callingUid == 0) return targetUid;
+    if (targetUid == callingUid
+        && (targetPkg.equals(callingPkg) || packages.getPackageUid(callingPkg, 0, userId) == callingUid)) {
+      return callingUid;
+    }
+    if (channels.isDelegateAllowed(targetPkg, targetUid, callingPkg, callingUid)) return targetUid;
+    throw new SecurityException("Caller " + callingPkg + ":" + callingUid + " cannot post for pkg " + targetPkg
+        + " in user " + userId);
   }
 
   @Override
@@ -318,13 +348,115 @@ public final class NotificationService extends INotificationManager.Stub {
     return uid;
   }
 
-  /** canNotifyAsPackage, without notification delegates: the caller's own package only. */
-  private int targetUid(String callingPkg, String targetPkg, int userId) {
+  /** checkCallerIsSystemOrSameApp: the system and the phone (isUidSystemOrPhone) may name any package. */
+  private int checkCallerIsSystemOrSameApp(String pkg) {
     int uid = Binder.getCallingUid();
-    if (userId != 0 || !callingPkg.equals(targetPkg) || packages.getPackageUid(targetPkg, 0, userId) != uid) {
+    return uid == 0 || uid == SYSTEM_UID || uid == 1001 ? uid : checkCallerIsSameApp(pkg);
+  }
+
+  /** getNotificationChannels: a package that may post as the target (canNotifyAsPackage) reads its channels. */
+  private int targetUid(String callingPkg, String targetPkg, int userId) {
+    if (userId != 0 || !canNotifyAsPackage(callingPkg, targetPkg, userId)) {
       throw new SecurityException("Pkg " + callingPkg + " cannot read channels for " + targetPkg + " in " + userId);
     }
-    return uid;
+    return packages.getPackageUid(targetPkg, 0, userId);
+  }
+
+  // --- Delegates (NotificationManager.setNotificationDelegate, notifyAsPackage) ---------------------
+
+  /** Null takes the delegation back; a package that is not installed is ignored. */
+  @Override
+  public void setNotificationDelegate(String callingPkg, String delegate) {
+    int uid = checkCallerIsSameApp(callingPkg);
+    if (delegate == null) {
+      channels.revokeNotificationDelegate(callingPkg, uid);
+      return;
+    }
+    int delegateUid = packages.getPackageUid(delegate, 0, 0);
+    if (delegateUid != -1) channels.setNotificationDelegate(callingPkg, uid, delegate, delegateUid);
+  }
+
+  @Override
+  public String getNotificationDelegate(String callingPkg) {
+    checkCallerIsSystemOrSameApp(callingPkg);
+    return channels.getNotificationDelegate(callingPkg, Binder.getCallingUid());
+  }
+
+  @Override
+  public boolean canNotifyAsPackage(String callingPkg, String targetPkg, int userId) {
+    int uid = checkCallerIsSameApp(callingPkg);
+    if (userId != 0) {
+      if (!holds("android.permission.INTERACT_ACROSS_USERS", uid)) {
+        throw new SecurityException("canNotifyAsPackage for user " + userId + ": Neither user " + uid
+            + " nor current process has android.permission.INTERACT_ACROSS_USERS.");
+      }
+      return false;  // no other user, no package there
+    }
+    if (callingPkg.equals(targetPkg)) return true;
+    int targetUid = packages.getPackageUid(targetPkg, 0, userId);
+    return targetUid != -1 && channels.isDelegateAllowed(targetPkg, targetUid, callingPkg, uid);
+  }
+
+  /** canBePromoted (checkPostPromotedNotificationPermission): the permission of live updates. */
+  @Override
+  public boolean canBePromoted(String callingPkg) {
+    int uid = checkCallerIsSameApp(callingPkg);
+    return packages.checkUidPermission("android.permission.POST_PROMOTED_NOTIFICATIONS", uid) == 0;
+  }
+
+  // --- Do not disturb access --------------------------------------------------------------------------
+
+  /**
+   * checkPolicyAccess: a package that holds MANAGE_NOTIFICATIONS. Nobody was given the access in
+   * the settings (no approved condition provider) and there is no device or profile owner.
+   */
+  private boolean checkPolicyAccess(String pkg) {
+    int uid = packages.getPackageUid(pkg, 0, 0);
+    return uid != -1 && (uid == 0 || uid == SYSTEM_UID
+        || packages.checkUidPermission("android.permission.MANAGE_NOTIFICATIONS", uid) == 0);
+  }
+
+  @Override
+  public boolean isNotificationPolicyAccessGranted(String pkg) {
+    return checkPolicyAccess(pkg);
+  }
+
+  @Override
+  public boolean isNotificationPolicyAccessGrantedForPackage(String pkg) {
+    try {
+      checkCallerIsSystemOrSameApp(pkg);
+    } catch (SecurityException e) {  // enforceSystemOrSystemUIOrSamePackage
+      int uid = Binder.getCallingUid();
+      if (!holds("android.permission.STATUS_BAR_SERVICE", uid)) {
+        throw new SecurityException("request policy access status for another package: Neither user " + uid
+            + " nor current process has android.permission.STATUS_BAR_SERVICE.");
+      }
+    }
+    return checkPolicyAccess(pkg);
+  }
+
+  /**
+   * requestBindProvider (ConditionProviderService.requestRebind): ManagedServices.setComponentState
+   * binds again a provider that had asked to be unbound; none is approved nor bound here, so none
+   * has, and Android then returns without doing anything either.
+   */
+  @Override
+  public void requestBindProvider(android.content.ComponentName component) {
+    checkCallerIsSystemOrSameApp(component.getPackageName());
+  }
+
+  // --- Channel groups -----------------------------------------------------------------------------------
+
+  @Override
+  public ParceledListSlice getNotificationChannelGroups(String pkg) {
+    checkCallerIsSystemOrSameApp(pkg);
+    return new ParceledListSlice<>(channels.getGroupsWithChannels(pkg, Binder.getCallingUid()));
+  }
+
+  @Override
+  public ParceledListSlice getNotificationChannelGroupsWithoutChannels(String pkg) {
+    checkCallerIsSystemOrSameApp(pkg);
+    return new ParceledListSlice<>(channels.getGroups(pkg, Binder.getCallingUid()));
   }
 
   @Override

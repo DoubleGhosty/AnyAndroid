@@ -43,5 +43,23 @@ public interface INotificationManager {
 
   void cancelAllNotifications(String pkg, int userId);
 
+  void setNotificationDelegate(String callingPkg, String delegate);
+
+  String getNotificationDelegate(String callingPkg);
+
+  boolean canNotifyAsPackage(String callingPkg, String targetPkg, int userId);
+
+  boolean canBePromoted(String pkg);
+
+  boolean isNotificationPolicyAccessGranted(String pkg);
+
+  boolean isNotificationPolicyAccessGrantedForPackage(String pkg);
+
+  void requestBindProvider(android.content.ComponentName component);
+
+  android.content.pm.ParceledListSlice getNotificationChannelGroups(String pkg);
+
+  android.content.pm.ParceledListSlice getNotificationChannelGroupsWithoutChannels(String pkg);
+
   android.content.pm.ParceledListSlice getAppActiveNotifications(String pkg, int userId);
 }

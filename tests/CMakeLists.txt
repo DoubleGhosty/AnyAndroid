@@ -1321,6 +1321,14 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
              --probe aa.host.ProvidersProbe)
+      # Notification delegates (NotificationDelegateProbe): DeskClock, in its own process, posts and
+      # cancels for the application that named it, and is refused before and after; the channel
+      # groups, live updates and the do-not-disturb access.
+      aa_e2e(process-notification-delegate CODE 0 GOLDEN process-notification-delegate.txt
+        UNORDERED "(processus attaché|application) : "
+        ARGS exec --system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE}
+             --host-dex ${AA_HOST_DEX} ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind
+             --probe aa.host.NotificationDelegateProbe --action com.anyandroid.samples.bind.PING_OTHER)
       # Then BACK: the key goes to the :remote activity, whose finish request comes back across
       # processes (onBackPressed, requestFinish); it finishes there and OpenRemote, of the first
       # process, resumes. Probe: OpenRemote's background where the :remote window was.

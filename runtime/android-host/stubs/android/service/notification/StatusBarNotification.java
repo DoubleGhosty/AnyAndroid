@@ -15,6 +15,10 @@ public class StatusBarNotification {
     throw new RuntimeException("stub");
   }
 
+  public String getOpPkg() {
+    throw new RuntimeException("stub");
+  }
+
   public int getId() {
     throw new RuntimeException("stub");
   }

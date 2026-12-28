@@ -1,0 +1,38 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.bind (un autre processus Windows : true)
+application : android.app.Application
+cycle : PingOtherPackage.onCreate
+principal : diffusion envoyée à DeskClock
+cycle : PingOtherPackage.onStart
+cycle : PingOtherPackage.onResume
+activité au premier plan
+groupe pro : 1 canal
+groupe perso : 0 canal
+groupes sans canaux : pro 0 perso 0
+groupes d'autrui : SecurityException : Package com.android.deskclock is not owned by uid N
+processus attaché : com.android.deskclock (un autre processus Windows : true)
+application : com.android.deskclock.DeskClockApplication
+délégué : null
+  DeskClock, permis : false, pose : SecurityException : Caller com.android.deskclock:N cannot post for pkg com.anyandroid.samples.bind in user 0
+sans délégation : []
+paquet absent : null
+délégué : com.android.deskclock
+  DeskClock, permis : true, pose : null
+avec délégation : [8 « de l'application » par com.anyandroid.samples.bind pour com.anyandroid.samples.bind, uid de l'application true, 7 « permis true » par com.android.deskclock pour com.anyandroid.samples.bind, uid de l'application true]
+  DeskClock, annuler celle de l'application : SecurityException : com.android.deskclock does not have permission to cancel a notification they did not post null 8
+  DeskClock, annuler la sienne : null
+annulée par le délégué : [8 « de l'application » par com.anyandroid.samples.bind pour com.anyandroid.samples.bind, uid de l'application true]
+délégué : null
+  DeskClock, permis : false, pose : SecurityException : Caller com.android.deskclock:N cannot post for pkg com.anyandroid.samples.bind in user 0
+délégation reprise : [8 « de l'application » par com.anyandroid.samples.bind pour com.anyandroid.samples.bind, uid de l'application true]
+poser au nom d'autrui : SecurityException : Caller com.anyandroid.samples.bind:N cannot post for pkg com.android.deskclock in user 0
+délégué d'autrui : SecurityException : Package com.android.deskclock is not owned by uid N
+lire le délégué d'autrui : SecurityException : Package com.android.deskclock is not owned by uid N
+mises à jour en direct : false
+d'autrui : SecurityException : Package com.android.deskclock is not owned by uid N
+accès à Ne pas déranger : false
+d'autrui : SecurityException : request policy access status for another package: Neither user N nor current process has android.permission.STATUS_BAR_SERVICE.
+lier un fournisseur : null
+lier celui d'autrui : SecurityException : Package com.android.deskclock is not owned by uid N
+boucle principale quittée

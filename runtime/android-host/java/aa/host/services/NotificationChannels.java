@@ -54,6 +54,54 @@ final class NotificationChannels {
     final boolean showBadge = true;
     final Map<String, NotificationChannel> channels = new LinkedHashMap<>();
     final Map<String, NotificationChannelGroup> groups = new LinkedHashMap<>();
+    /** PackagePreferences.delegate: who may post for this package (Delegate: package, uid, mEnabled). */
+    String delegate;
+    int delegateUid;
+    boolean delegateEnabled;
+  }
+
+  /** PreferencesHelper.setNotificationDelegate: who gets which channels changes with it. */
+  synchronized void setNotificationDelegate(String pkg, int uid, String delegate, int delegateUid) {
+    PackagePreferences r = preferences(pkg, uid);
+    r.delegate = delegate;
+    r.delegateUid = delegateUid;
+    r.delegateEnabled = true;
+    SystemCaches.invalidate(CHANNELS_CACHE_API);
+  }
+
+  synchronized void revokeNotificationDelegate(String pkg, int uid) {
+    PackagePreferences r = preferences.get(pkg + "|" + uid);
+    if (r != null) r.delegateEnabled = false;
+    SystemCaches.invalidate(CHANNELS_CACHE_API);
+  }
+
+  synchronized String getNotificationDelegate(String pkg, int uid) {
+    PackagePreferences r = preferences.get(pkg + "|" + uid);
+    return r == null || !r.delegateEnabled ? null : r.delegate;
+  }
+
+  synchronized boolean isDelegateAllowed(String sourcePkg, int sourceUid, String pkg, int uid) {
+    PackagePreferences r = preferences.get(sourcePkg + "|" + sourceUid);
+    return r != null && r.delegateEnabled && pkg != null && uid != -1 && pkg.equals(r.delegate) && uid == r.delegateUid;
+  }
+
+  /** PreferencesHelper.getNotificationChannelGroupsWithoutChannels. */
+  synchronized List<NotificationChannelGroup> getGroups(String pkg, int uid) {
+    List<NotificationChannelGroup> out = new ArrayList<>();
+    PackagePreferences r = preferences.get(pkg + "|" + uid);
+    if (r != null) for (NotificationChannelGroup g : r.groups.values()) out.add(g.clone());
+    return out;
+  }
+
+  /** PreferencesHelper.getNotificationChannelGroups with Params.forAllGroups: the groups and their channels. */
+  synchronized List<?> getGroupsWithChannels(String pkg, int uid) {
+    Map<String, NotificationChannelGroup> groups = new LinkedHashMap<>();
+    for (NotificationChannelGroup g : getGroups(pkg, uid)) groups.put(g.getId(), g);
+    if (!preferences.containsKey(pkg + "|" + uid)) return new ArrayList<>();
+    Class<?> helper = aa.host.Reflect.type("com.android.internal.notification.NotificationChannelGroupsHelper");
+    Class<?> params = aa.host.Reflect.type("com.android.internal.notification.NotificationChannelGroupsHelper$Params");
+    return (List<?>) aa.host.Reflect.callStatic(helper, "getGroupsWithChannels",
+        getNotificationChannels(pkg, uid, true), groups, aa.host.Reflect.callStatic(params, "forAllGroups"));
   }
 
   private final Map<String, PackagePreferences> preferences = new LinkedHashMap<>();
