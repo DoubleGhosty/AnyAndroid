@@ -363,11 +363,19 @@ using DirectBufferWrap = int64_t (*)(Runtime& rt, void* data, int64_t capacity);
 using DirectBufferTie = void (*)(Runtime& rt, int64_t address, uint32_t buffer);
 void set_direct_buffer_factory(DirectBufferWrap wrap, DirectBufferTie tie);
 
+// Calls the JNI_OnLoad of a loaded library on the current thread, which holds the GIL, as a native
+// method is called: without the GIL, so that the threads it starts and waits for can run (ART's
+// nativeLoad is in the kNative state there), and its local references are released when it returns.
+// What it left pending in its JNIEnv (an exception, System.exit) stays there: once the result is
+// recorded, the caller throws it with throw_pending, as a native method's return does.
+jint call_on_load(Runtime& rt, void* on_load);
+void throw_pending(Runtime& rt);
+
 // Holds the GIL while host code that native code calls (the bionic shims of a loaded .so: files
 // on the VFS) touches state the runtime's lock guards. As a JNI function does: nothing to take
-// when the thread already runs in the VM (JNI_OnLoad called by Runtime.nativeLoad); the lock is
-// taken back from a thread in native code (invoke_jni released it); a thread the runtime does not
-// know is attached first, as AttachCurrentThread would.
+// when the thread already runs in the VM (a library's initializers, run by dlopen); the lock is
+// taken back from a thread in native code (invoke_jni and call_on_load released it); a thread the
+// runtime does not know is attached first, as AttachCurrentThread would.
 class NativeAccess {
  public:
   explicit NativeAccess(Runtime& rt);

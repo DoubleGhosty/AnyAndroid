@@ -9,11 +9,14 @@
 // already loaded (the application's lib/<abi>), not among /system's libraries.
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstdio>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <tuple>
 
 #ifdef AA_HAVE_ARM64
@@ -35,10 +38,19 @@ namespace aa::bridge {
 
 namespace {
 
+// ART's SharedLibrary: the result of a library's JNI_OnLoad, kPending on `thread` until it returns.
+struct OnLoad {
+  enum Result { kPending, kFailed, kOkay };
+  Result result = kPending;  // like `thread`, under Libraries::on_load_lock
+  std::thread::id thread = std::this_thread::get_id();
+};
+
 struct Libraries {
   std::unique_ptr<elf::Linker> linker;
   std::vector<std::string> dirs;          // where DT_NEEDED names are searched
-  std::map<std::string, bool> on_load;    // path -> JNI_OnLoad succeeded
+  std::map<std::string, OnLoad> on_load;  // by path; under the GIL, the entries never removed
+  std::mutex on_load_lock;
+  std::condition_variable on_load_done;
 };
 
 Libraries& libraries() {
@@ -272,6 +284,23 @@ elf::Library& load_library(rt::Runtime& rt, const std::string& path) {
   }
 }
 
+// CheckOnLoadResult: a thread that loads a library whose JNI_OnLoad runs on another one waits for
+// its end; the thread that runs it goes on (JNI_OnLoad may load its own library).
+bool on_load_succeeded(rt::Runtime& rt, const OnLoad& state) {
+  bool okay = false;
+  rt.run_blocking([&] {
+    Libraries& l = libraries();
+    std::unique_lock<std::mutex> lock(l.on_load_lock);
+    if (state.thread == std::this_thread::get_id()) {
+      okay = true;
+      return;
+    }
+    l.on_load_done.wait(lock, [&] { return state.result != OnLoad::kPending; });
+    okay = state.result == OnLoad::kOkay;
+  });
+  return okay;
+}
+
 }  // namespace
 
 void attach_native_libraries(rt::Runtime& rt) { linker(rt); }
@@ -296,7 +325,8 @@ void* native_library_symbol(rt::Runtime& rt, const std::string& path, const std:
 std::string load_native_library(rt::Runtime& rt, const std::string& path) {
   Libraries& l = libraries();
   if (auto it = l.on_load.find(path); it != l.on_load.end()) {
-    return it->second ? std::string() : "JNI_OnLoad failed on a previous attempt to load \"" + path + "\"";
+    return on_load_succeeded(rt, it->second) ? std::string()
+                                             : "JNI_OnLoad failed on a previous attempt to load \"" + path + "\"";
   }
   elf::Library* lib = nullptr;
   try {
@@ -304,12 +334,17 @@ std::string load_native_library(rt::Runtime& rt, const std::string& path) {
   } catch (const std::exception& e) {
     return std::string("dlopen failed: ") + e.what();
   }
+  // An initializer that waits gives the GIL back: another thread may have come first.
+  const auto [entry, created] = l.on_load.try_emplace(path);
+  OnLoad& state = entry->second;
+  if (!created) {
+    return on_load_succeeded(rt, state) ? std::string() : "JNI_OnLoad failed on a previous attempt to load \"" + path + "\"";
+  }
   bool ok = true;
   std::string error;
   if (void* sym = lib->symbol("JNI_OnLoad")) {
-    using OnLoad = jint(JNI_ABI*)(JavaVM*, void*);
     elf::attach_thread();
-    jint version = reinterpret_cast<OnLoad>(sym)(rt::java_vm(rt), nullptr);
+    const jint version = rt::call_on_load(rt, sym);
     if (version == JNI_ERR) {
       ok = false;
       error = "JNI_ERR returned from JNI_OnLoad in \"" + path + "\"";
@@ -318,7 +353,16 @@ std::string load_native_library(rt::Runtime& rt, const std::string& path) {
       error = "Bad JNI version returned from JNI_OnLoad in \"" + path + "\": " + std::to_string(version);
     }
   }
-  l.on_load[path] = ok;
+  {
+    std::lock_guard<std::mutex> guard(l.on_load_lock);
+    state.result = ok ? OnLoad::kOkay : OnLoad::kFailed;
+    state.thread = {};
+  }
+  l.on_load_done.notify_all();
+  // JVM_NativeLoad: the UnsatisfiedLinkError replaces what a refused JNI_OnLoad had pending.
+  JNIEnv* env = rt::jni_env(rt);
+  if (!ok) env->functions->ExceptionClear(env);
+  rt::throw_pending(rt);
   return error;
 }
 

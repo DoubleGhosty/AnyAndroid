@@ -113,7 +113,9 @@ aa_sample(native-lib DEPENDS ${native_so} EXTRA_ARGS
   --stub-lib lib/arm64-v8a/libnative.so:aarch64
   --asset ${native_so}=lib/x86_64/libnative.so)
 # split-demo: one application in three APKs, the activity of native-lib in the base.
-aa_sample(split-demo DIR split-demo/base EXTRA_ARGS --smali ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/smali)
+file(GLOB_RECURSE native_lib_smali CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/smali/*.smali)
+aa_sample(split-demo DIR split-demo/base DEPENDS ${native_lib_smali}
+  EXTRA_ARGS --smali ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/smali)
 aa_sample(split-demo-feature DIR split-demo/feature)
 aa_sample(split-demo-x86_64 DIR split-demo/config DEPENDS ${native_so} EXTRA_ARGS
   --asset ${native_so}=lib/x86_64/libnative.so)

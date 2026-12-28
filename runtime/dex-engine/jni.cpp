@@ -1214,6 +1214,27 @@ bool is_critical_native(Method& m) {
   return m.critical_native != 0;
 }
 
+[[gnu::noinline]] jint enter_on_load(void* on_load, JavaVM* vm) {
+  return reinterpret_cast<jint(JNI_ABI*)(JavaVM*, void*)>(on_load)(vm, nullptr);
+}
+
+// The end of native code called by the VM: what it left pending goes on in the interpreter.
+void throw_pending(JniEnvImpl* env) {
+  if (env->pending_kill) {
+    env->pending_kill = false;
+    throw ThreadKill{};
+  }
+  if (env->has_exit) {
+    env->has_exit = false;
+    throw ExitRequest{env->exit_code};
+  }
+  if (env->pending) {
+    Handle ex = env->pending;
+    env->pending = kNull;
+    throw JavaThrow{ex};
+  }
+}
+
 }  // namespace
 
 uint64_t Runtime::invoke_jni(Method* m, const uint32_t* args, uint32_t nargs) {
@@ -1298,19 +1319,7 @@ uint64_t Runtime::invoke_jni(Method* m, const uint32_t* args, uint32_t nargs) {
   Handle result_ref = (rtype == 'L' || rtype == '[') ? H(reinterpret_cast<void*>(raw)) : kNull;
   if (t->jni_locals.size() > mark) t->jni_locals.resize(mark);
   env->frames.resize(std::min(env->frames.size(), frames_mark));
-  if (env->pending_kill) {
-    env->pending_kill = false;
-    throw ThreadKill{};
-  }
-  if (env->has_exit) {
-    env->has_exit = false;
-    throw ExitRequest{env->exit_code};
-  }
-  if (env->pending) {
-    Handle ex = env->pending;
-    env->pending = kNull;
-    throw JavaThrow{ex};
-  }
+  throw_pending(env);
   switch (rtype) {
     case 'V': return 0;
     case 'L':
@@ -1336,6 +1345,23 @@ JNIEnv* jni_env(Runtime& rt) {
 }
 
 JavaVM* java_vm(Runtime& rt) { return &vm_of(rt)->vm; }
+
+jint call_on_load(Runtime& rt, void* on_load) {
+  VmThread* t = JniBridge::running(rt);
+  JniEnvImpl* env = env_for(rt, t);
+  JavaVM* vm = java_vm(rt);
+  const size_t mark = t->jni_locals.size();
+  const size_t frames_mark = env->frames.size();
+  spill_registers(t);
+  JniBridge::unlock(rt, t);
+  const jint version = enter_on_load(on_load, vm);
+  JniBridge::acquire(rt, t);
+  if (t->jni_locals.size() > mark) t->jni_locals.resize(mark);
+  env->frames.resize(std::min(env->frames.size(), frames_mark));
+  return version;
+}
+
+void throw_pending(Runtime& rt) { throw_pending(env_for(rt, JniBridge::running(rt))); }
 
 Runtime& runtime_of(JNIEnv* env) { return *reinterpret_cast<JniEnvImpl*>(env)->rt; }
 

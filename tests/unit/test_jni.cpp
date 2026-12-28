@@ -4,10 +4,13 @@
 // code coming from an x86_64 Android .so, and registered with RegisterNatives.
 // They must not use C++ exceptions (no unwind data for sysv_abi on MinGW).
 
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <iterator>
 #include <memory>
 #include <string>
+#include <thread>
 
 #include "dex-engine/dex_file.h"
 #include "dex-engine/jni.h"
@@ -323,6 +326,31 @@ TEST(jni_references_and_vm) {
 
 namespace {
 
+// A JNI_OnLoad that waits, without JNI, for a thread it starts: that thread needs the VM. Two
+// seconds at most, for the test to end if the VM stays locked; the test joins the thread.
+std::thread worker;
+std::atomic<bool> called{false};
+[[gnu::noinline]] bool thread_calls_vm(JavaVM* jvm) noexcept {
+  called = false;
+  worker = std::thread([jvm] {
+    JNIEnv* env = nullptr;
+    if (jvm->functions->AttachCurrentThread(jvm, &env, nullptr) != JNI_OK) return;
+    if (env->functions->FindClass(env, "java/lang/String")) called = true;
+    jvm->functions->DetachCurrentThread(jvm);
+  });
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!called && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  return called;
+}
+
+JNI_ABI jint waiting_on_load(JavaVM* jvm, void*) {
+  if (!thread_calls_vm(jvm)) return JNI_ERR;
+  JNIEnv* env = nullptr;
+  jvm->functions->GetEnv(jvm, reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+  native_fail(env, nullptr);  // an exception left pending
+  return JNI_VERSION_1_6;
+}
+
 // FindClass from a native: the class of the loader of the code calling it (the native's
 // class), as ART's FindClass uses the caller's class loader (Runtime::load_class).
 JNI_ABI jint native_which(JNIEnv* env, jclass) {
@@ -335,6 +363,23 @@ JNI_ABI jint native_which(JNIEnv* env, jclass) {
 
 
 }  // namespace
+
+TEST(jni_on_load_runs_without_the_vm_lock) {
+  JniVm vm;
+  const size_t locals = vm.rt->current_thread()->jni_locals.size();
+  const jint version = rt::call_on_load(*vm.rt, reinterpret_cast<void*>(waiting_on_load));
+  vm.rt->run_blocking([] { worker.join(); });
+  CHECK_EQ(version, JNI_VERSION_1_6);
+  CHECK_EQ(vm.rt->current_thread()->jni_locals.size(), locals);
+  try {
+    rt::throw_pending(*vm.rt);
+    CHECK(false);
+  } catch (const rt::JavaThrow& t) {
+    CHECK_EQ(vm.rt->class_of(t.exception)->java_name(), std::string("java.lang.IllegalStateException"));
+  }
+  rt::throw_pending(*vm.rt);  // once
+  CHECK_EQ(int32_t(vm.call("add", "(II)I", {40, 2})), 42);
+}
 
 TEST(jni_find_class_uses_the_caller_loader) {
   const char* caller_a = R"SMALI(

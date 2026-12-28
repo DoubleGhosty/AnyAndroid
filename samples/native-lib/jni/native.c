@@ -10,6 +10,7 @@
 // GetDirectBufferAddress 230, GetDirectBufferCapacity 231) and reads it from Java (FindClass,
 // GetMethodID 33, CallIntMethodA 51: ByteBuffer.getInt, big-endian). It then checks AF_UNIX from
 // native code (unix_check, logged: 0 when every check passed), and files (files_check, likewise).
+// Last, it waits for a thread it starts, which calls Java meanwhile, then loads the library again.
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -137,8 +138,15 @@ int64_t Java_com_anyandroid_samples_nativelib_MainActivity_critical(int64_t a, j
 }
 
 static __thread int calls;
+static long reload_thread;  // started by JNI_OnLoad (load_again)
+extern int pthread_join(long, void**);
 
 jstring Java_com_anyandroid_samples_nativelib_MainActivity_stringFromJNI(JNIEnv* env, jclass cls, jint value) {
+  void* after_load = NULL;
+  if (reload_thread && pthread_join(reload_thread, &after_load) == 0) {
+    reload_thread = 0;
+    __android_log_print(ANDROID_LOG_INFO, "native-lib", "second chargement : %ld", (long)after_load);
+  }
   char* text = malloc(128);
   if (!text) return NULL;
   snprintf(text, 128, "Bonjour du code natif : %d (%s)", value, kAbi);
@@ -165,7 +173,6 @@ struct pollfd { int fd; short events, revents; };
 extern int mkfifo(const char*, unsigned);
 extern int poll(struct pollfd*, unsigned long, int);
 extern int pthread_create(long*, const void*, void* (*)(void*), void*);
-extern int pthread_join(long, void**);
 extern int glob(const char*, int, int (*)(const char*, int), glob_t*);
 extern void globfree(glob_t*);
 extern int nftw(const char*, int (*)(const char*, const void*, int, struct FTW*), int, int);
@@ -308,6 +315,42 @@ static int unix_check(void) {
   return 0;
 }
 
+// A thread started by JNI_OnLoad, which waits (without JNI) until it could attach itself and find a
+// method. It then loads the library again: that waits for the end of JNI_OnLoad (`loaded`).
+extern int usleep(unsigned);
+typedef jobject (*NewGlobalRefFn)(JNIEnv*, jobject);
+typedef void (*CallStaticVoidMethodAFn)(JNIEnv*, jclass, jmethodID, const jvalue*);
+typedef unsigned char (*ExceptionCheckFn)(JNIEnv*);
+typedef void (*ExceptionFn)(JNIEnv*);  // ExceptionDescribe 16, ExceptionClear 17
+static jclass reload;
+static volatile int called_java, loaded;
+static void* load_again(void* arg) {
+  JavaVM* vm = arg;
+  JNIEnv* env = NULL;
+  if (((jint(*)(JavaVM*, JNIEnv**, void*))(*vm)[4])(vm, &env, NULL) != 0) return NULL;  // AttachCurrentThread
+  jmethodID again = ((GetMethodIDFn)(*env)[113])(env, reload, "again", "()V");         // GetStaticMethodID
+  called_java = again != NULL;
+  long after_load = 0;
+  if (again) {
+    ((CallStaticVoidMethodAFn)(*env)[143])(env, reload, again, NULL);
+    after_load = loaded;
+  }
+  if (((ExceptionCheckFn)(*env)[228])(env)) {
+    after_load = -1;
+    ((ExceptionFn)(*env)[16])(env);
+    ((ExceptionFn)(*env)[17])(env);
+  }
+  ((jint(*)(JavaVM*))(*vm)[5])(vm);  // DetachCurrentThread
+  return (void*)after_load;
+}
+static int thread_check(JavaVM* vm, JNIEnv* env) {
+  jclass found = ((FindClassFn)(*env)[6])(env, "com/anyandroid/samples/nativelib/Reload");
+  reload = found ? ((NewGlobalRefFn)(*env)[21])(env, found) : NULL;
+  if (!reload || pthread_create(&reload_thread, NULL, load_again, vm) != 0) return -1;
+  for (int i = 0; i < 3000 && !called_java; ++i) usleep(1000);
+  return called_java;
+}
+
 jint JNI_OnLoad(JavaVM* vm, void* reserved) {
   JNIEnv* env = NULL;
   if (((GetEnvFn)(*vm)[6])(vm, (void**)&env, JNI_VERSION_1_6) != 0) return JNI_ERR;
@@ -334,5 +377,8 @@ jint JNI_OnLoad(JavaVM* vm, void* reserved) {
   }
   __android_log_print(ANDROID_LOG_INFO, "native-lib", "AF_UNIX : %d", unix_check());
   __android_log_print(ANDROID_LOG_INFO, "native-lib", "fichiers et répertoires : %d", files_check());
+  __android_log_print(ANDROID_LOG_INFO, "native-lib", "fil lancé par JNI_OnLoad : %d", thread_check(vm, env));
+  usleep(50000);  // for its System.load to come before the end
+  loaded = 1;
   return JNI_VERSION_1_6;
 }
