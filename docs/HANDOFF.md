@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j5                               # 236 suites, environ 24 min ; rien d'autre sur la machine
+ctest -j5                               # 246 suites, environ 24 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -301,7 +301,11 @@ test automatique.
 | Son natif | `libOpenSLES` (lecteur sur file de tampons) et `libaaudio` (écriture et rappels), x86_64 et arm64 | e2e `process-native-sound`, `-arm64` ; tests `opensles_*`, `aaudio_*` |
 | Plantage | « FATAL EXCEPTION », processus tué, écran d'en dessous relancé avec son état | e2e `process-crash*` |
 | Langue et fuseau | ceux de Windows avec `--window`, ou `--locale` et `--timezone` | e2e `process-region*` ; à la main sur un Windows français |
-| `libmediandk` | `AMediaFormat`, `AMediaExtractor`, `AMediaCodec` (synchrone et par rappels) pour les `.so` x86_64 et arm64 | e2e `process-native-media`, `-arm64` ; tests `mediandk_*` |
+| Identité partagée | `android:sharedUserId` : uid, permissions, données et processus communs, signatures vérifiées | e2e `process-shared-user` |
+| Volumes | flux, muet, touches, sonnerie, mode d'appel, appliqués au son de tous les processus et gardés | e2e `process-volume`, `-restart`, `process-loudness` |
+| Barres du système | masquées et remontrées par l'application ; absentes par défaut (`/data/system/system_bars`) | e2e `process-system-bars*` |
+| Réseau du PC | adresses, routes, DNS, perte et retour, page de connexion, tâches qui exigent un réseau | e2e `process-connectivity`, `process-job-network` |
+| `libmediandk` | `AMediaFormat`, `AMediaExtractor`, `AMediaCodec` (synchrone et par rappels), `AMediaMuxer` (MP4) pour les `.so` x86_64 et arm64 | e2e `process-native-media`, `-arm64` ; tests `mediandk_*` |
 | OpenGL ES (ADR-014) | EGL10, EGL14, GLES 2.0 et 3.0, `GLUtils`, `SurfaceView` ; `libEGL`, `libGLESv2`, `ANativeWindow` natifs | e2e `process-gl-triangle`, `-texture`, `-egl14`, `-native`, `-native-arm64` |
 | `NativeActivity` | application sans code Java : fenêtre, `AInputQueue`, `ALooper_pollOnce`, `AAssetManager`, `AConfiguration`, état gardé à la rotation | e2e `process-native-activity`, `-arm64` |
 | Affichage | matrices des couches (`SurfaceView.setFixedSize`), activité visible sous une activité translucide, région transparente, images dans l'ordre, couches et images d'une fenêtre fermée rendues | e2e `process-permission-dialog`, `process-gl-*`, `process-nav-layers` |
@@ -309,9 +313,9 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **236 suites** en configuration complète (230 e2e) et **474 tests unitaires**. La CI
+- `main` compte **246 suites** en configuration complète (240 e2e) et **488 tests unitaires**. La CI
   Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **Dernière campagne** (`ctest -j5`) : 236 sur 236 le 28 décembre, 1240,41 s (`-j6`). Les deux d'avant, le même jour : 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
+- **Dernière campagne** (`ctest -j6`) : 246 sur 246 le 28 décembre, 1251,10 s. Celles d'avant, le même jour : 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
   références : `host-services`, `host-platform` s'il y est sondé, et `host-probe`, qui les liste tous.
 - `process-gmscore-add-account-single-process` a échoué une fois le 25 décembre, cause inconnue ; vert depuis.
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
@@ -370,7 +374,12 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
   liens et initialiseurs seulement, aucune de leurs fonctions n'a été appelée. Les fonctions de zlib, de
   `scanf` et de `regex.h` écrites pour elles ne sont appelées que par nos tests.
 - **`libmediandk`** : essayée avec nos échantillons et les tests unitaires, jamais par WebRTC ni un vrai
-  lecteur. Pas d'encodeur ni d'`AMediaMuxer`.
+  lecteur. Pas d'encodeur. `AMediaMuxer` n'a que des tests unitaires.
+- **Réseau du PC** : les applications en suivent les changements, prouvé sur un réseau simulé (`AA_HOST_NETWORK`,
+  `host_network.cpp`). Une vraie coupure n'a jamais été essayée : il faut le propriétaire pour débrancher.
+- **Volumes** : lus dans le son mélangé, jamais écoutés à l'oreille ni comparés à un téléphone.
+- **Mémoire partagée entre processus** : nomme-la d'après le fichier (SQLite, `mapping_base`) ou l'appareil
+  (`device_process_id`), jamais d'après `host_area()`, qui est le dossier d'**un** paquet : deux paquets n'auraient pas la même.
 - **Son natif** : vérifié sur les échantillons du mélangeur, jamais écouté sur une vraie sortie ni essayé avec un vrai
   jeu (Oboe, FMOD). La réduction de plus de deux canaux n'a pas été comparée à `audio_utils`.
 - **Vidéo sur une `Surface`** : essayée avec nos échantillons seulement (H.264 8 bits), jamais avec un vrai lecteur
@@ -471,7 +480,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 
 ### 8.6 Relevé antérieur (octobre à mi-décembre) et étiquettes
 
-Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x1154**.
+Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x1155**.
 
 - G0-G2 : runtime Dalvik complet, threads, GC, JNI, libcore d'AOSP réelle, VFS, images.
 - G3/J0-J2 : DEX d'hôte (javac + D8), `ServiceManager` local, vrais `PathClassLoader`.
@@ -550,7 +559,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 UnixNativeDispatcher), 0x112D interpolateurs natifs de HWUI (`NativeInterpolatorFactory`), 0x112E
 ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`, 0x1130 connexions SQLite, 0x1131 instructions SQLite, 0x1132
 `CursorWindow`, 0x1133 `VelocityTracker`, 0x1134 `MediaPlayer`, 0x1135 analyseurs Expat (`ExpatParser`), 0x1136 jeux d'attributs Expat. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
-(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL, 0x1141 `BitmapRegionDecoder`, 0x1142 `SurfaceTexture`, 0x1143 `AnimatedImageDrawable`, 0x1144 `Movie`, 0x1145 `Picture`, 0x1146 `PathIterator`, 0x1147 `RenderEffect`, 0x1148 `RenderNodeAnimator`, 0x1149 axes des polices variables, 0x114A archives de `StrictJarFile`, 0x114B leurs parcours, 0x114C `HardwareBuffer`, 0x114D `EGLImage`, 0x114E `MediaMetadataRetriever`, 0x114F `ToneGenerator`, 0x1150 `ImageReader`, 0x1151 ses images, 0x1152 `ImageWriter`, 0x1153 ses images. **Suivante : 0x1154.**
+(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL, 0x1141 `BitmapRegionDecoder`, 0x1142 `SurfaceTexture`, 0x1143 `AnimatedImageDrawable`, 0x1144 `Movie`, 0x1145 `Picture`, 0x1146 `PathIterator`, 0x1147 `RenderEffect`, 0x1148 `RenderNodeAnimator`, 0x1149 axes des polices variables, 0x114A archives de `StrictJarFile`, 0x114B leurs parcours, 0x114C `HardwareBuffer`, 0x114D `EGLImage`, 0x114E `MediaMetadataRetriever`, 0x114F `ToneGenerator`, 0x1150 `ImageReader`, 0x1151 ses images, 0x1152 `ImageWriter`, 0x1153 ses images, 0x1154 `MediaMuxer`. **Suivante : 0x1155.**
 
 ## 9. Prochaines étapes, dans l'ordre
 

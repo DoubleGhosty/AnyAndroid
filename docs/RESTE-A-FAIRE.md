@@ -19,8 +19,8 @@ qu'il doit accepter, ou une décision qui lui revient.
 | G2 libcore AOSP | 100 % | fait (0 native manquante) |
 | G3 framework.jar, application AOSP | 100 % | fait (DeskClock, Calendar, Settings…) |
 | G4 Couche native ELF | 95 % | le reste de `libandroid` et de `libmediandk`, un vrai `dlclose`, un espace de noms par chargeur de classes |
-| G5 microG puis GApps | 66 % | critère de l'ADR-002 rempli le 28 décembre (**notification FCM reçue**) ; restent la solidité (Gemini, Maps et YouTube avec un compte, mises à jour et désinstallation), les services incomplets, les écarts entre processus |
-| **Total pondéré** | **≈ 91 %** | |
+| G5 microG puis GApps | 68 % | critère de l'ADR-002 rempli le 28 décembre (**notification FCM reçue**) ; restent la solidité (Gemini, Maps et YouTube avec un compte, mises à jour et désinstallation), les services incomplets, les écarts entre processus |
+| **Total pondéré** | **≈ 92 %** | |
 
 Le but (README, STATUS) : un APK s'ouvre comme un programme Windows ordinaire, dans sa fenêtre,
 sans machine virtuelle ni émulateur, Google Play Services compris. Les pourcentages mesurent le
@@ -109,7 +109,7 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
   `AChoreographer` et `ASensorManager` (sans capteur) depuis le 24 décembre ; les
   polices, `AHardwareBuffer` et les petites familles depuis le 28 ; il lui manque surtout `ASurfaceControl`. `libmediandk` a
   `AMediaFormat`, `AMediaCodec` et `AMediaExtractor` depuis le même jour, et la sortie vers une `Surface` depuis le
-  25 décembre ; `AImageReader` depuis le 28 ; il lui manque les encodeurs, `AMediaMuxer`, `AMediaCrypto` et `AMediaDrm`. Relevé du
+  25 décembre ; `AImageReader` et `AMediaMuxer` depuis le 28 ; il lui manque les encodeurs, `AMediaCrypto` et `AMediaDrm`. Relevé du
   24 décembre : CameraX, Mapbox, OpenCV et WebRTC se chargent ; il manque `libdataloader.so` à une
   bibliothèque du Play Store.
 - *Comment* : `runtime/bionic/jnigraphics.cpp` et `looper.cpp` servent de modèles ;
@@ -170,8 +170,8 @@ le projet Firebase du propriétaire (STATUS, « Un message Cloud Messaging reçu
 fermée, les messages de données en grand nombre, la durée. *Effort* : S. *Utilisateur* : oui, pour l'envoi.
 
 **Connexion MCS persistante.** Le heartbeat de 300 s est vu. Pas vérifiés : la tenue sur des
-heures, la reconnexion quand l'hôte perd le réseau. `ConnectivityService` ne suit ni les adresses,
-ni les routes, ni la perte du réseau de l'hôte. Une alarme ne se déclenche que tant qu'AnyAndroid
+heures, la reconnexion de GmsCore quand le PC perd puis retrouve le réseau (`ConnectivityService` le
+dit aux applications depuis le 28 décembre ; une vraie coupure n'a pas été essayée). Une alarme ne se déclenche que tant qu'AnyAndroid
 tourne (`AlarmService`). *Effort* : M. *Utilisateur* : non (réseau seulement).
 
 **Play Integrity, SafetyNet, DroidGuard.** Garde-fou de l'ADR-002 §5 : aucun contournement, aucune
@@ -183,11 +183,13 @@ honnêtement (`__progname` lui est déjà fourni) et dire dans le README quel ve
 **Applications Google.** Gmail montre les messages du compte (27 décembre, à la main avec le propriétaire ; ni envoi ni
 pièce jointe essayés). Maps et YouTube marchent sans compte (28 décembre, à la main ; STATUS, « Google Maps et YouTube »).
 *Manque* : leur compte ; dans Maps, itinéraires et position ; dans YouTube, le son écouté et le plein écran. Appels de
-service encore sans réponse dans YouTube : spatialisation et volume sonore (`AudioService`), `updateRequestedVisibleTypes`
-(barres du système), `getImeTrackerService`, `startWatchingActive` (`appops`), `getHistoricalProcessStartReasons`,
-`requestPackageChecksums`. *Effort* : S à M. *Utilisateur* : un compte.
+service encore sans réponse dans YouTube : `startWatchingActive` (`appops`), `getHistoricalProcessStartReasons`,
+`requestPackageChecksums` (volumes, spatialisation, barres du système et suivi du clavier répondent depuis le 28 décembre ;
+YouTube n'a pas été relancé depuis). *Effort* : S à M. *Utilisateur* : un compte.
 
-**Services récents, écarts connus.** Sessions multimédias : touches de volume, écouteurs de notifications, media2. Octrois
+**Services récents, écarts connus.** Sessions multimédias : appui long, écouteurs de notifications, media2.
+Volumes : « Ne pas déranger », panneau du volume, sorties autres que le haut-parleur. Barres du système : rien ne les dessine
+(SystemUI). Identité partagée : pas de migration vers une identité propre. Octrois
 d'URI persistants (`uri_grants`). Visibilité des paquets : aucun filtre. Trafic et batterie : aucune mesure dans le temps.
 Heure et fuseau : seulement ceux de Windows. `blob_store` absent. *Effort* : M.
 *Utilisateur* : non.
@@ -223,8 +225,8 @@ aussi), M4A, ADTS, MP3, Ogg (Vorbis, Opus), WAV, FLAC, Matroska et WebM (e2e `ho
 `process-native-video*`), celle de `MediaPlayer` et de `VideoView` aussi (e2e `process-video-view`,
 `process-media-player-video`). Restent : MPEG-2 TS, le décodage au fil de l'eau, la vitesse de lecture et les
 sous-titres de `MediaPlayer`, ses flux réseau, les encodeurs, VP8/VP9,
-AV1, HEVC, `VolumeShaper`, les effets. `MediaMetadataRetriever`, `ToneGenerator`, `ImageReader` et `ImageWriter` marchent depuis le
-28 décembre. Classes de `android.media` encore sans code natif : `MediaMuxer`,
+AV1, HEVC, `VolumeShaper`, les effets. `MediaMetadataRetriever`, `ToneGenerator`, `ImageReader`, `ImageWriter` et `MediaMuxer` (MP4) marchent depuis le
+28 décembre. Classes de `android.media` encore sans code natif :
 `AudioEffect`, `Visualizer`, `MediaSync`, `MediaDrm`,
 `MediaCrypto`, `JetPlayer`, `MediaRecorder`. *Comment* : Media Foundation de Windows, ou libvpx
 et dav1d. *Effort* : L à XL.
