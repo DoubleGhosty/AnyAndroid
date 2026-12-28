@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <deque>
 #include <memory>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -37,6 +38,25 @@
 #include "framework-bridge/media_picture.h"
 #include "media_test.h"
 #include "test.h"
+
+// libvpx's motion compensation: the versions in C and those of x86 processors (vpx_dsp_rtcd.h).
+extern "C" {
+typedef int16_t Taps[8];
+extern const Taps* vp9_filter_kernels[5];
+void vpx_dsp_rtcd(void);
+typedef void Convolve(const uint8_t*, ptrdiff_t, uint8_t*, ptrdiff_t, const Taps*, int, int, int, int, int, int);
+typedef void HighConvolve(const uint16_t*, ptrdiff_t, uint16_t*, ptrdiff_t, const Taps*, int, int, int, int, int, int, int);
+#define VERSIONS(name) \
+  Convolve vpx_convolve8_##name##c, vpx_convolve8_##name##ssse3, vpx_convolve8_##name##avx2; \
+  HighConvolve vpx_highbd_convolve8_##name##c, vpx_highbd_convolve8_##name##avx2;
+VERSIONS()
+VERSIONS(avg_)
+VERSIONS(horiz_)
+VERSIONS(vert_)
+VERSIONS(avg_horiz_)
+VERSIONS(avg_vert_)
+#undef VERSIONS
+}
 
 using namespace media_test;
 using bridge::media::kFlagCodecConfig;
@@ -409,4 +429,58 @@ TEST(media_video_input_size) {
   CHECK_EQ(bridge::media::input_buffer_size(c, 0), 60 * 34 * 3072);
   c.width = c.height = INT32_MAX;  // the format's word is not trusted
   CHECK_EQ(bridge::media::input_buffer_size(c, 0), 64 * 64 * 3072);
+}
+
+// Some of their filters are ours (third_party/libvpx/config/x86_64/subpixel_x86.c): every filter, position and size
+// gives what the C version gives, on random and on extreme pixels.
+TEST(media_video_filters) {
+#define VERSIONS(name) \
+  {vpx_convolve8_##name##c, vpx_convolve8_##name##ssse3, vpx_convolve8_##name##avx2, vpx_highbd_convolve8_##name##c, vpx_highbd_convolve8_##name##avx2}
+  const struct {
+    Convolve *plain, *ssse3, *avx2;
+    HighConvolve *high, *high_avx2;
+  } kKinds[] = {VERSIONS(), VERSIONS(avg_), VERSIONS(horiz_), VERSIONS(vert_), VERSIONS(avg_horiz_), VERSIONS(avg_vert_)};
+#undef VERSIONS
+  const bool avx2 = __builtin_cpu_supports("avx2");
+  if (!__builtin_cpu_supports("ssse3")) return;
+  vpx_dsp_rtcd();  // the C version of two directions calls the others through it
+  constexpr int kStride = 96, kRows = 80, kAt = 8 * kStride + 8;
+  std::minstd_rand noise(9);
+  std::vector<uint8_t> in(kStride * kRows), before(in.size());
+  std::vector<uint16_t> high_in(in.size()), high_before(in.size());
+  int compared = 0;
+  for (int turn = 0; turn < 2; ++turn) {
+    for (size_t i = 0; i < in.size(); ++i) {
+      in[i] = turn ? uint8_t(noise() % 2 * 255) : uint8_t(noise() >> 8);
+      before[i] = uint8_t(noise() >> 8);
+      high_in[i] = turn ? uint16_t(noise() % 2 * 1023) : uint16_t(noise() >> 8 & 1023);
+      high_before[i] = uint16_t(noise() >> 8 & 1023);
+    }
+    for (const auto& kind : kKinds) {
+      for (const Taps* filter : vp9_filter_kernels) {
+        for (int at = 1; at < 16; ++at) {
+          for (const auto& [w, h] : {std::pair{4, 4}, {4, 8}, {8, 4}, {8, 16}, {16, 8}, {32, 32}, {64, 64}}) {
+            const auto run = [&](Convolve* f) {
+              std::vector<uint8_t> out = before;
+              f(in.data() + kAt, kStride, out.data() + kAt, kStride, filter, at, 16, 16 - at, 16, w, h);
+              return out;
+            };
+            const auto run_high = [&](HighConvolve* f) {
+              std::vector<uint16_t> out = high_before;
+              f(high_in.data() + kAt, kStride, out.data() + kAt, kStride, filter, at, 16, 16 - at, 16, w, h, 10);
+              return out;
+            };
+            const std::vector<uint8_t> expected = run(kind.plain);
+            CHECK(run(kind.ssse3) == expected);
+            if (avx2) {
+              CHECK(run(kind.avx2) == expected);
+              CHECK(run_high(kind.high_avx2) == run_high(kind.high));
+            }
+            ++compared;
+          }
+        }
+      }
+    }
+  }
+  CHECK_EQ(compared, 2 * 6 * 5 * 15 * 7);
 }

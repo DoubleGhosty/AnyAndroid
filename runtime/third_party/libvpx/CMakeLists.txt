@@ -1,8 +1,9 @@
 # The VP8 and VP9 decoders of libvpx, AOSP's copy (external/libvpx, android-17.0.0_r1; BSD: see LICENSE),
-# in its generic configuration (config/generic: C only). What the encoders alone use is not here.
+# with what it has of x86 code in C (config/x86_64, see README.md). What the encoders alone use is not here.
 # framework-bridge/media_vpx_decoder.cpp calls it as C2SoftVpxDec does.
 # Third-party code: built without the project's warning flags (and -Werror).
 add_library(aa_vpx STATIC
+  config/x86_64/subpixel_x86.c
   vp8/common/alloccommon.c
   vp8/common/dequantize.c
   vp8/common/entropy.c
@@ -51,6 +52,10 @@ add_library(aa_vpx STATIC
   vp9/common/vp9_seg_common.c
   vp9/common/vp9_thread_common.c
   vp9/common/vp9_tile_common.c
+  vp9/common/x86/vp9_highbd_iht16x16_add_sse4.c
+  vp9/common/x86/vp9_highbd_iht4x4_add_sse4.c
+  vp9/common/x86/vp9_highbd_iht8x8_add_sse4.c
+  vp9/common/x86/vp9_idct_intrin_sse2.c
   vp9/decoder/vp9_decodeframe.c
   vp9/decoder/vp9_decodemv.c
   vp9/decoder/vp9_decoder.c
@@ -69,6 +74,25 @@ add_library(aa_vpx STATIC
   vpx_dsp/prob.c
   vpx_dsp/vpx_convolve.c
   vpx_dsp/vpx_dsp_rtcd.c
+  vpx_dsp/x86/highbd_convolve_avx2.c
+  vpx_dsp/x86/highbd_idct16x16_add_sse2.c
+  vpx_dsp/x86/highbd_idct16x16_add_sse4.c
+  vpx_dsp/x86/highbd_idct32x32_add_sse2.c
+  vpx_dsp/x86/highbd_idct32x32_add_sse4.c
+  vpx_dsp/x86/highbd_idct4x4_add_sse2.c
+  vpx_dsp/x86/highbd_idct4x4_add_sse4.c
+  vpx_dsp/x86/highbd_idct8x8_add_sse2.c
+  vpx_dsp/x86/highbd_idct8x8_add_sse4.c
+  vpx_dsp/x86/highbd_intrapred_intrin_sse2.c
+  vpx_dsp/x86/highbd_intrapred_intrin_ssse3.c
+  vpx_dsp/x86/highbd_loopfilter_sse2.c
+  vpx_dsp/x86/inv_txfm_avx2.c
+  vpx_dsp/x86/inv_txfm_sse2.c
+  vpx_dsp/x86/inv_txfm_ssse3.c
+  vpx_dsp/x86/loopfilter_avx2.c
+  vpx_dsp/x86/loopfilter_sse2.c
+  vpx_dsp/x86/vpx_subpixel_8t_intrin_avx2.c
+  vpx_dsp/x86/vpx_subpixel_8t_intrin_ssse3.c
   vpx_mem/vpx_mem.c
   vpx_scale/generic/yv12config.c
   vpx_scale/generic/yv12extend.c
@@ -78,7 +102,34 @@ add_library(aa_vpx STATIC
 target_compile_definitions(aa_vpx PRIVATE NDEBUG)
 # Android builds all its C with -ftrivial-auto-var-init=zero.
 target_compile_options(aa_vpx PRIVATE -O3 -ftrivial-auto-var-init=zero)
-target_include_directories(aa_vpx PRIVATE config/generic)
+target_include_directories(aa_vpx PRIVATE config/x86_64)
+# As in Android.bp; which one runs is chosen by the processor (*_rtcd.h).
+set_source_files_properties(
+  config/x86_64/subpixel_x86.c
+  vpx_dsp/x86/highbd_intrapred_intrin_ssse3.c
+  vpx_dsp/x86/inv_txfm_ssse3.c
+  vpx_dsp/x86/vpx_subpixel_8t_intrin_ssse3.c
+  PROPERTIES COMPILE_OPTIONS -mssse3)
+set_source_files_properties(
+  vp9/common/x86/vp9_highbd_iht16x16_add_sse4.c
+  vp9/common/x86/vp9_highbd_iht4x4_add_sse4.c
+  vp9/common/x86/vp9_highbd_iht8x8_add_sse4.c
+  vpx_dsp/x86/highbd_idct16x16_add_sse4.c
+  vpx_dsp/x86/highbd_idct32x32_add_sse4.c
+  vpx_dsp/x86/highbd_idct4x4_add_sse4.c
+  vpx_dsp/x86/highbd_idct8x8_add_sse4.c
+  PROPERTIES COMPILE_OPTIONS -msse4.1)
+set(avx2 -mavx2)
+if(WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+  # GCC does not align the stack to 32 bytes on Windows (GCC bug 54412): unaligned moves, as fast.
+  list(APPEND avx2 -Wa,-muse-unaligned-vector-move)
+endif()
+set_source_files_properties(
+  vpx_dsp/x86/highbd_convolve_avx2.c
+  vpx_dsp/x86/inv_txfm_avx2.c
+  vpx_dsp/x86/loopfilter_avx2.c
+  vpx_dsp/x86/vpx_subpixel_8t_intrin_avx2.c
+  PROPERTIES COMPILE_OPTIONS "${avx2}")
 target_include_directories(aa_vpx SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if(WIN32)
   target_link_libraries(aa_vpx PRIVATE pthread)

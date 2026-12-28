@@ -59,6 +59,11 @@ endif()
 add_test(NAME unit COMMAND aa_unit_tests)
 # No test opens the host's microphone (audio_capture.h); run_check.cmake says the same to the others.
 set_tests_properties(unit PROPERTIES ENVIRONMENT "AA_HOST_MICROPHONE=none")
+# The same pictures on a processor without AVX2, and by libvpx's C code alone (vpx_ports/x86.h: MMX to SSE4.1, nothing).
+foreach(caps 0x3f 0)
+  add_test(NAME unit-video-${caps} COMMAND aa_unit_tests media_video)
+  set_tests_properties(unit-video-${caps} PROPERTIES ENVIRONMENT "AA_HOST_MICROPHONE=none;VPX_SIMD_CAPS=${caps}")
+endforeach()
 # Every HandleTable has its own kind tag (framework-bridge/handles.h).
 add_test(NAME handle-kinds COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
   -P ${CMAKE_CURRENT_SOURCE_DIR}/check_handle_kinds.cmake)
