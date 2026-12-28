@@ -17,7 +17,7 @@ volumes de stockage : Internal shared storage /storage/emulated/0, principal tru
 capteurs : capteurs 0, accéléromètre null, écoute false
 DRM : moteurs [], gère false, type d'objet 0, type d'origine «  », droits 1
 mémoire : total positif true, libre ≤ total true, disponible = libre true, tampons 0
-état du processus : [Name, State, Tgid, Pid, PPid, TracerPid, Uid, Gid, VmHWM, VmRSS, RssAnon, RssFile, RssShmem, VmSwap, Threads], nom amples.platform, pid juste true, résident positif true, uid 10000 ; ligne true 42 « un nom » S 7 1.5, trop de champs false, autre processus false
+état du processus : [Name, State, Tgid, Pid, PPid, TracerPid, Uid, Gid, Groups, VmHWM, VmRSS, RssAnon, RssFile, RssShmem, VmSwap, Threads], nom amples.platform, pid juste true, résident positif true, uid 10000 ; ligne true 42 « un nom » S 7 1.5, trop de champs false, autre processus false
 batterie : état connu true, courant inconnu, temps de charge restant -1, statistiques d'usage : SecurityException (Access denied, requires: android.permission.BATTERY_STATS)
 signatures : application aucune, com.android.settings 1 signature(s) (1 signataire(s)), sans drapeau aucune
 composants d'un paquet : .MainActivity .SyncService ; service désactivé : aucun, demandé quand même : .SyncService ; rétabli : .SyncService ; sans drapeau : aucun

@@ -177,20 +177,11 @@ int AA_SYSV bi_setreid(unsigned r, unsigned e) { return own(r) && own(e) ? 0 : f
 int AA_SYSV bi_setresid(unsigned r, unsigned e, unsigned s) { return own(r) && own(e) && own(s) ? 0 : fail(kEPERM); }
 int AA_SYSV bi_setfsid(unsigned) { return int(uid()); }  // the previous one, whatever the outcome
 
-// The supplementary groups the system gives an application with the INTERNET permission: inet,
-// everybody, its cache's group and the one all users' copies share (UserHandle.getCacheAppGid,
-// getSharedAppGid).
 int AA_SYSV bi_getgroups(int size, unsigned* list) {
-  constexpr unsigned kInet = 3003, kEverybody = 9997, kPerUser = 100000, kFirstApp = 10000, kLastApp = 19999;
-  unsigned groups[4] = {kInet, kEverybody};
-  int count = 2;
-  const unsigned app = uid() % kPerUser;
-  if (app >= kFirstApp && app <= kLastApp) {
-    groups[count++] = uid() - kFirstApp + 20000;
-    groups[count++] = app - kFirstApp + 50000;
-  }
+  const std::vector<uint32_t> groups = vfs::supplementary_groups();
+  const int count = int(groups.size());
   if (size < 0 || (size > 0 && size < count)) return fail(kEINVAL);
-  if (size > 0) std::copy_n(groups, count, list);
+  if (size > 0) std::copy(groups.begin(), groups.end(), list);
   return count;
 }
 int AA_SYSV bi_setgroups(size_t, const unsigned*) { return fail(kEPERM); }

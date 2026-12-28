@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <string>
@@ -1586,6 +1587,7 @@ TEST(vfs_process_status) {
   CHECK_EQ(value("Name"), std::string("com.example.app"));  // 15 bytes
   CHECK_EQ(v->readlink("/proc/self"), value("Pid"));
   CHECK_EQ(value("Tgid"), value("Pid"));
+  CHECK_EQ(value("Groups"), std::string("3003 9997 20000 50000 "));  // u0_a0
   CHECK(kilobytes("VmRSS") > 1000 && kilobytes("VmHWM") >= kilobytes("VmRSS"));
   CHECK_EQ(kilobytes("RssAnon") + kilobytes("RssFile"), kilobytes("VmRSS"));
   CHECK(std::stoul(value("Threads")) >= 1);
@@ -1593,6 +1595,34 @@ TEST(vfs_process_status) {
   CHECK(v->list("/proc") == (std::vector<std::string>{value("Pid"), "self"}));
   CHECK_EQ(vfs_errno([&] { v->write_file("/proc/self/status", bytes("x")); }), vfs::kEACCES);
   CHECK_EQ(vfs_errno([&] { v->read_file("/proc/1/status"); }), vfs::kENOENT);
+}
+
+TEST(vfs_launched_application_file) {
+  // The APK the first application was launched from, in another application's process: read where it is, never written.
+  vfs::LayoutOptions lo;
+  lo.data_root = fresh_dir("vfs-launched");
+  lo.package = "com.example.other";
+  lo.launched_package = "com.example.app";
+  lo.launched_apk = lo.data_root / path_from_utf8("Le mien, à moi.apk");
+  std::filesystem::create_directories(lo.data_root);
+  std::ofstream(lo.launched_apk, std::ios::binary) << "contenu";
+  auto v = vfs::make_android_vfs(lo);
+  const std::string apk = "/data/app/com.example.app/base.apk";
+  CHECK_EQ(str(v->read_file(apk)), std::string("contenu"));
+  const vfs::VStat st = v->stat(apk);
+  CHECK(st.type == vfs::NodeType::kFile && (st.mode & 0777) == 0644 && st.size == 7);
+  CHECK(v->list("/data/app/com.example.app") == (std::vector<std::string>{"base.apk"}));
+  CHECK_EQ(vfs_errno([&] { v->write_file(apk, bytes("x")); }), vfs::kEROFS);
+  CHECK_EQ(vfs_errno([&] { v->write_file("/data/app/com.example.app/x", bytes("x")); }), vfs::kEROFS);
+  CHECK_EQ(vfs_errno([&] { v->read_file("/data/app/com.example.app/x"); }), vfs::kENOENT);
+  CHECK_EQ(vfs_errno([&] { v->unlink(apk); }), vfs::kEROFS);
+  // Its own processes have it in memory.
+  lo.package = lo.launched_package;
+  lo.app_files["base.apk"] = std::make_shared<const std::vector<uint8_t>>(bytes("mémoire"));
+  CHECK_EQ(str(vfs::make_android_vfs(lo)->read_file(apk)), std::string("mémoire"));
+  lo.package = "com.example.other";
+  lo.launched_package = "../x";
+  CHECK_THROWS(vfs::make_android_vfs(lo), std::invalid_argument);
 }
 
 TEST(vfs_sandboxed_data_areas) {

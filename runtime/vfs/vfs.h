@@ -38,6 +38,11 @@ inline uint32_t& owner_uid() {
   return uid;
 }
 
+// The supplementary groups the system gives an application with the INTERNET permission: inet,
+// everybody, its cache's group and the one all users' copies share (UserHandle.getCacheAppGid,
+// getSharedAppGid).
+std::vector<uint32_t> supplementary_groups();
+
 
 // Linux errno values used by the VFS.
 enum : int32_t {
@@ -163,6 +168,8 @@ std::unique_ptr<Mount> alias_mount(std::shared_ptr<image::FileSystem> fs, const 
 // Read-only flat directory of files held in memory (`files` maps an entry
 // name to its bytes), such as an application's APK under /data/app/<package>.
 std::unique_ptr<Mount> memory_mount(std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> files);
+// The same of files of the host, read where they are (`files` maps an entry name to its host file).
+std::unique_ptr<Mount> host_files_mount(std::map<std::string, std::filesystem::path> files);
 // A host directory (created if needed). Writable unless read_only. unlink and
 // rename follow Linux even on open files: the name changes at once, open
 // descriptors keep the file they had.
@@ -344,6 +351,10 @@ struct LayoutOptions {
   // extracts them on a phone (x86_64, or arm64 for lib/arm64-v8a run by translation).
   std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> native_libs;
   std::string native_abi_dir = "x86_64";
+  // The application launched from a file of the host, which only its own processes hold in memory:
+  // the others find its APK too, /data/app/<package>/base.apk being any process's to read.
+  std::string launched_package;
+  std::filesystem::path launched_apk;
 };
 std::shared_ptr<Vfs> make_android_vfs(const LayoutOptions& options);
 // The same in two steps, for a process that learns later which application it is (exec

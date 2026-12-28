@@ -39,8 +39,8 @@ uint64_t threads_of_process() {
 
 // proc_pid_status (fs/proc/array.c, task_mmu.c), the lines Windows has figures for: the resident set is
 // the working set, its anonymous part the private working set, and what was committed for the process
-// alone but is not resident counts as swapped out. Absent: the signal masks, capabilities, seccomp and
-// supplementary groups.
+// alone but is not resident counts as swapped out. Absent: the signal masks, capabilities and
+// seccomp.
 std::string status_text() {
   PROCESS_MEMORY_COUNTERS_EX m{};
   m.cb = sizeof m;
@@ -68,6 +68,9 @@ std::string status_text() {
   line("TracerPid", IsDebuggerPresent() ? std::to_string(parent_pid()) : "0");
   line("Uid", ids);
   line("Gid", ids);
+  std::string groups;
+  for (uint32_t g : supplementary_groups()) groups += std::to_string(g) + " ";
+  line("Groups", groups);
   kilobytes("VmHWM", m.PeakWorkingSetSize / 1024);
   kilobytes("VmRSS", resident);
   kilobytes("RssAnon", anonymous);

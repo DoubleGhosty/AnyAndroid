@@ -466,7 +466,7 @@ int64_t host_mtime(const BY_HANDLE_FILE_INFORMATION& info) {  // in seconds sinc
 }
 #endif
 
-class HostFile final : public OpenFile {
+class HostFile : public OpenFile {
  public:
   HostFile(void* handle, bool readable, bool writable) : h_(handle), readable_(readable), writable_(writable) {}
   ~HostFile() override {
@@ -732,6 +732,77 @@ class AppStoragePolicy {
     return lower(c[0]) == "android" && (second == "data" || second == "obb");
   }
   std::string package_;
+};
+
+// Files of the host, read-only, as an image's: the same stat() by name and once open.
+class HostFilesMount final : public Mount {
+ public:
+  using Files = std::map<std::string, std::filesystem::path>;
+  explicit HostFilesMount(Files files) : files_(std::move(files)) {}
+
+  std::optional<VStat> lstat(const std::string& rel) override {
+    if (rel == "/") {
+      VStat v;
+      v.type = NodeType::kDirectory;
+      v.mode = kIfDir | 0755;
+      v.nlink = 2;
+      v.mtime = kImageTime;
+      v.ino = 1;
+      return v;
+    }
+    auto it = files_.find(rel.substr(1));
+    if (it == files_.end()) return std::nullopt;
+    std::error_code ec;
+    const uint64_t size = std::filesystem::file_size(it->second, ec);
+    if (ec) return std::nullopt;
+    return file_stat(size, 2 + uint64_t(std::distance(files_.begin(), it)));
+  }
+  std::string readlink(const std::string& rel) override { throw VfsError{lstat(rel) ? kEINVAL : kENOENT, rel}; }
+  std::vector<std::string> list(const std::string& rel) override {
+    if (rel != "/") throw VfsError{lstat(rel) ? kENOTDIR : kENOENT, rel};
+    std::vector<std::string> names;
+    for (const auto& [name, path] : files_) names.push_back(name);
+    return names;
+  }
+  std::unique_ptr<OpenFile> open(const std::string& rel, int32_t flags, uint32_t) override {
+    const std::optional<VStat> st = lstat(rel);
+    if (!st) throw VfsError{(flags & kO_CREAT) ? kEROFS : kENOENT, rel};
+    if (st->type == NodeType::kDirectory) {
+      if ((flags & kO_ACCMODE) != kO_RDONLY) throw VfsError{kEISDIR, rel};
+      return std::make_unique<ImageFile>(std::make_shared<const std::vector<uint8_t>>(), *st);
+    }
+    if ((flags & kO_ACCMODE) != kO_RDONLY || (flags & kO_TRUNC)) throw VfsError{kEROFS, rel};
+    if (flags & kO_DIRECTORY) throw VfsError{kENOTDIR, rel};
+#ifdef _WIN32
+    HANDLE h = CreateFileW(files_.at(rel.substr(1)).c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) throw VfsError{host_errno(GetLastError()), rel};
+    return std::make_unique<File>(h, *st);
+#else
+    throw VfsError{kEIO, rel};
+#endif
+  }
+
+ private:
+  class File final : public HostFile {
+   public:
+    File(void* handle, VStat st) : HostFile(handle, true, false), st_(st) {}
+    VStat stat() override { return st_; }
+
+   private:
+    VStat st_;
+  };
+  static VStat file_stat(uint64_t size, uint64_t ino) {
+    VStat v;
+    v.mode = kIfReg | 0644;
+    v.size = size;
+    v.mtime = kImageTime;
+    v.ino = ino;
+    return v;
+  }
+
+  Files files_;
 };
 
 class HostMount final : public Mount {
@@ -1353,6 +1424,9 @@ std::unique_ptr<Mount> memory_mount(std::map<std::string, std::shared_ptr<const 
   }
   return std::make_unique<MemoryMount>(std::move(files));
 }
+std::unique_ptr<Mount> host_files_mount(std::map<std::string, std::filesystem::path> files) {
+  return std::make_unique<HostFilesMount>(std::move(files));
+}
 std::unique_ptr<Mount> host_mount(const std::filesystem::path& dir, bool read_only) {
   return std::make_unique<HostMount>(dir, read_only);
 }
@@ -1971,12 +2045,19 @@ std::shared_ptr<Vfs> make_android_vfs(const LayoutOptions& o) {
   return vfs;
 }
 
-void mount_application(Vfs& vfs, const LayoutOptions& o) {
-  // The package name comes from the application's manifest and becomes a path
-  // component of the mounts below: only Java package names are accepted.
-  bool valid = !o.package.empty() && o.package.size() <= kMaxName;
+std::vector<uint32_t> supplementary_groups() {
+  constexpr uint32_t kInet = 3003, kEverybody = 9997, kPerUser = 100000, kFirstApp = 10000, kLastApp = 19999;
+  const uint32_t uid = owner_uid(), app = uid % kPerUser;
+  if (app < kFirstApp || app > kLastApp) return {kInet, kEverybody};
+  return {kInet, kEverybody, uid - kFirstApp + 20000, app - kFirstApp + 50000};
+}
+
+// A package name comes from an application's manifest and becomes a path component of the mounts
+// below: only Java package names are accepted.
+static bool is_package_name(const std::string& package) {
+  bool valid = !package.empty() && package.size() <= kMaxName;
   bool segment_start = true;
-  for (char c : o.package) {
+  for (char c : package) {
     bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
     bool digit = c >= '0' && c <= '9';
     if (c == '.') {
@@ -1987,7 +2068,11 @@ void mount_application(Vfs& vfs, const LayoutOptions& o) {
       segment_start = false;
     }
   }
-  if (!valid || segment_start) throw std::invalid_argument("nom de paquet invalide : " + o.package.substr(0, 64));
+  return valid && !segment_start;
+}
+
+void mount_application(Vfs& vfs, const LayoutOptions& o) {
+  if (!is_package_name(o.package)) throw std::invalid_argument("nom de paquet invalide : " + o.package.substr(0, 64));
   std::filesystem::path app = o.data_root / encode_host_name(o.package);
   // /data/app: the applications installed at run time (PackageInstallerService), shared by every
   // process of the device; the launched application's own files are a mount of their own below.
@@ -1998,6 +2083,12 @@ void mount_application(Vfs& vfs, const LayoutOptions& o) {
   vfs.mount("/data/app", host_mount(o.data_root / "app", false));
   if (!o.app_files.empty()) vfs.mount("/data/app/" + o.package, memory_mount(o.app_files));
   if (!o.native_libs.empty()) vfs.mount("/data/app/" + o.package + "/lib/" + o.native_abi_dir, memory_mount(o.native_libs));
+  if (!o.launched_apk.empty() && o.launched_package != o.package) {
+    if (!is_package_name(o.launched_package)) {
+      throw std::invalid_argument("nom de paquet invalide : " + o.launched_package.substr(0, 64));
+    }
+    vfs.mount("/data/app/" + o.launched_package, host_files_mount({{"base.apk", o.launched_apk}}));
+  }
   vfs.mount("/data/data/" + o.package, host_mount(app / "data", false));
   vfs.mount("/data/user/0/" + o.package, host_mount(app / "data", false));
   vfs.mount("/data/user_de/0/" + o.package, host_mount(app / "data_de", false));

@@ -194,7 +194,7 @@ bool parse_args(const std::vector<std::string>& argv, Args& a) {
                                                    "--get",       "--locale",   "--density", "--frame-out", "--title",
                                                    "--input", "--wall-clock", "--lib", "--call", "--process", "--binder-pipe",
                                                    "--uid", "--wall-clock-offset", "--push", "--apk", "--argv-hex",
-                                                   "--env-hex", "--dir", "--apex-cache", "--timezone"};
+                                                   "--env-hex", "--dir", "--apex-cache", "--timezone", "--launched-apk"};
   for (size_t i = 1; i < argv.size(); ++i) {
     const std::string& s = argv[i];
     if (a.command.empty() && !text::starts_with(s, "--")) {
@@ -879,8 +879,9 @@ fs::path host_dex_file(const Args& a) {
 }
 
 // How this process starts the others (ADR-011): the same executable and start-up, the same sandbox
-// (/data is shared by the processes of a phone), the same APK.
-void set_child_command(const Args& a, const std::string& file) {
+// (/data is shared by the processes of a phone), the same APK. `package`: the application's, when
+// `file` is an APK.
+void set_child_command(const Args& a, const std::string& file, const std::string& package) {
   auto& cfg = bridge::libcore_config();
   wchar_t exe[MAX_PATH * 4];
   DWORD n = GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe)));
@@ -906,8 +907,23 @@ void set_child_command(const Args& a, const std::string& file) {
   // The device's settings, the same for all its processes.
   if (!cfg.time_zone.empty()) option("--timezone", cfg.time_zone);
   if (!cfg.locale.empty()) option("--locale", cfg.locale);
+  // The processes of other applications read the APK this one was launched from (LayoutOptions).
+  if (a.has("--launched-apk")) {
+    option("--launched-apk", a.get("--launched-apk"));
+  } else if (!package.empty() && !text::starts_with(file, "image:") && !text::starts_with(file, "data:")) {
+    option("--launched-apk", package + "=" + path_utf8(fs::absolute(path_from_utf8(file))));
+  }
   // Prepared: none yet, its identity brings it.
   cfg.child_apk = file.empty() || text::starts_with(file, "image:") ? file : path_utf8(fs::absolute(path_from_utf8(file)));
+}
+
+// --launched-apk <package>=<host file>.
+void set_launched_apk(const Args& a, vfs::LayoutOptions& lo) {
+  const std::string value = a.get("--launched-apk");
+  const size_t equal = value.find('=');
+  if (equal == std::string::npos) return;
+  lo.launched_package = value.substr(0, equal);
+  lo.launched_apk = path_from_utf8(value.substr(equal + 1));
 }
 
 // The time zone and the language of the device: --timezone and --locale, else, for someone in front
@@ -967,7 +983,7 @@ int cmd_exec(const Args& a) {
   if (!prepared && !load_exec_app(a, file, a.has("--uid") ? std::stoi(a.get("--uid")) : -1, app)) return kUsage;
   if (a.has("--bootclasspath")) {
     try {
-      set_child_command(a, file);
+      set_child_command(a, file, app.apk ? app.package : "");
     } catch (const std::exception& e) {
       err("commande des processus de l'application : " + std::string(e.what()));
       return kUsage;
@@ -1082,6 +1098,7 @@ int cmd_exec(const Args& a) {
     lo.app_files["base.apk"] = app.bytes;
     lo.native_libs = app.native_libs;
     lo.native_abi_dir = app.native_abi_dir;
+    set_launched_apk(a, lo);
     // Who sees every application's own directory of the shared storage: the first process when
     // it is system_server only, and the providers of that storage.
     static const std::set<std::string> kStorageProviders = {
@@ -1942,6 +1959,7 @@ int cmd_elf_exec(const Args& a) {
     }
     lo.data_root = a.has("--data-dir") ? path_from_utf8(a.get("--data-dir")) : fs::temp_directory_path() / "AnyAndroid" / "appdata";
     if (a.has("--uid")) vfs::owner_uid() = uint32_t(std::stoi(a.get("--uid")));
+    set_launched_apk(a, lo);
     v = vfs::make_android_vfs(lo);
     if (a.has("--wall-clock-offset")) aa::clock::set_wall_clock_offset(std::stoll(a.get("--wall-clock-offset")));
     auto& cfg = bridge::libcore_config();
@@ -1949,7 +1967,7 @@ int cmd_elf_exec(const Args& a) {
     if (a.has("--uid")) cfg.uid = std::stoi(a.get("--uid"));
     cfg.time_zone = a.get("--timezone");
     cfg.locale = a.get("--locale");
-    set_child_command(a, a.get("--apk"));  // the programs it starts itself
+    set_child_command(a, a.get("--apk"), a.has("--apk") ? lo.package : "");  // the programs it starts itself
   } catch (const std::exception& e) {
     err("elf-exec : " + std::string(e.what()));
     return kUsage;
