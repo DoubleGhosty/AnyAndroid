@@ -45,6 +45,8 @@ public final class SharedUserProbe {
       }
       packages(app);
       data(app);
+      database(app);
+      sound(app);
     } catch (Throwable t) {
       while (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) t = t.getCause();
       System.out.println("identité : échec " + t);
@@ -94,6 +96,38 @@ public final class SharedUserProbe {
         + text(note(app, APART + ".notes", "write", APART, "à part chez lui")));
     System.out.println("identité : un relit : " + text(note(app, ONE + ".notes", "read", ONE, null)) + ", lit chez à part : "
         + text(note(app, ONE + ".notes", "read", APART, null)));
+  }
+
+  /** The locks of a database are its file's, not a package's: one writes in two's, which has to wait to write there too. */
+  private static void database(Object app) throws Exception {
+    Object context = Reflect.call(app, "createPackageContext", TWO, 0);
+    Object db = Class.forName("android.content.Context").getMethod("openOrCreateDatabase", String.class, int.class,
+        Class.forName("android.database.sqlite.SQLiteDatabase$CursorFactory")).invoke(context, "notes.db", 0, null);
+    Reflect.call(db, "execSQL", "CREATE TABLE note (x)");
+    Reflect.call(db, "beginTransaction");
+    Reflect.call(db, "execSQL", "INSERT INTO note VALUES (1)");
+    String during = text(note(app, TWO + ".notes", "insert", TWO, null));
+    Reflect.call(db, "setTransactionSuccessful");
+    Reflect.call(db, "endTransaction");
+    String after = text(note(app, TWO + ".notes", "insert", TWO, null));
+    Object count = Class.forName("android.database.DatabaseUtils").getMethod("queryNumEntries", db.getClass(), String.class)
+        .invoke(null, db, "note");
+    Reflect.call(db, "close");
+    System.out.println("identité : base de deux, un y écrit, deux pendant ce temps : " + during + ", puis : ligne " + after + " sur " + count);
+  }
+
+  /** The volumes are the device's, not a package's: the sound of another package is known to system_server, and follows them. */
+  private static void sound(Object app) throws Exception {
+    Object audio = Reflect.call(app, "getSystemService", "audio");
+    boolean before = (Boolean) Reflect.call(audio, "isMusicActive");
+    String started = text(note(app, APART + ".notes", "tone", APART, null));
+    boolean active = false;
+    for (int i = 0; i < 100 && !active; i++) {
+      Thread.sleep(100);
+      active = (Boolean) Reflect.call(audio, "isMusicActive");
+    }
+    System.out.println("identité : musique jouée par à part, avant " + before + ", commencée " + started + ", entendue par l'appareil "
+        + active);
   }
 
   private static Object note(Object app, String authority, String method, String packageName, String note) throws Exception {

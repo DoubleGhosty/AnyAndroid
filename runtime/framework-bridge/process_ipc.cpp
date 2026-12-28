@@ -21,6 +21,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <charconv>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -34,6 +35,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -267,6 +269,9 @@ State& state() {
 }
 
 DWORD self_pid() { return GetCurrentProcessId(); }
+
+// A child's pipe: this, the pid of the process that started it, "-" and a number (create_process).
+constexpr std::string_view kPipePrefix = "\\\\.\\pipe\\anyandroid-";
 bool is_child() { return !libcore_config().binder_pipe.empty(); }
 
 // The identity of the transaction the current thread executes.
@@ -930,7 +935,7 @@ void discard(const Started& s) {
 std::optional<Started> create_process(const std::wstring& executable, const std::vector<std::string>& options,
                                       const std::wstring& rest, DWORD priority, std::string& error) {
   static std::atomic<uint32_t> counter{0};
-  std::wstring wpipe = text::to_wide("\\\\.\\pipe\\anyandroid-" + std::to_string(self_pid()) + "-" + std::to_string(++counter));
+  std::wstring wpipe = text::to_wide(std::string(kPipePrefix) + std::to_string(self_pid()) + "-" + std::to_string(++counter));
   Started s;
   s.pipe = CreateNamedPipeW(wpipe.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
                             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 1 << 16,
@@ -1070,6 +1075,14 @@ HANDLE open_parent_pipe() {
 }
 
 }  // namespace
+
+uint32_t device_process_id() {
+  // The first process starts all the others (link_to).
+  const std::string_view pipe = libcore_config().binder_pipe;
+  uint32_t pid = 0;
+  if (pipe.starts_with(kPipePrefix)) std::from_chars(pipe.data() + kPipePrefix.size(), pipe.data() + pipe.size(), pid);
+  return pid != 0 ? pid : self_pid();
+}
 
 void prepare_process() {
   const LibcoreConfig& cfg = libcore_config();

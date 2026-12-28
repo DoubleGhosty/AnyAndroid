@@ -48,4 +48,6 @@ processus attaché : com.anyandroid.samples.sharing.apart (un autre processus Wi
 application : android.app.Application
 identité : à part lit chez un : FileNotFoundException, écrit : FileNotFoundException, lit chez deux : FileNotFoundException, écrit chez lui : à part chez lui
 identité : un relit : deux chez un, lit chez à part : FileNotFoundException
+identité : base de deux, un y écrit, deux pendant ce temps : SQLiteDatabaseLockedException, puis : ligne 2 sur 2
+identité : musique jouée par à part, avant false, commencée true, entendue par l'appareil true
 boucle principale quittée

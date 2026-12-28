@@ -150,6 +150,9 @@ struct LibcoreConfig {
 // In the first process: starts one, in the background; the first application process asked for
 // takes it. libcore_config().child_executable and child_options must be set.
 void prepare_process();
+// The first process of the device this one belongs to (system_server), itself for that one: what the memory shared by all
+// of them, whatever their package, is named after. Known before await_identity.
+uint32_t device_process_id();
 struct ProcessIdentity {
   std::string name;   // android:process
   std::string apk;    // as `exec` takes it

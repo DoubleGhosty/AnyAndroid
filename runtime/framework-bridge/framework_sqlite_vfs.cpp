@@ -99,9 +99,20 @@ std::unique_ptr<Mapping> map_named(const std::string& name, size_t size) {
   return m;
 }
 
-// The name of a database's mappings: the sandbox (its host directory) and the path, hashed
-// (FNV-1a), so that two AnyAndroid runs on other data directories never share them.
-std::string mapping_base(const std::string& path) {
+// The name of the mappings of an open database: its file's identity (os_unix.c's unixFileId, dev and ino), which is the
+// same for every process that opens it, by whatever path and of whatever package (android:sharedUserId, /sdcard). For a
+// file that is not one of the host's: the sandbox (its host directory) and the path, hashed (FNV-1a), so that two
+// AnyAndroid runs on other data directories never share them.
+std::string mapping_base(int32_t fd, const std::string& path) {
+  if (HANDLE file = static_cast<HANDLE>(libcore_vfs().open_file(fd)->host_handle())) {
+    FILE_ID_INFO id;
+    if (GetFileInformationByHandleEx(file, FileIdInfo, &id, sizeof id)) {
+      char buf[64];
+      int n = std::snprintf(buf, sizeof buf, "%016llx-", static_cast<unsigned long long>(id.VolumeSerialNumber));
+      for (BYTE b : id.FileId.Identifier) n += std::snprintf(buf + n, sizeof buf - size_t(n), "%02x", unsigned(b));
+      return std::string("Local\\anyandroid-sqlite-") + buf;
+    }
+  }
   std::string area;
   if (auto& v = libcore_config().vfs) {
     std::u8string u = v->host_area().u8string();
@@ -139,13 +150,13 @@ bool sweep_dead(LockTable* t) {
 // --- Shared memory of WAL mode (os_unix.c unixShmNode) ----------------------
 
 struct ShmNode {
-  std::string base;  // mapping_base of the database
+  std::string base;  // the name of the database's mappings
   std::vector<std::unique_ptr<Mapping>> regions;
   int region_size = 0;
   int refs = 0;
 };
 
-// The mappings of this process, by database path.
+// The mappings of this process, by name (mapping_base).
 struct TableRef {
   std::unique_ptr<Mapping> mapping;
   int refs = 0;
@@ -165,6 +176,7 @@ struct AaFile {
   sqlite3_file base;  // first: SQLite sees an AaFile as an sqlite3_file
   int32_t fd;
   std::string path;
+  std::string mappings;  // mapping_base, once needed: most files are never locked
   int level;
   bool delete_on_close;
   bool read_only;
@@ -176,12 +188,17 @@ struct AaFile {
 
 std::atomic<uint32_t> next_connection{1};
 
-// The lock table of the connection's database, mapped once per process and path.
+const std::string& mappings_of(AaFile* p) {
+  if (p->mappings.empty()) p->mappings = mapping_base(p->fd, p->path);
+  return p->mappings;
+}
+
+// The lock table of the connection's database, mapped once per process and file.
 LockTable* table_of(AaFile* p) {
   if (p->table) return p->table;
   std::lock_guard<std::mutex> guard(shared().lock);
-  TableRef& ref = shared().tables[p->path];
-  if (!ref.mapping) ref.mapping = map_named(mapping_base(p->path) + "-locks", sizeof(LockTable));
+  TableRef& ref = shared().tables[mappings_of(p)];
+  if (!ref.mapping) ref.mapping = map_named(p->mappings + "-locks", sizeof(LockTable));
   if (!ref.mapping) return nullptr;
   ref.refs++;
   p->table = static_cast<LockTable*>(ref.mapping->view);
@@ -233,11 +250,12 @@ int aa_close(sqlite3_file* f) {
       p->holder = nullptr;
     }
     std::lock_guard<std::mutex> guard(shared().lock);
-    auto it = shared().tables.find(p->path);
+    auto it = shared().tables.find(p->mappings);
     if (it != shared().tables.end() && --it->second.refs == 0) shared().tables.erase(it);
     p->table = nullptr;
   }
   p->path.~basic_string();
+  p->mappings.~basic_string();
   p->shm.~shared_ptr();
   return SQLITE_OK;
 }
@@ -397,10 +415,10 @@ int aa_shm_map(sqlite3_file* f, int region, int size, int extend, void volatile*
   auto* p = reinterpret_cast<AaFile*>(f);
   std::lock_guard<std::mutex> guard(shared().lock);
   if (!p->shm) {
-    auto& node = shared().shm[p->path];
+    auto& node = shared().shm[mappings_of(p)];
     if (!node) {
       node = std::make_shared<ShmNode>();
-      node->base = mapping_base(p->path);
+      node->base = p->mappings;
     }
     node->refs++;
     p->shm = node;
@@ -475,7 +493,7 @@ int aa_shm_unmap(sqlite3_file* f, int delete_flag) {
   if (!p->shm) return SQLITE_OK;
   // The regions stay mapped by this process while another of its connections uses them; once
   // no process maps one, Windows frees it (delete_flag: os_unix.c deletes the -shm file).
-  if (--p->shm->refs == 0) shared().shm.erase(p->path);
+  if (--p->shm->refs == 0) shared().shm.erase(p->mappings);
   p->shm.reset();
   if (p->table) {
     SpinGuard spin(p->table);
@@ -551,6 +569,7 @@ int aa_open(sqlite3_vfs*, sqlite3_filename name, sqlite3_file* file, int flags, 
     return SQLITE_CANTOPEN;
   }
   new (&p->path) std::string(path);
+  new (&p->mappings) std::string();
   new (&p->shm) std::shared_ptr<ShmNode>();
   p->fd = fd;
   p->level = SQLITE_LOCK_NONE;

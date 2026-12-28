@@ -263,16 +263,10 @@ public final class AudioService extends IAudioService.Stub {
     }
   }
 
-  /** AudioSystem.isStreamActive(STREAM_MUSIC): a player of that stream is started. No remote playback. */
+  /** Any sound of that stream, of any process, one no player tells of (ToneGenerator) included. No remote playback. */
   @Override
   public boolean isMusicActive(boolean remotely) {
-    if (remotely) return false;
-    synchronized (players) {
-      for (AudioPlaybackConfiguration p : players.values()) {
-        if (p.isActive() && AudioAttributes.toLegacyStreamType(p.getAudioAttributes()) == STREAM_MUSIC) return true;
-      }
-    }
-    return false;
+    return !remotely && StreamVolumes.isStreamActive(STREAM_MUSIC);
   }
 
   /** RecordingActivityMonitor: nothing records, there is no microphone. */

@@ -96,6 +96,8 @@ public final class MediaRouterProbe {
     call(track, "release");
     audio.getClass().getMethod("unregisterAudioPlaybackCallback", callbackType).invoke(audio, listener);
     call(thread, "quit");
+    // The stream ends with what the mixer still plays of the track (removeTrack_l, then stopOutput): soon after, not at once.
+    for (int i = 0; i < 50 && (Boolean) call(audio, "isMusicActive"); i++) Thread.sleep(100);
     return "avant " + before + ", pendant " + during + ", après " + call(audio, "isMusicActive") + " "
         + ((List<?>) call(audio, "getActivePlaybackConfigurations")).size() + ", prévenue " + started + " " + stopped;
   }

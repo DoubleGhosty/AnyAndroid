@@ -326,20 +326,10 @@ void list_volume_groups(Runtime& rt, Handle list) {
   }
 }
 
-// The name of the memory of the volumes: the directory of the device's data, hashed (FNV-1a), so that
-// two AnyAndroid on other data never share it. Without one, the process keeps its volumes.
+// The name of the memory of the volumes: one for all the processes of the device, whatever their package; another
+// AnyAndroid, with a system_server of its own, has other volumes.
 std::string volume_domain() {
-  std::string area;
-  if (auto& v = libcore_config().vfs) {
-    const std::u8string u = v->host_area().u8string();
-    area.assign(u.begin(), u.end());
-  }
-  if (area.empty()) return area;
-  uint64_t h = 1469598103934665603ULL;
-  for (char c : area) h = (h ^ uint8_t(c)) * 1099511628211ULL;
-  char buf[32];
-  std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(h));
-  return std::string("Local\\anyandroid-volume-") + buf;
+  return "Local\\anyandroid-volume-" + std::to_string(device_process_id());
 }
 
 // check_AudioSystem_Command: kAudioStatusOk, kAudioStatusError.
