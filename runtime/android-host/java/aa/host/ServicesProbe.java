@@ -202,7 +202,8 @@ public final class ServicesProbe {
         String.class, boolean.class);
     Method checkPackage = opsClass.getMethod("checkPackage", int.class, String.class);
     Method setMode = opsClass.getMethod("setMode", int.class, int.class, String.class, int.class);
-    // OP_CAMERA 26 (default MODE_ALLOWED), OP_GET_USAGE_STATS 43 (MODE_DEFAULT), OP_COARSE_LOCATION 0 (MODE_ALLOWED).
+    // OP_CAMERA 26 and OP_COARSE_LOCATION 0 follow their permissions, not held: MODE_IGNORED; OP_GET_USAGE_STATS 43
+    // (MODE_DEFAULT).
     System.out.println("appops : caméra " + outcome(() -> check.invoke(ops, 26, 10000, pkg)) + ", statistiques "
         + outcome(() -> check.invoke(ops, 43, 10000, pkg)) + ", noté "
         + outcome(() -> Reflect.call(note.invoke(ops, 0, 10000, pkg, null, false, null, false), "getOpMode"))

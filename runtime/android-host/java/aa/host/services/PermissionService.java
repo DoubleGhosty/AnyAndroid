@@ -74,6 +74,12 @@ public final class PermissionService extends IPermissionManager.Stub {
 
   private final RuntimePermissions runtime;
   private final java.util.List<android.permission.IOnPermissionsChangeListener> listeners = new ArrayList<>();
+  /** Told of the changes: the operation of a permission follows it. */
+  private volatile AppOpsService appOps;
+
+  void setAppOps(AppOpsService service) {
+    appOps = service;
+  }
 
   /** Permission.isRuntime: a dangerous permission of the registry. */
   boolean isRuntime(String permName) {
@@ -133,6 +139,15 @@ public final class PermissionService extends IPermissionManager.Stub {
     setGranted(packageName, permName, false, "revokeRuntimePermission");
   }
 
+  /**
+   * `adb shell pm grant` and `pm revoke`, for a probe (ProcessLauncher.permissionFromProbe): the caller is not checked.
+   * Static: a public instance method of a binder service must override the framework's interface.
+   */
+  public static void setFromProbe(PermissionService service, String packageName, String permName, boolean granted) {
+    android.content.pm.PackageParser.Package p = service.changeable(packageName, permName);
+    if (p != null && service.runtime.setGranted(packageName, permName, granted)) service.changed(p.applicationInfo.uid, permName);
+  }
+
   private void setGranted(String packageName, String permName, boolean granted, String method) {
     enforceCaller(granted ? "android.permission.GRANT_RUNTIME_PERMISSIONS" : "android.permission.REVOKE_RUNTIME_PERMISSIONS",
         method);
@@ -153,7 +168,7 @@ public final class PermissionService extends IPermissionManager.Stub {
       }
       throw new SecurityException("Cannot revoke policy fixed permission " + permName + " for package " + packageName);
     }
-    if (runtime.setGranted(packageName, permName, granted)) changed(p.applicationInfo.uid);
+    if (runtime.setGranted(packageName, permName, granted)) changed(p.applicationInfo.uid, permName);
   }
 
   /** IPermissionManager.getPermissionFlags: 0 for an unknown package or permission. */
@@ -200,7 +215,7 @@ public final class PermissionService extends IPermissionManager.Stub {
       return;
     }
     if (!userControlled(p, permName)) return;
-    if (runtime.updateFlags(packageName, permName, flagMask, flagValues)) changed(p.applicationInfo.uid);
+    if (runtime.updateFlags(packageName, permName, flagMask, flagValues)) changed(p.applicationInfo.uid, permName);
   }
 
   /**
@@ -260,8 +275,10 @@ public final class PermissionService extends IPermissionManager.Stub {
    * invalidated (PackageManager.invalidatePackageInfoCache), the listeners told
    * (onPermissionsChanged, default device).
    */
-  private void changed(int uid) {
+  private void changed(int uid, String permName) {
     SystemCaches.invalidate(PACKAGE_INFO_CACHE_API);
+    AppOpsService ops = appOps;
+    if (ops != null) ops.permissionChanged(uid, permName);
     android.permission.IOnPermissionsChangeListener[] due;
     synchronized (listeners) {
       due = listeners.toArray(new android.permission.IOnPermissionsChangeListener[0]);

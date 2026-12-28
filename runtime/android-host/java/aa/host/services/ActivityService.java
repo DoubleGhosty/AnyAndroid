@@ -149,7 +149,10 @@ public final class ActivityService extends IActivityManager.Stub {
     exits.died(pid, processes.packageOf(key), ProcessList.nameOf(key), uid);
     // Without a system_server of its own, the application's main process is this one: it lives on.
     boolean hosted = !aa.host.Processes.systemServer() && uid == aa.host.SystemServer.APP_UID;
-    if (!hosted && processes.attachedOf(uid).isEmpty()) uidObservers.gone(uid);
+    if (!hosted && processes.attachedOf(uid).isEmpty()) {
+      uidObservers.gone(uid);
+      ForegroundUids.gone(uid);
+    }
   }
 
   // --- Observers of the uids (UidObserverController) ---------------------------------------------

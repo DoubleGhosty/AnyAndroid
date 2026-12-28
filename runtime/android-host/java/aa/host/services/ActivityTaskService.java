@@ -55,6 +55,13 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     public final ActivityInfo info;
     public int state = STATE_INITIALIZING;
     public boolean finishing = false;
+
+    /** Changes the state: what its uid may do in front follows. */
+    void moveTo(int next) {
+      state = next;
+      ForegroundUids.changed();
+    }
+
     boolean launchedFromHome;  // ActivityRecord.LAUNCH_SOURCE_TYPE_HOME: the launcher's own start
     /** ActivityRecord.resultTo, resultWho, requestCode: who gets this activity's result. */
     ActivityRecord resultTo;
@@ -175,7 +182,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       ActivityRecord rec = new ActivityRecord(token, intent, info);
       // The launcher schedules its launch and resume at once: RESUMED, as resumeTopActivity
       // sets it when it schedules the resume (not when the client reports it).
-      rec.state = STATE_RESUMED;
+      rec.moveTo(STATE_RESUMED);
       rec.launchedFromHome = true;
       // The launcher runs it in the process it launched it in: the first one whatever its
       // android:process (ADR-012 M2c), or the application's main process (M2e).
@@ -745,7 +752,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     synchronized (this) {
       ActivityRecord rec = activities.get(token);
       if (rec != null) {
-        rec.state = STATE_PAUSED;
+        rec.moveTo(STATE_PAUSED);
         rec.pausing = false;
       }
       if (rec != null && rec.finishing) {
@@ -770,7 +777,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     Object enterAnimationThread = null;
     synchronized (this) {
       ActivityRecord rec = activities.get(token);
-      if (rec != null && !rec.finishing) rec.state = STATE_RESUMED;
+      if (rec != null && !rec.finishing) rec.moveTo(STATE_RESUMED);
       if (rec != null) {
         rec.reportedResumed = true;
         rec.savedState = null;  // activityResumedLocked
@@ -823,7 +830,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     synchronized (this) {
       ActivityRecord rec = activities.get(token);
       if (rec != null) {
-        rec.state = STATE_STOPPED;
+        rec.moveTo(STATE_STOPPED);
         if (persistentState != null) rec.persistentState = persistentState;
         if (state != null) rec.savedState = state;
       }
@@ -1018,6 +1025,20 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   /** The last activity of the history went with a crash of its process: the application's error. */
   public static volatile boolean emptiedByCrash;
 
+  /** Whether the uid has a visible activity, or one that is starting (PROCESS_STATE_TOP). */
+  static boolean inFront(int uid) {
+    ActivityTaskService service = sInstance;
+    if (service == null) return false;
+    synchronized (service) {
+      for (ActivityRecord r : service.stack) {
+        if (r.info.applicationInfo.uid != uid) continue;
+        // An activity waiting for a new process, below another, is not visible.
+        if (r.state == STATE_INITIALIZING ? r == service.stack.peek() : r.state <= STATE_PAUSED) return true;
+      }
+    }
+    return false;
+  }
+
   private static boolean ranIn(ActivityRecord r, String key) {
     return r.thread != null && r.thread != sApplicationThread
         && key.equals(ProcessList.key(r.info.processName, r.info.applicationInfo.uid));
@@ -1081,7 +1102,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
         System.err.println("I/ActivityTaskManager: [AnyAndroid] " + r.info.name + " : processus " + process
             + " mort, activité relancée dans un nouveau");
         r.thread = null;
-        r.state = STATE_INITIALIZING;
+        r.moveTo(STATE_INITIALIZING);
         r.pausing = false;
         r.lastConfig = null;
       }
@@ -1099,7 +1120,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     Object thread = threadOf(rec);
     if (thread == null) return;
     rec.thread = thread;
-    rec.state = STATE_RESUMED;  // set when the resume is scheduled, as resumeTopActivity does
+    rec.moveTo(STATE_RESUMED);  // set when the resume is scheduled, as resumeTopActivity does
     updateRotation();  // ensureVisibilityAndConfig: the display turns before the launch
     rec.lastConfig = DisplayService.displayConfiguration();
     try {
@@ -1143,7 +1164,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   private void resumeActivity(ActivityRecord rec) {
     Object thread = threadOf(rec);
     if (thread == null) return;
-    rec.state = STATE_RESUMED;  // set when the resume is scheduled, as resumeTopActivity does
+    rec.moveTo(STATE_RESUMED);  // set when the resume is scheduled, as resumeTopActivity does
     // resumeTopActivity: the display turns to its orientation, then ensureActivityConfiguration
     // (a relaunch carries the resume, the pending results and intents).
     updateRotation();

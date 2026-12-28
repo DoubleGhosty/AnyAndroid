@@ -54,8 +54,10 @@ public final class SystemServer {
     ServiceManager.addService("package", packages);
     PermissionService permissionService = new PermissionService(packages);
     ServiceManager.addService("permissionmgr", permissionService);
+    aa.host.services.AppOpsService appOps = new aa.host.services.AppOpsService(packages, permissionService);
+    ServiceManager.addService("appops", appOps);
     ServiceManager.addService("permission_checker",
-        new aa.host.services.PermissionCheckerService(packages, permissionService));
+        new aa.host.services.PermissionCheckerService(packages, permissionService, appOps));
     ServiceManager.addService("window", new WindowService());
     ServiceManager.addService("display", new DisplayService());
     ServiceManager.addService("input", new InputService());
@@ -101,8 +103,6 @@ public final class SystemServer {
     ServiceManager.addService("power", new PowerService(packages));
     ServiceManager.addService("thermalservice", new ThermalService());
     ServiceManager.addService("platform_compat", new PlatformCompatService(packages));
-    aa.host.services.AppOpsService appOps = new aa.host.services.AppOpsService(packages);
-    ServiceManager.addService("appops", appOps);
     ActivityService.setAppOps(appOps);
     ServiceManager.addService("usagestats", new aa.host.services.UsageStatsService(packages, appOps));
     aa.host.services.ConnectivityService connectivity = new aa.host.services.ConnectivityService(packages, activity);

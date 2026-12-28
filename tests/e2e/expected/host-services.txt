@@ -105,7 +105,7 @@ service : AppOpsService.checkPackage
 service : AppOpsService.checkPackage
 service : AppOpsService.checkOperation
 service : AppOpsService.setMode
-appops : caméra 0, statistiques 3, noté 0, noté pour un autre paquet 2, paquet 0, autre 2, opération 9999 IllegalArgumentException (Bad operation #9999), changement de mode SecurityException (uid 10000 does not have android.permission.MANAGE_APP_OPS_MODES.)
+appops : caméra 1, statistiques 3, noté 1, noté pour un autre paquet 2, paquet 0, autre 2, opération 9999 IllegalArgumentException (Bad operation #9999), changement de mode SecurityException (uid 10000 does not have android.permission.MANAGE_APP_OPS_MODES.)
 service : LocalServiceManager.checkService2
 service : UsageStatsService.isAppStandbyEnabled
 service : UsageStatsService.isAppInactive
@@ -302,7 +302,7 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 1046 méthodes dans 79 classes, toutes reconnues
+surcharges : 1047 méthodes dans 79 classes, toutes reconnues
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions

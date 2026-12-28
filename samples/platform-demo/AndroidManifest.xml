@@ -22,6 +22,8 @@
   <uses-permission android:name="android.permission.QUERY_ADVANCED_PROTECTION_MODE"/>
   <!-- Changer le mode audio (AudioManager.setMode, VolumeProbe). -->
   <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+  <!-- L'opération de la caméra, qui suit sa permission (AppOpsProbe). -->
+  <uses-permission android:name="android.permission.CAMERA"/>
   <application android:label="Plateforme">
     <activity android:name=".MainActivity" android:exported="true">
       <intent-filter>

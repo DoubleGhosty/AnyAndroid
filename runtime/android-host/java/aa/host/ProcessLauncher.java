@@ -153,7 +153,30 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     }
   }
 
-  /** What the first process does for a probe of another one: endFromProbe, networkFromProbe. */
+  /** `adb shell pm grant` or `pm revoke`, from a probe of any process: a runtime permission of the package. */
+  public static void permissionFromProbe(String packageName, String permission, boolean granted) {
+    try {
+      if (firstProcess) {
+        aa.host.services.PermissionService.setFromProbe(
+            (aa.host.services.PermissionService) android.os.ServiceManager.getService("permissionmgr"), packageName, permission,
+            granted);
+        return;
+      }
+      android.os.Parcel data = android.os.Parcel.obtain();
+      android.os.Parcel reply = android.os.Parcel.obtain();
+      data.writeString(packageName);
+      data.writeString(permission);
+      data.writeInt(granted ? 1 : 0);
+      android.os.ServiceManager.getService("aa.launcher").transact(3, data, reply, 0);
+      Reflect.call(reply, "readException");
+      data.recycle();
+      reply.recycle();
+    } catch (android.os.RemoteException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /** What the first process does for a probe of another one: endFromProbe, networkFromProbe, permissionFromProbe. */
   private static final class EndService extends android.os.Binder {
     @Override
     protected boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply, int flags) {
@@ -163,6 +186,11 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
         String[] state = n < 0 ? null : new String[n];
         for (int i = 0; i < n; i++) state[i] = data.readString();
         networkFromProbe(simulated, state);
+        return true;
+      }
+      if (code == 3) {
+        permissionFromProbe(data.readString(), data.readString(), data.readInt() != 0);
+        Reflect.call(reply, "writeNoException");
         return true;
       }
       if (code != 1) return false;
@@ -198,10 +226,10 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
       throw new Stop();
     });
     // Without a home screen to show, a task sent to the back ends the process, as the system
-    // would end a cached process later.
+    // would end a cached process later; not while a probe runs, which ends the run itself.
     ActivityTaskService.onTaskMovedToBack = () -> new Handler(Looper.getMainLooper()).post(() -> {
       Launcher.log("tâche passée en arrière-plan");
-      throw new Stop();
+      if (!probed[0]) throw new Stop();
     });
     prelude();
     if (Processes.systemServer()) android.os.ServiceManager.addService("aa.launcher", new EndService());

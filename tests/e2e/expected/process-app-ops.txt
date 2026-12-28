@@ -1,0 +1,28 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+opérations : sans la permission : réglée ignorée, ignorée, notée ignorée
+opérations : accordée, prévenue : android:camera de ce paquet
+opérations : avec la permission : réglée au premier plan, autorisée, notée autorisée
+opérations : commencée autorisée, en cours true, puis false
+cycle : MainActivity.onPause
+cycle : MainActivity.onStop
+opérations : en arrière-plan depuis peu : réglée au premier plan, autorisée, notée autorisée
+tâche passée en arrière-plan
+opérations : prévenue : android:camera de ce paquet, après cinq secondes true
+opérations : en arrière-plan : réglée au premier plan, ignorée, notée ignorée
+opérations : commencée en arrière-plan ignorée, en cours false
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+opérations : revenue, prévenue : android:camera de ce paquet
+opérations : de nouveau au premier plan : réglée au premier plan, autorisée, notée autorisée
+opérations : retirée, prévenue : android:camera de ce paquet
+opérations : sans la permission : réglée ignorée, ignorée, notée ignorée
+opérations : écouteur retiré, prévenue : non
+boucle principale quittée

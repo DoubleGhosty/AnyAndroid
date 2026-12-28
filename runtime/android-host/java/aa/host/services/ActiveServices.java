@@ -147,6 +147,11 @@ final class ActiveServices {
     int foregroundId;
     android.app.Notification foregroundNoti;
     int foregroundServiceType;
+    /** ServiceRecord.mStartForegroundCount, fgRequired. */
+    int startForegroundCount;
+    boolean fgRequired;
+    /** isFgsAllowedWiu_forCapabilities: in the foreground, it may use the location, the camera and the microphone. */
+    boolean whileInUse;
     /** ServiceRecord.pendingStarts: the starts not yet delivered. */
     final List<Object> pendingStarts = new ArrayList<>();
     /** The URI permissions its starts hold, by start id. */
@@ -367,6 +372,7 @@ final class ActiveServices {
     this.packages = packages;
     this.notifications = notifications;
     if (notifications != null) notifications.setActiveServices(this);
+    instance = this;
   }
 
   /** The process's ApplicationThread, set when the application attaches. */
@@ -417,6 +423,8 @@ final class ActiveServices {
         r.startGrants.put(r.lastStartId + 1, owner);
       }
       r.startRequested = true;
+      r.fgRequired = fgRequired;
+      r.whileInUse |= ForegroundUids.top(callingUid);
       // ServiceRecord.StartItem: taskRemoved false, the start id, no flags (first delivery); sent
       // once the service is created (sendServiceArgsLocked after realStartServiceLocked).
       r.pendingStarts.add(Reflect.newInstance(Reflect.type("android.app.ServiceStartArgs"), false, ++r.lastStartId, 0,
@@ -509,6 +517,7 @@ final class ActiveServices {
     if (r.startRequested || hasAutoCreateConnections(r)) return;
     if (byName.get(r.name) != r) return;
     byName.remove(r.name);
+    if (r.isForeground) ForegroundUids.changed();
     bringDown(r, after);
   }
 
@@ -688,6 +697,50 @@ final class ActiveServices {
     return false;
   }
 
+  /** ActivityManagerConstants.mFgsStartForegroundTimeoutMs. */
+  private static final long START_FOREGROUND_TIMEOUT_MS = 10_000;
+
+  /**
+   * setFgsRestrictionLocked at startForeground, under the lock: a service started long before, one that was in the
+   * foreground already or one only bound is judged by its application at that moment (whether it is in front).
+   * Not done: the clients in front of its application's other services, the activity left less than 10 seconds before.
+   */
+  private static void restrictWhileInUse(ServiceRecord r, boolean inFront) {
+    boolean late = !r.fgRequired
+        && android.os.SystemClock.elapsedRealtime() - r.createRealTime > START_FOREGROUND_TIMEOUT_MS;
+    if (r.startForegroundCount++ == 0 && r.startRequested) {
+      if (late) r.whileInUse = inFront;
+    } else {
+      r.whileInUse |= inFront;
+    }
+  }
+
+  /** ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION, _CAMERA, _MICROPHONE. */
+  private static final int TYPE_LOCATION = 8, TYPE_CAMERA = 0x40, TYPE_MICROPHONE = 0x80;
+
+  private static volatile ActiveServices instance;
+
+  /** OomAdjusterImpl.computeOomAdjLSP, getForegroundServiceCapability: what the uid's foreground services let it do. */
+  static int foregroundCapabilities(int uid) {
+    ActiveServices services = instance;
+    if (services == null) return 0;
+    int out = 0;
+    synchronized (services.byName) {
+      for (ServiceRecord r : services.byName.values()) {
+        if (!r.isForeground || r.serviceInfo.applicationInfo.uid != uid) continue;
+        out |= ForegroundUids.FOREGROUND;
+        if (!r.whileInUse) continue;
+        out |= ForegroundUids.AUDIO_CONTROL;
+        if ((r.foregroundServiceType & TYPE_LOCATION) != 0) out |= ForegroundUids.LOCATION;
+        // CAMERA_MICROPHONE_CAPABILITY_CHANGE_ID: the type counts since Android 11.
+        boolean typed = r.serviceInfo.applicationInfo.targetSdkVersion >= 30;
+        if (!typed || (r.foregroundServiceType & TYPE_CAMERA) != 0) out |= ForegroundUids.CAMERA;
+        if (!typed || (r.foregroundServiceType & TYPE_MICROPHONE) != 0) out |= ForegroundUids.MICROPHONE;
+      }
+    }
+    return out;
+  }
+
   /** setServiceForegroundLocked then setServiceForegroundInnerLocked (startForeground, stopForeground). */
   void setServiceForeground(ComponentName className, IBinder token, int id, android.app.Notification notification,
       int flags, int foregroundServiceType) {
@@ -720,12 +773,16 @@ final class ActiveServices {
         foregroundServiceType &= ~FOREGROUND_SERVICE_TYPE_SHORT_SERVICE;
       }
       validateForegroundServiceType(r, foregroundServiceType, startType, uid, targetSdk);
+      // Before the lock (ActivityTaskService has its own).
+      boolean inFront = ForegroundUids.top(uid);
       synchronized (byName) {
+        restrictWhileInUse(r, inFront);
         r.isForeground = true;
         r.foregroundId = id;
         r.foregroundNoti = notification;
         r.foregroundServiceType = foregroundServiceType;
       }
+      ForegroundUids.changed();
       // ServiceRecord.postNotification: posted as the application, by its foreground service.
       if (notifications != null) {
         notifications.enqueueNotificationInternal(pkg, pkg, uid, android.os.Process.myPid(), null, id, notification, 0,
@@ -737,9 +794,13 @@ final class ActiveServices {
       synchronized (byName) {
         wasForeground = r.isForeground;
         oldId = r.foregroundId;
-        if (wasForeground) r.isForeground = false;
+        if (wasForeground) {
+          r.isForeground = false;
+          r.whileInUse = false;  // resetFgsRestrictionLocked
+        }
       }
       if (!wasForeground) return;
+      ForegroundUids.changed();
       if ((flags & STOP_FOREGROUND_REMOVE) != 0) {
         if (notifications != null) notifications.cancelNotificationInternal(pkg, null, oldId, 0, 0);
         synchronized (byName) {
