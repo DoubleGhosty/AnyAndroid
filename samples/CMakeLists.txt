@@ -133,8 +133,16 @@ aa_sample(native-activity DEPENDS ${activity_so} EXTRA_ARGS
 set(clip ${CMAKE_SOURCE_DIR}/tests/e2e/data/media/testsrc2-sine440.mp4)
 set(media_native SOURCE native-media/jni/nativemedia.c LIBS c log android mediandk)
 aa_native_library(libnativemedia OUT media_so ABI x86_64 ${media_native})
-aa_sample(native-media DEPENDS ${media_so} ${clip} EXTRA_ARGS
-  --asset ${media_so}=lib/x86_64/libnativemedia.so --asset ${clip}=assets/clip.mp4)
+set(media_clips ${clip})
+set(media_assets --asset ${clip}=assets/clip.mp4)
+foreach(f vp8.webm vp9.mp4 av1.mp4 hevc-b.mp4)
+  set(file ${CMAKE_SOURCE_DIR}/tests/e2e/data/media/testsrc2-${f})
+  list(APPEND media_clips ${file})
+  string(REPLACE "-b." "." f ${f})
+  list(APPEND media_assets --asset ${file}=assets/${f})
+endforeach()
+aa_sample(native-media DEPENDS ${media_so} ${media_clips} EXTRA_ARGS
+  --asset ${media_so}=lib/x86_64/libnativemedia.so ${media_assets})
 # native-sound: a tone by libOpenSLES and by libaaudio from native code.
 set(sound_native SOURCE native-sound/jni/nativesound.c LIBS c log android OpenSLES aaudio)
 aa_native_library(libnativesound OUT sound_so ABI x86_64 ${sound_native})
@@ -168,8 +176,8 @@ if(AA_ARM64)
   aa_sample(native-activity-arm64 DIR native-activity DEPENDS ${activity_arm_so} EXTRA_ARGS
     --asset ${activity_arm_so}=lib/arm64-v8a/libnativeactivity.so)
   aa_native_library(libnativemedia OUT media_arm_so ABI arm64-v8a ${media_native})
-  aa_sample(native-media-arm64 DIR native-media DEPENDS ${media_arm_so} ${clip} EXTRA_ARGS
-    --asset ${media_arm_so}=lib/arm64-v8a/libnativemedia.so --asset ${clip}=assets/clip.mp4)
+  aa_sample(native-media-arm64 DIR native-media DEPENDS ${media_arm_so} ${media_clips} EXTRA_ARGS
+    --asset ${media_arm_so}=lib/arm64-v8a/libnativemedia.so ${media_assets})
   aa_native_library(libnativesound OUT sound_arm_so ABI arm64-v8a ${sound_native})
   aa_sample(native-sound-arm64 DIR native-sound DEPENDS ${sound_arm_so} EXTRA_ARGS
     --asset ${sound_arm_so}=lib/arm64-v8a/libnativesound.so)

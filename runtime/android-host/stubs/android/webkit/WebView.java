@@ -8,6 +8,9 @@ import android.view.WindowInsets;
 
 // Declaration of the framework class for javac only (see ../../../README.md).
 public class WebView extends ViewGroup {
+  public WebView(android.content.Context context) {
+    super(context);
+  }
   public abstract static class VisualStateCallback {
     public VisualStateCallback() {}
     public abstract void onComplete(long requestId);

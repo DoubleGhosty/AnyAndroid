@@ -110,6 +110,12 @@ struct Stream {
     return decoder != nullptr;
   }
 
+  // A format of the decoder's with the colours the file gives where the stream says nothing
+  // (NuPlayer configures its decoder with the track's format).
+  media::OutputFormat with_colors(const media::OutputFormat& decoded) const {
+    return buffer_format(decoded, {int_of(format(), "color-standard"), int_of(format(), "color-range"), int_of(format(), "color-transfer")});
+  }
+
   // The next access unit, or the end, to the decoder.
   bool feed(std::string* why) {
     const media::Sample* sample = nullptr;
@@ -141,7 +147,7 @@ struct Stream {
 
   void flush() {
     if (decoder) decoder->flush();
-    out.clear();
+    media::drop_decoded(out);
     fed = over = false;
   }
 };
@@ -315,19 +321,20 @@ struct FilePlayer::State {
         failed(video, why);
         return true;
       }
-      picture_format = video.decoder->initial_format();
+      picture_format = video.with_colors(video.decoder->initial_format());
     }
     while (!video.out.empty()) {
       media::DecodedBuffer b = std::move(video.out.front());
       video.out.pop_front();
       if (b.format_change) {
-        picture_format = b.format;
+        picture_format = video.with_colors(b.format);
         int32_t w = 0, h = 0;
         display_size(video.format(), &picture_format, w, h);
         emit(Event::kVideoSize, w, h);
-      } else if (b.eos) {
-        video.over = true;
-      } else if (b.pts_us >= skip_until) {
+        continue;
+      }
+      if (b.eos) video.over = true;
+      if (!b.data.empty() && b.pts_us >= skip_until) {
         skip_until = -1;
         pictures.push_back({std::move(b.data), picture_format, b.pts_us});
       }

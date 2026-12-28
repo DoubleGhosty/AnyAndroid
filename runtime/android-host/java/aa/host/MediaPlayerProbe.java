@@ -120,7 +120,7 @@ public final class MediaPlayerProbe implements Runnable, SurfaceTexture.OnFrameA
     player.setOnErrorListener((mp, what, extra) -> events.append(" erreur ").append(what).append(' ').append(extra) != null);
     Surface surface = new Surface(texture);
     player.setSurface(surface);  // before the source: it is given again at prepare
-    player.setDataSource(VideoViewProbe.CLIP);
+    player.setDataSource(VideoViewProbe.DIRECTORY + VideoViewProbe.AVC);
     player.prepareAsync();
     await(prepared, "onPrepared");
     StringBuilder tracks = new StringBuilder();

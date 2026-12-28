@@ -36,6 +36,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -269,6 +270,7 @@ struct Codec {
   media::CodecConfig config;
   int32_t max_input_size = 0;
   std::unique_ptr<media::Decoder> decoder;
+  bool decoding = false;  // a thread is in the decoder, without the lock: who needs it waits (wait_idle)
   std::vector<Slot> inputs, outputs;
   std::deque<media::DecodedBuffer> pending;
   media::OutputFormat output_format;
@@ -319,12 +321,12 @@ MediaFormat* output_format(const media::OutputFormat& o) {
   return f;
 }
 media::OutputFormat reported(const Codec& c, const media::OutputFormat& o) {
-  media::OutputFormat out = c.output ? surface_format(o, c.color_format, c.colors) : o;
+  media::OutputFormat out = c.output ? surface_format(o, c.color_format, c.colors) : buffer_format(o, c.colors);
   out.rotation = c.rotation;
   return out;
 }
 
-// Media bytes only ever move with the codec's lock held; so do these.
+// Media bytes only ever move with the codec's lock held, except in the decoder; so do these.
 bool take_format_change(Codec& c) {
   if (c.pending.empty() || !c.pending.front().format_change) return false;
   c.output_format = c.pending.front().format;
@@ -420,7 +422,12 @@ void drop_events(Codec& c, std::unique_lock<std::mutex>& guard) {
   if (c.looper_id != std::this_thread::get_id()) c.changed.wait(guard, [&c] { return !c.in_callback; });
 }
 
+void wait_idle(Codec& c, std::unique_lock<std::mutex>& guard) {
+  c.changed.wait(guard, [&c] { return !c.decoding; });
+}
+
 void reset(Codec& c, std::unique_lock<std::mutex>& guard) {
+  wait_idle(c, guard);
   c.state = Codec::State::kInitialized;  // first: the callback being waited for makes no new event
   ++c.run;
   c.output.reset();
@@ -512,8 +519,8 @@ int32_t AA_SYSV codec_configure(Codec* c, const MediaFormat* format, void* windo
     config.color_format = media::kColorYUV420SemiPlanar;  // the decoder's own, for the window
     options.rotation = format->int32("rotation-degrees");
     if (const int32_t* drop = format->get<int32_t>("allow-frame-drop")) options.may_drop = *drop != 0;
-    options.colors = {format->int32("color-standard"), format->int32("color-range"), format->int32("color-transfer")};
   }
+  options.colors = {format->int32("color-standard"), format->int32("color-range"), format->int32("color-transfer")};
   std::string error;
   auto decoder = media::Decoder::create(config, &error);
   if (!decoder) {
@@ -568,13 +575,14 @@ int32_t AA_SYSV codec_stop(Codec* c) {
 int32_t AA_SYSV codec_flush(Codec* c) {
   if (!c) return kErrorInvalidParameter;
   std::unique_lock<std::mutex> guard(c->lock);
+  wait_idle(*c, guard);
   if ((c->state != Codec::State::kStarted && c->state != Codec::State::kFlushed) || c->failed) return kErrorUnknown;
   if (c->async) {
     c->state = Codec::State::kFlushed;
     drop_events(*c, guard);
   }
   c->decoder->flush();
-  c->pending.clear();
+  media::drop_decoded(c->pending);
   for (Codec::Slot& s : c->inputs) s.owned = false;
   for (Codec::Slot& s : c->outputs) s.owned = false;
   c->changed.notify_all();
@@ -618,14 +626,22 @@ int64_t AA_SYSV codec_dequeue_output(Codec* c, BufferInfo* info, int64_t timeout
 
 int32_t AA_SYSV codec_queue_input(Codec* c, size_t index, int64_t offset, size_t size, uint64_t time, uint32_t flags) {
   if (!c) return kErrorInvalidParameter;
-  std::lock_guard<std::mutex> guard(c->lock);
+  std::unique_lock<std::mutex> guard(c->lock);
+  wait_idle(*c, guard);
   if (c->state != Codec::State::kStarted || c->failed) return kErrorUnknown;
   if (index >= c->inputs.size() || !c->inputs[index].owned) return kErrorUnknown;
   Codec::Slot& s = c->inputs[index];
   if (offset < 0 || size_t(offset) > s.data.size() || size > s.data.size() - size_t(offset)) return kErrorUnknown;
-  s.owned = false;
   std::string error;
-  if (!c->decoder->queue({s.data.data() + offset, size}, int64_t(time), flags, c->pending, &error)) {
+  std::deque<media::DecodedBuffer> decoded;
+  c->decoding = true;
+  guard.unlock();
+  const bool ok = c->decoder->queue({s.data.data() + offset, size}, int64_t(time), flags, decoded, &error);
+  guard.lock();
+  c->decoding = false;
+  s.owned = false;
+  std::move(decoded.begin(), decoded.end(), std::back_inserter(c->pending));
+  if (!ok) {
     log_error("NdkMediaCodec", "queueInputBuffer: " + error);
     c->failed = true;
     if (c->async) post_error(*c);

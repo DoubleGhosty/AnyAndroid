@@ -237,6 +237,13 @@ media::OutputFormat surface_format(media::OutputFormat format, int32_t color_for
   return format;
 }
 
+media::OutputFormat buffer_format(media::OutputFormat format, const VideoColors& wanted) {
+  if (!format.color_standard) format.color_standard = wanted.standard;
+  if (!format.color_range) format.color_range = wanted.range;
+  if (!format.color_transfer) format.color_transfer = wanted.transfer;
+  return format;
+}
+
 void yuv_to_rgba(const uint8_t* yuv, int32_t width, int32_t height, bool semi_planar, const VideoColors& colors,
                  uint32_t* out) {
   const Factors f = factors_of(colors);

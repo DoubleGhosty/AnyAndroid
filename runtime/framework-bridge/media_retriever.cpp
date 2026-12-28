@@ -317,7 +317,10 @@ bool Retriever::next_picture(VideoFrame& out, std::string* error) {
       }
       out.rotation = int_of(f, "rotation-degrees").value_or(0);
       out.pixels.resize(size_t(w) * size_t(h));
-      yuv_to_rgba(b.data.data(), w, h, format_.color_format == kColorYUV420SemiPlanar, picture_colors(format_, {}), out.pixels.data());
+      const VideoColors of_the_track{int_of(f, "color-standard").value_or(0), int_of(f, "color-range").value_or(0),
+                                     int_of(f, "color-transfer").value_or(0)};
+      yuv_to_rgba(b.data.data(), w, h, format_.color_format == kColorYUV420SemiPlanar, picture_colors(format_, of_the_track),
+                  out.pixels.data());
       return true;
     }
     if (fed_) {

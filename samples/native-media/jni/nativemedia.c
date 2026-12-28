@@ -1,8 +1,8 @@
 // libnativemedia.so of the native-media sample: libmediandk as a game or a player without Java code
 // uses it. A thread opens the MP4 of the application's assets (a range of the APK's descriptor),
 // decodes its pictures with the synchronous calls of AMediaCodec, its sound with the callbacks of
-// AMediaCodec_setAsyncNotifyCallback, reads it again through an AMediaDataSource, then tries what a
-// device without encoder answers. What it finds is logged; the activity then finishes. For x86_64
+// AMediaCodec_setAsyncNotifyCallback, reads it again through an AMediaDataSource, tries what a
+// device without encoder answers, then decodes the pictures of a VP8, a VP9, an AV1 and an HEVC file. What it finds is logged; the activity then finishes. For x86_64
 // and arm64-v8a, built by clang and lld without the NDK; the declarations are those of its headers.
 #include <stddef.h>
 #include <stdint.h>
@@ -124,8 +124,8 @@ static uint32_t crc32(const uint8_t* data, size_t size) {
 }
 
 // The extractor on the asset's range of the APK, with the track of that kind selected.
-static AMediaExtractor* open_track(AAssetManager* assets, const char* kind, AMediaFormat** format) {
-  AAsset* asset = AAssetManager_open(assets, "clip.mp4", 0);
+static AMediaExtractor* open_track(AAssetManager* assets, const char* file, const char* kind, AMediaFormat** format) {
+  AAsset* asset = AAssetManager_open(assets, file, 0);
   long start = 0, length = 0;
   int fd = AAsset_openFileDescriptor(asset, &start, &length);
   AAsset_close(asset);
@@ -163,12 +163,14 @@ static void feed(AMediaExtractor* ex, AMediaCodec* codec, size_t index, int* end
   AMediaExtractor_advance(ex);
 }
 
-static void pictures(AAssetManager* assets) {
+static void pictures(AAssetManager* assets, const char* file) {
   AMediaFormat* format = NULL;
-  AMediaExtractor* ex = open_track(assets, "video/", &format);
-  AMediaCodec* codec = AMediaCodec_createDecoderByType("video/avc");
+  AMediaExtractor* ex = open_track(assets, file, "video/", &format);
+  const char* mime = "";
+  AMediaFormat_getString(format, AMEDIAFORMAT_KEY_MIME, &mime);
+  AMediaCodec* codec = AMediaCodec_createDecoderByType(mime);
   if (!codec) {
-    LOG("[SKIP] pas de décodeur H.264 (Media Foundation)");
+    LOG("[SKIP] pas de décodeur %s (H.264 : Media Foundation)", mime);
     return;
   }
   char* name = NULL;
@@ -273,7 +275,7 @@ static void sound_error(AMediaCodec* codec, void* data, media_status_t error, in
 static void sounds(AAssetManager* assets) {
   static struct sound s;
   AMediaFormat* format = NULL;
-  s.extractor = open_track(assets, "audio/", &format);
+  s.extractor = open_track(assets, "clip.mp4", "audio/", &format);
   AMediaCodec* codec = AMediaCodec_createDecoderByType("audio/mp4a-latm");
   if (!codec) {
     LOG("[SKIP] pas de décodeur AAC (Media Foundation)");
@@ -353,9 +355,13 @@ static void others(AAssetManager* assets) {
 
 static void* run(void* data) {
   ANativeActivity* activity = data;
-  pictures(activity->assetManager);
+  pictures(activity->assetManager, "clip.mp4");
   sounds(activity->assetManager);
   others(activity->assetManager);
+  pictures(activity->assetManager, "vp8.webm");
+  pictures(activity->assetManager, "vp9.mp4");
+  pictures(activity->assetManager, "av1.mp4");
+  pictures(activity->assetManager, "hevc.mp4");
   LOG("fin");
   ANativeActivity_finish(activity);
   return NULL;

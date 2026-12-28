@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -90,7 +91,8 @@ struct Buffer {
 // The natives run with the GIL held and call no Java code while they change a codec (Java
 // calls come before, or after with copies), so the GIL alone serialises them: a lock of the
 // codec's own would deadlock with a thread that waits for it with the GIL while a Java call
-// of its holder hands the GIL over at a safepoint.
+// of its holder hands the GIL over at a safepoint. Only the decoding itself runs without the GIL
+// (Decoding): meanwhile the decoder is that thread's, and who needs it waits (wait_idle).
 struct Codec {
   const media::CodecDescription* description = nullptr;
   State state = State::kInitialized;
@@ -102,9 +104,10 @@ struct Codec {
   bool tell_rendered = false;           // setOnFrameRenderedListener
   std::unique_ptr<rt::GlobalRef> java;  // a WeakReference to the MediaCodec
   uint64_t run = 0;                     // changes when the buffers go: a picture of before does not count
-  std::mutex shown_lock;                // of `shown`, which only changes with the GIL held as well
-  std::condition_variable shown_one;
-  uint64_t shown = 0;                   // buffers that came back from the Surface
+  std::mutex news_lock;                 // of `news`, which only changes with the GIL held as well
+  std::condition_variable news_here;
+  uint64_t news = 0;                    // buffers that came back from the Surface, access units decoded
+  bool decoding = false;                // a thread is in the decoder, without the GIL
   media::CodecConfig config;
   int32_t max_input_size = 0;
   std::unique_ptr<media::Decoder> decoder;
@@ -275,11 +278,11 @@ Handle media_image(Runtime& rt, const Buffer& b) {
   constexpr int32_t kTypeYuv = 1;
   const media::OutputFormat& f = b.format;
   const bool semi_planar = f.color_format == media::kColorYUV420SemiPlanar;
-  const int32_t luma = f.stride * f.slice_height, step = semi_planar ? 2 : 1, row = semi_planar ? f.stride : f.stride / 2;
+  const int32_t luma = f.stride * f.slice_height, step = semi_planar ? 2 : 1, row = (f.stride + 1) / 2 * step;
   const int32_t info[] = {kTypeYuv, 3, f.width, f.height, 8, 8,
                           0, 1, f.stride, 1, 1,         // Y: offset, pixel and row strides, subsampling
                           luma, step, row, 2, 2,        // Cb
-                          semi_planar ? luma + 1 : luma + row * (f.slice_height / 2), step, row, 2, 2};  // Cr
+                          semi_planar ? luma + 1 : luma + row * ((f.slice_height + 1) / 2), step, row, 2, 2};  // Cr
   constexpr int32_t kInfoSize = 104;  // sizeof(MediaImage2): a fourth plane, left at zero
   static_assert(sizeof info + 5 * sizeof(int32_t) == kInfoSize);
   const Handle bytes = rt.new_array("[B", kInfoSize);
@@ -316,16 +319,43 @@ void allocate(Runtime& rt, Buffer& b, uint64_t capacity) {
   b.regrow = false;
 }
 
-// A buffer came back from the Surface, or none will: wakes who waits for one.
+// A buffer came back from the Surface, or none will, or the decoder is free: wakes who waits.
 void wake(Codec& c) {
   {
-    std::lock_guard<std::mutex> guard(c.shown_lock);
-    ++c.shown;
+    std::lock_guard<std::mutex> guard(c.news_lock);
+    ++c.news;
   }
-  c.shown_one.notify_all();
+  c.news_here.notify_all();
 }
 
+// Without the GIL, until the next wake, at most `nanos`.
+void wait_news(Runtime& rt, Codec& c, int64_t nanos) {
+  const uint64_t seen = c.news;
+  rt.run_blocking([&] {
+    std::unique_lock<std::mutex> guard(c.news_lock);
+    c.news_here.wait_for(guard, std::chrono::nanoseconds(nanos), [&] { return c.news != seen; });
+  });
+}
+
+// Until no thread is in the decoder. The codec may have changed meanwhile.
+void wait_idle(Runtime& rt, Codec& c) {
+  while (c.decoding) wait_news(rt, c, 1'000'000'000);
+}
+
+// This thread is in the decoder.
+struct Decoding {
+  explicit Decoding(Codec& codec) : c(codec) { c.decoding = true; }
+  ~Decoding() {
+    c.decoding = false;
+    wake(c);
+  }
+  Decoding(const Decoding&) = delete;
+  Decoding& operator=(const Decoding&) = delete;
+  Codec& c;
+};
+
 void stop_codec(Runtime& rt, Codec& c) {
+  wait_idle(rt, c);
   ++c.run;
   c.output.reset();
   wake(c);
@@ -339,7 +369,7 @@ void stop_codec(Runtime& rt, Codec& c) {
 }
 
 media::OutputFormat reported(const Codec& c, const media::OutputFormat& f) {
-  media::OutputFormat out = c.output ? surface_format(f, c.color_format, c.colors) : f;
+  media::OutputFormat out = c.output ? surface_format(f, c.color_format, c.colors) : buffer_format(f, c.colors);
   out.rotation = c.rotation;
   return out;
 }
@@ -485,19 +515,15 @@ void picture_done(Runtime& rt, const std::weak_ptr<Codec>& codec, uint64_t run, 
   if (thiz.get() != kNull) post(rt, thiz.get(), events);
 }
 
-// Waits until a buffer comes back from the Surface, at most until `timeout_us` microseconds after
-// `start` (negative: without limit); false when it is over or no buffer is on its way.
-bool wait_shown(Runtime& rt, Codec& c, int64_t start, int64_t timeout_us) {
-  if (std::none_of(c.outputs.begin(), c.outputs.end(), [](const Buffer& b) { return b.showing; })) return false;
+// Waits until a buffer comes back from the Surface or from the decoder, at most until `timeout_us`
+// microseconds after `start` (negative: without limit); false when it is over or none will come.
+bool wait_output(Runtime& rt, Codec& c, int64_t start, int64_t timeout_us) {
+  if (!c.decoding && std::none_of(c.outputs.begin(), c.outputs.end(), [](const Buffer& b) { return b.showing; })) return false;
   constexpr int64_t kLongest = int64_t(3600) * 1000 * 1000;
   int64_t left = 1'000'000'000;  // without limit: looks again every second
   if (timeout_us >= 0) left = start + std::min(timeout_us, kLongest) * 1000 - clock::monotonic_nanos();
   if (left <= 0) return false;
-  const uint64_t seen = c.shown;
-  rt.run_blocking([&] {
-    std::unique_lock<std::mutex> guard(c.shown_lock);
-    c.shown_one.wait_for(guard, std::chrono::nanoseconds(left), [&] { return c.shown != seen; });
-  });
+  wait_news(rt, c, left);
   return true;
 }
 
@@ -785,7 +811,8 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
       if (c->state == State::kConfigured) {
         bool video = c->config.mime.rfind("video/", 0) == 0;
         uint64_t in = uint64_t(c->max_input_size);
-        uint64_t out = video ? std::max<uint64_t>(uint64_t(std::max(c->config.width, 16)) * std::max(c->config.height, 16) * 3 / 2, 4096)
+        const uint64_t w = uint64_t(std::max(c->config.width, 16)), h = uint64_t(std::max(c->config.height, 16));
+        uint64_t out = video ? std::max<uint64_t>(w * h + (w + 1) / 2 * ((h + 1) / 2) * 2, 4096)
                              : 2048u * 8 * 2;  // 2048 samples (HE-AAC) of up to 8 channels
         c->inputs.assign(kInputBuffers, Buffer{});
         c->outputs.assign(kOutputBuffers, Buffer{});
@@ -820,10 +847,11 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
   // asynchronous mode the codec waits for start().
   r.bind(mc, "native_flush", "()V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto c = codec_of(rt, a.h(0));
+    wait_idle(rt, *c);
     if (c->state != State::kStarted && c->state != State::kFlushed) rt.throw_new("Ljava/lang/IllegalStateException;");
     if (!c->error.empty()) throw_codec_exception(rt, kUnknownError, c->error);
     if (c->decoder) c->decoder->flush();
-    c->pending.clear();
+    media::drop_decoded(c->pending);
     for (Buffer& b : c->inputs) b.owned = false;
     for (Buffer& b : c->outputs) {
       b.owned = false;
@@ -846,9 +874,10 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     }
     return rt::ret_int(kTryAgainLater);
   });
-  // MediaCodec::queueInputBuffer: the bytes go to the decoder at once.
+  // MediaCodec::queueInputBuffer: the bytes go to the decoder at once, without the GIL.
   r.bind(mc, "native_queueInputBuffer", "(IIIJI)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto c = codec_of(rt, a.h(0));
+    wait_idle(rt, *c);
     int32_t index = a.i32(1), offset = a.i32(2), size = a.i32(3), flags = a.i32(6);
     int64_t pts = a.i64(4);
     std::vector<Event> events;
@@ -865,7 +894,14 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
       if (size > 0) std::memcpy(bytes.data(), native_span(rt, b.address + offset, uint64_t(size)).data(), size_t(size));
       b.owned = false;
       std::string error;
-      if (!c->decoder->queue(bytes, pts, uint32_t(flags), c->pending, &error)) {
+      std::deque<media::DecodedBuffer> decoded;
+      bool ok = false;
+      {
+        Decoding here(*c);
+        rt.run_blocking([&] { ok = c->decoder->queue(bytes, pts, uint32_t(flags), decoded, &error); });
+      }
+      std::move(decoded.begin(), decoded.end(), std::back_inserter(c->pending));
+      if (!ok) {
         c->error = error.empty() ? "erreur de décodage" : error;
         if (c->async) {
           Event e;
@@ -893,11 +929,14 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
         c->pending.pop_front();
         return rt::ret_int(kOutputFormatChanged);
       }
-      if (c->pending.empty()) return rt::ret_int(kTryAgainLater);
+      if (c->pending.empty()) {
+        if (!c->decoding || !wait_output(rt, *c, start, timeout_us)) return rt::ret_int(kTryAgainLater);
+        continue;
+      }
       // Buffers grown for the next output: the application learns it before it reads them.
       if (grow_outputs(rt, *c)) return rt::ret_int(kOutputBuffersChanged);
       if (place_output(rt, *c, index)) break;
-      if (!wait_shown(rt, *c, start, timeout_us)) return rt::ret_int(kTryAgainLater);
+      if (!wait_output(rt, *c, start, timeout_us)) return rt::ret_int(kTryAgainLater);
     }
     const Buffer& b = c->outputs[size_t(index)];
     const int32_t size = b.size, flags = b.flags;

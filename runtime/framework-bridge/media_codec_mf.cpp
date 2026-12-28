@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -72,6 +73,14 @@ int32_t input_buffer_size(const CodecConfig& config, int32_t asked) {
   }
   size = std::max({size, config.csd0.size(), config.csd1.size(), config.csd2.size()});
   return int32_t(std::max<size_t>(std::min<size_t>(size, INT32_MAX), size_t(std::max(asked, 0))));
+}
+
+void drop_decoded(std::deque<DecodedBuffer>& buffers) {
+  const auto last = std::find_if(buffers.rbegin(), buffers.rend(), [](const DecodedBuffer& b) { return b.format_change; });
+  std::optional<DecodedBuffer> format;
+  if (last != buffers.rend()) format = std::move(*last);
+  buffers.clear();
+  if (format) buffers.push_back(std::move(*format));
 }
 
 bool parse_audio_specific_config(std::span<const uint8_t> asc, int32_t& sample_rate, int32_t& channels) {

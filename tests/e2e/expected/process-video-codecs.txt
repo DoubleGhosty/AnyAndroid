@@ -1,0 +1,19 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+processus attaché : com.android.providers.media.module (un autre processus Windows : true)
+testsrc2-vp8.webm, MediaMetadataRetriever : 81x61, 1200 ms, première 81x61 100 011 400 044, dernière 81x61 100 011 400 044
+application : com.android.providers.media.MediaApplication
+quadrants-vp8.webm, MediaMetadataRetriever : 96x64, 2008 ms, première 96x64 000 000 000 000, dernière 96x64 000 000 000 000
+quadrants-vp9.webm, MediaMetadataRetriever : 96x64, 2008 ms, première 96x64 000 000 000 000, dernière 96x64 000 000 000 000
+quadrants-av1.mp4, MediaMetadataRetriever : 96x64, 2000 ms, première 96x64 000 000 000 000, dernière 96x64 444 004 040 400
+quadrants-hevc.mp4, MediaMetadataRetriever : 96x64, 2000 ms, première 96x64 000 000 000 000, dernière 96x64 444 004 040 400
+c2.android.vp8.decoder 96x64, format 0x7f000789, couleurs 1 2 3, 20 images rendues true, montrées true, à leur heure et dans l'ordre true
+c2.android.vp9.decoder 96x64, format 0x7f000789, couleurs 1 2 3, 20 images rendues true, montrées true, à leur heure et dans l'ordre true
+c2.android.av1-dav1d.decoder 96x64, format 0x7f000789, couleurs 1 2 3, 20 images rendues true, montrées true, à leur heure et dans l'ordre true
+c2.android.hevc.decoder 96x64, format 0x7f000789, couleurs 1 2 3, 20 images rendues true, montrées true, à leur heure et dans l'ordre true

@@ -125,6 +125,10 @@ class Decoder {
   virtual void flush() = 0;
 };
 
+// A flush of the decoded buffers that nobody has taken yet: they go, but not the last change of format,
+// which no decoder announces twice.
+void drop_decoded(std::deque<DecodedBuffer>& buffers);
+
 // Parses an AudioSpecificConfig (ISO 14496-3 1.6.2.1): sampling rate and channel count.
 bool parse_audio_specific_config(std::span<const uint8_t> asc, int32_t& sample_rate, int32_t& channels);
 

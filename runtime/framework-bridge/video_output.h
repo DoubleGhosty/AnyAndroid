@@ -35,6 +35,8 @@ VideoColors picture_colors(const media::OutputFormat& format, const VideoColors&
 // The output format a decoder with a Surface reports (CCodecConfig::getFormatForDomain):
 // COLOR_FormatSurface unless the application asked for another color format, and those colours.
 media::OutputFormat surface_format(media::OutputFormat format, int32_t color_format, const VideoColors& wanted);
+// The one a decoder without a Surface reports: the stream's colours, else the application's, else none.
+media::OutputFormat buffer_format(media::OutputFormat format, const VideoColors& wanted);
 
 // A decoded picture (YUV420Planar or YUV420SemiPlanar, rows packed) as opaque RGBA bytes, `out`
 // holding width x height pixels.

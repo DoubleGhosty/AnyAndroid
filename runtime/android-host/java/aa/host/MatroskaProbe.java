@@ -67,7 +67,7 @@ public final class MatroskaProbe {
   /** In an application's process, once its activity is in the foreground (ProcessLauncher --probe). */
   public static Object run(Object application) throws Exception {
     for (String file : SOUNDS) Mp4Probe.play(file);
-    // Its pictures have no decoder: the sound is played.
+    // Its pictures have no surface: the sound is played.
     Mp4Probe.play(VP9);
     return null;
   }
