@@ -556,6 +556,13 @@ class Runtime {
   // Called on the calling thread before each native method of a loaded library runs (the ELF
   // layer's thread area: %fs slots, G4-J8).
   void set_native_thread_hook(void (*hook)()) { native_thread_hook_ = hook; }
+  // Native methods in translated code (the arm64 libraries, ADR-013): whether `fn` is such code, and its call with
+  // AAPCS64's registers (X0-X7, D0-D7) and stack words. The result is D0's bits when `fp`, X0 otherwise.
+  struct TranslatedCalls {
+    bool (*is_code)(const void* fn) = nullptr;
+    uint64_t (*call)(const void* fn, const uint64_t* x, const uint64_t* d, const uint64_t* stack, size_t words, bool fp) = nullptr;
+  };
+  void set_translated_calls(const TranslatedCalls& calls) { translated_calls_ = calls; }
   const RuntimeOptions& options() const { return options_; }
   RuntimeOptions& mutable_options() { return options_; }
   // Makes the classes of a DEX file loadable. The file must outlive the runtime.
@@ -933,6 +940,7 @@ class Runtime {
   void* java_vm_ = nullptr;
   NativeMethodResolver native_resolver_;
   void (*native_thread_hook_)() = nullptr;
+  TranslatedCalls translated_calls_;
 
   Stats stats_;
   bool boot_mode_ = false;

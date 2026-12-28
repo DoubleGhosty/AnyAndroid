@@ -137,6 +137,36 @@ int64_t Java_com_anyandroid_samples_nativelib_MainActivity_critical(int64_t a, j
   return r;
 }
 
+// 10 doubles, 24 longs and a float: more than the registers hold, doubles on the stack before the last integers of
+// registers (x86_64: 20 integers and 3 others on the stack; arm64: 18 and 3).
+#define EACH_D(X) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10)
+#define EACH_J(X) X(11) X(12) X(13) X(14) X(15) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(24) X(25) X(26) X(27) \
+  X(28) X(29) X(30) X(31) X(32) X(33) X(34)
+#define PARAM_D(k) , double a##k
+#define PARAM_J(k) , int64_t a##k
+#define TERM(k) +(int64_t)(a##k * 2) * k
+int64_t Java_com_anyandroid_samples_nativelib_MainActivity_many(JNIEnv* env, jclass cls EACH_D(PARAM_D) EACH_J(PARAM_J), float last) {
+  return 0 EACH_D(TERM) EACH_J(TERM) + (int64_t)(last * 4);
+}
+typedef jmethodID (*GetStaticMethodIDFn)(JNIEnv*, jclass, const char*, const char*);
+typedef int64_t (*CallStaticLongMethodAFn)(JNIEnv*, jclass, jmethodID, const jvalue*);
+static void call_many(JNIEnv* env, jclass cls) {
+  jmethodID m = ((GetStaticMethodIDFn)(*env)[113])(env, cls, "many", "(DDDDDDDDDDJJJJJJJJJJJJJJJJJJJJJJJJF)J");
+  jvalue v[35];
+  int64_t expected = 0;
+  for (int k = 1; k <= 34; ++k) {  // k / 2 as a double, k * 10^9 as a long
+    double d = k * 0.5;
+    if (k <= 10) memcpy(&v[k - 1], &d, 8);
+    else v[k - 1].j = k * 1000000000LL;
+    expected += k <= 10 ? (int64_t)k * k : 2 * k * v[k - 1].j;
+  }
+  float last = 0.75f;
+  memcpy(&v[34], &last, 4);
+  int64_t r = m ? ((CallStaticLongMethodAFn)(*env)[134])(env, cls, m, v) : -1;
+  __android_log_print(ANDROID_LOG_INFO, "native-lib", "35 arguments : %lld (%s)", (long long)r,
+                      r == expected + 3 ? "attendu" : "faux");
+}
+
 static __thread int calls;
 static long reload_thread;  // started by JNI_OnLoad (load_again)
 extern int pthread_join(long, void**);
@@ -147,6 +177,7 @@ jstring Java_com_anyandroid_samples_nativelib_MainActivity_stringFromJNI(JNIEnv*
     reload_thread = 0;
     __android_log_print(ANDROID_LOG_INFO, "native-lib", "second chargement : %ld", (long)after_load);
   }
+  call_many(env, cls);
   char* text = malloc(128);
   if (!text) return NULL;
   snprintf(text, 128, "Bonjour du code natif : %d (%s)", value, kAbi);

@@ -1165,18 +1165,21 @@ R sysv_call(void* fn, const uint64_t* r, const double* f, const uint64_t* s, std
                                   s[I]...);
 }
 
+// Words past the callee's own are never read: a few counts serve them all, up to the 255 registers
+// of an invoke/range.
 template <typename R>
-R sysv_dispatch(Runtime& rt, void* fn, const uint64_t* r, const double* f, const std::vector<uint64_t>& stack) {
-  const uint64_t* s = stack.data();
-  switch (stack.size()) {
-#define AA_CASE(N) \
-  case N: return sysv_call<R>(fn, r, f, s, std::make_index_sequence<N>{});
-    AA_CASE(0) AA_CASE(1) AA_CASE(2) AA_CASE(3) AA_CASE(4) AA_CASE(5) AA_CASE(6) AA_CASE(7) AA_CASE(8)
-    AA_CASE(9) AA_CASE(10) AA_CASE(11) AA_CASE(12) AA_CASE(13) AA_CASE(14) AA_CASE(15) AA_CASE(16)
-#undef AA_CASE
-    default: break;
+R sysv_dispatch(void* fn, const uint64_t* r, const double* f, std::vector<uint64_t>& stack) {
+  const size_t n = stack.size();
+#define AA_UP_TO(N)                                                               \
+  if (n <= N) {                                                                   \
+    stack.resize(N);                                                              \
+    return sysv_call<R>(fn, r, f, stack.data(), std::make_index_sequence<N>{});   \
   }
-  rt.throw_unsupported("JNI", "méthode native avec plus de 16 arguments passés sur la pile");
+  if (n == 0) return sysv_call<R>(fn, r, f, nullptr, std::make_index_sequence<0>{});
+  AA_UP_TO(4) AA_UP_TO(8) AA_UP_TO(16) AA_UP_TO(32) AA_UP_TO(64) AA_UP_TO(128)
+#undef AA_UP_TO
+  stack.resize(256);
+  return sysv_call<R>(fn, r, f, stack.data(), std::make_index_sequence<256>{});
 }
 
 // Kept out of line: combining setjmp and System V calls in one function
@@ -1190,15 +1193,15 @@ R sysv_dispatch(Runtime& rt, void* fn, const uint64_t* r, const double* f, const
 }
 #pragma GCC diagnostic pop
 
-[[gnu::noinline]] uint64_t call_native(Runtime& rt, void* fn, const uint64_t* ints, const double* fps,
-                                       const std::vector<uint64_t>& stack, char rtype) {
+[[gnu::noinline]] uint64_t call_native(void* fn, const uint64_t* ints, const double* fps, std::vector<uint64_t>& stack,
+                                       char rtype) {
   if (rtype == 'F' || rtype == 'D') {
-    double d = sysv_dispatch<double>(rt, fn, ints, fps, stack);
+    double d = sysv_dispatch<double>(fn, ints, fps, stack);
     uint64_t raw;
     std::memcpy(&raw, &d, 8);
     return rtype == 'F' ? raw & 0xFFFFFFFFull : raw;
   }
-  return sysv_dispatch<uint64_t>(rt, fn, ints, fps, stack);
+  return sysv_dispatch<uint64_t>(fn, ints, fps, stack);
 }
 
 // ART's GetNativeMethodAnnotationAccessFlags: @CriticalNative, kept in the DEX file for the runtime
@@ -1248,12 +1251,15 @@ uint64_t Runtime::invoke_jni(Method* m, const uint32_t* args, uint32_t nargs) {
   const size_t mark = t->jni_locals.size();
   const size_t frames_mark = env->frames.size();
 
-  uint64_t ints[6] = {};
+  // An arm64 library's method is called as AAPCS64 says: two more integer registers, the stack alike.
+  const bool translated = translated_calls_.is_code && translated_calls_.is_code(m->jni_fn);
+  const size_t int_registers = translated ? 8 : 6;
+  uint64_t ints[8] = {};
   uint64_t fpbits[8] = {};
   size_t ni = 0, nf = 0;
   std::vector<uint64_t> stack;
   auto push_int = [&](uint64_t v) {
-    if (ni < 6) ints[ni++] = v;
+    if (ni < int_registers) ints[ni++] = v;
     else stack.push_back(v);
   };
   auto push_fp = [&](uint64_t bits) {
@@ -1313,7 +1319,12 @@ uint64_t Runtime::invoke_jni(Method* m, const uint32_t* args, uint32_t nargs) {
   {
     Reacquire again{*this, t};
     if (native_thread_hook_) native_thread_hook_();
-    raw = call_native(*this, m->jni_fn, ints, fps, stack, rtype);
+    if (translated) {
+      raw = translated_calls_.call(m->jni_fn, ints, fpbits, stack.data(), stack.size(), rtype == 'F' || rtype == 'D');
+      if (rtype == 'F') raw &= 0xFFFFFFFFull;
+    } else {
+      raw = call_native(m->jni_fn, ints, fps, stack, rtype);
+    }
   }
 
   Handle result_ref = (rtype == 'L' || rtype == '[') ? H(reinterpret_cast<void*>(raw)) : kNull;

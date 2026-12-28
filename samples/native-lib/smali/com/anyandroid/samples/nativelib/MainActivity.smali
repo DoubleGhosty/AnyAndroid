@@ -8,6 +8,7 @@
 #     private static native void release(long block);
 #     @CriticalNative                                          // neither JNIEnv nor class
 #     private static native long critical(long a, int b, long c, float d, double e, int f, int g, int h, long i, int j);
+#     private static native long many(double a1, … double a10, long a11, … long a34, float last);   // called by stringFromJNI
 #
 #     @Override protected void onCreate(Bundle state) {
 #       super.onCreate(state);
@@ -47,6 +48,9 @@
 .method private static native critical(JIJFDIIIJI)J
     .annotation build Ldalvik/annotation/optimization/CriticalNative;
     .end annotation
+.end method
+
+.method private static native many(DDDDDDDDDDJJJJJJJJJJJJJJJJJJJJJJJJF)J
 .end method
 
 .method private static native allocate()J

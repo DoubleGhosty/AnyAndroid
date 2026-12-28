@@ -122,6 +122,7 @@ elf::LibraryFile open_library(const std::string& name) {
 // taking a va_list, or variadic, get it converted from AAPCS64 by the signature of their jmethodID.
 void install_arm64(rt::Runtime& rt) {
   arm64::install();
+  rt.set_translated_calls({&arm64::is_code, &arm64::call_method});
   arm64::set_jni_signature([](uint64_t mid) -> const char* {
     const auto* m = reinterpret_cast<const rt::Method*>(uintptr_t(mid));
     return m ? m->signature.c_str() : nullptr;

@@ -1486,6 +1486,23 @@ uint64_t call(uintptr_t fn, std::span<const uint64_t> args) {
   return r.x0;
 }
 
+bool is_code(const void* fn) { return guest_code(reinterpret_cast<uintptr_t>(fn)); }
+
+uint64_t call_method(const void* fn, const uint64_t* x, const uint64_t* d, const uint64_t* stack, size_t words, bool fp) {
+  GuestRegs r;
+  for (size_t i = 0; i < 8; ++i) r.x[i] = x[i];
+  for (size_t i = 0; i < 8; ++i) r.v[i] = {d[i], 0};
+  r.stack = stack;
+  r.stack_words = words;
+  try {
+    thread().enter(reinterpret_cast<uintptr_t>(fn), r);
+  } catch (const std::exception& e) {
+    aa::log::print_error("[AnyAndroid] méthode native AArch64 : %s\n", e.what());
+    std::abort();
+  }
+  return fp ? r.v0[0] : r.x0;
+}
+
 double call_double(uintptr_t fn, std::span<const uint64_t> args) {
   if (args.size() > 8) throw std::invalid_argument("arm64 : plus de huit arguments");
   GuestRegs r;

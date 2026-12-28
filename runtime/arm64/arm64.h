@@ -38,6 +38,11 @@ void install();
 uint64_t call(uintptr_t fn, std::span<const uint64_t> args);
 // The same for a function whose result is a double (D0).
 double call_double(uintptr_t fn, std::span<const uint64_t> args);
+// Whether `fn` is AArch64 code: a function of a library loaded by the translator.
+bool is_code(const void* fn);
+// Calls a native method (JNI) of AArch64 code: X0-X7, D0-D7, the words of its stack arguments; the
+// result is D0's bits when `fp`, X0 otherwise. A fault that no handler takes ends the process.
+uint64_t call_method(const void* fn, const uint64_t* x, const uint64_t* d, const uint64_t* stack, size_t words, bool fp);
 // The calling thread's TPIDR_EL0: its block of bionic's arm64 TLS slots.
 uint64_t thread_pointer();
 
