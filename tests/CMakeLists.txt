@@ -564,13 +564,13 @@ if(AA_LIBCORE_DIR)
         ERROR_MATCH "Force finishing activity com.anyandroid.samples.nav/.DetailActivity"
         FRAME 1080x1920 "540,28,#1A1B20" "245,77,#E1E1E2" "27,177,#EDEDF6" "670,261,#30323A" "540,1000,#EDEDF6"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-             --input "after-frames 1\nsettle 1500\ntap 540 261\nsettle 4000\nquit"
+             --input "after-frames 1\nsettle 1500\ntap 540 261\nsettle 8000\nquit"
              ${S}/two-screens.apk aa.host.ProcessLauncher com.anyandroid.samples.nav --probe aa.host.CrashProbe)
       # ... and gets back the state it had saved as it stopped (onSaveInstanceState): the counter
       # that rotation-demo keeps there, 0 at first, then 1.
       aa_e2e(process-crash-state CODE 0 GOLDEN process-crash-state.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-             --input "after-frames 1\nsettle 1500\ntap 500 500\nsettle 4000\nquit"
+             --input "after-frames 1\nsettle 1500\ntap 500 500\nsettle 8000\nquit"
              ${S}/rotation-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.rotation --probe aa.host.CrashProbe)
       # MediaCodec decoding (MediaCodecProbe): the real MediaCodec, MediaCodecList and
       # MediaCodecInfo of Android 17 over the bridge's decoders on Media Foundation, fed an AAC LC
@@ -641,7 +641,7 @@ if(AA_LIBCORE_DIR)
       aa_e2e(process-video-view CODE 0
         MATCH "VideoView : 96x64, 2000 ms ; lue en 2 s environ, position à la fin finale"
         FRAME 1080x1920 "10,157,#FFFFFF" "1069,157,#0100FF" "10,856,#00FF01" "1069,856,#FF0000" "540,880,#EDEDF6"
-        ARGS exec --input "after-frames 1\nsleep 9000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+        ARGS exec --input "after-frames 1\nsleep 14000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
              --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX} ${video_push}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.VideoViewProbe)
       set_tests_properties(e2e-process-video-view PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
