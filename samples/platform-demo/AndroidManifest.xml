@@ -14,6 +14,8 @@
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
   <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
   <uses-permission android:name="android.permission.WAKE_LOCK"/>
+  <!-- Signaler qu'un réseau ne mène pas à Internet (ConnectivityManager, DeviceAnswersProbe). -->
+  <uses-permission android:name="android.permission.INTERNET"/>
   <!-- Suivre la protection avancée (AdvancedProtectionManager, WatchersProbe). -->
   <uses-permission android:name="android.permission.QUERY_ADVANCED_PROTECTION_MODE"/>
   <application android:label="Plateforme">

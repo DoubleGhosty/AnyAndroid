@@ -10,6 +10,12 @@ import java.util.ArrayList;
  * host); updates reach no widget.
  */
 public final class AppWidgetService extends com.android.internal.appwidget.IAppWidgetService.Stub {
+  private final PackageService packages;
+
+  public AppWidgetService(PackageService packages) {
+    this.packages = packages;
+  }
+
   public int[] getAppWidgetIds(ComponentName providerComponent) {
     return new int[0];
   }
@@ -34,5 +40,22 @@ public final class AppWidgetService extends com.android.internal.appwidget.IAppW
 
   public int getMaxBitmapMemory() {
     return 1080 * 1920 * 4 * 6;  // AppWidgetServiceImpl: 6 screens of ARGB_8888
+  }
+
+  /**
+   * notifyProviderInheritance: the providers written on AppWidgetProvider. The names must be the
+   * caller's (SecurityPolicy.enforceCallFromPackage); no provider is known to the service, and
+   * AppWidgetServiceImpl ignores the unknown ones.
+   */
+  @Override
+  public void notifyProviderInheritance(ComponentName[] componentNames) {
+    if (componentNames == null) return;
+    int uid = android.os.Binder.getCallingUid();
+    for (ComponentName name : componentNames) {
+      if (name == null) return;
+      if (uid != 0 && uid != 1000 && packages.getPackageUid(name.getPackageName(), 0, 0) != uid) {
+        throw new SecurityException("Package " + name.getPackageName() + " does not belong to " + uid);  // checkPackage
+      }
+    }
   }
 }

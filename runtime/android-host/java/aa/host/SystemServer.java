@@ -91,7 +91,7 @@ public final class SystemServer {
     ServiceManager.addService("color_display", new aa.host.services.ColorDisplayService(packages));
     ServiceManager.addService("device_policy", new aa.host.services.DevicePolicyService());
     ServiceManager.addService("network_management", new aa.host.services.NetworkManagementService());
-    ServiceManager.addService("appwidget", new aa.host.services.AppWidgetService());
+    ServiceManager.addService("appwidget", new aa.host.services.AppWidgetService(packages));
     ServiceManager.addService("batterystats", new aa.host.services.BatteryStatsService(packages));
     ServiceManager.addService("batteryproperties", new aa.host.services.BatteryPropertiesService());
     ServiceManager.addService("safety_center", new aa.host.services.SafetyCenterService(packages));
@@ -107,7 +107,7 @@ public final class SystemServer {
     ServiceManager.addService("usagestats", new aa.host.services.UsageStatsService(packages, appOps));
     ServiceManager.addService("connectivity", new aa.host.services.ConnectivityService(packages));
     ServiceManager.addService("wifi", new aa.host.services.WifiService(packages));
-    ServiceManager.addService("netstats", new aa.host.services.NetworkStatsService());
+    ServiceManager.addService("netstats", new aa.host.services.NetworkStatsService(packages, appOps));
     ServiceManager.addService("netpolicy", new aa.host.services.NetworkPolicyService(packages));
     ServiceManager.addService("app_function", new aa.host.services.AppFunctionService(packages));
     ServiceManager.addService("auth", new aa.host.services.AuthService(packages));

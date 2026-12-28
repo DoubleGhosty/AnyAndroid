@@ -171,4 +171,67 @@ public final class StorageService extends android.os.storage.IStorageManager.Stu
     }
   }
 
+  // --- Room for an application's files (StorageManager.getAllocatableBytes, allocateBytes) -----------
+
+  private static final int FLAG_ALLOCATE_AGGRESSIVE = 1, FLAG_ALLOCATE_NON_CACHE_ONLY = 1 << 3,
+      FLAG_ALLOCATE_CACHE_ONLY = 1 << 4;
+
+  private void enforce(String permission) {
+    int uid = Binder.getCallingUid();
+    if (uid == 0 || uid == 1000 || packages.checkUidPermission(permission, uid) == 0) return;
+    throw new SecurityException("StorageManagerService: Neither user " + uid + " nor current process has " + permission + ".");
+  }
+
+  /** The storage statistics service's quota: none, the file system of /data has no quota support. */
+  @Override
+  public long getCacheQuotaBytes(String volumeUuid, int uid) {
+    if (uid != Binder.getCallingUid()) enforce("android.permission.STORAGE_INTERNAL");
+    Object stats = android.os.ServiceManager.getService("storagestats");
+    return stats instanceof StorageStatsService ? ((StorageStatsService) stats).getCacheQuotaBytes(volumeUuid, uid, "android") : 0;
+  }
+
+  private static Object storageManager() {
+    return aa.host.Reflect.call(android.app.ActivityThread.currentSystemContext(), "getSystemService", "storage");
+  }
+
+  /** StorageManager.findPathForUuid; a volume that is not there is the caller's IOException. */
+  private static File path(Object storage, String volumeUuid) {
+    try {
+      return (File) aa.host.Reflect.call(storage, "findPathForUuid", volumeUuid);
+    } catch (RuntimeException e) {
+      for (Throwable t = e; t != null; t = t.getCause()) {
+        if (t instanceof java.io.IOException) throw new android.os.ParcelableException(t);
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * getAllocatableBytes: the free space, less what the system keeps before warning of a low
+   * storage (FLAG_ALLOCATE_AGGRESSIVE: before a full one). No cache can be cleared, since the
+   * file system has no quota support (StorageStatsManager.isQuotaSupported).
+   */
+  @Override
+  public long getAllocatableBytes(String volumeUuid, int flags, String callingPackage) {
+    if ((flags & FLAG_ALLOCATE_AGGRESSIVE) != 0) enforce("android.permission.ALLOCATE_AGGRESSIVE");
+    Object storage = storageManager();
+    File path = path(storage, volumeUuid);
+    if ((flags & FLAG_ALLOCATE_CACHE_ONLY) != 0) return 0;
+    long reserved = (Long) aa.host.Reflect.call(storage,
+        (flags & FLAG_ALLOCATE_AGGRESSIVE) != 0 ? "getStorageFullBytes" : "getStorageLowBytes", path);
+    return Math.max(0, path.getUsableSpace() - reserved);
+  }
+
+  /**
+   * allocateBytes: refuses what does not fit. What fits is already free, so freeStorage has no
+   * cache to clear, and it reserves nothing, as on a phone: StorageManager then allocates the file.
+   */
+  @Override
+  public void allocateBytes(String volumeUuid, long bytes, int flags, String callingPackage) {
+    long allocatable = getAllocatableBytes(volumeUuid, flags | FLAG_ALLOCATE_NON_CACHE_ONLY, callingPackage);
+    if (bytes > allocatable) {
+      throw new android.os.ParcelableException(new java.io.IOException("Failed to allocate " + bytes + " because only "
+          + allocatable + " allocatable"));
+    }
+  }
 }

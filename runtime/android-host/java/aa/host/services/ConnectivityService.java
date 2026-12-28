@@ -321,4 +321,23 @@ public final class ConnectivityService extends android.net.IConnectivityManager.
       satisfied.remove(networkRequest);
     }
   }
+
+  /**
+   * reportNetworkConnectivity: an application says whether it reached the Internet (null: by the
+   * default network). handleReportNetworkConnectivity ignores an unknown network and a report that
+   * matches the validated state; one that contradicts it has the network validated again. There is
+   * no NetworkMonitor here: the network stays validated, as after a check that succeeds.
+   */
+  @Override
+  public void reportNetworkConnectivity(Network network, boolean hasConnectivity) {
+    enforceAccessPermission();
+    if (!holds("android.permission.INTERNET")) {
+      throw new SecurityException("ConnectivityService: Neither user " + Binder.getCallingUid()
+          + " nor current process has android.permission.INTERNET.");
+    }
+    if ((network == null || isOurs(network)) && !hasConnectivity) {
+      System.err.println("I/ConnectivityService: [AnyAndroid] reportNetworkConnectivity(" + NET_ID + ", false) by "
+          + Binder.getCallingUid() + " : réseau non revalidé, il reste valide");
+    }
+  }
 }

@@ -225,4 +225,9 @@ public final class DevicePolicyService extends android.app.admin.IDevicePolicyMa
     return new ArrayList<>();
   }
 
+  /** getSystemUpdatePolicy: the device owner's; there is none, and no permission is asked. */
+  @Override
+  public android.app.admin.SystemUpdatePolicy getSystemUpdatePolicy() {
+    return null;
+  }
 }

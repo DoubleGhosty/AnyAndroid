@@ -1340,6 +1340,12 @@ if(AA_LIBCORE_DIR)
       aa_e2e(process-watchers CODE 0 GOLDEN process-watchers.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.WatchersProbe)
+      # What the device has not (GNSS, widgets, battery history, recorded traffic, biometric sensors) and
+      # the room for files (DeviceAnswersProbe): an application, then Settings (uid 1000).
+      aa_e2e(process-device-answers CODE 0 GOLDEN process-device-answers.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
+             --probe aa.host.DeviceAnswersProbe)
       # Then BACK: the key goes to the :remote activity, whose finish request comes back across
       # processes (onBackPressed, requestFinish); it finishes there and OpenRemote, of the first
       # process, resumes. Probe: OpenRemote's background where the :remote window was.
@@ -1757,6 +1763,12 @@ quit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings
              --probe aa.host.WatchersProbe)
       set_tests_properties(e2e-process-watchers-system PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      aa_e2e(process-device-answers-system CODE 0 
+        MATCH "nommé com.android.settings, actif true(.|\n)*de deux autres : 2 fois UidHealthStats, 0 mesure(.|\n)*trafic de l'appareil : 0 octets(.|\n)*de l'utilisateur 10 : 0(.|\n)*réserver à tout prix : true\nquota de cache d'une autre : 0"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings
+             --probe aa.host.DeviceAnswersProbe)
+      set_tests_properties(e2e-process-device-answers-system PROPERTIES FIXTURES_REQUIRED gsi-apps)
       # Settings runs as android.uid.system (its sharedUserId), as on a phone. A tap on Display
       # opens SubSettings with DisplaySettings: the "lock_settings" (no screen lock),
       # "color_display" (no color management), "device_policy" (no admin) and

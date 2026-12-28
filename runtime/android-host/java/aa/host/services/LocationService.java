@@ -98,4 +98,55 @@ public final class LocationService extends android.location.ILocationManager.Stu
       listeners.remove(listener);
     }
   }
+
+  /**
+   * registerGnssStatusCallback: without a GNSS HAL there is no GnssManagerService, and
+   * LocationManagerService then does nothing, without a permission check either. LocationManager
+   * returns true all the same, as on such a device.
+   */
+  @Override
+  public void registerGnssStatusCallback(android.location.IGnssStatusListener callback, String packageName,
+      String attributionTag, String listenerId) {}
+
+  @Override
+  public void unregisterGnssStatusCallback(android.location.IGnssStatusListener callback) {}
+
+  private String extraLocationControllerPackage;
+  private boolean extraLocationControllerPackageEnabled;
+
+  private void enforceLocationHardware() {
+    if (!holds("android.permission.LOCATION_HARDWARE")) {
+      throw new SecurityException("Access denied, requires: android.permission.LOCATION_HARDWARE");
+    }
+  }
+
+  @Override
+  public void setExtraLocationControllerPackage(String packageName) {
+    enforceLocationHardware();
+    synchronized (listeners) {
+      extraLocationControllerPackage = packageName;
+    }
+  }
+
+  @Override
+  public String getExtraLocationControllerPackage() {
+    synchronized (listeners) {
+      return extraLocationControllerPackage;
+    }
+  }
+
+  @Override
+  public void setExtraLocationControllerPackageEnabled(boolean enabled) {
+    enforceLocationHardware();
+    synchronized (listeners) {
+      extraLocationControllerPackageEnabled = enabled;
+    }
+  }
+
+  @Override
+  public boolean isExtraLocationControllerPackageEnabled() {
+    synchronized (listeners) {
+      return extraLocationControllerPackageEnabled && extraLocationControllerPackage != null;
+    }
+  }
 }

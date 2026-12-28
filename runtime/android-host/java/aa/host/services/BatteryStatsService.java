@@ -63,4 +63,34 @@ public final class BatteryStatsService extends com.android.internal.app.IBattery
     enforce();
     return 0;
   }
+
+  /**
+   * takeUidSnapshotsAsync: the health statistics of each uid; other uids than the caller's need
+   * BATTERY_STATS, and the refusal goes to the receiver. Nothing is recorded for a uid here:
+   * getHealthStatsForUidLocked then gives statistics without any measurement.
+   */
+  @Override
+  public void takeUidSnapshotsAsync(int[] requestUids, android.os.ResultReceiver resultReceiver) {
+    int caller = Binder.getCallingUid();
+    boolean onlyCaller = true;
+    for (int uid : requestUids) onlyCaller &= uid == caller;
+    if (!onlyCaller && caller != 0 && caller != 1000 && packages.checkUidPermission(BATTERY_STATS, caller) != 0) {
+      android.os.Bundle refused = new android.os.Bundle();
+      refused.putString("exception", "Neither user " + caller + " nor current process has " + BATTERY_STATS + ".");
+      aa.host.Reflect.call(resultReceiver, "send", 2, refused);  // KEY_EXCEPTION_MESSAGE, RESULT_SECURITY_EXCEPTION
+      return;
+    }
+    SystemBackground.handler().post(() -> {
+      Class<?> parceler = aa.host.Reflect.type("android.os.health.HealthStatsParceler");
+      Object constants = aa.host.Reflect.getStatic(aa.host.Reflect.type("android.os.health.UidHealthStats"), "CONSTANTS");
+      Object results = java.lang.reflect.Array.newInstance(parceler, requestUids.length);
+      for (int i = 0; i < requestUids.length; i++) {
+        java.lang.reflect.Array.set(results, i, aa.host.Reflect.newInstance(parceler,
+            aa.host.Reflect.newInstance(aa.host.Reflect.type("android.os.health.HealthStatsWriter"), constants)));
+      }
+      android.os.Bundle data = new android.os.Bundle();
+      aa.host.Reflect.call(data, "putParcelableArray", "uid_snapshots", results);  // KEY_UID_SNAPSHOTS
+      aa.host.Reflect.call(resultReceiver, "send", 0, data);  // RESULT_OK
+    });
+  }
 }

@@ -53,4 +53,19 @@ public final class AuthService extends IAuthService.Stub {
     if (biometric) return ERROR_NO_HARDWARE;
     throw new IllegalArgumentException("Invalid authenticator configuration: " + authenticators);
   }
+
+  /**
+   * getAuthenticatorIds: the ids of the strong sensors with an enrolment (BiometricService): no
+   * sensor, none. Keystore asks from the applications, so their own user needs no permission.
+   */
+  @Override
+  public long[] getAuthenticatorIds(int userId) {
+    int uid = Binder.getCallingUid();
+    String permission = "android.permission.USE_BIOMETRIC_INTERNAL";
+    if (userId != 0 && uid != 0 && uid != 1000 && packages.checkUidPermission(permission, uid) != 0) {
+      throw new SecurityException("Must have " + permission + " permission.: Neither user " + uid
+          + " nor current process has " + permission + ".");
+    }
+    return new long[0];
+  }
 }

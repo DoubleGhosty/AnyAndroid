@@ -25,4 +25,6 @@ public interface INetworkStatsService {
   void noteUidForeground(int uid, boolean uidForeground);
 
   void advisePersistThreshold(long thresholdBytes);
+
+  INetworkStatsSession openSessionForUsageStats(int flags, String callingPackage);
 }

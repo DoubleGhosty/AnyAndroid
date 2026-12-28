@@ -1,0 +1,29 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+satellites : true
+contrôleur de position : SecurityException : Access denied, requires: android.permission.LOCATION_HARDWARE, nommé null, actif false
+widgets hérités : null, d'autrui : SecurityException : Package com.android.deskclock does not belong to N
+santé de l'application : UidHealthStats, 0 mesure
+de deux autres : SecurityException : Neither user N nor current process has android.permission.BATTERY_STATS.
+trafic de l'application : 0 ligne
+trafic d'une autre : SecurityException : Network stats history of uid N is forbidden for caller N
+trafic de l'appareil : SecurityException : Network stats history of uid -1 is forbidden for caller N
+trafic par application : 0 ligne
+sur un réseau nommé : SecurityException : Access fine location is required when querying with wifi network keys, make sure the app has the necessarypermissions and the location toggle is on.
+au nom d'autrui : SecurityException : com.android.deskclock does not belong to uid N
+réseau signalé en panne : null
+politique de mise à jour : null
+capteurs biométriques : 0, de l'utilisateur 10 : SecurityException : Must have android.permission.USE_BIOMETRIC_INTERNAL permission.: Neither user N nor current process has android.permission.USE_BIOMETRIC_INTERNAL.
+place disponible : 8160437863, quota de cache 0
+réserver ce qui tient : null
+réserver un octet de trop : IOException : Failed to allocate 8160437864 because only 8160437863 allocatable
+sur un volume absent : FileNotFoundException : Failed to find a storage device for 00000000-0000-0000-0000-000000000001
+réserver à tout prix : SecurityException : StorageManagerService: Neither user N nor current process has android.permission.ALLOCATE_AGGRESSIVE.
+quota de cache d'une autre : SecurityException : StorageManagerService: Neither user N nor current process has android.permission.STORAGE_INTERNAL.
+boucle principale quittée
