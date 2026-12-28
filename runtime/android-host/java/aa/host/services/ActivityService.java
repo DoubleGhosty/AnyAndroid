@@ -135,6 +135,11 @@ public final class ActivityService extends IActivityManager.Stub {
     }
   }
 
+  /** A package was installed: the processes of its uid, those of its shared user, may use its data directories. */
+  void shareData(int uid, String packageName) {
+    for (int pid : processes.pidsOf(uid)) aa.host.Processes.shareData(pid, packageName);
+  }
+
   /** A child process ended: what was kept for it goes, its uid may be gone. */
   private void processEnded(int pid, String key) {
     synchronized (packageDependencies) {
@@ -474,6 +479,10 @@ public final class ActivityService extends IActivityManager.Stub {
     int uid = Binder.getCallingUid();
     String[] own = packages.getPackagesForUid(uid);
     String callerPackage = own != null && own.length > 0 ? own[0] : null;
+    if (own != null && own.length > 1) {  // callerApp.info.packageName
+      String key = processes.keyOf(Binder.getCallingPid());
+      if (key != null) callerPackage = processes.packageOf(key);
+    }
     return broadcasts.broadcastIntent(callerPackage, intent, resolvedType, resultTo, resultCode, resultData, map,
         requiredPermissions, serialized, sticky, uid, userId, childCaller(caller));
   }

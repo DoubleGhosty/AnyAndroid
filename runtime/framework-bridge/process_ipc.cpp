@@ -52,7 +52,7 @@ using rt::kNull;
 using rt::NativeArgs;
 using rt::Runtime;
 
-enum FrameType : uint8_t { kHello = 1, kIdentity = 2, kExit = 4, kTransaction = 5, kReply = 6, kSurface = 7, kInput = 8, kPeer = 9 };
+enum FrameType : uint8_t { kHello = 1, kIdentity = 2, kExit = 4, kTransaction = 5, kReply = 6, kSurface = 7, kInput = 8, kPeer = 9, kShareData = 10 };
 enum Status : int32_t { kOk = 0, kUnknownTransaction = 1, kDeadObject = 2, kFailed = 3 };
 constexpr uint32_t kFlagOneway = 1;                    // IBinder.FLAG_ONEWAY
 constexpr uint32_t kPingTransaction = 0x5f504e47;      // '_PNG'
@@ -444,6 +444,10 @@ void reader(std::shared_ptr<Link> l) {
     }
     if (type == kPeer) {
       peer_changed(payload);
+      continue;
+    }
+    if (type == kShareData) {  // from system_server: a package installed since this process began has its uid
+      if (l->peer == state().parent) libcore_vfs().mount_shared_user_data(payload);
       continue;
     }
     Message m;
@@ -1144,6 +1148,26 @@ void register_process_natives(rt::NativeRegistry& r) {
       name = it->second->name;
     }
     return rt::ret_obj(rt.new_string_utf8(name));
+  });
+  // PackageManagerService's install, for a child whose uid the new package has: its data directories, before whatever this
+  // process says next to that child. False when it is not a child, or is gone.
+  r.bind(processes, "nativeShareData", "(ILjava/lang/String;)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(1) == kNull) rt.throw_npe("packageName");
+    const std::string package = rt.string_utf8(a.h(1));
+    std::shared_ptr<Link> l;
+    {
+      std::lock_guard<std::mutex> guard(state().lock);
+      auto it = state().links.find(DWORD(a.i32(0)));
+      if (it != state().links.end() && it->second->process) l = it->second;
+    }
+    bool sent = false;
+    if (l && !l->dead) {
+      rt.run_blocking([&] {
+        std::lock_guard<std::mutex> guard(l->write);
+        sent = write_frame(l->pipe, kShareData, package);
+      });
+    }
+    return rt::ret_bool(sent);
   });
   r.bind(processes, "nativeStop", "(I)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::shared_ptr<Link> l;

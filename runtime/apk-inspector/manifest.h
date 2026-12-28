@@ -53,6 +53,10 @@ struct Manifest {
   std::string split;           // non-empty for a split APK (config.x86_64, ...)
   bool split_required = false; // base APK that cannot run without its splits
   std::string shared_user_id;  // android:sharedUserId (deprecated, used by GMS/GSF)
+  // android:sharedUserMaxSdkVersion: the package has left its shared user on a later Android. A resource, unread here, for
+  // GMS and GSF.
+  std::optional<int64_t> shared_user_max_sdk;
+  bool shared_user_max_sdk_resource = false;
   int compile_sdk = 0;
   int64_t version_code = 0;
   std::string version_name;

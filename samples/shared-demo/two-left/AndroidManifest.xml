@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Une mise à jour de « deux » sans son identité : refusée (samples/CMakeLists.txt : shared-demo). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.anyandroid.samples.sharing.two"
+    android:versionCode="3"
+    android:versionName="3.0">
+  <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="28"/>
+  <application android:label="Identité, deux">
+  </application>
+</manifest>

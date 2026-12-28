@@ -50,9 +50,10 @@ public final class PlatformCompatService extends IPlatformCompat.Stub {
   /** Every package of the uid must have the change; a uid without package gets the default. */
   @Override
   public boolean isChangeEnabledByUid(long changeId, int uid) {
-    String pkg = packages.getNameForUid(uid);
-    if (pkg == null) return defaultValue(changeId);
-    return isChangeEnabledByPackageName(changeId, pkg, uid / 100000);
+    String[] names = packages.getPackagesForUid(uid);
+    if (names == null) return defaultValue(changeId);
+    for (String name : names) if (!isChangeEnabledByPackageName(changeId, name, uid / 100000)) return false;
+    return true;
   }
 
   @Override

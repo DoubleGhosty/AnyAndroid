@@ -320,7 +320,7 @@ void register_unix_native_dispatcher(rt::NativeRegistry& r) {
     int32_t mode = a.i32(2);
     unix_call(rt, [&] {
       the_vfs().stat(path);
-      if ((mode & 2 /* W_OK */) && !the_vfs().writable(path)) throw vfs::VfsError{vfs::kEROFS, path};
+      if (mode & 2 /* W_OK */) the_vfs().require_writable(path);
     });
     return 0;
   });

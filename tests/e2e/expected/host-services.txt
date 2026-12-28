@@ -302,7 +302,7 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 972 méthodes dans 79 classes, toutes reconnues
+surcharges : 974 méthodes dans 79 classes, toutes reconnues
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions
@@ -313,4 +313,4 @@ service : PermissionService.getSplitPermissions
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions
 service : LocalServiceManager.checkService2
-services exemptés par le système : com.anyandroid.samples.basic non, com.android.providers.downloads oui, com.android.providers.media.module oui, com.android.settings non, android oui
+services exemptés par le système : com.anyandroid.samples.basic non, com.android.providers.downloads oui, com.android.providers.media.module oui, com.android.settings oui, com.android.deskclock non, android oui

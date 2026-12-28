@@ -159,8 +159,8 @@ public final class PackageService extends IPackageManager.Stub {
   // --- Packages of the system image ------------------------------------------------------
 
   /**
-   * "package\tAPK path\tauthorities\tactivity actions\tservice actions" for each package of the
-   * image (framework_packages.cpp).
+   * "package\tAPK path\tauthorities\tactivity actions\tservice actions\tshared user" for each package of
+   * the image (framework_packages.cpp).
    */
   private static native String[] nativeSystemPackages();
 
@@ -205,7 +205,7 @@ public final class PackageService extends IPackageManager.Stub {
 
   /**
    * The applications installed after the image's, one line each in the shared /data/app, in the
-   * index's format ("package\tAPK\tauthorities\tactivity actions\tservice actions"): they follow
+   * index's format ("package\tAPK\tauthorities\tactivity actions\tservice actions\tshared user"): they follow
    * the image's packages in the index, so their uids (10001 + position) stay the same from one run
    * to the next, and every query of the image's packages sees them.
    */
@@ -252,6 +252,7 @@ public final class PackageService extends IPackageManager.Stub {
     Object signing = verified(parsed);
     PackageParser.Package previous = isInstalled(name) ? systemPackage(name) : null;
     if (previous != null) assertUpdates(previous, parsed, signing);
+    String sharedUser = joinedSharedUser(parsed, signing, previous);
     long now = System.currentTimeMillis();
     long first = previous != null ? installTimes(previous)[0] : now;  // an update keeps the first date
     File dir = new File("/data/app/" + name + "-1");
@@ -289,9 +290,10 @@ public final class PackageService extends IPackageManager.Stub {
     try (java.io.FileWriter w = new java.io.FileWriter(new File(dir, TIMES_FILE))) {
       w.write(first + "\t" + now);
     }
-    writeInstalled(name, indexLine(parsed, new File(dir, "base.apk")));
+    writeInstalled(name, indexLine(parsed, new File(dir, "base.apk")) + (sharedUser == null ? "" : "\t" + sharedUser));
     systemIndex = null;  // read again with the new line
     systemPackages.remove(name);
+    parsedEarly.remove(name);
     installTimes.remove(name);
     return systemPackage(name);
   }
@@ -513,12 +515,182 @@ public final class PackageService extends IPackageManager.Stub {
   }
 
   /** The uid of a system package (its shared user's, else from 10001), or -1. */
-  int systemPackageUid(String packageName) {
+  synchronized int systemPackageUid(String packageName) {
     int i = packageName == null || ours(packageName) ? -1 : systemIndexOf(packageName);
-    if (i < 0) return -1;
-    PackageParser.Package parsed = systemPackages.get(packageName);
-    if (parsed != null) return parsed.applicationInfo.uid;
-    return FIRST_SYSTEM_PACKAGE_UID + i;
+    return i < 0 ? -1 : uidAt(i);
+  }
+
+  // --- Shared users (android:sharedUserId, SharedUserSetting) ------------------------------------------
+
+  /** What {@link #parseAt} parsed to know a shared user, until {@link #systemPackage} takes it. */
+  private final java.util.Map<String, PackageParser.Package> parsedEarly = new java.util.HashMap<>();
+
+  private PackageParser.Package parseAt(int i) throws PackageParser.PackageParserException {
+    String[] e = systemIndex()[i];
+    PackageParser.Package early = parsedEarly.remove(e[0]);
+    if (early != null) return early;
+    // An installed application is a directory: its base APK and its splits.
+    File apk = new File(e[1]);
+    return new PackageParser().parsePackage(e[1].startsWith("/data/app/") ? apk.getParentFile() : apk, 0);
+  }
+
+  /** The shared user of the index's package `i`; null when it has none, or left it (sharedUserMaxSdkVersion). */
+  private String sharedUserAt(int i) {
+    String[] e = systemIndex()[i];
+    if (e.length < 6 || e[5].isEmpty()) return null;
+    if (e[5].charAt(0) != '?') return e[5];
+    // A resource says whether it left it: PackageParser reads it.
+    PackageParser.Package p = systemPackages.get(e[0]);
+    if (p == null) p = parsedEarly.get(e[0]);
+    if (p == null) {
+      try {
+        p = parseAt(i);
+      } catch (PackageParser.PackageParserException x) {
+        return null;  // systemPackage says it
+      }
+      parsedEarly.put(e[0], p);
+    }
+    return (String) Reflect.get(p, "mSharedUserId");
+  }
+
+  /** Whether the index's package `i`, not the launched application, is one of the shared user's. */
+  private boolean isMember(int i, String sharedUser) {
+    String[] e = systemIndex()[i];
+    return !ours(e[0]) && e.length > 5 && (e[5].equals(sharedUser) || e[5].equals("?" + sharedUser))
+        && sharedUser.equals(sharedUserAt(i));
+  }
+
+  /** The uid of the index's package `i`: that of its shared user, whose first package gives it, or its own. */
+  private int uidAt(int i) {
+    String shared = sharedUserAt(i);
+    if (shared == null) return FIRST_SYSTEM_PACKAGE_UID + i;
+    int known = sharedUid(shared);
+    if (known >= 0) return known;
+    if (shared.equals(launchedSharedUser())) return SystemServer.APP_UID;
+    int first = 0;
+    while (first < i && !isMember(first, shared)) first++;
+    return FIRST_SYSTEM_PACKAGE_UID + first;
+  }
+
+  /** launchedSharedUser, once known; "" for none. */
+  private String launchedSharedUser;
+
+  /**
+   * The shared user of the launched application, null when it has none or may not join it: a phone would refuse to
+   * install it (INSTALL_FAILED_SHARED_USER_INCOMPATIBLE); here it runs with a uid of its own.
+   */
+  private synchronized String launchedSharedUser() {
+    if (launchedSharedUser == null) {
+      String shared = (String) Reflect.get(pkg(), "mSharedUserId");
+      launchedSharedUser = "";  // while the signatures are compared
+      if (shared != null) {
+        String member = memberOf(shared);
+        if (member == null || mayJoin(signingDetails(packageName()), member)) {
+          launchedSharedUser = shared;
+          systemPackages.remove(member);  // read for its signatures, without the uid it now has
+        } else {
+          System.err.println("W/PackageManager: [AnyAndroid] " + incompatible(packageName(), shared));
+        }
+      }
+    }
+    return launchedSharedUser.isEmpty() ? null : launchedSharedUser;
+  }
+
+  /** A package of the shared user, for its signatures ("android" for the system's); null when it has none yet. */
+  private String memberOf(String sharedUser) {
+    if (sharedUser.equals("android.uid.system")) return "android";
+    for (int i = 0; i < systemIndex().length; i++) if (isMember(i, sharedUser)) return systemIndex()[i][0];
+    return null;
+  }
+
+  /** canJoinSharedUserId: the same signer as the shared user's packages, or one whose rotated key allows it. */
+  private boolean mayJoin(Object signing, String member) {
+    Object theirs = signingDetails(member);
+    if (signing == null || Reflect.get(signing, "signatures") == null) return false;
+    if (theirs == null || Reflect.get(theirs, "signatures") == null) return false;
+    final int sharedUserId = 2;  // SigningDetails.CertCapabilities.SHARED_USER_ID
+    return (Boolean) Reflect.call(signing, "checkCapability", theirs, sharedUserId)
+        || (Boolean) Reflect.call(theirs, "checkCapability", signing, sharedUserId);
+  }
+
+  private static String incompatible(String packageName, String sharedUser) {
+    return "Package " + packageName + " has no signatures that match those in shared user " + sharedUser + "; ignoring!";
+  }
+
+  /**
+   * What the installed package's line says of its shared user: "" for none, null for a package installed before the lines
+   * had one, which keeps its uid. An update may not change it; one that leaves it (sharedUserMaxSdkVersion) keeps it, a new
+   * package that leaves it never has it (scanPackageNew).
+   */
+  private String joinedSharedUser(PackageParser.Package parsed, Object signing, PackageParser.Package previous)
+      throws java.io.IOException {
+    String shared = (String) Reflect.get(parsed, "mSharedUserId");
+    if (previous != null) {
+      String[] line = systemIndex()[systemIndexOf(parsed.packageName)];
+      if (line.length < 6) return null;
+      String next = shared == null && !line[5].isEmpty() ? declaredSharedUser(parsed) : shared;
+      if (!line[5].equals(next == null ? "" : next)) {
+        throw new java.io.IOException("INSTALL_FAILED_UID_CHANGED: Package " + parsed.packageName + " shared user changed from "
+            + (line[5].isEmpty() ? "<nothing>" : line[5]) + " to " + (next == null ? "<nothing>" : next));
+      }
+      if (shared != null && Reflect.get(previous, "mSharedUserId") == null) {
+        throw new java.io.IOException("INSTALL_FAILED_UID_CHANGED: Package " + parsed.packageName + " attempting to rejoin " + shared);
+      }
+      return line[5];
+    }
+    if (shared == null) return "";
+    String member = shared.equals(launchedSharedUser()) ? packageName() : memberOf(shared);
+    if (member != null && !mayJoin(signing, member)) {
+      throw new java.io.IOException("INSTALL_FAILED_SHARED_USER_INCOMPATIBLE: " + incompatible(parsed.packageName, shared));
+    }
+    return shared;
+  }
+
+  /** android:sharedUserId as the manifest has it, where PackageParser drops that of a package that leaves it; or null. */
+  private static String declaredSharedUser(PackageParser.Package parsed) {
+    Object assets = Reflect.callStatic(Reflect.type("android.content.res.ApkAssets"), "loadFromPath",
+        (String) Reflect.get(parsed, "baseCodePath"));
+    try {
+      org.xmlpull.v1.XmlPullParser parser = (org.xmlpull.v1.XmlPullParser) Reflect.call(assets, "openXml", "AndroidManifest.xml");
+      int event = parser.next();
+      while (event != START_TAG && event != END_DOCUMENT) event = parser.next();
+      return event == START_TAG ? parser.getAttributeValue("http://schemas.android.com/apk/res/android", "sharedUserId") : null;
+    } catch (org.xmlpull.v1.XmlPullParserException | java.io.IOException e) {
+      return null;
+    } finally {
+      Reflect.call(assets, "close");
+    }
+  }
+
+  /** The packages of a uid, by name: "android" first for the system's; none for a uid without package. */
+  private synchronized List<String> namesOfUid(int uid) {
+    int appId = uid % 100000;
+    List<String> out = new ArrayList<>();
+    if (appId == 1000) out.add("android");
+    String[][] index = systemIndex();
+    String shared = null;
+    if (appId == SystemServer.APP_UID) {
+      out.add(packageName());
+      shared = launchedSharedUser();
+    } else if (appId >= FIRST_SYSTEM_PACKAGE_UID) {
+      int i = appId - FIRST_SYSTEM_PACKAGE_UID;
+      if (i >= index.length || ours(index[i][0]) || uidAt(i) != appId) return out;
+      shared = sharedUserAt(i);
+      if (shared == null) out.add(index[i][0]);
+    } else {
+      shared = sharedUserOf(appId);
+    }
+    if (shared != null) for (int i = 0; i < index.length; i++) if (isMember(i, shared)) out.add(index[i][0]);
+    return out;
+  }
+
+  /** The system's shared user with that uid, or null. */
+  private static String sharedUserOf(int uid) {
+    for (String name : new String[] {"android.uid.system", "android.uid.phone", "android.uid.bluetooth", "android.uid.nfc",
+             "android.uid.se", "android.uid.networkstack", "android.uid.shell"}) {
+      if (sharedUid(name) == uid) return name;
+    }
+    return null;
   }
 
   /** The package of the system image with that name, parsed on first use (null if absent). */
@@ -531,20 +703,21 @@ public final class PackageService extends IPackageManager.Stub {
     String apk = systemIndex()[i][1];
     try {
       boolean installed = apk.startsWith("/data/app/");
-      // An installed application is a directory: its base APK and its splits.
-      PackageParser.Package p = new PackageParser().parsePackage(installed ? new File(apk).getParentFile() : new File(apk), 0);
+      PackageParser.Package p = parseAt(i);
       // What PackageManagerService completes for a system package: uid, paths, flags,
       // process names, data directories of user 0.
       ApplicationInfo ai = p.applicationInfo;
-      String sharedUserId = (String) Reflect.get(p, "mSharedUserId");
-      int shared = sharedUid(sharedUserId);
+      parsedEarly.put(packageName, p);  // sharedUserAt may ask for it
+      ai.uid = uidAt(i);
+      parsedEarly.remove(packageName);
       // A package sharing the application's shared user has its uid (GoogleServicesFramework
       // with GmsCore, com.google.uid.shared): its data directories are the application's to
-      // use (createPackageContext then openFileOutput), so they are there.
-      boolean withApplication = sharedUserId != null && sharedUserId.equals(Reflect.get(pkg(), "mSharedUserId"));
-      if (withApplication) shared = pkg().applicationInfo.uid;
-      ai.uid = shared >= 0 ? shared : FIRST_SYSTEM_PACKAGE_UID + i;
-      if (withApplication) nativeMountPackageData(p.packageName);
+      // use (createPackageContext then openFileOutput), so they are there (a child process mounts
+      // its own, ChildProcess).
+      if (ai.uid == SystemServer.APP_UID) {
+        if (aa.host.Processes.enabled()) aa.host.ChildProcess.nativeMountSharedUserData(p.packageName);
+        else nativeMountPackageData(p.packageName);
+      }
       ai.sourceDir = apk;
       ai.publicSourceDir = apk;
       attachSplits(p);
@@ -1029,25 +1202,16 @@ public final class PackageService extends IPackageManager.Stub {
 
   /**
    * The packages running with `uid`: the application's, or (ADR-012) the image's packages with
-   * that uid, parsed only for those (a shared user's, or the one whose index gives it).
+   * that uid, parsed only for those.
    */
-  private List<PackageParser.Package> packagesOfUid(int uid) {
+  private synchronized List<PackageParser.Package> packagesOfUid(int uid) {
     List<PackageParser.Package> out = new ArrayList<>();
-    if (uid == pkg().applicationInfo.uid) out.add(pkg());
-    String[][] index = systemIndex();
-    for (int i = 0; i < index.length; i++) {
-      String name = index[i][0];
-      if (ours(name) || systemPackageUid(name) != uid && !(uid < FIRST_SYSTEM_PACKAGE_UID && sharesUid(name, uid))) continue;
-      PackageParser.Package p = systemPackage(name);
-      if (p != null && p.applicationInfo.uid == uid) out.add(p);
+    for (String name : namesOfUid(uid)) {
+      // Of the system's shared users, only what was parsed: they have dozens of packages.
+      PackageParser.Package p = ours(name) ? pkg() : uid % 100000 < 10000 ? systemPackages.get(name) : systemPackage(name);
+      if (p != null) out.add(p);
     }
     return out;
-  }
-
-  /** Whether the package may run with a system shared uid (its uid is only known once parsed). */
-  private boolean sharesUid(String packageName, int uid) {
-    PackageParser.Package p = systemPackages.get(packageName);
-    return p != null && p.applicationInfo.uid == uid;
   }
 
   private void addProviders(PackageParser.Package owner, String processName, long flags, String metaDataKey,
@@ -1386,12 +1550,7 @@ public final class PackageService extends IPackageManager.Stub {
     if (userId < 0) throw new IllegalArgumentException("userId must be >= 0");
     if (userId != 0) return null;
     int uid = android.os.Binder.getCallingUid();
-    List<PackageParser.Package> visible = new ArrayList<>();
-    for (String name : new String[] {packageName(), getNameForUid(uid)}) {
-      PackageParser.Package p = name == null ? null : anyPackage(name);
-      if (p != null && p.applicationInfo.uid == uid && !visible.contains(p)) visible.add(p);
-    }
-    List<Object> all = SharedLibraries.all(visible);
+    List<Object> all = SharedLibraries.all(packagesOfUid(uid));
     return all.isEmpty() ? null : new ParceledListSlice<>(all);
   }
 
@@ -1505,21 +1664,41 @@ public final class PackageService extends IPackageManager.Stub {
 
   @Override
   public String[] getPackagesForUid(int uid) {
-    String name = getNameForUid(uid);
-    return name == null ? null : new String[] {name};
+    List<String> names = namesOfUid(uid);
+    return names.isEmpty() ? null : names.toArray(new String[0]);
+  }
+
+  /** The package of the uid, or "shared user:uid" (SharedUserSetting). */
+  @Override
+  public synchronized String getNameForUid(int uid) {
+    int appId = uid % 100000;
+    List<String> names = namesOfUid(uid);
+    if (names.isEmpty()) return null;
+    String shared = appId == SystemServer.APP_UID ? launchedSharedUser()
+        : appId >= FIRST_SYSTEM_PACKAGE_UID ? sharedUserAt(appId - FIRST_SYSTEM_PACKAGE_UID) : sharedUserOf(appId);
+    return shared == null ? names.get(0) : shared + ":" + appId;
   }
 
   @Override
-  public String getNameForUid(int uid) {
-    if (uid == SystemServer.APP_UID) return pkg().packageName;
-    synchronized (this) {
-      for (PackageParser.Package p : systemPackages.values()) {
-        if (p.applicationInfo.uid == uid && uid < 10000) return p.packageName;
-      }
+  public String[] getNamesForUids(int[] uids) {
+    if (uids == null || uids.length == 0) return null;
+    String[] names = new String[uids.length];
+    for (int i = 0; i < uids.length; i++) {
+      String name = getNameForUid(uids[i]);
+      names[i] = name != null && name.endsWith(":" + uids[i] % 100000) ? "shared:" + name.substring(0, name.lastIndexOf(':')) : name;
     }
-    int i = uid - FIRST_SYSTEM_PACKAGE_UID;
-    String[][] index = systemIndex();
-    return i >= 0 && i < index.length ? index[i][0] : null;
+    return names;
+  }
+
+  /** The uid of a shared user with a package on the device, else -1. */
+  @Override
+  public synchronized int getUidForSharedUser(String sharedUserName) {
+    if (sharedUserName == null) return -1;
+    if (sharedUserName.equals(launchedSharedUser())) return SystemServer.APP_UID;
+    int known = sharedUid(sharedUserName);
+    if (known >= 0) return known;
+    for (int i = 0; i < systemIndex().length; i++) if (isMember(i, sharedUserName)) return uidAt(i);
+    return -1;
   }
 
   /**
@@ -1584,7 +1763,7 @@ public final class PackageService extends IPackageManager.Stub {
   public int checkPermission(String permName, String pkgName, int userId) {
     PackageParser.Package p = anyPackage(pkgName);
     if (p == null) return PERMISSION_DENIED;
-    return holds(p, permName) ? PERMISSION_GRANTED : PERMISSION_DENIED;
+    return holds(p, permName) ? PERMISSION_GRANTED : checkUidPermission(permName, p.applicationInfo.uid);
   }
 
   /**
@@ -1595,17 +1774,9 @@ public final class PackageService extends IPackageManager.Stub {
    */
   @Override
   public int checkUidPermission(String permName, int uid) {
-    String name = getNameForUid(uid);
-    if (name == null) return PERMISSION_DENIED;
-    if (checkPermission(permName, name, 0) == PERMISSION_GRANTED) return PERMISSION_GRANTED;
     // A shared user holds what any of its packages holds (SharedUserSetting): ContactsProvider
     // requests MANAGE_USERS for android.uid.shared, which the Contacts application shares.
-    java.util.List<PackageParser.Package> sharing = new java.util.ArrayList<>();
-    synchronized (this) {
-      if (pkg().applicationInfo.uid == uid) sharing.add(pkg());
-      for (PackageParser.Package p : systemPackages.values()) if (p.applicationInfo.uid == uid) sharing.add(p);
-    }
-    for (PackageParser.Package p : sharing) {
+    for (PackageParser.Package p : packagesOfUid(uid)) {
       if (holds(p, permName)) return PERMISSION_GRANTED;
     }
     return PERMISSION_DENIED;

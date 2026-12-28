@@ -199,6 +199,9 @@ class Vfs {
   // under the application's host area (packages/<package>). False without a sandbox layout or
   // for an invalid package name; mounting twice is harmless.
   bool mount_package_data(const std::string& package);
+  // The data directories of a package that shares this one's uid (android:sharedUserId): those its own processes use, which
+  // on a phone each of the packages may read and write. Nothing for this process's own package.
+  bool mount_shared_user_data(const std::string& package);
   // The application's host area (the folder of its sandbox), empty without a sandbox layout:
   // host-only state such as the data of the WebView2 browser (ADR-010).
   std::filesystem::path host_area() const { return packages_root_.empty() ? packages_root_ : packages_root_.parent_path(); }
@@ -241,6 +244,8 @@ class Vfs {
   void chmod(std::string_view path, uint32_t mode);
   void fchmod(int32_t fd, uint32_t mode);
   bool writable(std::string_view path);
+  // access(W_OK) of a name that exists, as far as the file systems go: EROFS, or EACCES in /data.
+  void require_writable(std::string_view path);
 
   // File descriptors (3 and above; 0-2 are the standard streams). As in
   // POSIX, descriptors made by dup and dup2 share one open file description:
@@ -312,6 +317,11 @@ class Vfs {
   bool mount_ancestor(const std::string& resolved) const;  // strict parent of a mount point
   // A name to create: parent directory present (ENOENT, ENOTDIR), name free (EEXIST).
   void check_new_name(const std::string& resolved);
+  // Runs `f`; a read-only file system's refusal becomes what a phone answers. The path is walked first: a missing name, or
+  // for `creates` a missing parent, is ENOENT. In /data, which is writable there, what an application may not write is
+  // another's or the system's: EACCES.
+  template <class F>
+  auto refusing(const std::string& resolved, bool creates, F f);
   Fd& fd_entry(int32_t fd);
   int32_t lowest_free_fd() const;
   // The inotify instances still open (pruned), for the changes the Vfs makes.
@@ -320,6 +330,7 @@ class Vfs {
   bool is_directory(const std::string& resolved);
 
   std::map<std::string, std::unique_ptr<Mount>, std::greater<>> mounts_;  // longest prefix first
+  std::vector<std::unique_ptr<Mount>> replaced_;  // former mounts: a call that found one may still use it
   // Mounts are added while the process runs (mount_package_data): lookups share, mount excludes.
   mutable std::shared_mutex mounts_lock_;
   std::filesystem::path packages_root_;  // host directory of other packages' data (make_android_vfs)

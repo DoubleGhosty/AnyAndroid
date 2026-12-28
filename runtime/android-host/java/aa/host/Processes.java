@@ -57,6 +57,13 @@ public final class Processes {
     return nativeStop(pid);
   }
 
+  /** Gives the child process `pid` the data directories of a package installed with its uid (android:sharedUserId). */
+  public static void shareData(int pid, String packageName) {
+    nativeShareData(pid, packageName);
+  }
+
+  private static native boolean nativeShareData(int pid, String packageName);
+
   private static native int nativeStart(String name, String entry, String apk, int uid);
 
   private static native int nativeStop(int pid);

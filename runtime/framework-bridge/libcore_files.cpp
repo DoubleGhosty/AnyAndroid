@@ -447,7 +447,7 @@ void register_linux(rt::NativeRegistry& r) {
     guarded(rt, "access", [&] {
       vfs::VStat st = the_vfs().stat(path);
       if (mode & 2 /* W_OK */) {
-        if (!the_vfs().writable(path)) throw vfs::VfsError{vfs::kEROFS, path};
+        the_vfs().require_writable(path);
         if (!(st.mode & 0200)) throw vfs::VfsError{vfs::kEACCES, path};  // the owner's write bit
       }
     });

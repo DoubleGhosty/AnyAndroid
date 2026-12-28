@@ -239,10 +239,7 @@ void check_owner(const vfs::VStat& s, uint32_t uid, uint32_t gid) {
 int AA_SYSV bi_fchown(int fd, uint32_t uid, uint32_t gid) {
   return done([&](vfs::Vfs& v) {
     const vfs::VStat s = stat_of(v, fd);
-    if ((s.type == NodeType::kFile || s.type == NodeType::kDirectory) && v.fd_path(fd).starts_with('/') &&
-        !v.writable(v.fd_path(fd))) {
-      throw VfsError{vfs::kEROFS, "fchown"};
-    }
+    if ((s.type == NodeType::kFile || s.type == NodeType::kDirectory) && v.fd_path(fd).starts_with('/')) v.require_writable(v.fd_path(fd));
     check_owner(s, uid, gid);
   });
 }
@@ -251,7 +248,7 @@ int AA_SYSV bi_fchownat(int dirfd, const char* path, uint32_t uid, uint32_t gid,
   if ((flags & kAtEmptyPath) && path && !*path && dirfd != kAtFdCwd) return bi_fchown(dirfd, uid, gid);
   return done([&](vfs::Vfs& v) {
     const vfs::VStat s = stat_named(v, dirfd, path, flags);
-    if (!v.writable(*path ? absolute_at(v, dirfd, path) : current_directory())) throw VfsError{vfs::kEROFS, path};
+    v.require_writable(*path ? absolute_at(v, dirfd, path) : current_directory());
     check_owner(s, uid, gid);
   });
 }

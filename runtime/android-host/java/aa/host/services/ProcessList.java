@@ -207,6 +207,13 @@ final class ProcessList {
     return keys.get(pid);
   }
 
+  /** The processes of a uid, attached or about to be. */
+  synchronized java.util.List<Integer> pidsOf(int uid) {
+    java.util.List<Integer> out = new java.util.ArrayList<>();
+    for (Map.Entry<Integer, String> e : keys.entrySet()) if (uidOf(e.getValue()) == uid % 100000) out.add(e.getKey());
+    return out;
+  }
+
   /** The attached processes of a uid: pid to key. */
   synchronized Map<Integer, String> attachedOf(int uid) {
     Map<Integer, String> out = new java.util.TreeMap<>();

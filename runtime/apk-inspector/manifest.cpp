@@ -133,6 +133,10 @@ Manifest parse_manifest(const XmlDocument& doc) {
   if (const XmlAttribute* s = root.android_attr("isSplitRequired")) m.split_required = s->as_bool(false);
   if (const XmlAttribute* s = root.android_attr("compileSdkVersion")) m.compile_sdk = int(s->as_int(0));
   m.shared_user_id = attr_string(root, "sharedUserId");
+  if (const XmlAttribute* a = root.android_attr("sharedUserMaxSdkVersion")) {
+    m.shared_user_max_sdk_resource = a->value.type == kResReference;
+    if (!m.shared_user_max_sdk_resource) m.shared_user_max_sdk = a->as_int(0);
+  }
 
   for (const auto& child : root.children) {
     const XmlElement& el = *child;

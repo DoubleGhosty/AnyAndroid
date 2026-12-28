@@ -291,8 +291,19 @@ public final class AccountService extends IAccountManager.Stub {
    */
   private String packageOf(int uid) {
     if (isSystem(uid)) return "android";
-    String name = packages.getNameForUid(uid);
-    return name != null ? name : packages.packageName();
+    String[] names = packages.getPackagesForUid(uid);
+    if (names == null) return packages.packageName();
+    // getPackageNameForUid: of several packages, the one with the oldest target SDK.
+    String oldest = names[0];
+    int version = Integer.MAX_VALUE;
+    for (String name : names.length > 1 ? names : new String[0]) {
+      android.content.pm.ApplicationInfo ai = packages.getApplicationInfo(name, 0, 0);
+      if (ai != null && ai.targetSdkVersion < version) {
+        version = ai.targetSdkVersion;
+        oldest = name;
+      }
+    }
+    return oldest;
   }
 
   /** getTypesForCaller: every known type if otherwise permitted, else those the caller authenticates. */
@@ -301,8 +312,7 @@ public final class AccountService extends IAccountManager.Stub {
     for (AuthenticatorDescription d : authenticators()) {
       // AOSP: the authenticator's uid has the caller's signature (checkSignatures); here, the
       // authenticator's package runs as the caller's uid (signatures are not compared).
-      if (otherwisePermitted || (!isSystem(callingUid) && (d.packageName.equals(packageOf(callingUid))
-          || packages.getPackageUid(d.packageName, 0, 0) == callingUid))) {
+      if (otherwisePermitted || (!isSystem(callingUid) && packages.getPackageUid(d.packageName, 0, 0) == callingUid)) {
         types.add(d.type);
       }
     }

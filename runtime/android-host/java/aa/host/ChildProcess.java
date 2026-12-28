@@ -59,9 +59,27 @@ public final class ChildProcess {
     // which binds it with its process name and sends it its components. It ends when killed.
     if (!prepared) prepare();
     ProcessLauncher.identified();
+    mountSharedUserData();
     android.os.Looper.setObserver(new LifecycleHook());
     android.app.ActivityThread.main(new String[0]);
   }
+
+  /**
+   * The data directories of the packages with this process's uid (android:sharedUserId) are its to use too; those of a
+   * package installed later come from system_server (Processes.shareData).
+   */
+  private static void mountSharedUserData() {
+    try {
+      String[] names = android.app.ActivityThread.getPackageManager().getPackagesForUid(android.os.Process.myUid());
+      if (names == null) return;
+      for (String name : names) if (!name.equals("android")) nativeMountSharedUserData(name);
+    } catch (android.os.RemoteException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /** installd's data directories of another package, those of its own processes. */
+  public static native boolean nativeMountSharedUserData(String packageName);
 
   /**
    * The lifecycle log of the activities of this process (ADR-012 M2c), as the first process has

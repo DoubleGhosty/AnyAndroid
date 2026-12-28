@@ -1066,6 +1066,15 @@ if(AA_LIBCORE_DIR)
              --push ${S}/signed-demo-altered.apk=${each}/5.apk --push ${S}/signed-demo-v3.apk=${each}/6.apk
              --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/installer-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.installer --probe aa.host.InstallChecksProbe)
+      # Packages of one identity (android:sharedUserId): the same signer joins it, another is refused, as is the update
+      # without it; one that leaves it keeps it and may not come back; a new package that left it has its own. One uid, one name, one set of
+      # permissions, and each uses the other's data directory, a process already running too; nobody else does.
+      aa_e2e(process-shared-user CODE 0 GOLDEN process-shared-user.txt
+        ARGS exec --push ${S}/shared-demo-two.apk=${each}/1-deux.apk --push ${S}/shared-demo-impostor.apk=${each}/2-imposteur.apk
+             --push ${S}/shared-demo-two-left.apk=${each}/3-deux-quitte.apk --push ${S}/shared-demo-apart.apk=${each}/4-a-part.apk
+             --push ${S}/shared-demo-two-leaving.apk=${each}/5-deux-part.apk --push ${S}/shared-demo-two-back.apk=${each}/6-deux-revient.apk
+             --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/shared-demo-one.apk aa.host.ProcessLauncher com.anyandroid.samples.sharing.one --probe aa.host.SharedUserProbe)
       # ADR-013 A5: a real application whose native code exists only for arm64-v8a, MuPDF viewer
       # (F-Droid, com.artifex.mupdf.viewer.app 1.28.5a, versionCode 270; libmupdf_java.so for
       # arm64-v8a, armeabi-v7a and x86, no x86_64), given as AA_MUPDF_APK (outside the repository,

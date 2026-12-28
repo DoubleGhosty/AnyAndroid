@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- La même identité (android:sharedUserId) et le même signataire que « un » (samples/CMakeLists.txt : shared-demo). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.anyandroid.samples.sharing.two"
+    android:sharedUserId="com.anyandroid.samples.sharing"
+    android:versionCode="1"
+    android:versionName="1.0">
+  <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="28"/>
+  <application android:label="Identité, deux">
+    <provider android:name="com.anyandroid.samples.sharing.NoteProvider"
+        android:authorities="com.anyandroid.samples.sharing.two.notes" android:exported="true"/>
+    <provider android:name="com.anyandroid.samples.sharing.TogetherProvider" android:process="com.anyandroid.samples.together"
+        android:authorities="com.anyandroid.samples.sharing.two.together" android:exported="true"/>
+  </application>
+</manifest>

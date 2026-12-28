@@ -88,12 +88,15 @@ std::vector<uint8_t> manifest_bytes(vfs::Vfs& fs, int32_t fd) {
   return {};
 }
 
+constexpr int64_t kSdkVersion = 37;  // Build.VERSION.SDK_INT
+
 struct SystemPackage {
   std::string package;
   std::string apk;
   std::string authorities;  // the providers', separated by ';'
   std::string actions;      // the actions of its activities' intent filters, separated by ';'
   std::string service_actions;  // the same for its services (RegisteredServicesCache, ADR-012)
+  std::string shared_user;      // android:sharedUserId; "?" before it when a resource says whether the package has left it
 };
 
 // PackageManagerService's scan of the system partitions (InitAppsHelper: the app and priv-app
@@ -142,7 +145,10 @@ std::vector<SystemPackage> scan_system_packages(Runtime&) {
         fd = -1;
         if (bytes.empty()) continue;
         apk::Manifest m = apk::parse_manifest(apk::parse_axml(bytes));
-        SystemPackage p{m.package, apk, {}, {}, {}};
+        SystemPackage p{m.package, apk, {}, {}, {}, {}};
+        // PackageParser: an android:sharedUserMaxSdkVersion below this Android's leaves the shared user.
+        const int64_t max_sdk = m.shared_user_max_sdk.value_or(0);
+        if (!m.shared_user_id.empty() && (max_sdk == 0 || max_sdk >= kSdkVersion)) p.shared_user = (m.shared_user_max_sdk_resource ? "?" : "") + m.shared_user_id;
         for (const apk::Component& c : m.providers) {
           if (c.authorities.empty()) continue;
           if (!p.authorities.empty()) p.authorities += ';';
@@ -266,8 +272,8 @@ void register_framework_packages(rt::NativeRegistry& r) {
            }
            return rt::ret_obj(string_array(rt, lines));
          });
-  // "package\tAPK path\tauthorities\tactivity actions\tservice actions" for each package of the system image,
-  // scanned once.
+  // "package\tAPK path\tauthorities\tactivity actions\tservice actions\tshared user" for each package of the system
+  // image, scanned once.
   r.bind("Laa/host/services/PackageService;", "nativeSystemPackages", "()[Ljava/lang/String;",
          [](Runtime& rt, NativeArgs&) -> uint64_t {
            static std::mutex lock;
@@ -276,7 +282,7 @@ void register_framework_packages(rt::NativeRegistry& r) {
            {
              std::lock_guard<std::mutex> guard(lock);
              if (!scanned) {
-               for (const SystemPackage& p : scan_system_packages(rt)) lines.push_back(p.package + '\t' + p.apk + '\t' + p.authorities + '\t' + p.actions + '\t' + p.service_actions);
+               for (const SystemPackage& p : scan_system_packages(rt)) lines.push_back(p.package + '\t' + p.apk + '\t' + p.authorities + '\t' + p.actions + '\t' + p.service_actions + '\t' + p.shared_user);
                scanned = true;
              }
            }
@@ -287,6 +293,12 @@ void register_framework_packages(rt::NativeRegistry& r) {
          [](Runtime& rt, NativeArgs& a) -> uint64_t {
            if (a.h(0) == rt::kNull) rt.throw_npe("packageName");
            return libcore_vfs().mount_package_data(rt.string_utf8(a.h(0))) ? 1 : 0;
+         });
+  // Those of a package with this process's uid (android:sharedUserId), the same as its own processes'.
+  r.bind("Laa/host/ChildProcess;", "nativeMountSharedUserData", "(Ljava/lang/String;)Z",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           if (a.h(0) == rt::kNull) rt.throw_npe("packageName");
+           return libcore_vfs().mount_shared_user_data(rt.string_utf8(a.h(0))) ? 1 : 0;
          });
 }
 

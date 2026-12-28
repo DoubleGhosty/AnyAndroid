@@ -1,0 +1,51 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.sharing.one (un autre processus Windows : true)
+application : android.app.Application
+cycle : android.app.Activity.onCreate
+cycle : android.app.Activity.onStart
+cycle : android.app.Activity.onResume
+activité au premier plan
+installation : session créée
+installation : écrite, fichiers base.apk
+installation : validée
+identité : 1-deux.apk, statut 0, INSTALL_SUCCEEDED
+installation : session créée
+installation : écrite, fichiers base.apk
+installation : validée
+identité : 2-imposteur.apk, statut 5, INSTALL_FAILED_SHARED_USER_INCOMPATIBLE: Package com.anyandroid.samples.sharing.impostor has no signatures that match those in shared user com.anyandroid.samples.sharing; ignoring!
+installation : session créée
+installation : écrite, fichiers base.apk
+installation : validée
+identité : 3-deux-quitte.apk, statut 4, INSTALL_FAILED_UID_CHANGED: Package com.anyandroid.samples.sharing.two shared user changed from com.anyandroid.samples.sharing to <nothing>
+installation : session créée
+installation : écrite, fichiers base.apk
+installation : validée
+identité : 4-a-part.apk, statut 0, INSTALL_SUCCEEDED
+installation : session créée
+installation : écrite, fichiers base.apk
+installation : validée
+identité : 5-deux-part.apk, statut 0, INSTALL_SUCCEEDED
+installation : session créée
+installation : écrite, fichiers base.apk
+installation : validée
+identité : 6-deux-revient.apk, statut 4, INSTALL_FAILED_UID_CHANGED: Package com.anyandroid.samples.sharing.two attempting to rejoin com.anyandroid.samples.sharing
+identité : un 10000, deux 10000, à part une autre, ce processus 10000
+identité : paquets [com.anyandroid.samples.sharing.one, com.anyandroid.samples.sharing.two], nom com.anyandroid.samples.sharing:10000, à part [com.anyandroid.samples.sharing.apart], nom com.anyandroid.samples.sharing.apart
+identité : uid de com.anyandroid.samples.sharing 10000, d'une identité inconnue -1, noms [shared:com.anyandroid.samples.sharing, com.anyandroid.samples.sharing.apart, null]
+identité : INSTALL_PACKAGES, un 0, deux 0, à part -1
+processus attaché : com.anyandroid.samples.sharing.two (un autre processus Windows : true)
+application : android.app.Application
+identité : deux chez deux, dans un autre processus : true, uid 10000
+identité : un lit chez deux : deux chez deux
+identité : un écrit chez deux : un chez deux
+identité : deux relit : un chez deux
+identité : deux écrit chez un : deux chez un
+identité : un relit : deux chez un
+processus attaché : com.anyandroid.samples.together (un autre processus Windows : true)
+identité : même nom de processus, un chez deux, deux chez un, le même processus : true
+processus attaché : com.anyandroid.samples.sharing.apart (un autre processus Windows : true)
+application : android.app.Application
+identité : à part lit chez un : FileNotFoundException, écrit : FileNotFoundException, lit chez deux : FileNotFoundException, écrit chez lui : à part chez lui
+identité : un relit : deux chez un, lit chez à part : FileNotFoundException
+boucle principale quittée

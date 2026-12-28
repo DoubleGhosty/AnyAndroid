@@ -20,7 +20,7 @@ struct AttrId {
 constexpr AttrId kAndroidAttrs[] = {
     {"theme", 0x01010000},       {"label", 0x01010001},          {"icon", 0x01010002},
     {"name", 0x01010003},        {"permission", 0x01010006},     {"protectionLevel", 0x01010009},
-    {"sharedUserId", 0x0101000b}, {"hasCode", 0x0101000c},       {"persistent", 0x0101000d},
+    {"sharedUserId", 0x0101000b}, {"sharedUserMaxSdkVersion", 0x0101064d}, {"hasCode", 0x0101000c},       {"persistent", 0x0101000d},
     {"authorities", 0x01010018}, {"value", 0x01010024},          {"resource", 0x01010025},
     {"enabled", 0x0101000e},     {"debuggable", 0x0101000f},     {"exported", 0x01010010},
     {"process", 0x01010011},     {"textSize", 0x01010095},       {"textStyle", 0x01010097},

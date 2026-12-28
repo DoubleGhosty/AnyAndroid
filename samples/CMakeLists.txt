@@ -240,6 +240,24 @@ if(AA_ANDROID_HOST)
   aa_signed(signed-demo-other 3 two)
   aa_signed(signed-demo-altered 3 one COMMAND ${Java_JAR_EXECUTABLE} --update --file ${AA_SAMPLES_DIR}/signed-demo-altered.apk
             -C ${CMAKE_CURRENT_SOURCE_DIR}/signed-demo/altered assets/note.txt)
+  # shared-demo: packages of one identity (android:sharedUserId), updates of one that lose it, leave it
+  # (sharedUserMaxSdkVersion) or come back, one that left it before, and one of another signer that claims it.
+  file(GLOB_RECURSE shared_smali CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shared-demo/smali/*.smali)
+  foreach(each one:one two:one two-left:one two-leaving:one two-back:one impostor:two apart:two)
+    string(REPLACE ":" ";" each ${each})
+    list(GET each 0 name)
+    list(GET each 1 signer)
+    aa_sample(shared-demo-${name}-unsigned DIR shared-demo/${name} DEPENDS ${shared_smali}
+              EXTRA_ARGS --smali ${CMAKE_CURRENT_SOURCE_DIR}/shared-demo/smali)
+    set(out ${AA_SAMPLES_DIR}/shared-demo-${name}.apk)
+    add_custom_command(OUTPUT ${out}
+      COMMAND ${jdk}/jarsigner -keystore ${key_${signer}} -storepass anyandroid -sigalg SHA256withRSA -digestalg SHA-256
+              -signedjar ${out} ${AA_SAMPLES_DIR}/shared-demo-${name}-unsigned.apk ${signer}
+      DEPENDS ${key_${signer}} ${AA_SAMPLES_DIR}/shared-demo-${name}-unsigned.apk
+      COMMENT "jarsigner : shared-demo-${name}.apk"
+      VERBATIM)
+    list(APPEND outputs ${out})
+  endforeach()
 endif()
 
 # Malformed archives derived from basic-activity.apk (robustness tests).

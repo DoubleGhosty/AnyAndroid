@@ -89,7 +89,8 @@ public final class ServicesProbe {
 
   /**
    * Foreground services of type systemExempted: the image's power-save list, an APEX module, the
-   * system's uid; not an ordinary application, nor a package of the image without an exemption.
+   * system's uid (which Settings shares); not an ordinary application, nor a package of the image
+   * without an exemption (the clock).
    */
   static void systemExemptedServices(String pkg) {
     aa.host.services.PackageService packages = (aa.host.services.PackageService) ServiceManager.getService("package");
@@ -97,7 +98,7 @@ public final class ServicesProbe {
         new aa.host.services.SystemExemptedFgsTypePermission(packages);
     StringBuilder answers = new StringBuilder("services exemptés par le système :");
     for (String name : new String[] {pkg, "com.android.providers.downloads", "com.android.providers.media.module",
-        "com.android.settings", "android"}) {
+        "com.android.settings", "com.android.deskclock", "android"}) {
       int uid = "android".equals(name) ? 1000 : packages.getPackageUid(name, 0, 0);
       answers.append(' ').append(name).append(exempted.checkPermission(null, uid, 0, name, true) == 0 ? " oui," : " non,");
     }

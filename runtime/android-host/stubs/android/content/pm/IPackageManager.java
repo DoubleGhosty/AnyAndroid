@@ -35,6 +35,10 @@ public interface IPackageManager extends IInterface {
 
   String getNameForUid(int uid) throws RemoteException;
 
+  String[] getNamesForUids(int[] uids) throws RemoteException;
+
+  int getUidForSharedUser(String sharedUserName) throws RemoteException;
+
   int checkPermission(String permName, String pkgName, int userId) throws RemoteException;
 
   int checkUidPermission(String permName, int uid) throws RemoteException;

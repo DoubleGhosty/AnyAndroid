@@ -1438,7 +1438,9 @@ std::unique_ptr<Mount> dev_mount() { return std::make_unique<DevMount>(); }
 void Vfs::mount(const std::string& prefix, std::unique_ptr<Mount> m) {
   std::string key = normalize(prefix);
   std::unique_lock<std::shared_mutex> guard(mounts_lock_);
-  mounts_[key] = std::move(m);
+  std::unique_ptr<Mount>& there = mounts_[key];
+  if (there) replaced_.push_back(std::move(there));
+  there = std::move(m);
 }
 
 bool Vfs::mount_package_data(const std::string& package) {
@@ -1588,11 +1590,24 @@ std::vector<std::string> Vfs::list(std::string_view path) {
   return out;
 }
 
+template <class F>
+auto Vfs::refusing(const std::string& p, bool creates, F f) {
+  try {
+    return f();
+  } catch (const VfsError& e) {
+    if (e.err != kEROFS) throw;
+    const size_t slash = p.find_last_of('/');
+    if (!exists(!creates ? p : slash == 0 ? "/" : p.substr(0, slash))) throw VfsError{kENOENT, p};
+    if (p.starts_with("/data/")) throw VfsError{kEACCES, p};
+    throw;
+  }
+}
+
 void Vfs::mkdir(std::string_view path, uint32_t mode) {
   std::string p = resolve(path, false);
   Located l = locate(p);
-  if (l.rel == "/") throw VfsError{kEEXIST, p};
-  l.mount->mkdir(l.rel, mode);
+  if (l.rel == "/" || mount_ancestor(p)) throw VfsError{kEEXIST, p};
+  refusing(p, true, [&] { l.mount->mkdir(l.rel, mode); });
   notify(p, kInCreate, true);
 }
 
@@ -1601,7 +1616,7 @@ void Vfs::mkdir(std::string_view path, uint32_t mode) {
 void Vfs::unlink(std::string_view path) {
   std::string p = resolve(path, false);
   Located l = locate(p);
-  l.mount->remove(l.rel, false);
+  refusing(p, false, [&] { l.mount->remove(l.rel, false); });
   for (auto& w : watchers()) {
     w->event(p, kInAttrib, 0, false, true);
     w->event(p, kInDelete, 0, false);
@@ -1613,7 +1628,7 @@ void Vfs::rmdir(std::string_view path) {
   std::string p = resolve(path, false);
   Located l = locate(p);
   if (l.rel == "/") throw VfsError{kEACCES, p};
-  l.mount->remove(l.rel, true);
+  refusing(p, false, [&] { l.mount->remove(l.rel, true); });
   for (auto& w : watchers()) w->removed(p);
   notify(p, kInDelete, true);
 }
@@ -1625,7 +1640,7 @@ void Vfs::rename(std::string_view from, std::string_view to) {
   std::string a = resolve(from, false), b = resolve(to, false);
   Located la = locate(a), lb = locate(b);
   if (la.mount != lb.mount) throw VfsError{kEXDEV, a};
-  la.mount->rename(la.rel, lb.rel);
+  refusing(a, false, [&] { la.mount->rename(la.rel, lb.rel); });
   if (a == b) return;
   for (auto& [fd, e] : fds_) {
     if (e->path == a) {
@@ -1662,7 +1677,7 @@ void Vfs::symlink(std::string_view target, std::string_view path) {
   std::string p = resolve(path, false);
   check_new_name(p);
   Located l = locate(p);
-  l.mount->mknod(l.rel, NodeType::kSymlink, std::string(target));
+  refusing(p, true, [&] { l.mount->mknod(l.rel, NodeType::kSymlink, std::string(target)); });
   notify(p, kInCreate, false);
 }
 
@@ -1671,7 +1686,7 @@ void Vfs::mknod(std::string_view path, NodeType type, std::string_view data) {
   std::string p = resolve(path, false);
   check_new_name(p);
   Located l = locate(p);
-  l.mount->mknod(l.rel, type, std::string(data));
+  refusing(p, true, [&] { l.mount->mknod(l.rel, type, std::string(data)); });
   notify(p, kInCreate, false);
 }
 
@@ -1698,7 +1713,7 @@ void Vfs::link(std::string_view from, std::string_view to) {
 void Vfs::set_mtime(std::string_view path, int64_t seconds, bool follow) {
   std::string p = resolve(path, follow);
   Located l = locate(p);
-  l.mount->set_mtime(l.rel, seconds);
+  refusing(p, false, [&] { l.mount->set_mtime(l.rel, seconds); });
   notify(p, kInAttrib, is_directory(p));
 }
 
@@ -1711,7 +1726,7 @@ std::vector<uint8_t> Vfs::getxattr(std::string_view path, const std::string& nam
 void Vfs::setxattr(std::string_view path, const std::string& name, std::span<const uint8_t> value, int flags) {
   std::string p = resolve(path);
   Located l = locate(p);
-  l.mount->setxattr(l.rel, name, value, flags);
+  refusing(p, false, [&] { l.mount->setxattr(l.rel, name, value, flags); });
   notify(p, kInAttrib, is_directory(p));
 }
 
@@ -1724,14 +1739,14 @@ std::vector<std::string> Vfs::listxattr(std::string_view path) {
 void Vfs::removexattr(std::string_view path, const std::string& name) {
   std::string p = resolve(path);
   Located l = locate(p);
-  l.mount->removexattr(l.rel, name);
+  refusing(p, false, [&] { l.mount->removexattr(l.rel, name); });
   notify(p, kInAttrib, is_directory(p));
 }
 
 void Vfs::chmod(std::string_view path, uint32_t mode) {
   std::string p = resolve(path);
   Located l = locate(p);
-  l.mount->chmod(l.rel, mode);
+  refusing(p, false, [&] { l.mount->chmod(l.rel, mode); });
   notify(p, kInAttrib, is_directory(p));
 }
 
@@ -1744,6 +1759,13 @@ void Vfs::fchmod(int32_t fd, uint32_t mode) {
 bool Vfs::writable(std::string_view path) {
   std::string p = resolve(path);
   return locate(p).mount->writable();
+}
+
+void Vfs::require_writable(std::string_view path) {
+  std::string p = resolve(path);
+  refusing(p, false, [&] {
+    if (!locate(p).mount->writable()) throw VfsError{kEROFS, p};
+  });
 }
 
 int32_t Vfs::open(std::string_view path, int32_t flags, uint32_t mode) {
@@ -1761,7 +1783,7 @@ int32_t Vfs::open(std::string_view path, int32_t flags, uint32_t mode) {
   bool existed = watching && (flags & kO_CREAT) && l.mount->lstat(l.rel).has_value();
   auto entry = std::make_shared<Fd>();
   try {
-    entry->file = std::shared_ptr<OpenFile>(l.mount->open(l.rel, flags, mode));
+    refusing(p, (flags & kO_CREAT) != 0, [&] { entry->file = std::shared_ptr<OpenFile>(l.mount->open(l.rel, flags, mode)); });
   } catch (const VfsError& e) {
     // A directory that exists as the parent of a mount point only (stat), as any other directory.
     if (e.err != kENOENT || (flags & kO_CREAT) || !mount_ancestor(p)) throw;
@@ -2069,6 +2091,25 @@ static bool is_package_name(const std::string& package) {
     }
   }
   return valid && !segment_start;
+}
+
+bool Vfs::mount_shared_user_data(const std::string& package) {
+  if (packages_root_.empty() || !is_package_name(package)) return false;
+  // <data root>/<this package>/packages, beside which every package has its own area (mount_application).
+  const std::filesystem::path area = packages_root_.parent_path(), other = area.parent_path() / encode_host_name(package);
+  if (other == area) return true;
+  bool chimera = false;
+  {
+    std::shared_lock<std::shared_mutex> guard(mounts_lock_);
+    if (mounts_.count("/data/user/0/" + package)) return true;
+    chimera = mounts_.count("/data/user_de/0/" + package + "/app_chimera") != 0;
+  }
+  // Google Play services' code, which other packages only read (mount_application): the shared user owns it.
+  if (chimera) mount("/data/user_de/0/" + package + "/app_chimera", host_mount(other / "data_de" / "app_chimera", false));
+  mount("/data/data/" + package, host_mount(other / "data", false));
+  mount("/data/user/0/" + package, host_mount(other / "data", false));
+  mount("/data/user_de/0/" + package, host_mount(other / "data_de", false));
+  return true;
 }
 
 void mount_application(Vfs& vfs, const LayoutOptions& o) {

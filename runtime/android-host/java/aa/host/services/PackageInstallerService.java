@@ -553,8 +553,9 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
       }
       System.err.println("I/PackageManager: [AnyAndroid] installé : " + installed.packageName + " (uid "
           + installed.applicationInfo.uid + ")");
-      finish(STATUS_SUCCESS, INSTALL_SUCCEEDED, "INSTALL_SUCCEEDED", installed.packageName);
       ActivityService am = activity;
+      if (am != null) am.shareData(installed.applicationInfo.uid, installed.packageName);
+      finish(STATUS_SUCCESS, INSTALL_SUCCEEDED, "INSTALL_SUCCEEDED", installed.packageName);
       if (am != null) {
         Intent added = new Intent("android.intent.action.PACKAGE_ADDED");
         aa.host.Reflect.call(added, "setData", android.net.Uri.parse("package:" + installed.packageName));

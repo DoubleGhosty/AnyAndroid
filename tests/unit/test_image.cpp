@@ -1550,9 +1550,10 @@ TEST(vfs_mounts_the_application_later) {
   lo.data_root = root;
   auto v = vfs::make_device_vfs(lo);
   CHECK(v->stat("/dev/null").type == vfs::NodeType::kCharDevice);
-  // Only the read-only root there.
-  CHECK_EQ(vfs_errno([&] { v->write_file("/data/local/tmp/a.txt", bytes("x")); }), vfs::kEROFS);
-  CHECK_EQ(vfs_errno([&] { v->write_file("/sdcard/a.txt", bytes("x")); }), vfs::kEROFS);
+  // Only the read-only root there, without these directories.
+  CHECK_EQ(vfs_errno([&] { v->write_file("/data/local/tmp/a.txt", bytes("x")); }), vfs::kENOENT);
+  CHECK_EQ(vfs_errno([&] { v->write_file("/sdcard/a.txt", bytes("x")); }), vfs::kENOENT);
+  CHECK_EQ(vfs_errno([&] { v->write_file("/a.txt", bytes("x")); }), vfs::kEROFS);
   CHECK(!std::filesystem::exists(root) || std::filesystem::is_empty(root));
 
   lo.package = "com.example.app";
@@ -1565,6 +1566,39 @@ TEST(vfs_mounts_the_application_later) {
   CHECK_EQ(str(whole->read_file("/sdcard/note.txt")), std::string("partagé"));
   CHECK(v->list("/data") == whole->list("/data"));
   CHECK(v->list("/") == whole->list("/"));
+}
+
+TEST(vfs_shared_user_data) {
+  // Two packages of one uid (android:sharedUserId), each with its own process: one mounts the other's data directories.
+  vfs::LayoutOptions lo;
+  lo.data_root = fresh_dir("vfs-shared-user");
+  lo.package = "com.example.one";
+  auto one = vfs::make_android_vfs(lo);
+  lo.package = "com.example.two";
+  auto two = vfs::make_android_vfs(lo);
+  const std::string theirs = "/data/user/0/com.example.two";
+  two->write_file(theirs + "/note.txt", bytes("deux"));
+  // Another application's: no such directory, and none that this one may make (a phone's 0771 system:system /data/user/0).
+  CHECK_EQ(vfs_errno([&] { one->read_file(theirs + "/note.txt"); }), vfs::kENOENT);
+  CHECK_EQ(vfs_errno([&] { one->write_file(theirs + "/note.txt", bytes("x")); }), vfs::kENOENT);
+  CHECK_EQ(vfs_errno([&] { one->chmod(theirs, 0700); }), vfs::kENOENT);
+  CHECK_EQ(vfs_errno([&] { one->unlink(theirs + "/note.txt"); }), vfs::kENOENT);
+  CHECK_EQ(vfs_errno([&] { one->mkdir(theirs, 0700); }), vfs::kEACCES);
+  CHECK_EQ(vfs_errno([&] { one->mkdir("/data/user/0", 0700); }), vfs::kEEXIST);
+  CHECK_EQ(vfs_errno([&] { one->require_writable("/data/user/0"); }), vfs::kEACCES);
+  one->require_writable("/data/user/0/com.example.one");
+
+  CHECK(one->mount_shared_user_data("com.example.two"));
+  CHECK_EQ(str(one->read_file(theirs + "/note.txt")), std::string("deux"));
+  one->write_file("/data/data/com.example.two/note.txt", bytes("un"));
+  CHECK_EQ(str(two->read_file(theirs + "/note.txt")), std::string("un"));
+  one->write_file("/data/user_de/0/com.example.two/avant.txt", bytes("de"));
+  CHECK_EQ(str(two->read_file("/data/user_de/0/com.example.two/avant.txt")), std::string("de"));
+  // Twice, or this process's own: nothing changes. The other way is another mount.
+  CHECK(one->mount_shared_user_data("com.example.two") && one->mount_shared_user_data("com.example.one"));
+  CHECK_EQ(str(one->read_file(theirs + "/note.txt")), std::string("un"));
+  CHECK_EQ(vfs_errno([&] { two->mkdir("/data/user/0/com.example.one", 0700); }), vfs::kEACCES);
+  for (std::string bad : {"", "..", "../two", "a/b", "com.example.two/.."}) CHECK(!one->mount_shared_user_data(bad));
 }
 
 TEST(vfs_process_status) {
@@ -1612,10 +1646,10 @@ TEST(vfs_launched_application_file) {
   const vfs::VStat st = v->stat(apk);
   CHECK(st.type == vfs::NodeType::kFile && (st.mode & 0777) == 0644 && st.size == 7);
   CHECK(v->list("/data/app/com.example.app") == (std::vector<std::string>{"base.apk"}));
-  CHECK_EQ(vfs_errno([&] { v->write_file(apk, bytes("x")); }), vfs::kEROFS);
-  CHECK_EQ(vfs_errno([&] { v->write_file("/data/app/com.example.app/x", bytes("x")); }), vfs::kEROFS);
+  CHECK_EQ(vfs_errno([&] { v->write_file(apk, bytes("x")); }), vfs::kEACCES);
+  CHECK_EQ(vfs_errno([&] { v->write_file("/data/app/com.example.app/x", bytes("x")); }), vfs::kEACCES);
   CHECK_EQ(vfs_errno([&] { v->read_file("/data/app/com.example.app/x"); }), vfs::kENOENT);
-  CHECK_EQ(vfs_errno([&] { v->unlink(apk); }), vfs::kEROFS);
+  CHECK_EQ(vfs_errno([&] { v->unlink(apk); }), vfs::kEACCES);
   // Its own processes have it in memory.
   lo.package = lo.launched_package;
   lo.app_files["base.apk"] = std::make_shared<const std::vector<uint8_t>>(bytes("mémoire"));
@@ -1948,8 +1982,8 @@ TEST(vfs_serves_the_apk_and_checks_the_package_name) {
   CHECK(v->stat("/data/app/com.example.app").type == vfs::NodeType::kDirectory);
   auto names = v->list("/data/app/com.example.app");
   CHECK_EQ(names.size(), size_t(1));
-  CHECK_EQ(vfs_errno([&] { v->open("/data/app/com.example.app/base.apk", vfs::kO_RDWR, 0); }), vfs::kEROFS);
-  CHECK_EQ(vfs_errno([&] { v->write_file("/data/app/com.example.app/other.apk", bytes("x")); }), vfs::kEROFS);
+  CHECK_EQ(vfs_errno([&] { v->open("/data/app/com.example.app/base.apk", vfs::kO_RDWR, 0); }), vfs::kEACCES);
+  CHECK_EQ(vfs_errno([&] { v->write_file("/data/app/com.example.app/other.apk", bytes("x")); }), vfs::kEACCES);
   CHECK_EQ(vfs_errno([&] { v->read_file("/data/app/com.example.app/absent.apk"); }), vfs::kENOENT);
 
   for (std::string bad : {"", "../../system", "a/b", "a..b", ".a", "a.", "1a", "a.1b", "a b", "a\\b"}) {

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- L'identité de « un », quittée depuis Android 11 (sharedUserMaxSdkVersion) : installée, seule (samples/CMakeLists.txt : shared-demo). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.anyandroid.samples.sharing.apart"
+    android:sharedUserId="com.anyandroid.samples.sharing"
+    android:sharedUserMaxSdkVersion="30"
+    android:versionCode="1"
+    android:versionName="1.0">
+  <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="28"/>
+  <application android:label="À part">
+    <provider android:name="com.anyandroid.samples.sharing.NoteProvider"
+        android:authorities="com.anyandroid.samples.sharing.apart.notes" android:exported="true"/>
+  </application>
+</manifest>
