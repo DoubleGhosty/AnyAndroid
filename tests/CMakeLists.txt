@@ -697,35 +697,50 @@ if(AA_LIBCORE_DIR)
              --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX} ${video_push}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.VideoViewProbe)
       set_tests_properties(e2e-process-video-view PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
-      # The same with the decoders of external/ (libvpx, dav1d, libhevc): WebM with Opus sound, MP4 with
+      # The same with the decoders of external/ (libvpx, dav1d, libhevc) and m4v_h263: WebM with Opus sound, MP4 with
       # AAC sound. Without Media Foundation the MP4's pictures would play alone: WebM never skips.
-      foreach(clip vp8.webm vp9.webm av1.mp4 hevc.mp4)
+      foreach(clip vp8.webm vp9.webm av1.mp4 hevc.mp4 mpeg4.mp4 h263.3gp)
         string(REGEX REPLACE "[.].*" "" codec ${clip})
         set(blue "#0100FF")
+        set(green "#00FF01")
+        set(red "#FF0000")
         if(codec STREQUAL "av1")
           set(blue "#0001FD")
         endif()
+        set(size 96x64)
+        set(bottom 856)
+        set(below 880)
+        if(codec STREQUAL "h263")  # one of the format's own sizes, higher in the view
+          set(size 176x144)
+          set(blue "#0000FF")
+          set(green "#01FE00")
+          set(red "#FE0000")
+          set(bottom 1015)
+          set(below 1100)
+        endif()
         aa_e2e(process-video-view-${codec} CODE 0
-          MATCH "VideoView : 96x64, 200[08] ms, pistes 1 2 ; lue en 2 s environ, position à la fin finale"
-          FRAME 1080x1920 "10,157,#FFFFFF" "1069,157,${blue}" "10,856,#00FF01" "1069,856,#FF0000" "540,880,#800080"
-          ARGS exec --input "after-frames 1\nwait-pixel 540 880 #800080 60000\nsettle 300\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+          MATCH "VideoView : ${size}, 200[08] ms, pistes 1 2 ; lue en 2 s environ, position à la fin finale"
+          FRAME 1080x1920 "10,157,#FFFFFF" "1069,157,${blue}" "10,${bottom},${green}" "1069,${bottom},${red}" "540,${below},#800080"
+          ARGS exec --input "after-frames 1\nwait-pixel 540 ${below} #800080 60000\nsettle 300\nquit" --bootclasspath ${AA_LIBCORE_DIR}
                --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                --push ${E}/data/media/quadrants-${clip}=/data/local/tmp/quadrants-${clip}
                ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.VideoViewProbe)
       endforeach()
-      # MediaMetadataRetriever and MediaCodec on Surfaces (VideoCodecsProbe.run): four SurfaceViews, one per
+      # MediaMetadataRetriever and MediaCodec on Surfaces (VideoCodecsProbe.run): six SurfaceViews, one per
       # format, each picture at its time.
       set(codecs_push)
       foreach(f testsrc2-vp8.webm testsrc2-vp9.mp4 testsrc2-vp9-10.mp4 testsrc2-av1.mp4 testsrc2-av1-10.mp4 testsrc2-av1-gray.mp4
-                testsrc2-av1-422.mp4 testsrc2-av1-444.mp4 testsrc2-av1-444-10.mp4 testsrc2-hevc-b.mp4
-                quadrants-vp8.webm quadrants-vp9.webm quadrants-av1.mp4 quadrants-hevc.mp4)
+                testsrc2-av1-422.mp4 testsrc2-av1-444.mp4 testsrc2-av1-444-10.mp4 testsrc2-hevc-b.mp4 testsrc2-mpeg4.mp4 testsrc2-h263.3gp
+                quadrants-vp8.webm quadrants-vp9.webm quadrants-av1.mp4 quadrants-hevc.mp4 quadrants-mpeg4.mp4 quadrants-h263.3gp)
         list(APPEND codecs_push --push ${E}/data/media/${f}=/data/local/tmp/${f})
       endforeach()
       aa_e2e(process-video-codecs CODE 0 GOLDEN process-video-codecs.txt
         UNORDERED "com[.]android[.]providers[.]media"
-        FRAME 1080x1920 "100,250,#FFFFFF" "400,250,#0100FF" "640,250,#FFFFFF" "940,250,#0100FF" "100,750,#00FF01" "400,750,#FF0000"
-              "640,750,#00FF01" "940,750,#FF0001" "100,1050,#FFFFFF" "400,1050,#0100FF" "640,1050,#FFFFFF" "940,1050,#0100FF"
-              "100,1650,#00FF01" "400,1650,#FF0002" "640,1650,#00FF01" "940,1650,#FF0000" "540,1870,#800080"
+        FRAME 1080x1920 "100,200,#FFFFFF" "400,200,#0100FF" "640,200,#FFFFFF" "940,200,#0100FF" "100,600,#00FF01" "400,600,#FF0000"
+              "640,600,#00FF03" "940,600,#FF0000" "100,760,#FFFFFF" "400,760,#0100FF" "640,760,#FFFFFF" "940,760,#0100FF"
+              "100,1200,#00FF01" "400,1200,#FF0002" "640,1200,#00FF01" "940,1200,#FF0000" "100,1320,#FFFFFF" "400,1320,#0100FF"
+              "640,1320,#FFFFFF" "940,1320,#0000FF" "100,1750,#00FF01" "400,1750,#FF0000" "640,1750,#01FE00" "940,1750,#FE0000"
+              "540,1870,#800080"
         ARGS exec --input "after-frames 1\nwait-pixel 540 1870 #800080 60000\nsettle 300\nquit" --bootclasspath ${AA_LIBCORE_DIR}
              --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX} ${codecs_push}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.VideoCodecsProbe)
@@ -1290,14 +1305,14 @@ if(AA_LIBCORE_DIR)
       # assets, a range of the APK's descriptor: the pictures by AMediaCodec's synchronous calls
       # (their CRC-32 as FFmpeg decodes them), the 440 Hz tone (6144 samples: 122.6 crossings) by its
       # callbacks, on the codec's thread; then the MP4 again through an AMediaDataSource, and the pictures of a
-      # VP8, a VP9, an AV1 and an HEVC file. It ends when the activity finishes. Skipped without Media Foundation.
+      # VP8, a VP9, an AV1, an HEVC, an MPEG-4 and an H.263 file. It ends when the activity finishes. Skipped without Media Foundation.
       set(media_abis native-media)
       if(AA_ARM64)
         list(APPEND media_abis native-media-arm64)
       endif()
       foreach(apk ${media_abis})
         aa_e2e(process-${apk} CODE 0 MATCH "activité au premier plan.*pile d'activités vide"
-          ERROR_MATCH "I/native-media: piste 0 sur 2, plage de l'APK 1 : mime: string\\(video/avc\\), .*I/native-media: codec c2.android.avc.decoder, durée 500 ms, csd-0 de 28 octets, types respectés 1.*I/native-media: images : mime: string\\(video/raw\\), width: int32\\(80\\), height: int32\\(60\\), stride: int32\\(80\\), slice-height: int32\\(60\\), color-format: int32\\(19\\), crop: Rect\\(0, 0, 79, 59\\), rotation-degrees: int32\\(0\\)}.*I/native-media: 5 images, dernière à 400000 us, CRC-32 de la première 26f85dc8 . configure 0, start 0, stop 0.*I/native-media: piste 1 sur 2, plage de l'APK 1 : mime: string\\(audio/mp4a-latm\\), .*I/native-media: son : mime: string\\(audio/raw\\), sample-rate: int32\\(44100\\), channel-count: int32\\(1\\), pcm-encoding: int32\\(2\\), encoder-delay: int32\\(0\\), encoder-padding: int32\\(0\\)}.*I/native-media: 10 tampons, 10240 échantillons, 123 passages par zéro en 6144, erreurs 0, autre fil 1 . appel synchrone -10000, états 0 0 0 0.*I/native-media: source de l'application : 0, lue 1 . 5 images, 2230 octets . à la fin -1 et -1 . retour 0 : temps 0, clé 1.*I/native-media: encodeur 0, codec inconnu 0, multiplexeur 0.*I/native-media: codec c2.android.vp8.decoder, .*I/native-media: 12 images, dernière à 1100000 us, CRC-32 de la première a6db475d . configure 0, start 0, stop 0.*I/native-media: codec c2.android.vp9.decoder, .*I/native-media: 12 images, dernière à 1100000 us, CRC-32 de la première 6594ca37 . configure 0, start 0, stop 0.*I/native-media: codec c2.android.av1-dav1d.decoder, .*I/native-media: 12 images, dernière à 1100000 us, CRC-32 de la première 3c29433f . configure 0, start 0, stop 0.*I/native-media: codec c2.android.hevc.decoder, .*I/native-media: 14 images, dernière à 1300000 us, CRC-32 de la première 4e9e850d . configure 0, start 0, stop 0.*I/native-media: fin"
+          ERROR_MATCH "I/native-media: piste 0 sur 2, plage de l'APK 1 : mime: string\\(video/avc\\), .*I/native-media: codec c2.android.avc.decoder, durée 500 ms, csd-0 de 28 octets, types respectés 1.*I/native-media: images : mime: string\\(video/raw\\), width: int32\\(80\\), height: int32\\(60\\), stride: int32\\(80\\), slice-height: int32\\(60\\), color-format: int32\\(19\\), crop: Rect\\(0, 0, 79, 59\\), rotation-degrees: int32\\(0\\)}.*I/native-media: 5 images, dernière à 400000 us, CRC-32 de la première 26f85dc8 . configure 0, start 0, stop 0.*I/native-media: piste 1 sur 2, plage de l'APK 1 : mime: string\\(audio/mp4a-latm\\), .*I/native-media: son : mime: string\\(audio/raw\\), sample-rate: int32\\(44100\\), channel-count: int32\\(1\\), pcm-encoding: int32\\(2\\), encoder-delay: int32\\(0\\), encoder-padding: int32\\(0\\)}.*I/native-media: 10 tampons, 10240 échantillons, 123 passages par zéro en 6144, erreurs 0, autre fil 1 . appel synchrone -10000, états 0 0 0 0.*I/native-media: source de l'application : 0, lue 1 . 5 images, 2230 octets . à la fin -1 et -1 . retour 0 : temps 0, clé 1.*I/native-media: encodeur 0, codec inconnu 0, multiplexeur 0.*I/native-media: codec c2.android.vp8.decoder, .*I/native-media: 12 images, dernière à 1100000 us, CRC-32 de la première a6db475d . configure 0, start 0, stop 0.*I/native-media: codec c2.android.vp9.decoder, .*I/native-media: 12 images, dernière à 1100000 us, CRC-32 de la première 6594ca37 . configure 0, start 0, stop 0.*I/native-media: codec c2.android.av1-dav1d.decoder, .*I/native-media: 12 images, dernière à 1100000 us, CRC-32 de la première 3c29433f . configure 0, start 0, stop 0.*I/native-media: codec c2.android.hevc.decoder, .*I/native-media: 14 images, dernière à 1300000 us, CRC-32 de la première 4e9e850d . configure 0, start 0, stop 0.*I/native-media: codec c2.android.mpeg4.decoder, .*I/native-media: 12 images, dernière à 1100000 us, CRC-32 de la première 4f96f738 . configure 0, start 0, stop 0.*I/native-media: codec c2.android.h263.decoder, .*I/native-media: 6 images, dernière à 500000 us, CRC-32 de la première f884d302 . configure 0, start 0, stop 0.*I/native-media: fin"
           ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativemedia)
         set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")

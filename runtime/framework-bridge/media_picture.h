@@ -1,5 +1,6 @@
 #pragma once
-// What the video decoders of AOSP's own libraries (media_vpx.h, media_dav1d.h, media_hevc.h) share: a
+// What the video decoders of AOSP's own libraries (media_vpx.h, media_dav1d.h, media_hevc.h,
+// media_mpeg4.h) share: a
 // decoded picture as the codec hands it out, the colours of a stream, and the inputs a decoder still
 // has to answer. After SimpleC2Component.cpp and Codec2BufferUtils.cpp (media/codec2),
 // ColorUtils.cpp (media/libstagefright/foundation) and libyuv's scale.cc and convert.cc at

@@ -173,6 +173,15 @@ Esds parse_esds(std::span<const uint8_t> d) {
   return e;
 }
 
+// parseH263ProfileLevelFromD263: H263Profile* and H263Level*, a bit for each.
+void set_h263_profile(const std::vector<uint8_t>& d263, Format& f) {
+  static constexpr uint8_t kLevels[] = {10, 20, 30, 40, 45, 50, 60, 70};
+  if (d263.size() < 7 || d263[6] > 8) return;
+  f.set_int32("profile", 1 << d263[6]);
+  const auto level = std::find(std::begin(kLevels), std::end(kLevels), d263[5]);
+  if (level != std::end(kLevels)) f.set_int32("level", 1 << (level - std::begin(kLevels)));
+}
+
 // parseAacProfileFromCsd: MediaCodecInfo.CodecProfileLevel.AACObject* of the object type.
 std::optional<int32_t> aac_profile_from_csd(const std::vector<uint8_t>& csd) {
   if (csd.size() < 2) return std::nullopt;
@@ -395,7 +404,7 @@ struct TrakInfo {
   std::optional<int32_t> channels, sample_rate;
   std::optional<int32_t> aac_profile;
   std::optional<int32_t> bitrate, max_bitrate;
-  std::vector<uint8_t> avcc, hvcc, esds;
+  std::vector<uint8_t> avcc, hvcc, esds, d263;
   std::vector<uint8_t> csd0;  // of an av1C, or made from a vpcC
   struct Colors {
     int primaries, transfer, matrix;
@@ -679,6 +688,10 @@ bool Mp4Parser::parse_box(uint32_t type, std::span<const uint8_t> b, int depth, 
     case fourcc("hev1"):
     case fourcc("vp09"):
     case fourcc("av01"):
+    case fourcc("mp4v"):
+    case fourcc("s263"):
+    case fourcc("h263"):
+    case fourcc("H263"):
     case fourcc("mp4a"):
       return parse_sample_entry(type, b, depth, path);
     case fourcc("avcC"):
@@ -713,8 +726,16 @@ bool Mp4Parser::parse_box(uint32_t type, std::span<const uint8_t> b, int depth, 
       trak_->esds.assign(b.begin() + 4, b.end());
       trak_->has_esds = true;
       if (path.size() >= 2 && path[path.size() - 2] == fourcc("mp4a")) return update_from_esds(b.subspan(4));
+      if (path.size() >= 2 && path[path.size() - 2] == fourcc("mp4v")) {
+        const Esds esds = parse_esds(trak_->esds);
+        if (esds.ok && esds.object_type >= 0x60 && esds.object_type <= 0x65) trak_->mime = "video/mpeg2";
+      }
       return true;
     }
+    case fourcc("d263"):
+      if (!trak_ || (b.size() != 7 && b.size() != 23)) return false;
+      trak_->d263.assign(b.begin(), b.end());
+      return true;
     case fourcc("btrt"): {
       if (!trak_ || b.size() != 12) return false;
       uint32_t max = be32(&b[4]), avg = be32(&b[8]);
@@ -839,6 +860,8 @@ bool Mp4Parser::parse_sample_entry(uint32_t type, std::span<const uint8_t> b, in
   trak_->mime = type == fourcc("avc1")   ? "video/avc"
                 : type == fourcc("vp09") ? "video/x-vnd.on2.vp9"
                 : type == fourcc("av01") ? "video/av01"
+                : type == fourcc("mp4v") ? "video/mp4v-es"
+                : type == fourcc("s263") || type == fourcc("h263") || type == fourcc("H263") ? "video/3gpp"
                                          : "video/hevc";
   trak_->width = width ? width : 352;
   trak_->height = height ? height : 288;
@@ -983,7 +1006,7 @@ void Mp4Parser::finish_track() {
   if (t.mime == "video/avc" && t.avcc.empty()) t.skip = true;
   if (t.mime == "video/hevc" && t.hvcc.empty()) t.skip = true;
   if ((t.mime == "video/av01" || t.mime == "video/x-vnd.on2.vp9") && t.csd0.empty()) t.skip = true;
-  if (t.mime == "audio/mp4a-latm" && !t.has_esds) t.skip = true;
+  if ((t.mime == "audio/mp4a-latm" || t.mime == "video/mp4v-es") && !t.has_esds) t.skip = true;
   if (!t.has_stbl || !t.has_mdhd || !t.has_sizes) t.skip = true;
   if (t.skip) return;
 
@@ -1128,14 +1151,26 @@ void Mp4Parser::finish_track() {
   } else if (!t.hvcc.empty() && t.mime == "video/hevc") {
     if (!set_hevc_config(t.hvcc, f)) track.format_valid = false;
     set_hevc_hdr10(f);
-  } else if (t.has_esds && t.mime == "audio/mp4a-latm") {
+  } else if (t.has_esds && (t.mime == "audio/mp4a-latm" || t.mime == "video/mp4v-es" || t.mime == "video/mpeg2")) {
     Esds esds = parse_esds(t.esds);
     if (esds.ok) {
-      set_aac_profile(esds.csd, f);
       f.set_buffer("csd-0", esds.csd);
+      if (track.audio) {
+        set_aac_profile(esds.csd, f);
+      } else {
+        if (t.mime == "video/mp4v-es") set_mpeg4_profile(esds.csd, f);
+        uint32_t average = esds.avg_bitrate;
+        if (!t.bitrate && average > 0 && average <= uint32_t(INT32_MAX)) f.set_int32("bitrate", int32_t(average));
+        else if (t.bitrate) average = uint32_t(*t.bitrate);
+        if (!t.max_bitrate && esds.max_bitrate > 0 && esds.max_bitrate <= uint32_t(INT32_MAX) && esds.max_bitrate >= average) {
+          f.set_int32("max-bitrate", int32_t(esds.max_bitrate));
+        }
+      }
     } else {
       track.format_valid = false;
     }
+  } else if (!t.d263.empty()) {
+    set_h263_profile(t.d263, f);
   }
   if (video) has_video = true;
   if (track.audio) has_audio = true;

@@ -7,7 +7,8 @@
 // - MP4: the moov's tracks (tkhd, edts/elst, mdhd, stsd, stts, ctts, stsc, stsz/stz2, stco/co64,
 //   stss), in file order, with MPEG4Extractor's format keys as convertMetaDataToMessage turns
 //   them into a MediaFormat: avc1 (csd-0 and csd-1 split from the avcC, each parameter set after
-//   a start code; profile and level), hvc1/hev1 (csd-0 from the hvcC; profile and level), mp4a
+//   a start code; profile and level), hvc1/hev1 (csd-0 from the hvcC; profile and level),
+//   av01, vp09 and mp4v (csd-0 from the av1C, the vpcC or the esds), s263 (profile and level from the d263), mp4a
 //   (AAC: the esds's AudioSpecificConfig as csd-0, its sample rate and channels; MP3 by its
 //   object type), durations in µs, the elst's start shift and initial empty edit, and for audio
 //   encoder-delay and encoder-padding (iTunes' iTunSMPB comment gives them too). H.264 and HEVC
@@ -21,9 +22,9 @@
 //
 // Not done: encrypted tracks (encv, enca, CENC), Vorbis in MP4,
 // the program_config_element of an AudioSpecificConfig without channel configuration, timed
-// text and metadata tracks' own keys, sample entries other than avc1, hvc1, hev1 and mp4a (mime
-// application/octet-stream, samples as stored, where MPEG4Extractor also knows mp4v, s263, samr,
-// sawb, Opus, fLaC, av01, vp09...), the colr box's color keys, HEVC's HDR
+// text and metadata tracks' own keys, sample entries other than avc1, hvc1, hev1, av01, vp09, mp4v,
+// s263 and mp4a (mime application/octet-stream, samples as stored, where MPEG4Extractor also knows samr,
+// sawb, Opus, fLaC, apv1, vvc1...), what MPEG-2's first picture says of its profile, HEVC's HDR
 // keys and its range extensions profiles, and the other extractors (MPEG-2 TS). The file's own tags: see
 // media_mp4_tags.h, media_id3.h and media_vorbis.h.
 #include <array>

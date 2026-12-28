@@ -45,6 +45,8 @@ void set_vp9_profile(const std::vector<uint8_t>& csd, Format& f);
 void set_av1_profile(const std::vector<uint8_t>& csd, Format& f);
 // The same for a HEVC track: Main 10 becomes HEVCProfileMain10HDR10.
 void set_hevc_hdr10(Format& f);
+// The profile and level behind an MPEG-4 csd-0's visual_object_sequence_start_code.
+void set_mpeg4_profile(const std::vector<uint8_t>& csd, Format& f);
 // convertIsoColorAspectsToPlatformAspects into "color-range", "color-standard" and "color-transfer".
 void set_colors(int primaries, int transfer, int matrix, bool full_range, Format& f);
 // The profile an AudioSpecificConfig says.

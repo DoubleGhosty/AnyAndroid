@@ -26,18 +26,21 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Self-test of the VP8, VP9, AV1 and HEVC decoders (e2e host-media-video): from MediaExtractor's tracks,
+ * Self-test of the VP8, VP9, AV1, HEVC, MPEG-4 and H.263 decoders (e2e host-media-video): from MediaExtractor's tracks,
  * the buffers and the Images of MediaCodec, a flush in the middle and the asynchronous mode. The clips
- * of 81x61 (82x62 for HEVC) have an odd number of chroma columns. The CRC-32 are those of FFmpeg's decoding (tests/unit/test_media_video.cpp, which says how the clips were made).
+ * of 81x61 (82x62 for HEVC) have an odd number of chroma columns. The CRC-32 are
+ * those of tests/unit/test_media_video.cpp, which says how the clips were made.
  *
  * As a probe of an application's process (e2e process-video-codecs): MediaMetadataRetriever, then
- * one clip of each format on four SurfaceViews at once, each by an asynchronous MediaCodec; the last pictures stay.
+ * one clip of each format on six SurfaceViews at once, each by an asynchronous MediaCodec; the last pictures stay.
  */
 public final class VideoCodecsProbe extends MediaCodec.Callback implements SurfaceHolder.Callback, MediaCodec.OnFrameRenderedListener {
-  static final String[] CLIPS = {"testsrc2-vp8.webm", "testsrc2-vp9.mp4", "testsrc2-av1.mp4", "testsrc2-hevc-b.mp4"};
+  static final String[] CLIPS = {"testsrc2-vp8.webm", "testsrc2-vp9.mp4", "testsrc2-av1.mp4", "testsrc2-hevc-b.mp4", "testsrc2-mpeg4.mp4",
+      "testsrc2-h263.3gp"};
   static final String[] OTHERS = {"testsrc2-vp9-10.mp4", "testsrc2-av1-10.mp4", "testsrc2-av1-gray.mp4", "testsrc2-av1-422.mp4",
       "testsrc2-av1-444.mp4", "testsrc2-av1-444-10.mp4"};
-  static final String[] QUADRANTS = {"quadrants-vp8.webm", "quadrants-vp9.webm", "quadrants-av1.mp4", "quadrants-hevc.mp4"};
+  static final String[] QUADRANTS = {"quadrants-vp8.webm", "quadrants-vp9.webm", "quadrants-av1.mp4", "quadrants-hevc.mp4",
+      "quadrants-mpeg4.mp4", "quadrants-h263.3gp"};
   private static final int END = 4;  // MediaCodec.BUFFER_FLAG_END_OF_STREAM
   private static final int SEMI_PLANAR = 21;
 
@@ -232,9 +235,10 @@ public final class VideoCodecsProbe extends MediaCodec.Callback implements Surfa
 
   private static void codecs() {
     MediaCodecList list = new MediaCodecList(0);
-    for (String mime : new String[] {"video/x-vnd.on2.vp8", "video/x-vnd.on2.vp9", "video/av01", "video/hevc"}) {
+    for (String mime : new String[] {"video/x-vnd.on2.vp8", "video/x-vnd.on2.vp9", "video/av01", "video/hevc", "video/mp4v-es",
+        "video/3gpp"}) {
       MediaCodecProbe.check(mime, () -> {
-        String name = list.findDecoderForFormat(MediaFormat.createVideoFormat(mime, 1920, 1080));
+        String name = list.findDecoderForFormat(MediaFormat.createVideoFormat(mime, 176, 144));
         MediaCodec codec = MediaCodec.createByCodecName(name);
         MediaCodecInfo.CodecCapabilities caps = codec.getCodecInfo().getCapabilitiesForType(mime);
         codec.release();
@@ -243,7 +247,7 @@ public final class VideoCodecsProbe extends MediaCodec.Callback implements Surfa
           levels.append(' ').append(Integer.toHexString((Integer) Reflect.get(level, "profile"))).append('/')
               .append(Integer.toHexString((Integer) Reflect.get(level, "level")));
         }
-        return "1920x1080 → " + name + ", 4096x2176 → " + list.findDecoderForFormat(MediaFormat.createVideoFormat(mime, 4096, 2176))
+        return "1920x1080 → " + list.findDecoderForFormat(MediaFormat.createVideoFormat(mime, 1920, 1080)) + ", 4096x2176 → " + list.findDecoderForFormat(MediaFormat.createVideoFormat(mime, 4096, 2176))
             + ", 4098x64 → " + list.findDecoderForFormat(MediaFormat.createVideoFormat(mime, 4098, 64)) + ", profils/niveaux" + levels;
       });
     }
@@ -276,7 +280,7 @@ public final class VideoCodecsProbe extends MediaCodec.Callback implements Surfa
     }
   }
 
-  // --- On four SurfaceViews ----------------------------------------------------------------------
+  // --- On six SurfaceViews -----------------------------------------------------------------------
 
   private static int finished;
   private static View done;  // a band under the pictures, purple once all were shown
@@ -297,7 +301,9 @@ public final class VideoCodecsProbe extends MediaCodec.Callback implements Surfa
   /** ProcessLauncher --probe: false leaves the application running. */
   public static Object run(Object application) throws Exception {
     // The one closest to the end is the key picture of its cue in WebM, as MatroskaExtractor seeks.
-    for (String file : new String[] {CLIPS[0], QUADRANTS[0], QUADRANTS[1], QUADRANTS[2], QUADRANTS[3]}) {
+    List<String> files = new ArrayList<>(Arrays.asList(QUADRANTS));
+    files.add(0, CLIPS[0]);
+    for (String file : files) {
       MediaCodecProbe.check(file + ", MediaMetadataRetriever", () -> {
         try (MediaMetadataRetriever r = new MediaMetadataRetriever()) {
           r.setDataSource(Mp3Probe.DIRECTORY + file);
@@ -309,7 +315,7 @@ public final class VideoCodecsProbe extends MediaCodec.Callback implements Surfa
     Activity activity = VideoProbe.activity();
     LinearLayout rows = new LinearLayout((Context) activity);
     rows.setOrientation(1 /* VERTICAL */);
-    for (int row = 0; row < 2; row++) {
+    for (int row = 0; row < QUADRANTS.length / 2; row++) {
       LinearLayout line = new LinearLayout((Context) activity);
       for (int column = 0; column < 2; column++) {
         SurfaceView view = new SurfaceView((Context) activity);

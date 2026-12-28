@@ -237,6 +237,8 @@ void set_colour(const Colour& c, Format& f) {
   f.set_buffer("hdr-static-info", std::move(bytes));
 }
 
+}  // namespace
+
 // parseMpeg4ProfileLevelFromCsd: by the byte behind the visual_object_sequence_start_code.
 void set_mpeg4_profile(const ByteVector& csd, Format& f) {
   static constexpr uint8_t kCode[] = {0, 0, 1, 0xb0};
@@ -263,6 +265,8 @@ void set_mpeg4_profile(const ByteVector& csd, Format& f) {
     f.set_int32("level", row.level);
   }
 }
+
+namespace {
 
 // A csd-0 that travels as an ESDS (reassembleESDS), whose bit rates come out on the other side.
 void set_esds(const ByteVector& csd, Format& f) {

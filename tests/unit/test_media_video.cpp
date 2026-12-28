@@ -1,8 +1,10 @@
-// The video decoders on AOSP's libraries (framework-bridge/media_vpx.h, media_dav1d.h, media_hevc.h),
+// The video decoders on AOSP's libraries (framework-bridge/media_vpx.h, media_dav1d.h, media_hevc.h, media_mpeg4.h),
 // fed as MediaCodec feeds them: each clip through the extractor, then its decoder. Decoding is exact:
 // the reference CRC-32 of the pictures are those of FFmpeg 9.0.2's own decoding, brought to 8 bits and
 // 4:2:0 as Android brings them (Codec2BufferUtils.cpp and libyuv: the two lowest bits dropped, 128 for the
-// chroma of a grey stream, the bilinear filter for 4:2:2 and 4:4:4) by a separate program.
+// chroma of a grey stream, the bilinear filter for 4:2:2 and 4:4:4) by a separate program. Not so for MPEG-4
+// and H.263, whose standards leave the rounding of the inverse transform to the decoder: the CRC-32 are this
+// decoder's, whose pictures differ from FFmpeg's by 1 at most (in 7.7 % and 0.8 % of the bytes).
 //
 // Clips (tests/e2e/data/media), made once with FFmpeg 9.0.2; each `IN(format, n)` is
 //   -f lavfi -i "testsrc2=size=82x62:rate=10,format=yuv444p,crop=81:61,format=FORMAT" -frames:v N
@@ -19,11 +21,15 @@
 //   ffmpeg -f lavfi -i "testsrc2=size=82x62:rate=10" -frames:v 14 -c:v libx265 -crf 34 -preset medium -pix_fmt yuv420p
 //          -x265-params "bframes=3:b-adapt=0:keyint=7:min-keyint=7:log-level=none:info=0:colorprim=bt709:transfer=bt709:
 //          colormatrix=bt709:range=full:repeat-headers=0" -tag:v hvc1 testsrc2-hevc-b.mp4
+//   ffmpeg -f lavfi -i "testsrc2=size=82x62:rate=10" -frames:v 12 -c:v mpeg4 -q:v 12 -g 6 -pix_fmt yuv420p testsrc2-mpeg4.mp4
+//   ffmpeg -f lavfi -i "testsrc2=size=128x96:rate=10" -frames:v 6 -c:v h263 -q:v 20 -g 3 -pix_fmt yuv420p testsrc2-h263.3gp
 // and from quadrants-sine440.mp4, for the programs that show them (tests/CMakeLists.txt):
 //   ffmpeg -i quadrants-sine440.mp4 -c:v libvpx -b:v 40k -c:a libopus -b:a 10k quadrants-vp8.webm
 //   ffmpeg -i quadrants-sine440.mp4 -c:v libvpx-vp9 -b:v 0 -crf 20 -c:a libopus -b:a 10k quadrants-vp9.webm
 //   ffmpeg -i quadrants-sine440.mp4 -c:v libaom-av1 -cpu-used 6 -b:v 0 -crf 20 -c:a aac -b:a 16k quadrants-av1.mp4
 //   ffmpeg -i quadrants-sine440.mp4 -c:v libx265 -crf 20 -tag:v hvc1 -x265-params "log-level=none:info=0" -c:a aac -b:a 16k quadrants-hevc.mp4
+//   ffmpeg -i quadrants-sine440.mp4 -c:v mpeg4 -q:v 3 -c:a aac -b:a 16k quadrants-mpeg4.mp4
+//   ffmpeg -i quadrants-sine440.mp4 -vf scale=176:144:flags=neighbor:out_color_matrix=bt601 -c:v h263 -q:v 10 -c:a aac -ar 22050 -b:a 10k quadrants-h263.3gp
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -87,6 +93,9 @@ const Crcs kAv1Ten = {0xc3e4ca5b, 0xe1a59e27, 0x36e7262d}, kAv1Grey = {0xb7b8e5b
            kAv1FullTen = {0xeecead8b, 0x73fb79ba, 0x0ba4456c};
 const Crcs kHevc = {0x4e9e850d, 0x6c1940c1, 0xab0d9f52, 0x86c94892, 0x329ab031, 0xcfaf8b09, 0xa129420a,
                     0x202799d5, 0xf128dbf6, 0x79b80c6b, 0x9dfa8159, 0xc996874e, 0x46eb34af, 0x099670ba};
+const Crcs kMpeg4 = {0x4f96f738, 0xfdf924e8, 0x55df6b92, 0x71ff4563, 0x676c6214, 0xea906043,
+                     0xe025e62f, 0xe474579c, 0x4b9fda87, 0x3fa6b189, 0xcc0b91a9, 0xdb88c78e};
+const Crcs kH263 = {0xf884d302, 0xa989208d, 0x59424afd, 0xcb2822bc, 0xb2159e7c, 0x75f63164};
 
 struct Pictures {
   Crcs crcs;
@@ -176,7 +185,7 @@ TEST(media_video_exact) {
   } kClips[] = {{"testsrc2-vp8.webm", kVp8, 81, 61},       {"testsrc2-vp9.mp4", kVp9, 81, 61},         {"testsrc2-vp9-10.mp4", kVp9Ten, 81, 61},
                 {"testsrc2-av1.mp4", kAv1, 81, 61},        {"testsrc2-av1-10.mp4", kAv1Ten, 81, 61},   {"testsrc2-av1-gray.mp4", kAv1Grey, 81, 61},
                 {"testsrc2-av1-422.mp4", kAv1Half, 81, 61}, {"testsrc2-av1-444.mp4", kAv1Full, 81, 61}, {"testsrc2-av1-444-10.mp4", kAv1FullTen, 80, 60},
-                {"testsrc2-hevc-b.mp4", kHevc, 82, 62}};
+                {"testsrc2-hevc-b.mp4", kHevc, 82, 62},    {"testsrc2-mpeg4.mp4", kMpeg4, 82, 62},    {"testsrc2-h263.3gp", kH263, 128, 96}};
   for (const auto& k : kClips) {
     const Pictures p = play_clip(k.name);
     if (p.crcs != k.crcs || p.times != tenths(k.crcs.size())) throw test::Failure(std::string("images ou temps différents : ") + k.name);
@@ -232,6 +241,16 @@ TEST(media_video_tracks) {
   CHECK_EQ(number(f, "profile"), 1);
   CHECK_EQ(number(f, "color-range"), kNone);  // no colr: only its VUI says it
 
+  f = clip("testsrc2-mpeg4.mp4").format;
+  CHECK_EQ(text(f, "mime"), "video/mp4v-es");
+  CHECK(buffer(f, "csd-0").size() > 4 && buffer(f, "csd-0")[3] == 0xb0);
+  CHECK(number(f, "profile") == 1 && number(f, "level") == 4);  // Simple, level 1
+  CHECK(number(f, "bitrate") > 0 && number(f, "max-bitrate") >= number(f, "bitrate"));
+  f = clip("testsrc2-h263.3gp").format;
+  CHECK_EQ(text(f, "mime"), "video/3gpp");
+  CHECK(number(f, "profile") == 1 && number(f, "level") == 1);  // Baseline, level 10
+  CHECK(f.find("csd-0") == nullptr);
+
   // What is missing or broken: a track without its box is left out, a broken vpcC is a broken file.
   const auto without = [](const char* name, const char* type) {
     Bytes file = read_file(name);
@@ -240,6 +259,8 @@ TEST(media_video_tracks) {
   };
   CHECK(without("testsrc2-av1.mp4", "av1C")->container().tracks.empty());
   CHECK(without("testsrc2-vp9.mp4", "vpcC")->container().tracks.empty());
+  CHECK(without("testsrc2-mpeg4.mp4", "esds")->container().tracks.empty());
+  CHECK(without("testsrc2-h263.3gp", "d263")->container().tracks[0].format.find("profile") == nullptr);
   CHECK(without("testsrc2-av1.mp4", "colr")->container().tracks[0].format.find("color-range") == nullptr);
   Bytes file = read_file("testsrc2-vp9.mp4");
   file[find_box(file, "vpcC") + 8] = 0;  // version 0
@@ -268,7 +289,9 @@ TEST(media_video_colors) {
 TEST(media_video_size_change) {
   // Another size in the middle: every picture of before, then the new format.
   const char* const kPairs[][2] = {{"testsrc2-vp9.mp4", "testsrc2-vp9-opus.webm"}, {"testsrc2-av1.mp4", "testsrc2-av1-444-10.mp4"},
-                                   {"testsrc2-hevc-b.mp4", "testsrc2-hevc.mkv"},   {"testsrc2-vp8.webm", "quadrants-vp8.webm"}};
+                                   {"testsrc2-hevc-b.mp4", "testsrc2-hevc.mkv"},   {"testsrc2-vp8.webm", "quadrants-vp8.webm"},
+                                   {"testsrc2-mpeg4.mp4", "quadrants-mpeg4.mp4"},  {"testsrc2-h263.3gp", "quadrants-h263.3gp"},
+                                   {"quadrants-h263.3gp", "testsrc2-h263.3gp"}};
   for (const auto& pair : kPairs) {
     const Clip a = clip(pair[0]), b = clip(pair[1]);
     const Pictures alone = play_clip(pair[1]);
@@ -289,13 +312,14 @@ TEST(media_video_size_change) {
 
 TEST(media_video_flush) {
   const std::pair<const char*, const Crcs*> kClips[] = {
-      {"testsrc2-vp8.webm", &kVp8}, {"testsrc2-vp9.mp4", &kVp9}, {"testsrc2-av1.mp4", &kAv1}, {"testsrc2-hevc-b.mp4", &kHevc}};
+      {"testsrc2-vp8.webm", &kVp8}, {"testsrc2-vp9.mp4", &kVp9}, {"testsrc2-av1.mp4", &kAv1}, {"testsrc2-hevc-b.mp4", &kHevc},
+      {"testsrc2-mpeg4.mp4", &kMpeg4}, {"testsrc2-h263.3gp", &kH263}};
   for (const auto& [name, crcs] : kClips) {
     const Clip c = clip(name);
     auto decoder = decoder_for(c);
     std::deque<DecodedBuffer> out;
     // In the middle of the second group, back to the start: nothing of before comes out.
-    feed(*decoder, {c.units.begin(), c.units.begin() + 9}, out);
+    feed(*decoder, {c.units.begin(), c.units.begin() + long(c.units.size() * 3 / 4)}, out);
     Pictures p;
     gather(out, p);
     CHECK_EQ(p.formats.size(), size_t(1));
@@ -322,7 +346,8 @@ TEST(media_video_flush) {
 
 TEST(media_video_end_with_data) {
   // The last input marked as the end: its picture carries the mark, except for HEVC, which adds an empty one.
-  for (const char* name : {"testsrc2-vp8.webm", "testsrc2-vp9.mp4", "testsrc2-av1-10.mp4", "testsrc2-hevc-b.mp4"}) {
+  for (const char* name : {"testsrc2-vp8.webm", "testsrc2-vp9.mp4", "testsrc2-av1-10.mp4", "testsrc2-hevc-b.mp4", "testsrc2-mpeg4.mp4",
+                           "testsrc2-h263.3gp"}) {
     Clip c = clip(name);
     const Got last = std::move(c.units.back());
     c.units.pop_back();
@@ -374,6 +399,48 @@ TEST(media_video_errors) {
   const Bytes sequence = {0x12, 0x00, 0x0a, 0x0a, 0x18, 0x3f, 0xff, 0xff, 0xff, 0xff, 0xfc, 0x00, 0x08, 0x00};
   CHECK(!huge->queue(sequence, 0, 0, out, &error));
   CHECK(error.find("taille") != std::string::npos);
+
+  // An MPEG-4 header (a video object layer alone) of 8191x8191, refused before the library reads it; of
+  // 1922x1080, by the buffers, at the first picture. 1920x1920 is taken.
+  const auto layer = [](uint32_t width, uint32_t height) {
+    std::string bits;
+    const auto put = [&](uint32_t v, int n) {
+      while (n--) bits += char('0' + (v >> n & 1));
+    };
+    // random_accessible_vol, simple object, no verid, square pixels, no control parameters, rectangular
+    put(0, 1), put(1, 8), put(0, 1), put(1, 4), put(0, 1), put(0, 2), put(1, 1);
+    put(10, 16), put(1, 1), put(0, 1), put(1, 1);  // time increments of 1/10 s, not fixed
+    put(width, 13), put(1, 1), put(height, 13), put(1, 1);
+    // progressive, no OBMC, no sprite, 8 bits, H.263's quantiser, nothing else
+    put(0b01000110, 8), put(0, 1);
+    while (bits.size() % 8) bits += '1';
+    Bytes b = {0, 0, 1, 0, 0, 0, 1, 0x20};
+    for (size_t i = 0; i < bits.size(); i += 8) b.push_back(uint8_t(std::stoi(bits.substr(i, 8), nullptr, 2)));
+    return b;
+  };
+  const Clip small = clip("testsrc2-mpeg4.mp4");
+  const auto starts = [&](uint32_t width, uint32_t height) {
+    CodecConfig mpeg4;
+    mpeg4.mime = "video/mp4v-es";
+    mpeg4.csd0 = layer(width, height);
+    out.clear();
+    error.clear();
+    return Decoder::create(mpeg4, &error)->queue(small.units[0].bytes, 0, 0, out, &error);
+  };
+  for (const auto& [width, height] : {std::pair(8191u, 8191u), std::pair(1922u, 1080u)}) {
+    CHECK(!starts(width, height));
+    CHECK(error.find("taille") != std::string::npos);
+  }
+  CHECK(starts(82, 62));
+  CHECK(out.size() == 2 && crc32(out[1].data) == kMpeg4[0]);
+  CHECK(starts(1920, 1920) || error.find("taille") == std::string::npos);
+
+  // Without its headers, MPEG-4 does not start; H.263 is no MPEG-4.
+  Clip bare = small;
+  bare.format = clip("testsrc2-h263.3gp").format;
+  bare.format.set_string("mime", "video/mp4v-es");
+  CHECK(!decoder_for(bare)->queue(small.units[0].bytes, 0, 0, out, &error));
+  CHECK(!decoder_for(bare)->queue(clip("testsrc2-h263.3gp").units[0].bytes, 0, 0, out, &error));
 }
 
 TEST(media_video_damaged) {
@@ -385,7 +452,7 @@ TEST(media_video_damaged) {
     return state;
   };
   for (const char* name : {"testsrc2-vp8.webm", "testsrc2-vp9.mp4", "testsrc2-vp9-10.mp4", "testsrc2-av1.mp4", "testsrc2-av1-444.mp4",
-                           "testsrc2-hevc-b.mp4"}) {
+                           "testsrc2-hevc-b.mp4", "testsrc2-mpeg4.mp4", "testsrc2-h263.3gp"}) {
     const Clip c = clip(name);
     const Crcs whole = play_clip(name).crcs;
     std::unique_ptr<Decoder> decoder = decoder_for(c);
@@ -427,6 +494,9 @@ TEST(media_video_input_size) {
   CHECK_EQ(bridge::media::input_buffer_size(c, 0), 2 << 20);
   c.width = 3840, c.height = 2160;
   CHECK_EQ(bridge::media::input_buffer_size(c, 0), 60 * 34 * 3072);
+  c.mime = "video/mp4v-es";
+  CHECK_EQ(bridge::media::input_buffer_size(c, 0), 120 * 120 * 384);
+  c.mime = "video/av01";
   c.width = c.height = INT32_MAX;  // the format's word is not trusted
   CHECK_EQ(bridge::media::input_buffer_size(c, 0), 64 * 64 * 3072);
 }

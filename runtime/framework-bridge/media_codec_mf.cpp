@@ -6,6 +6,7 @@
 #include "framework-bridge/media_gapless.h"
 #include "framework-bridge/media_hevc.h"
 #include "framework-bridge/media_mp3.h"
+#include "framework-bridge/media_mpeg4.h"
 #include "framework-bridge/media_opus.h"
 #include "framework-bridge/media_vorbis.h"
 #include "framework-bridge/media_vpx.h"
@@ -44,8 +45,10 @@ const std::vector<CodecDescription>& codec_descriptions() {
       {"c2.android.av1-dav1d.decoder", nullptr, "video/av01"},
       {"c2.android.avc.decoder", "OMX.google.h264.decoder", "video/avc"},
       {"c2.android.flac.decoder", "OMX.google.flac.decoder", "audio/flac"},
+      {"c2.android.h263.decoder", "OMX.google.h263.decoder", "video/3gpp"},
       {"c2.android.hevc.decoder", "OMX.google.hevc.decoder", "video/hevc"},
       {"c2.android.mp3.decoder", "OMX.google.mp3.decoder", "audio/mpeg"},
+      {"c2.android.mpeg4.decoder", "OMX.google.mpeg4.decoder", "video/mp4v-es"},
       {"c2.android.opus.decoder", "OMX.google.opus.decoder", "audio/opus"},
       {"c2.android.raw.decoder", "OMX.google.raw.decoder", "audio/raw"},
       {"c2.android.vorbis.decoder", "OMX.google.vorbis.decoder", "audio/vorbis"},
@@ -66,7 +69,11 @@ int32_t input_buffer_size(const CodecConfig& config, int32_t asked) {
   if (config.mime == "audio/opus") size = 960 * 6;
   if (config.mime == "audio/raw") size = 64 * 1024;
   if (config.mime.rfind("video/", 0) == 0) size = 2 << 20;  // the components' kMinInputBufferSize
-  if (size == 2 << 20 && config.mime != "video/avc") {
+  if (config.mime == "video/mp4v-es" || config.mime == "video/3gpp") {
+    // MaxInputSizeSetter of C2SoftMpeg4Dec: a compression ratio of 1.
+    const auto blocks = [&](int32_t side) { return (size_t(std::clamp(side, 0, config.mime == "video/3gpp" ? 352 : 1920)) + 15) / 16; };
+    size = std::max(size, blocks(config.width) * blocks(config.height) * 384);
+  } else if (size == 2 << 20 && config.mime != "video/avc") {
     // MaxInputSizeSetter of C2SoftVpxDec, C2SoftDav1dDec and C2SoftHevcDec.
     const auto blocks = [](int32_t side) { return (uint64_t(std::clamp(side, 0, 4096)) + 63) / 64; };
     size = std::max(size, size_t(blocks(config.width) * blocks(config.height) * 3072));
@@ -120,6 +127,7 @@ CreateDecoder own_decoder(const std::string& mime) {
   if (mime == "audio/raw") return &create_raw_decoder;
   if (mime == "audio/vorbis") return &create_vorbis_decoder;
   if (mime == "video/av01") return &create_dav1d_decoder;
+  if (mime == "video/3gpp" || mime == "video/mp4v-es") return &create_mpeg4_decoder;
   if (mime == "video/hevc") return &create_hevc_decoder;
   if (mime == "video/x-vnd.on2.vp8" || mime == "video/x-vnd.on2.vp9") return &create_vpx_decoder;
   return nullptr;

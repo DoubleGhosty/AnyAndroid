@@ -635,7 +635,7 @@ struct ProfileLevel {
 // declares, and the limits of its XML entry (media_codecs_google_c2_video.xml, for a CPU that is not slow).
 struct VideoLimits {
   std::vector<ProfileLevel> levels;
-  const char *alignment, *block, *size, *blocks, *blocks_per_second, *bitrate;
+  const char *alignment, *block, *size, *blocks, *blocks_per_second, *bitrate;  // null: the entry does not say
 };
 
 const VideoLimits& video_limits(const char* mime) {
@@ -652,9 +652,19 @@ const VideoLimits& video_limits(const char* mime) {
   // AV1ProfileMain8, Main10HDR10, Main10HDR10Plus and Main10, AV1Level53.
   static const VideoLimits av1 = {{{1, 0x8000}, {0x1000, 0x8000}, {0x2000, 0x8000}, {2, 0x8000}},
                                   "1x1", "16x16", "2x2-2048x2048", "1-8192", "1-245760", "1-40000000"};
+  // MPEG4ProfileSimple, MPEG4Level6. These two as codecs_sw.xml limits them (the list of the module
+  // com.android.media.swcodec): media_codecs_google_c2_video.xml keeps MPEG-4 at 352x288.
+  static const VideoLimits mpeg4 = {{{1, 0x100}}, "2x2", nullptr, "2x2-1920x1920", "1-14400", "1-432000", "1-40000000"};
+  // H263ProfileBaseline and ISWV2, H263Level45 and Level40.
+  static const VideoLimits h263 = {{{1, 0x10}, {1, 8}, {8, 0x10}, {8, 8}}, "2x2", nullptr, "2x2-352x288", nullptr, nullptr, "1-384000"};
   const std::string_view name = mime;
-  return name == "video/hevc" ? hevc : name == "video/x-vnd.on2.vp8" ? vp8 : name == "video/x-vnd.on2.vp9" ? vp9
-         : name == "video/av01" ? av1 : avc;
+  return name == "video/hevc"            ? hevc
+         : name == "video/x-vnd.on2.vp8" ? vp8
+         : name == "video/x-vnd.on2.vp9" ? vp9
+         : name == "video/av01"          ? av1
+         : name == "video/mp4v-es"       ? mpeg4
+         : name == "video/3gpp"          ? h263
+                                         : avc;
 }
 
 // MediaCodecInfo.CodecCapabilities of a codec, as getCodecCapabilities builds it: its profiles
@@ -717,10 +727,10 @@ Handle capabilities(Runtime& rt, const media::CodecDescription& d) {
     put_string(rt, details, "bitrate-range", "8000-960000");
   } else {
     put_string(rt, details, "alignment", video->alignment);
-    put_string(rt, details, "block-size", video->block);
+    if (video->block) put_string(rt, details, "block-size", video->block);
     put_string(rt, details, "size-range", video->size);
-    put_string(rt, details, "block-count-range", video->blocks);
-    put_string(rt, details, "blocks-per-second-range", video->blocks_per_second);
+    if (video->blocks) put_string(rt, details, "block-count-range", video->blocks);
+    if (video->blocks_per_second) put_string(rt, details, "blocks-per-second-range", video->blocks_per_second);
     put_string(rt, details, "bitrate-range", video->bitrate);
   }
   Handle impl = construct(rt, "Landroid/media/MediaCodecInfo$CodecCapabilities$CodecCapsLegacyImpl;",
@@ -753,7 +763,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     int64_t old = swap_context(rt, a.h(0), codecs().add(std::move(c)));
     if (old != 0) codecs().remove(old);
     return 0;
-  }, rt::ApiStatus::kPartial, "décodeurs FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1 et HEVC, et AAC et H.264 sur Media Foundation ; pas d'encodeur");
+  }, rt::ApiStatus::kPartial, "décodeurs FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1, HEVC, MPEG-4 et H.263, et AAC et H.264 sur Media Foundation ; pas d'encodeur");
   r.bind(mc, "native_release", "()V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     release(rt, a.h(0));
     return 0;
@@ -1085,7 +1095,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
   r.bind(list, "native_init", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(list, "native_getCodecCount", "()I", [](Runtime&, NativeArgs&) -> uint64_t {
     return rt::ret_int(int32_t(available_codecs().size()));
-  }, rt::ApiStatus::kPartial, "décodeurs FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1 et HEVC, et AAC et H.264 quand Media Foundation les a");
+  }, rt::ApiStatus::kPartial, "décodeurs FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1, HEVC, MPEG-4 et H.263, et AAC et H.264 quand Media Foundation les a");
   r.bind(list, "getCodecName", "(I)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     return rt::ret_obj(rt.new_string_utf8(codec_at(rt, a.i32(0)).name));
   });

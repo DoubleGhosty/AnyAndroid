@@ -86,6 +86,7 @@ add_library(aa_bridge STATIC
   media_vpx_decoder.cpp
   media_dav1d_decoder.cpp
   media_hevc_decoder.cpp
+  media_mpeg4_decoder.cpp
   media_vorbis.cpp
   media_vorbis_decoder.cpp
   media_wav_extractor.cpp
@@ -138,7 +139,7 @@ add_library(aa_bridge STATIC
   process_ipc.cpp
   skia_bridge.cpp
   text_services.cpp)
-target_link_libraries(aa_bridge PRIVATE aa_expat aa_miniz aa_regex aa_skia aa_sqlite aa_tremolo aa_mp3dec aa_opus aa_vpx aa_dav1d aa_hevc aa_conscrypt)
+target_link_libraries(aa_bridge PRIVATE aa_expat aa_miniz aa_regex aa_skia aa_sqlite aa_tremolo aa_mp3dec aa_opus aa_vpx aa_dav1d aa_hevc aa_m4vh263 aa_conscrypt)
 if(WIN32)
   target_link_libraries(aa_bridge PRIVATE ws2_32 iphlpapi winmm windowscodecs ole32 shell32 opengl32 gdi32)  # winmm: waveOut (audio_flinger.cpp)  # sockets and interfaces of libcore (libcore_net.cpp)
   # Media Foundation's GUIDs (media_codec_mf.cpp); mfplat.dll itself is loaded at run time.

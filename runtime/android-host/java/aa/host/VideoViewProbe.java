@@ -11,7 +11,7 @@ import android.widget.VideoView;
  * The framework's own video player, VideoView, as the content of an activity (e2e process-video-view, in
  * platform-demo's process): MediaPlayer plays the clip that was pushed (two seconds of 96x64 pictures
  * and a tone) to its end, and the last picture stays in the view, at the video's shape. H.264
- * (quadrants-sine440.mp4) is skipped where Windows has no decoder; VP8, VP9, AV1 and HEVC never are.
+ * (quadrants-sine440.mp4) is skipped where Windows has no decoder; the other formats never are.
  */
 public final class VideoViewProbe implements MediaPlayer.OnPreparedListener, MediaPlayer.OnInfoListener, MediaPlayer.OnCompletionListener {
   static final String DIRECTORY = "/data/local/tmp/";

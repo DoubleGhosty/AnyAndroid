@@ -2,7 +2,7 @@
 // uses it. A thread opens the MP4 of the application's assets (a range of the APK's descriptor),
 // decodes its pictures with the synchronous calls of AMediaCodec, its sound with the callbacks of
 // AMediaCodec_setAsyncNotifyCallback, reads it again through an AMediaDataSource, tries what a
-// device without encoder answers, then decodes the pictures of a VP8, a VP9, an AV1 and an HEVC file. What it finds is logged; the activity then finishes. For x86_64
+// device without encoder answers, then decodes the pictures of a VP8, a VP9, an AV1, an HEVC, an MPEG-4 and an H.263 file. What it finds is logged; the activity then finishes. For x86_64
 // and arm64-v8a, built by clang and lld without the NDK; the declarations are those of its headers.
 #include <stddef.h>
 #include <stdint.h>
@@ -362,6 +362,8 @@ static void* run(void* data) {
   pictures(activity->assetManager, "vp9.mp4");
   pictures(activity->assetManager, "av1.mp4");
   pictures(activity->assetManager, "hevc.mp4");
+  pictures(activity->assetManager, "mpeg4.mp4");
+  pictures(activity->assetManager, "h263.3gp");
   LOG("fin");
   ANativeActivity_finish(activity);
   return NULL;

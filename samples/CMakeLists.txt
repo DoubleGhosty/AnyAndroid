@@ -135,7 +135,7 @@ set(media_native SOURCE native-media/jni/nativemedia.c LIBS c log android median
 aa_native_library(libnativemedia OUT media_so ABI x86_64 ${media_native})
 set(media_clips ${clip})
 set(media_assets --asset ${clip}=assets/clip.mp4)
-foreach(f vp8.webm vp9.mp4 av1.mp4 hevc-b.mp4)
+foreach(f vp8.webm vp9.mp4 av1.mp4 hevc-b.mp4 mpeg4.mp4 h263.3gp)
   set(file ${CMAKE_SOURCE_DIR}/tests/e2e/data/media/testsrc2-${f})
   list(APPEND media_clips ${file})
   string(REPLACE "-b." "." f ${f})

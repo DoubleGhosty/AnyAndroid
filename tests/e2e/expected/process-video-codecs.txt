@@ -13,7 +13,11 @@ quadrants-vp8.webm, MediaMetadataRetriever : 96x64, 2008 ms, première 96x64 000
 quadrants-vp9.webm, MediaMetadataRetriever : 96x64, 2008 ms, première 96x64 000 000 000 000, dernière 96x64 000 000 000 000
 quadrants-av1.mp4, MediaMetadataRetriever : 96x64, 2000 ms, première 96x64 000 000 000 000, dernière 96x64 444 004 040 400
 quadrants-hevc.mp4, MediaMetadataRetriever : 96x64, 2000 ms, première 96x64 000 000 000 000, dernière 96x64 444 004 040 400
+quadrants-mpeg4.mp4, MediaMetadataRetriever : 96x64, 2000 ms, première 96x64 000 000 000 000, dernière 96x64 444 004 040 400
+quadrants-h263.3gp, MediaMetadataRetriever : 176x144, 2000 ms, première 176x144 000 000 000 000, dernière 176x144 444 004 040 400
 c2.android.vp8.decoder 96x64, format 0x7f000789, couleurs 1 2 3, 20 images rendues true, montrées true, à leur heure et dans l'ordre true
 c2.android.vp9.decoder 96x64, format 0x7f000789, couleurs 1 2 3, 20 images rendues true, montrées true, à leur heure et dans l'ordre true
 c2.android.av1-dav1d.decoder 96x64, format 0x7f000789, couleurs 1 2 3, 20 images rendues true, montrées true, à leur heure et dans l'ordre true
 c2.android.hevc.decoder 96x64, format 0x7f000789, couleurs 1 2 3, 20 images rendues true, montrées true, à leur heure et dans l'ordre true
+c2.android.mpeg4.decoder 96x64, format 0x7f000789, couleurs 1 2 3, 20 images rendues true, montrées true, à leur heure et dans l'ordre true
+c2.android.h263.decoder 176x144, format 0x7f000789, couleurs 4 2 3, 20 images rendues true, montrées true, à leur heure et dans l'ordre true

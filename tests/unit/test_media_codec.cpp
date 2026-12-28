@@ -192,7 +192,9 @@ TEST(media_codec_list) {
   const auto& list = bridge::media::codec_descriptions();
   const char* const kNames[][2] = {{"c2.android.aac.decoder", "OMX.google.aac.decoder"},   {"c2.android.av1-dav1d.decoder", nullptr},
                                    {"c2.android.avc.decoder", "OMX.google.h264.decoder"},  {"c2.android.flac.decoder", "OMX.google.flac.decoder"},
+                                   {"c2.android.h263.decoder", "OMX.google.h263.decoder"},
                                    {"c2.android.hevc.decoder", "OMX.google.hevc.decoder"}, {"c2.android.mp3.decoder", "OMX.google.mp3.decoder"},
+                                   {"c2.android.mpeg4.decoder", "OMX.google.mpeg4.decoder"},
                                    {"c2.android.opus.decoder", "OMX.google.opus.decoder"}, {"c2.android.raw.decoder", "OMX.google.raw.decoder"},
                                    {"c2.android.vorbis.decoder", "OMX.google.vorbis.decoder"}, {"c2.android.vp8.decoder", "OMX.google.vp8.decoder"},
                                    {"c2.android.vp9.decoder", "OMX.google.vp9.decoder"}};
@@ -209,7 +211,7 @@ TEST(media_codec_list) {
   CHECK(bridge::media::decoder_available("audio/opus", &why));
   CHECK(bridge::media::decoder_available("audio/raw", &why));
   CHECK(bridge::media::decoder_available("audio/vorbis", &why));
-  for (const char* mime : {"video/av01", "video/hevc", "video/x-vnd.on2.vp8", "video/x-vnd.on2.vp9"}) CHECK(bridge::media::decoder_available(mime, &why));
+  for (const char* mime : {"video/av01", "video/hevc", "video/x-vnd.on2.vp8", "video/x-vnd.on2.vp9", "video/mp4v-es", "video/3gpp"}) CHECK(bridge::media::decoder_available(mime, &why));
   CHECK(!bridge::media::decoder_available("audio/3gpp", &why));
   CHECK(!why.empty());
 }

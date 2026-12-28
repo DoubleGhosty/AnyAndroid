@@ -7,7 +7,8 @@
 // are AOSP's own (media_mp3.h, media_opus.h, media_wav.h, media_vorbis.h), and c2.android.flac.decoder is written here
 // (media_flac.h): they are there on any Windows.
 // So are the video decoders, on AOSP's libraries: c2.android.vp8.decoder and c2.android.vp9.decoder
-// (media_vpx.h), c2.android.av1-dav1d.decoder (media_dav1d.h) and c2.android.hevc.decoder (media_hevc.h).
+// (media_vpx.h), c2.android.av1-dav1d.decoder (media_dav1d.h), c2.android.hevc.decoder (media_hevc.h),
+// c2.android.mpeg4.decoder and c2.android.h263.decoder (media_mpeg4.h).
 //
 // - AAC (audio/mp4a-latm): raw access units after the AudioSpecificConfig (csd-0, or a buffer
 //   flagged BUFFER_FLAG_CODEC_CONFIG), or ADTS frames with "is-adts" = 1, as C2SoftAacDec takes
@@ -96,7 +97,7 @@ struct OutputFormat {
 
 // One result of the decoder, in output order: a format change, a decoded buffer, or the end of
 // the stream (a buffer flagged BUFFER_FLAG_END_OF_STREAM: empty, MP3's last sound, or the picture of the
-// last input for VP8, VP9 and AV1).
+// last input for VP8, VP9, AV1, MPEG-4 and H.263).
 struct DecodedBuffer {
   bool format_change = false;
   OutputFormat format;

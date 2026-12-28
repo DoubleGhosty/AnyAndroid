@@ -219,7 +219,7 @@ TEST(media_retriever_containers) {
   const auto near = [](uint32_t pixel, int r, int g, int b) {
     return std::abs(int(pixel & 255) - r) < 28 && std::abs(int(pixel >> 8 & 255) - g) < 28 && std::abs(int(pixel >> 16 & 255) - b) < 28;
   };
-  for (const char* name : {"quadrants-vp8.webm", "quadrants-vp9.webm", "quadrants-av1.mp4", "quadrants-hevc.mp4"}) {
+  for (const char* name : {"quadrants-vp8.webm", "quadrants-vp9.webm", "quadrants-av1.mp4", "quadrants-hevc.mp4", "quadrants-mpeg4.mp4"}) {
     VideoFrame last;
     if (!retriever(read_file(name))->frame_at_time(1900000, 3, last, &why)) throw test::Failure(name + (" : " + why));
     CHECK_EQ(last.width, 96);
