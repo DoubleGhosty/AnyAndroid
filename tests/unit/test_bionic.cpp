@@ -571,6 +571,40 @@ TEST(bionic_dns_and_hosts) {
   CHECK_EQ(failed, std::string());
 }
 
+// A port that a program of Windows holds on 127.0.0.1 alone is taken for every address too, as on Linux: its datagrams
+// would go to that program.
+TEST(bionic_bind_to_a_port_in_use) {
+  Fixture f;
+  constexpr int kInet = 2, kDatagram = 2, kAddressInUse = 98, kSocket = 1, kReuseAddress = 2;
+  const auto open = [&] { return shim<int(AA_SYSV*)(int, int, int)>("socket")(kInet, kDatagram, 0); };
+  const int first = open();  // Winsock is ready from here on
+  const SOCKET holder = ::socket(AF_INET, SOCK_DGRAM, 0);
+  sockaddr_in here{};
+  here.sin_family = AF_INET;
+  here.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int size = sizeof here;
+  CHECK(::bind(holder, reinterpret_cast<sockaddr*>(&here), sizeof here) == 0);
+  CHECK(::getsockname(holder, reinterpret_cast<sockaddr*>(&here), &size) == 0);
+  here.sin_addr.s_addr = 0;
+  const auto bind = [&](int fd) { return shim<int(AA_SYSV*)(int, const void*, uint32_t)>("bind")(fd, &here, sizeof here); };
+  const auto share = [&](int fd) {
+    const int32_t on = 1;
+    return shim<int(AA_SYSV*)(int, int, int, const void*, uint32_t)>("setsockopt")(fd, kSocket, kReuseAddress, &on, sizeof on);
+  };
+  const auto close = [&](int fd) { return shim<int(AA_SYSV*)(int)>("close")(fd); };
+  CHECK_EQ(bind(first), -1);
+  CHECK_EQ(bionic::error_number(), kAddressInUse);
+  ::closesocket(holder);
+  CHECK_EQ(share(first), 0);
+  CHECK_EQ(bind(first), 0);
+  const int second = open(), third = open();
+  CHECK_EQ(share(second), 0);
+  CHECK_EQ(bind(second), 0);
+  CHECK_EQ(bind(third), -1);
+  CHECK_EQ(bionic::error_number(), kAddressInUse);
+  for (const int fd : {first, second, third}) close(fd);
+}
+
 TEST(bionic_network_functions) {  // ndk_network.c
   Fixture f;
   elf::Library& lib = f.linker.load("libaa_ndk_networktest.so");

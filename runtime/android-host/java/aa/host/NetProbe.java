@@ -235,6 +235,25 @@ public final class NetProbe {
         Os.close(fd);
       }
     });
+    // Held on one address, it is not to be had on all of them, unless both share it.
+    check("port UDP déjà pris", () -> {
+      String out;
+      int port;
+      try (DatagramSocket held = new DatagramSocket(0, LOOPBACK)) {
+        port = held.getLocalPort();
+        try (DatagramSocket all = new DatagramSocket(port)) {
+          out = "obtenu";
+        } catch (java.net.BindException e) {
+          out = "refusé, EADDRINUSE " + e.getMessage().contains("EADDRINUSE");
+        }
+      }
+      try (DatagramSocket all = new DatagramSocket(port); DatagramSocket other = new DatagramSocket(null)) {
+        all.setReuseAddress(true);
+        other.setReuseAddress(true);
+        other.bind(new java.net.InetSocketAddress(LOOPBACK, port));
+        return out + " ; libéré, puis partagé : " + (other.getLocalPort() == port);
+      }
+    });
     check("UDP en boucle locale", () -> {
       try (DatagramSocket a = new DatagramSocket(0, LOOPBACK); DatagramSocket b = new DatagramSocket(0, LOOPBACK)) {
         byte[] out = "datagramme".getBytes(StandardCharsets.UTF_8);

@@ -217,7 +217,8 @@ int AA_SYSV bi_bind(int fd, const void* addr, uint32_t len) {
   if (!to_win(addr, len, ss, n)) return fail(lx::kEAFNOSUPPORT);
   // Linux keeps the ports below 1024 for root (CAP_NET_BIND_SERVICE).
   if (const int port = ntohs(reinterpret_cast<sockaddr_in*>(&ss)->sin_port); port && port < 1024) return fail(kEACCES);
-  return ::bind(h.s, reinterpret_cast<sockaddr*>(&ss), n) == SOCKET_ERROR ? wsa_fail() : 0;
+  const int e = ::aa::linuxnet::bind_socket(h.s, reinterpret_cast<sockaddr*>(&ss), n);
+  return e ? fail(linux_errno(e)) : 0;
 }
 
 int AA_SYSV bi_connect(int fd, const void* addr, uint32_t len) {

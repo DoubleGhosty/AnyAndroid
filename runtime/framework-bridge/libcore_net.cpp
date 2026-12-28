@@ -84,6 +84,7 @@ using S = rt::ApiStatus;
 
 // Linux values and Winsock translations: common/linux_net.h.
 namespace lx = ::aa::linuxnet::lx;
+using ::aa::linuxnet::bind_socket;
 using ::aa::linuxnet::ensure_winsock;
 using ::aa::linuxnet::from_wsa_events;
 using ::aa::linuxnet::gai_text;
@@ -984,8 +985,8 @@ void do_bind(Runtime& rt, NetSocket& s, const Endpoint& e) {
   if (const int port = ntohs(reinterpret_cast<const sockaddr_in*>(&e.ss)->sin_port); port && port < 1024) {
     throw_errno(rt, "bind", lx::kEACCES);
   }
-  if (bind(s.handle(), reinterpret_cast<const sockaddr*>(&e.ss), e.len) == SOCKET_ERROR) {
-    throw_errno(rt, "bind", linux_errno(WSAGetLastError()));
+  if (const int error = bind_socket(s.handle(), reinterpret_cast<const sockaddr*>(&e.ss), e.len)) {
+    throw_errno(rt, "bind", linux_errno(error));
   }
 }
 

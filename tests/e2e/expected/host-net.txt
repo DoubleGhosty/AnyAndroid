@@ -11,4 +11,5 @@ interface lo : index 1 (if_nametoindex 1), boucle true, active true, MTU 65536, 
 réseau choisi : prise acceptée, ailleurs Binding socket to network 7 failed: EPERM (Operation not permitted) ; processus null, inconnu false, true 100, rendu true null, noms 100
 requêtes DNS brutes : message mal formé : erreur 1, resNetworkResult failed: EINVAL (Invalid argument) ; trop long : erreur 1, resNetworkSend failed: EMSGSIZE (Message too long) ; nom trop long : erreur 1, resNetworkQuery failed: EMSGSIZE (Message too long) ; annulée : 0 appel
 sendmsg et recvmsg : 10 envoyés, 5 reçus : rasse, MSG_TRUNC true, de /127.0.0.1 port true
+port UDP déjà pris : refusé, EADDRINUSE true ; libéré, puis partagé : true
 UDP en boucle locale : datagramme de /127.0.0.1, port de l'émetteur true, tronqué à 4 : data

@@ -163,6 +163,38 @@ inline bool ipv6_available() {
   return available;
 }
 
+// --- bind --------------------------------------------------------------------------------
+
+// Windows lets a datagram socket take, for every address, a port that another program holds on one of them, and that one
+// then gets the datagrams sent there. Linux refuses it (EADDRINUSE) unless both share the port (SO_REUSEADDR). Windows
+// says so to an exclusive socket only, which cannot be shared later: another one asks first. Not as on Linux: two
+// sockets on the very same address must both be shared before they are bound; a shared one is not refused.
+// bind(2) of a socket: 0 or the Winsock error.
+inline int bind_socket(SOCKET s, const sockaddr* address, int length) {
+  WSAPROTOCOL_INFOW about{};
+  BOOL shared = FALSE, alone = TRUE;
+  int size = sizeof about, flag = sizeof shared;
+  const bool asks = reinterpret_cast<const sockaddr_in*>(address)->sin_port != 0 &&
+                    getsockopt(s, SOL_SOCKET, SO_PROTOCOL_INFOW, reinterpret_cast<char*>(&about), &size) == 0 &&
+                    about.iSocketType == SOCK_DGRAM &&
+                    getsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<char*>(&shared), &flag) == 0 && !shared;
+  if (asks) {
+    const SOCKET first = ::socket(address->sa_family, SOCK_DGRAM, 0);
+    if (first != INVALID_SOCKET) {
+      DWORD only_v6 = 0;
+      int n = sizeof only_v6;
+      if (address->sa_family == AF_INET6 && getsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<char*>(&only_v6), &n) == 0) {
+        setsockopt(first, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&only_v6), sizeof only_v6);
+      }
+      setsockopt(first, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&alone), sizeof alone);
+      const bool taken = ::bind(first, address, length) == SOCKET_ERROR && WSAGetLastError() == WSAEADDRINUSE;
+      closesocket(first);
+      if (taken) return WSAEADDRINUSE;
+    }
+  }
+  return ::bind(s, address, length) == SOCKET_ERROR ? WSAGetLastError() : 0;
+}
+
 // --- Socket options ----------------------------------------------------------------------
 
 struct WinOption {
