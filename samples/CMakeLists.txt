@@ -139,6 +139,10 @@ aa_sample(native-media DEPENDS ${media_so} ${clip} EXTRA_ARGS
 set(sound_native SOURCE native-sound/jni/nativesound.c LIBS c log android OpenSLES aaudio)
 aa_native_library(libnativesound OUT sound_so ABI x86_64 ${sound_native})
 aa_sample(native-sound DEPENDS ${sound_so} EXTRA_ARGS --asset ${sound_so}=lib/x86_64/libnativesound.so)
+# native-images: AImageDecoder and AndroidBitmap_* (libjnigraphics) on the Bitmaps of an activity.
+set(images_native SOURCE native-images/jni/nativeimages.c LIBS c log android jnigraphics)
+aa_native_library(libnativeimages OUT images_so ABI x86_64 ${images_native})
+aa_sample(native-images DEPENDS ${images_so} EXTRA_ARGS --asset ${images_so}=lib/x86_64/libnativeimages.so)
 # native-video: a video in the window of a NativeActivity, by AMediaCodec.
 set(quadrants ${CMAKE_SOURCE_DIR}/tests/e2e/data/media/quadrants-96x64.h264)
 set(video_native SOURCE native-video/jni/nativevideo.c LIBS c log android mediandk)
@@ -161,6 +165,9 @@ if(AA_ARM64)
   aa_native_library(libnativesound OUT sound_arm_so ABI arm64-v8a ${sound_native})
   aa_sample(native-sound-arm64 DIR native-sound DEPENDS ${sound_arm_so} EXTRA_ARGS
     --asset ${sound_arm_so}=lib/arm64-v8a/libnativesound.so)
+  aa_native_library(libnativeimages OUT images_arm_so ABI arm64-v8a ${images_native})
+  aa_sample(native-images-arm64 DIR native-images DEPENDS ${images_arm_so} EXTRA_ARGS
+    --asset ${images_arm_so}=lib/arm64-v8a/libnativeimages.so)
   aa_native_library(libnativevideo OUT video_arm_so ABI arm64-v8a ${video_native})
   aa_sample(native-video-arm64 DIR native-video DEPENDS ${video_arm_so} ${quadrants} EXTRA_ARGS
     --asset ${video_arm_so}=lib/arm64-v8a/libnativevideo.so --asset ${quadrants}=assets/clip.h264)

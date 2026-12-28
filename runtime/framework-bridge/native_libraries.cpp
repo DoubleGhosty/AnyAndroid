@@ -185,6 +185,8 @@ elf::Linker& linker(rt::Runtime& rt) {
       }
     };
     std::tie(p.bitmap, p.unlock_bitmap) = bitmap_hooks(rt);  // libjnigraphics (framework_images.cpp)
+    p.compress_image = compress_native_image;
+    p.image_decoder = open_native_image;
     // libEGL, libGLESv2, ANativeWindow (gles_native.cpp); the rest of libandroid
     // (framework_native_activity.cpp).
     attach_native_graphics(rt);

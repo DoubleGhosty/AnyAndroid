@@ -5,6 +5,7 @@ add_library(aa_bridge STATIC
   android_webkit.cpp
   android_widget.cpp
   bridge.cpp
+  data_space.cpp
   framework_animated_image.cpp
   framework_appmem.cpp
   framework_canvas.cpp
@@ -15,6 +16,8 @@ add_library(aa_bridge STATIC
   framework_images.cpp
   image_animation.cpp
   image_codecs.cpp
+  image_compress.cpp
+  image_source.cpp
   framework_debug.cpp
   framework_jar.cpp
   framework_drm.cpp
@@ -100,6 +103,7 @@ add_library(aa_bridge STATIC
   libcore_nio.cpp
   libcore_regex.cpp
   libcore_zip.cpp
+  native_image_decoder.cpp
   native_libraries.cpp
   native_memory.cpp
   process_ipc.cpp

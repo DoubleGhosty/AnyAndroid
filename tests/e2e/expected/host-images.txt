@@ -58,7 +58,7 @@ images : WebP coupé, BitmapFactory : 64x48, début identique true, dernier pixe
 images : WebP coupé, ImageDecoder : DecodeException (Input was incomplete.)
 images : image partielle, erreur 2
 images : WebP coupé, ImageDecoder qui accepte : 64x48
-images : WebP coupé dans son en-tête : DecodeException (Failed to create image decoder with message 'unimplemented'Input contained an error.)
+images : WebP coupé dans son en-tête : DecodeException (Input was incomplete.)
 images : région d'un WebP : 20x20, identique true, impaire 21x21, par 2 10x10, au bord 10x10 #00000000 true
 images : région d'un GIF : IOException (Image format not supported)
 images : WEBP 0 : true VP8X ICCP VP8, 33x17 image/webp, couleurs exactes false, alpha exact true ; true VP8X ICCP ALPH VP8, 33x17 image/webp, couleurs exactes false, alpha exact true

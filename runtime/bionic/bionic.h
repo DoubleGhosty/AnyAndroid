@@ -15,9 +15,12 @@
 // signals, sockets, mmap, locale, wide characters, scanf. An import the shims do not provide
 // stays unresolved and the load fails as bionic reports it ("cannot locate symbol").
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -46,17 +49,75 @@ struct NetInterface {
   std::vector<Address> addresses;
 };
 
-// AF_UNIX sockets, as the libcore makes them (its emulation over loopback sockets, socket nodes
-// in the VFS, SCM_RIGHTS within the process), for native code: the same sockets, so that a
-// descriptor goes either way between Java and native code. Each returns its result or -errno;
-// they wait without the VFS's lock and take it themselves.
 // A Bitmap's pixels as libjnigraphics describes them (AndroidBitmapInfo).
 struct BitmapPixels {
   uint32_t width = 0, height = 0, stride = 0;
   int32_t format = 0;  // ANDROID_BITMAP_FORMAT_*
   uint32_t flags = 0;  // ANDROID_BITMAP_FLAGS_*
   void* pixels = nullptr;
+  int32_t data_space = 0;  // ADATASPACE_*
+  bool valid = true;       // false for a recycled Bitmap, which is still described
 };
+
+// An image file being decoded for native code (AImageDecoder, android/imagedecoder.h). Each function
+// has the checks and the result (`Result`) of the NDK function it is behind, but for null arguments.
+// Not thread-safe, as Android's.
+class ImageDecoder {
+ public:
+  struct Result {  // ANDROID_IMAGE_DECODER_*
+    enum : int {
+      kSuccess = 0,
+      kIncomplete = -1,
+      kError = -2,
+      kInvalidConversion = -3,
+      kInvalidScale = -4,
+      kBadParameter = -5,
+      kInvalidInput = -6,
+      kSeekError = -7,
+      kInternalError = -8,
+      kUnsupportedFormat = -9,
+      kFinished = -10,
+      kInvalidState = -11,
+    };
+  };
+  struct Frame {  // AImageDecoderFrameInfo
+    int32_t duration_ms = 0;
+    int32_t left = 0, top = 0, right = 0, bottom = 0;
+    int32_t dispose = 1, blend = 2;  // ANDROID_IMAGE_DECODER_DISPOSE_OP_NONE, ..._BLEND_OP_SRC_OVER
+    bool alpha_within_bounds = false;
+  };
+
+  virtual ~ImageDecoder() = default;
+  // The header.
+  virtual int32_t width() const = 0;
+  virtual int32_t height() const = 0;
+  virtual const char* mime() const = 0;
+  virtual int32_t data_space() const = 0;
+  virtual int32_t format() const = 0;       // ANDROID_BITMAP_FORMAT_*
+  virtual int32_t alpha_flags() const = 0;  // ANDROID_BITMAP_FLAGS_ALPHA_*
+  virtual void sampled_size(int32_t sample, int32_t& width, int32_t& height) const = 0;
+  // What the pixels are to be.
+  virtual int set_format(int32_t format) = 0;
+  virtual int set_data_space(int32_t data_space) = 0;
+  virtual int set_unpremultiplied(bool required) = 0;
+  virtual int set_target_size(int32_t width, int32_t height) = 0;
+  virtual int set_crop(int32_t left, int32_t top, int32_t right, int32_t bottom) = 0;
+  virtual size_t minimum_stride() const = 0;
+  // The current image, into `size` bytes at `pixels`; nothing is written past the last pixel.
+  virtual int decode(void* pixels, size_t stride, size_t size) = 0;
+  // The animation.
+  virtual bool animated() = 0;
+  virtual int32_t repeat_count() = 0;
+  virtual int advance() = 0;
+  virtual int rewind() = 0;
+  virtual void handle_dispose_previous(bool handle) = 0;
+  virtual int frame(Frame& out) = 0;
+};
+
+// AF_UNIX sockets, as the libcore makes them (its emulation over loopback sockets, socket nodes
+// in the VFS, SCM_RIGHTS within the process), for native code: the same sockets, so that a
+// descriptor goes either way between Java and native code. Each returns its result or -errno;
+// they wait without the VFS's lock and take it themselves.
 
 struct UnixSockets {
   using In = std::vector<std::pair<const void*, size_t>>;
@@ -205,6 +266,14 @@ struct Process {
   // Default: none (ANDROID_BITMAP_RESULT_BAD_PARAMETER).
   std::function<bool(void* env, void* bitmap, bool lock, BitmapPixels* out)> bitmap;
   std::function<bool(void* env, void* bitmap)> unlock_bitmap;
+  // AndroidBitmap_compress: `image` encoded as `format` (ANDROID_BITMAP_COMPRESS_FORMAT_*), handed to
+  // `write` until it returns false; an ANDROID_BITMAP_RESULT_*. Default: none (..._JNI_EXCEPTION).
+  std::function<int(const BitmapPixels& image, int32_t format, int32_t quality,
+                    const std::function<bool(const void* data, size_t size)>& write)>
+      compress_image;
+  // AImageDecoder_createFrom*: a decoder of the file, which is copied; an ImageDecoder::Result.
+  // Default: none (ANDROID_IMAGE_DECODER_UNSUPPORTED_FORMAT).
+  std::function<int(std::span<const uint8_t> file, std::unique_ptr<ImageDecoder>& out)> image_decoder;
   // The functions of the platform libraries whose code is not here (libEGL, libGLESv2, libandroid's
   // ANativeWindow: the bridge), by name; null for one it does not have. Default: none.
   std::function<void*(std::string_view)> symbols;

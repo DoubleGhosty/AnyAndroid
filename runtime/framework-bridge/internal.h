@@ -533,5 +533,10 @@ bionic::UnixSockets unix_socket_hooks(rt::Runtime& rt);
 // libjnigraphics: Process::bitmap and Process::unlock_bitmap (framework_images.cpp).
 std::pair<std::function<bool(void*, void*, bool, bionic::BitmapPixels*)>, std::function<bool(void*, void*)>>
 bitmap_hooks(rt::Runtime& rt);
+// Process::compress_image: AndroidBitmap_compress, by the encoder of Bitmap.compress (framework_images.cpp).
+int compress_native_image(const bionic::BitmapPixels& image, int32_t format, int32_t quality,
+                          const std::function<bool(const void*, size_t)>& write);
+// Process::image_decoder: AImageDecoder (native_image_decoder.cpp).
+int open_native_image(std::span<const uint8_t> file, std::unique_ptr<bionic::ImageDecoder>& out);
 
 }  // namespace aa::bridge

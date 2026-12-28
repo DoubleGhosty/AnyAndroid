@@ -35,6 +35,7 @@ add_executable(aa_unit_tests
   unit/test_mediandk.cpp
   unit/test_native_audio.cpp
   unit/test_native_buffers.cpp
+  unit/test_native_images.cpp
   unit/test_elf.cpp
   unit/test_elf_tls.cpp
   unit/test_bionic.cpp)
@@ -1064,6 +1065,26 @@ if(AA_LIBCORE_DIR)
                --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.glnative)
         set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      endforeach()
+      # libjnigraphics (samples/native-images): native code decodes a GIF image by image and a JPEG
+      # to be turned (target size, crop) from its assets into an ARGB_8888 Bitmap, shown twice as
+      # large; below it, the PNG that AndroidBitmap_compress wrote of it, read by ImageDecoder;
+      # then a RGB_565 Bitmap whose four pixels native code wrote.
+      set(native_images_apks native-images)
+      if(AA_ARM64)
+        list(APPEND native_images_apks native-images-arm64)
+      endif()
+      foreach(apk ${native_images_apks})
+        aa_e2e(process-${apk} CODE 0 MATCH "activité au premier plan"
+          ERROR_MATCH "I/native-images: ARGB_8888 : 0, 500x300, pas 2000, format 1, alpha 0, espace 142671872, tampon matériel -1.*I/native-images: anim.gif : ANDROID_IMAGE_DECODER_SUCCESS, image/gif, 4x4, 3 répétitions.*I/native-images: image 1 : 50 ms, 0,0,2,2, ANDROID_IMAGE_DECODER_SUCCESS.*I/native-images: image 4 : 10 ms, 0,3,1,4, ANDROID_IMAGE_DECODER_SUCCESS.*I/native-images: après la dernière : ANDROID_IMAGE_DECODER_FINISHED.*I/native-images: photo.jpg : ANDROID_IMAGE_DECODER_SUCCESS, image/jpeg, 16x32, 0 répétitions.*I/native-images: photo : taille 0, décodage 0, recadrage 0, pas 240, décodage 0.*I/native-images: PNG : écrit 0, rouvert 0, relu 0, identique 1.*I/native-images: JPEG 0, WebP 0 et 0, tous écrits 1 . refus de l'application -2, format inconnu -1.*I/native-images: RGB_565 : 0, 4x1, pas 8, format 4, alpha 1, espace 142671872, tampon matériel -1.*I/native-images: RGB_565 : verrou double, mêmes pixels 1, 0 puis 0.*I/native-images: ALPHA_8 : 0, 4x1, pas 4, format 8, alpha 0, espace 0, tampon matériel -1.*I/native-images: RGBA_F16 : 0, 1x1, pas 8, format 9, alpha 0, espace 411107328, tampon matériel -1.*I/native-images: RGB_565 vu de Java : ff00ff00.*I/native-images: ALPHA_8 vu de Java : aa000000.*I/native-images: RGBA_F16 vu de Java : ffff00ff"
+          FRAME 1080x1920 "100,250,#FF0000" "240,190,#0000FF" "280,230,#0000FF" "320,190,#FF0000" "540,290,#00FF00" "440,190,#0000FF"
+                "680,230,#0000FF" "760,250,#FFFFFF" "840,310,#00FF00" "940,250,#FF0000" "100,460,#FE0000" "100,640,#0000FE"
+                "460,430,#0000FE" "460,500,#FFFFFF"
+                "100,850,#FF0000" "240,790,#0000FF" "540,890,#00FF00" "760,850,#FFFFFF" "840,910,#00FF00" "100,1060,#FE0000"
+                "100,1240,#0000FE" "460,1030,#0000FE" "60,1450,#FF0000" "950,1450,#FFFF00" "1040,850,#EDEDF6"
+          ARGS exec --input "wait-pixel 950 1450 #FFFF00 60000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+               --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativeimages)
       endforeach()
       # android.app.NativeActivity (GL3; samples/native-activity): an application without Java
       # code, whose own thread polls its looper (ALooper_pollOnce) for the commands of the

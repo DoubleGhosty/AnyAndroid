@@ -1,11 +1,7 @@
 // android.graphics.ImageDecoder, Bitmap and NinePatch natives (G3, ADR-006 J4),
 // each signature checked against the framework.jar of Android 17.
 //
-// - PNG decoder: IHDR, PLTE, tRNS, IDAT (inflated via miniz), unfiltering
-//   (None, Sub, Up, Average, Paeth), every colour type and bit depth (1 to 16)
-//   and Adam7 interlacing, into 32-bit ARGB_8888 pixels.
-// - 9-patch chunks: npTc (Res_png_9patch layout, padding, stretch divs, colors),
-//   npLb (optical insets / layout bounds) and npOl (outlines).
+// - The files are read by image_source.h, which AImageDecoder (native_image_decoder.cpp) shares.
 // - Native handles live in bounded handle tables (handles.h):
 //   0x110B (Bitmap), 0x110C (NinePatch chunk), 0x110D (ImageDecoder),
 //   0x1141 (BitmapRegionDecoder).
@@ -19,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <map>
 #include <memory>
@@ -30,9 +27,12 @@
 #include "common/log.h"
 #include "dex-engine/jni.h"
 
+#include "framework-bridge/data_space.h"
 #include "framework-bridge/framework_images.h"
 #include "framework-bridge/handles.h"
 #include "framework-bridge/image_animation.h"
+#include "framework-bridge/image_compress.h"
+#include "framework-bridge/image_source.h"
 #include "framework-bridge/native_memory.h"
 #include "framework-bridge/skia_bridge.h"
 #include "include/core/SkBitmap.h"
@@ -41,7 +41,6 @@
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkMatrix.h"
 #include "include/core/SkPixmap.h"
-#include "third_party/miniz/miniz.h"
 #include "vfs/vfs.h"
 
 namespace aa::bridge {
@@ -60,385 +59,6 @@ inline uint32_t float_bits(float f) {
   uint32_t b;
   std::memcpy(&b, &f, 4);
   return b;
-}
-
-// -----------------------------------------------------------------------------
-// PNG and NinePatch Chunk Data Structures
-// -----------------------------------------------------------------------------
-
-struct ResPng9Patch {
-  int8_t was_deserialized = 0;
-  uint8_t num_x_divs = 0;
-  uint8_t num_y_divs = 0;
-  uint8_t num_colors = 0;
-  int32_t padding_left = 0;
-  int32_t padding_right = 0;
-  int32_t padding_top = 0;
-  int32_t padding_bottom = 0;
-  std::vector<int32_t> x_divs;
-  std::vector<int32_t> y_divs;
-  std::vector<uint32_t> colors;
-};
-
-struct PngDecoded {
-  uint32_t width = 0;
-  uint32_t height = 0;
-  std::vector<uint32_t> pixels;  // 0xAARRGGBB
-  bool opaque = false;           // the format has no alpha here (SkCodec::getInfo().isOpaque())
-  int32_t origin = 1;            // SkEncodedOrigin, 1 to 8: the EXIF orientation of a JPEG or a WebP
-  std::vector<uint8_t> nptc_chunk;
-  bool has_nptc = false;
-  ResPng9Patch patch;
-  bool has_optical = false;
-  int32_t optical_left = 0, optical_top = 0, optical_right = 0, optical_bottom = 0;
-  bool has_outline = false;
-  int32_t outline_left = 0, outline_top = 0, outline_right = 0, outline_bottom = 0;
-  float outline_radius = 0.0f;
-  int32_t outline_alpha = 0;
-  std::string mime = "image/png";  // another format: decode_with_platform_codec
-  // A GIF or a WebP: `pixels` stays empty, each reading decodes what it asks for (decode_whole,
-  // decode_drawn, decode_region).
-  std::shared_ptr<EncodedImage> codec;
-};
-
-static uint8_t paeth(int a, int b, int c) {
-  int p = a + b - c;
-  int pa = std::abs(p - a);
-  int pb = std::abs(p - b);
-  int pc = std::abs(p - c);
-  if (pa <= pb && pa <= pc) return uint8_t(a);
-  if (pb <= pc) return uint8_t(b);
-  return uint8_t(c);
-}
-
-bool parse_9patch_chunk(const uint8_t* data, size_t size, ResPng9Patch& out) {
-  if (size < 32) return false;
-  out.was_deserialized = int8_t(data[0]);
-  out.num_x_divs = data[1];
-  out.num_y_divs = data[2];
-  out.num_colors = data[3];
-
-  size_t expected = 32 + size_t(out.num_x_divs) * 4 + size_t(out.num_y_divs) * 4 + size_t(out.num_colors) * 4;
-  if (size < expected) return false;
-
-  auto read_i32 = [](const uint8_t* p) -> int32_t {
-    return int32_t(uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24));
-  };
-  auto read_u32 = [](const uint8_t* p) -> uint32_t {
-    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
-  };
-
-  out.padding_left = read_i32(data + 12);
-  out.padding_right = read_i32(data + 16);
-  out.padding_top = read_i32(data + 20);
-  out.padding_bottom = read_i32(data + 24);
-
-  size_t off = 32;
-  out.x_divs.resize(out.num_x_divs);
-  for (uint8_t i = 0; i < out.num_x_divs; ++i, off += 4) out.x_divs[i] = read_i32(data + off);
-
-  out.y_divs.resize(out.num_y_divs);
-  for (uint8_t i = 0; i < out.num_y_divs; ++i, off += 4) out.y_divs[i] = read_i32(data + off);
-
-  out.colors.resize(out.num_colors);
-  for (uint8_t i = 0; i < out.num_colors; ++i, off += 4) out.colors[i] = read_u32(data + off);
-
-  return true;
-}
-
-// SkParseEncodedOrigin: the orientation tag (0x0112) of the first directory of EXIF data; 1
-// without a valid one.
-int32_t exif_orientation(const uint8_t* tiff, size_t size) {
-  if (size < 8) return 1;
-  const bool little = tiff[0] == 'I' && tiff[1] == 'I';
-  if (!little && !(tiff[0] == 'M' && tiff[1] == 'M')) return 1;
-  auto u16 = [&](size_t at) {
-    return uint32_t(little ? tiff[at] | (tiff[at + 1] << 8) : (tiff[at] << 8) | tiff[at + 1]);
-  };
-  auto u32 = [&](size_t at) { return little ? u16(at) | (u16(at + 2) << 16) : (u16(at) << 16) | u16(at + 2); };
-  if (u16(2) != 42) return 1;
-  const size_t directory = u32(4);
-  if (directory + 2 > size) return 1;
-  const size_t entries = u16(directory);
-  for (size_t i = 0; i < entries; ++i) {
-    const size_t entry = directory + 2 + 12 * i;
-    if (entry + 12 > size) return 1;
-    if (u16(entry) != 0x0112) continue;
-    const uint32_t value = u16(entry + 8);
-    return u16(entry + 2) == 3 /* SHORT */ && u32(entry + 4) == 1 && value >= 1 && value <= 8 ? int32_t(value) : 1;
-  }
-  return 1;
-}
-
-// The EXIF data of a JPEG (its APP1 segment); a WebP's is read by its codec.
-int32_t encoded_origin(const uint8_t* data, size_t size, const std::string& mime) {
-  static const uint8_t kExif[6] = {'E', 'x', 'i', 'f', 0, 0};
-  auto tiff = [&](size_t at, size_t length) {
-    const bool header = length >= 6 && std::memcmp(data + at, kExif, 6) == 0;
-    return header ? exif_orientation(data + at + 6, length - 6) : exif_orientation(data + at, length);
-  };
-  if (mime == "image/jpeg") {
-    for (size_t at = 2; at + 4 <= size && data[at] == 0xFF;) {
-      const uint8_t marker = data[at + 1];
-      if (marker == 0xFF) { ++at; continue; }        // fill byte
-      if (marker == 0xDA || marker == 0xD9) break;  // the scan, or the end
-      const size_t length = (size_t(data[at + 2]) << 8) | data[at + 3];
-      if (length < 2 || at + 2 + length > size) break;
-      if (marker == 0xE1 && length >= 8 && std::memcmp(data + at + 4, kExif, 6) == 0) return tiff(at + 4, length - 2);
-      at += 2 + length;
-    }
-  }
-  return 1;
-}
-
-// `bounds_only`: the size, the MIME type and the nine-patch chunks, without the pixels.
-// `why`: SkCodec's reason for a refusal; only GIF and WebP tell a cut file from a wrong one.
-bool decode_png(const uint8_t* data, size_t size, PngDecoded& out, bool bounds_only = false,
-                CodecResult* why = nullptr) {
-  if (EncodedImage::recognizes(data, size)) {
-    out.codec = EncodedImage::open(data, size, why);
-    if (!out.codec) return false;
-    out.width = uint32_t(out.codec->size().width), out.height = uint32_t(out.codec->size().height);
-    out.mime = out.codec->mime();
-    out.opaque = out.codec->opaque();
-    out.origin = out.codec->origin();
-    return true;
-  }
-  static const uint8_t kMagic[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-  if (size < 8 || std::memcmp(data, kMagic, 8) != 0) {
-    // The other formats of SkCodec, by the platform's codecs.
-    if (why) *why = CodecResult::kUnimplemented;
-    DecodedImage image;
-    if (!decode_with_platform_codec(data, size, image, bounds_only)) return false;
-    out.width = image.width, out.height = image.height;
-    out.pixels = std::move(image.pixels);
-    out.mime = std::move(image.mime);
-    out.opaque = out.mime == "image/jpeg" || out.mime == "image/heif" ||
-                 std::all_of(out.pixels.begin(), out.pixels.end(), [](uint32_t c) { return (c >> 24) == 0xFF; });
-    out.origin = encoded_origin(data, size, out.mime);
-    return true;
-  }
-  if (why) *why = CodecResult::kInvalidInput;
-
-  size_t off = 8;
-  uint32_t width = 0, height = 0;
-  uint8_t bit_depth = 0, color_type = 0, interlace = 0;
-  std::vector<uint8_t> idat;
-  std::vector<uint8_t> plte;
-  std::vector<uint8_t> trns;
-
-  while (off + 8 <= size) {
-    uint32_t len = (uint32_t(data[off]) << 24) | (uint32_t(data[off + 1]) << 16) |
-                   (uint32_t(data[off + 2]) << 8) | uint32_t(data[off + 3]);
-    off += 4;
-    const uint8_t* type = data + off;
-    off += 4;
-    if (off + len + 4 > size) return false;
-    const uint8_t* chunk_data = data + off;
-
-    if (std::memcmp(type, "IHDR", 4) == 0 && len >= 13) {
-      width = (uint32_t(chunk_data[0]) << 24) | (uint32_t(chunk_data[1]) << 16) |
-              (uint32_t(chunk_data[2]) << 8) | uint32_t(chunk_data[3]);
-      height = (uint32_t(chunk_data[4]) << 24) | (uint32_t(chunk_data[5]) << 16) |
-               (uint32_t(chunk_data[6]) << 8) | uint32_t(chunk_data[7]);
-      bit_depth = chunk_data[8];
-      color_type = chunk_data[9];
-      interlace = chunk_data[12];
-    } else if (std::memcmp(type, "PLTE", 4) == 0) {
-      plte.assign(chunk_data, chunk_data + len);
-    } else if (std::memcmp(type, "tRNS", 4) == 0) {
-      trns.assign(chunk_data, chunk_data + len);
-    } else if (std::memcmp(type, "npTc", 4) == 0) {
-      // Res_png_9patch::fileToDevice: the file stores the divisions, the paddings and the
-      // colours in network byte order; Java and the natives see them in the device's.
-      out.nptc_chunk.assign(chunk_data, chunk_data + len);
-      if (len >= 32) {
-        auto swap = [&](size_t at) {
-          if (at + 4 <= out.nptc_chunk.size()) std::reverse(out.nptc_chunk.begin() + std::ptrdiff_t(at),
-                                                            out.nptc_chunk.begin() + std::ptrdiff_t(at + 4));
-        };
-        for (size_t at = 12; at < 28; at += 4) swap(at);  // paddingLeft, Right, Top, Bottom
-        size_t words = size_t(chunk_data[1]) + size_t(chunk_data[2]) + size_t(chunk_data[3]);
-        for (size_t k = 0; k < words; ++k) swap(32 + 4 * k);  // xDivs, yDivs, colors
-        // Res_png_9patch::deserialize, before: an application that reads the chunk itself
-        // (Gallery2's NinePatchChunk) refuses one whose first byte is 0.
-        auto put = [&](size_t at, size_t value) {
-          for (size_t i = 0; i < 4; ++i) out.nptc_chunk[at + i] = uint8_t(value >> (8 * i));
-        };
-        out.nptc_chunk[0] = 1;                                                        // wasDeserialized
-        put(4, 32);                                                                   // xDivsOffset
-        put(8, 32 + 4 * size_t(chunk_data[1]));                                       // yDivsOffset
-        put(28, 32 + 4 * (size_t(chunk_data[1]) + size_t(chunk_data[2])));            // colorsOffset
-        // NinePatchPeeker::readChunk: the length is exactly the serialized size.
-        out.has_nptc = len == 32 + 4 * words &&
-                       parse_9patch_chunk(out.nptc_chunk.data(), out.nptc_chunk.size(), out.patch);
-      }
-      if (!out.has_nptc) out.nptc_chunk.clear();
-    } else if (std::memcmp(type, "npLb", 4) == 0 && len == 16) {
-      out.has_optical = true;
-      auto read_i32 = [](const uint8_t* p) -> int32_t {
-        return int32_t(uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24));
-      };
-      out.optical_left = read_i32(chunk_data);
-      out.optical_top = read_i32(chunk_data + 4);
-      out.optical_right = read_i32(chunk_data + 8);
-      out.optical_bottom = read_i32(chunk_data + 12);
-    } else if (std::memcmp(type, "npOl", 4) == 0 && len == 24) {
-      out.has_outline = true;
-      auto read_i32 = [](const uint8_t* p) -> int32_t {
-        return int32_t(uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24));
-      };
-      out.outline_left = read_i32(chunk_data);
-      out.outline_top = read_i32(chunk_data + 4);
-      out.outline_right = read_i32(chunk_data + 8);
-      out.outline_bottom = read_i32(chunk_data + 12);
-      std::memcpy(&out.outline_radius, chunk_data + 16, 4);
-      out.outline_alpha = read_i32(chunk_data + 20);
-    } else if (std::memcmp(type, "IDAT", 4) == 0) {
-      idat.insert(idat.end(), chunk_data, chunk_data + len);
-      if (bounds_only) break;
-    } else if (std::memcmp(type, "IEND", 4) == 0) {
-      break;
-    }
-    off += len + 4;  // skip data + crc
-  }
-
-  if (width == 0 || height == 0 || idat.empty()) return false;
-  // PNG specification, table 11.1: the allowed bit depths for each colour type.
-  int channels = 0;
-  bool depth_ok = false;
-  switch (color_type) {
-    case 0: channels = 1; depth_ok = bit_depth == 1 || bit_depth == 2 || bit_depth == 4 || bit_depth == 8 || bit_depth == 16; break;
-    case 2: channels = 3; depth_ok = bit_depth == 8 || bit_depth == 16; break;
-    case 3: channels = 1; depth_ok = bit_depth == 1 || bit_depth == 2 || bit_depth == 4 || bit_depth == 8; break;
-    case 4: channels = 2; depth_ok = bit_depth == 8 || bit_depth == 16; break;
-    case 6: channels = 4; depth_ok = bit_depth == 8 || bit_depth == 16; break;
-    default: return false;
-  }
-  if (!depth_ok || interlace > 1) return false;
-  if (width > 0x4000 || height > 0x4000) return false;
-  out.opaque = (color_type == 0 || color_type == 2 || color_type == 3) && trns.empty();
-  if (bounds_only) {
-    out.width = width, out.height = height;
-    return true;
-  }
-
-  const size_t bits_per_pixel = size_t(channels) * bit_depth;
-  const size_t bpp = std::max<size_t>(1, bits_per_pixel / 8);  // filter distance in bytes
-  auto row_bytes_of = [&](uint32_t w) { return (size_t(w) * bits_per_pixel + 7) / 8; };
-
-  // Adam7 (interlace method 1): x0, y0, dx, dy of the seven passes; method 0 is one pass.
-  struct Pass { uint32_t x0, y0, dx, dy; };
-  static const Pass kAdam7[7] = {{0, 0, 8, 8}, {4, 0, 8, 8}, {0, 4, 4, 8}, {2, 0, 4, 4},
-                                 {0, 2, 2, 4}, {1, 0, 2, 2}, {0, 1, 1, 2}};
-  static const Pass kSingle[1] = {{0, 0, 1, 1}};
-  const Pass* passes = interlace ? kAdam7 : kSingle;
-  const int pass_count = interlace ? 7 : 1;
-  auto pass_size = [&](const Pass& p, uint32_t& pw, uint32_t& ph) {
-    pw = width > p.x0 ? (width - p.x0 + p.dx - 1) / p.dx : 0;
-    ph = height > p.y0 ? (height - p.y0 + p.dy - 1) / p.dy : 0;
-  };
-
-  size_t decompressed_size = 0;
-  for (int k = 0; k < pass_count; ++k) {
-    uint32_t pw, ph;
-    pass_size(passes[k], pw, ph);
-    if (pw && ph) decompressed_size += size_t(ph) * (1 + row_bytes_of(pw));
-  }
-  std::vector<uint8_t> raw(decompressed_size);
-  mz_ulong dest_len = (mz_ulong)decompressed_size;
-  int status = mz_uncompress(raw.data(), &dest_len, idat.data(), (mz_ulong)idat.size());
-  if (status != MZ_OK || dest_len != decompressed_size) return false;
-
-  out.width = width;
-  out.height = height;
-  out.pixels.assign(size_t(width) * height, 0);
-
-  // A sample of a row at bit depth bit_depth, as stored (not scaled).
-  auto sample = [&](const uint8_t* row, size_t index) -> uint32_t {
-    if (bit_depth == 8) return row[index];
-    if (bit_depth == 16) return (uint32_t(row[2 * index]) << 8) | row[2 * index + 1];
-    size_t bit = index * bit_depth;
-    uint32_t mask = (1u << bit_depth) - 1;
-    return (uint32_t(row[bit / 8]) >> (8 - bit_depth - bit % 8)) & mask;
-  };
-  // Scales a grey or colour sample to 8 bits (libpng: bit replication; 16 bits: high byte).
-  auto to8 = [&](uint32_t v) -> uint32_t {
-    switch (bit_depth) {
-      case 1: return v * 0xFF;
-      case 2: return v * 0x55;
-      case 4: return v * 0x11;
-      case 16: return v >> 8;
-      default: return v;
-    }
-  };
-  // tRNS for grey (one 2-byte sample) and RGB (three): that exact colour is transparent.
-  const bool key_grey = color_type == 0 && trns.size() >= 2;
-  const bool key_rgb = color_type == 2 && trns.size() >= 6;
-  auto trns_at = [&](size_t i) { return (uint32_t(trns[2 * i]) << 8) | trns[2 * i + 1]; };
-
-  size_t at = 0;
-  for (int k = 0; k < pass_count; ++k) {
-    const Pass& p = passes[k];
-    uint32_t pw, ph;
-    pass_size(p, pw, ph);
-    if (!pw || !ph) continue;
-    const size_t row_bytes = row_bytes_of(pw);
-    std::vector<uint8_t> prev_row(row_bytes, 0);
-    std::vector<uint8_t> cur_row(row_bytes, 0);
-    for (uint32_t py = 0; py < ph; ++py) {
-      const uint8_t* scanline = raw.data() + at;
-      at += 1 + row_bytes;
-      uint8_t filter = scanline[0];
-      const uint8_t* src = scanline + 1;
-      for (size_t x = 0; x < row_bytes; ++x) {
-        uint8_t a = x >= bpp ? cur_row[x - bpp] : 0;
-        uint8_t b = prev_row[x];
-        uint8_t c = x >= bpp ? prev_row[x - bpp] : 0;
-        uint8_t val = src[x];
-        switch (filter) {
-          case 0: cur_row[x] = val; break;
-          case 1: cur_row[x] = uint8_t(val + a); break;
-          case 2: cur_row[x] = uint8_t(val + b); break;
-          case 3: cur_row[x] = uint8_t(val + ((a + b) / 2)); break;
-          case 4: cur_row[x] = uint8_t(val + paeth(a, b, c)); break;
-          default: return false;
-        }
-      }
-      const uint8_t* row = cur_row.data();
-      const uint32_t y = p.y0 + py * p.dy;
-      for (uint32_t px = 0; px < pw; ++px) {
-        const size_t s = size_t(px) * size_t(channels);
-        uint32_t pixel = 0;
-        if (color_type == 6) {  // RGBA
-          pixel = (to8(sample(row, s + 3)) << 24) | (to8(sample(row, s)) << 16) |
-                  (to8(sample(row, s + 1)) << 8) | to8(sample(row, s + 2));
-        } else if (color_type == 2) {  // RGB
-          uint32_t r = sample(row, s), g = sample(row, s + 1), bl = sample(row, s + 2);
-          bool clear = key_rgb && r == trns_at(0) && g == trns_at(1) && bl == trns_at(2);
-          pixel = (clear ? 0u : 0xFF000000u) | (to8(r) << 16) | (to8(g) << 8) | to8(bl);
-        } else if (color_type == 0) {  // Grey
-          uint32_t raw_v = sample(row, s);
-          uint32_t v = to8(raw_v);
-          bool clear = key_grey && raw_v == trns_at(0);
-          pixel = (clear ? 0u : 0xFF000000u) | (v << 16) | (v << 8) | v;
-        } else if (color_type == 4) {  // Grey + alpha
-          uint32_t v = to8(sample(row, s));
-          pixel = (to8(sample(row, s + 1)) << 24) | (v << 16) | (v << 8) | v;
-        } else {  // Indexed
-          uint32_t idx = sample(row, s);
-          if (size_t(idx) * 3 + 2 < plte.size()) {
-            uint32_t a = size_t(idx) < trns.size() ? trns[idx] : 0xFF;
-            pixel = (a << 24) | (uint32_t(plte[idx * 3]) << 16) | (uint32_t(plte[idx * 3 + 1]) << 8) |
-                    uint32_t(plte[idx * 3 + 2]);
-          }
-        }
-        out.pixels[size_t(y) * width + p.x0 + px * p.dx] = pixel;
-      }
-      prev_row.swap(cur_row);
-    }
-  }
-  return true;
 }
 
 // -----------------------------------------------------------------------------
@@ -1197,47 +817,28 @@ void register_bitmap(rt::NativeRegistry& r) {
     return 0;
   });
 
-  // Bitmap_compress and Bitmap::compress (hwui): JPEG and PNG encoded by the platform, WebP by
-  // Skia's encoder and libwebp, then written to the stream through tempStorage. False for an ALPHA_8
+  // Bitmap_compress: the file of compress_image (image_compress.h), written to the stream through tempStorage. False for an ALPHA_8
   // bitmap, which no format holds sensibly, when the encoder fails, or when the stream throws:
   // SkJavaOutputStream::write clears the exception.
   r.bind(bm, "nativeCompress", "(JIILjava/io/OutputStream;[B)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto b = bitmap(rt, a.i64(0));
     int32_t format = a.i32(2), quality = a.i32(3);
     Handle stream = a.h(4), storage = a.h(5);
-    // Bitmap.CompressFormat nativeInt; 1 is PNG, 3 WEBP_LOSSY.
-    constexpr int32_t kJpeg = 0, kWebp = 2, kWebpLossless = 4;
-    if (format < kJpeg || format > kWebpLossless) return rt::ret_bool(false);
-    const bool is_webp = format >= kWebp;
-    auto alpha = EncodedImage::Alpha::kPremultiplied;
-    std::vector<uint32_t> colors;  // the bitmap's own pixels for WebP
-    int32_t w, h;
+    if (format < int32_t(CompressFormat::kJpeg) || format > int32_t(CompressFormat::kWebpLossless)) return rt::ret_bool(false);
+    std::vector<uint8_t> pixels;  // as the bitmap's Config has them
+    SkImageInfo info;
     {
       std::lock_guard<std::mutex> guard(b->lock);
       if (b->recycled || b->config == kAlpha8) return rt::ret_bool(false);
-      w = b->width, h = b->height;
-      const size_t count = size_t(w) * size_t(h);
-      if (is_webp) {
-        const std::vector<uint32_t>& own = b->pixels->data;
-        if (own.size() < count) return rt::ret_bool(false);
-        colors.assign(own.begin(), own.begin() + std::ptrdiff_t(count));
-        if (!b->is_premultiplied || !b->has_alpha) alpha = EncodedImage::Alpha::kUnpremultiplied;
-      } else {
-        colors.resize(count);
-        read_colors(*b, 0, 0, w, h, colors.data(), size_t(w));
+      info = config_info(*b);
+      pixels.resize(info.computeMinByteSize());
+      if (b->pixels->data.size() < size_t(b->width) * size_t(b->height) ||
+          !b->pixmap().readPixels(info, pixels.data(), info.minRowBytes())) {
+        return rt::ret_bool(false);
       }
     }
-    std::vector<uint8_t> bytes;
-    if (is_webp) {
-      // WEBP at 100 is lossless, 75 being the effort.
-      const bool lossless = format == kWebpLossless || (format == kWebp && quality >= 100);
-      bytes = encode_webp(colors.data(), {w, h}, size_t(w) * 4, alpha,
-                          lossless ? WebpCompression::kLossless : WebpCompression::kLossy,
-                          format == kWebp && lossless ? 75 : quality);
-    } else {
-      bytes = encode_with_platform_codec(format == kJpeg ? EncodedFormat::kJpeg : EncodedFormat::kPng, quality, uint32_t(w),
-                                         uint32_t(h), colors.data());
-    }
+    const std::vector<uint8_t> bytes =
+        compress_image(SkPixmap(info, pixels.data(), info.minRowBytes()), CompressFormat(format), quality);
     if (bytes.empty()) return rt::ret_bool(false);
     rt::ArrayObject& temp = rt.array(storage, "byte[]");
     size_t cap = temp.length;
@@ -1425,123 +1026,6 @@ void register_bitmap(rt::NativeRegistry& r) {
          [](Runtime&, NativeArgs&) -> uint64_t { return kNull; });
 }
 
-// -----------------------------------------------------------------------------
-// Sizes, sampling and scaling of the decoders (SkAndroidCodec, SkSampledCodec)
-// -----------------------------------------------------------------------------
-
-struct Size {
-  int32_t w = 0, h = 0;
-  bool operator==(const Size&) const = default;
-};
-
-bool swaps_sides(int32_t origin) { return origin >= 5; }  // SkEncodedOriginSwapsWidthHeight
-
-// SkCodecPriv::GetSampledDimension.
-int32_t sampled_dimension(int32_t size, int32_t sample) { return sample > size ? 1 : size / sample; }
-
-// SkSampledCodec::accountForNativeScaling: libjpeg reduces a JPEG by 2, 4 or 8 itself, averaging
-// the pixels; what is left of the sample size only skips some.
-int32_t native_reduction(const PngDecoded& d, int32_t& sample) {
-  if (d.mime != "image/jpeg") return 1;
-  for (int32_t n : {8, 4, 2}) {
-    if (sample % n == 0) {
-      sample /= n;
-      return n;
-    }
-  }
-  return 1;
-}
-
-// SkAndroidCodec::getSampledDimensions.
-Size sampled_size(const PngDecoded& d, int32_t sample) {
-  Size size{int32_t(d.width), int32_t(d.height)};
-  if (sample <= 1) return size;
-  if (d.codec) {
-    const EncodedImage::Size reduced = d.codec->sampled_size(sample);
-    return {reduced.width, reduced.height};
-  }
-  const int32_t n = native_reduction(d, sample);
-  return {sampled_dimension((size.w + n - 1) / n, sample), sampled_dimension((size.h + n - 1) / n, sample)};
-}
-
-// SkAndroidCodec::computeSampleSize: the sample size to decode with before drawing at `size`, which
-// becomes the decoded one.
-int32_t sample_size_for(const PngDecoded& d, Size& size) {
-  const Size whole{int32_t(d.width), int32_t(d.height)};
-  auto smaller = [](const Size& a, const Size& b) { return a.w < b.w || a.h < b.h; };
-  if (size == whole) return 1;
-  if (smaller(whole, size)) return size = whole, 1;
-  if (d.codec) {
-    const EncodedImage::Size decoded = d.codec->size_to_decode({size.w, size.h});
-    return size = {decoded.width, decoded.height}, 1;  // the size alone tells the codec what to do
-  }
-  int32_t sample = std::min(whole.w / size.w, whole.h / size.h);
-  Size computed = sampled_size(d, sample);
-  if (computed == size) return sample;
-  if (computed == whole || sample == 1) return size = computed, 1;
-  if (computed.w > size.w && computed.h > size.h) {
-    while (true) {  // a tighter fit
-      const Size next = sampled_size(d, sample + 1);
-      if (next == size) return sample + 1;
-      if (next == computed || smaller(next, size)) return size = computed, sample;
-      ++sample;
-      computed = next;
-    }
-  }
-  if (!smaller(computed, size)) return size = computed, sample;
-  while (sample > 2) {
-    const Size bigger = sampled_size(d, sample - 1);
-    if (bigger == size || !smaller(bigger, size)) return size = bigger, sample - 1;
-    --sample;
-  }
-  return size = whole, 1;
-}
-
-// The pixels of the image from (left, top), one in `sample`, as straight colours: SkSampler takes
-// the middle one of each group, a JPEG is first averaged (native_reduction).
-std::vector<uint32_t> sampled_pixels(const PngDecoded& d, int32_t left, int32_t top, int32_t sample, Size size) {
-  std::vector<uint32_t> out(size_t(size.w) * size_t(size.h));
-  int32_t step = std::max(1, sample);
-  const int32_t n = native_reduction(d, step);
-  const int32_t w = int32_t(d.width), h = int32_t(d.height);
-  const int32_t last_x = (w + n - 1) / n - 1, last_y = (h + n - 1) / n - 1;
-  for (int32_t y = 0; y < size.h; ++y) {
-    const int32_t sy = std::min(last_y, top / n + step / 2 + y * step);
-    uint32_t* row = out.data() + size_t(y) * size_t(size.w);
-    for (int32_t x = 0; x < size.w; ++x) {
-      const int32_t sx = std::min(last_x, left / n + step / 2 + x * step);
-      if (n == 1) {
-        row[x] = d.pixels[size_t(sy) * size_t(w) + size_t(sx)];
-        continue;
-      }
-      uint32_t sums[3] = {}, count = 0;
-      for (int32_t by = sy * n; by < std::min(h, sy * n + n); ++by) {
-        for (int32_t bx = sx * n; bx < std::min(w, sx * n + n); ++bx, ++count) {
-          const uint32_t c = d.pixels[size_t(by) * size_t(w) + size_t(bx)];
-          sums[0] += (c >> 16) & 0xFF, sums[1] += (c >> 8) & 0xFF, sums[2] += c & 0xFF;
-        }
-      }
-      auto mean = [&](uint32_t sum) { return (sum + count / 2) / count; };
-      row[x] = 0xFF000000u | (mean(sums[0]) << 16) | (mean(sums[1]) << 8) | mean(sums[2]);
-    }
-  }
-  return out;
-}
-
-// SkEncodedOriginToMatrix, for a drawing of w x h.
-SkMatrix origin_matrix(int32_t origin, float w, float h) {
-  switch (origin) {
-    case 2: return SkMatrix::MakeAll(-1, 0, w, 0, 1, 0, 0, 0, 1);
-    case 3: return SkMatrix::MakeAll(-1, 0, w, 0, -1, h, 0, 0, 1);
-    case 4: return SkMatrix::MakeAll(1, 0, 0, 0, -1, h, 0, 0, 1);
-    case 5: return SkMatrix::MakeAll(0, 1, 0, 1, 0, 0, 0, 0, 1);
-    case 6: return SkMatrix::MakeAll(0, -1, w, 1, 0, 0, 0, 0, 1);
-    case 7: return SkMatrix::MakeAll(0, -1, w, -1, 0, h, 0, 0, 1);
-    case 8: return SkMatrix::MakeAll(0, 1, 0, -1, 0, h, 0, 0, 1);
-    default: return SkMatrix::I();
-  }
-}
-
 // Draws decoded pixels (premultiplied, or opaque when the bitmap is) into the whole bitmap through
 // `matrix`, bilinear and in place of what it held (doDecode and ImageDecoder::decode:
 // SkBlendMode::kSrc, SkFilterMode::kLinear).
@@ -1567,14 +1051,6 @@ void draw_decoded(BitmapState& b, const std::vector<uint32_t>& source, Size size
   }
 }
 
-// Whether a codec left an image to show (complete, or up to where the file is cut or wrong).
-bool partly_decoded(CodecResult r) {
-  return r == CodecResult::kSuccess || r == CodecResult::kIncompleteInput || r == CodecResult::kErrorInInput;
-}
-
-// Bitmap::computeAllocationSize: no bitmap takes more than INT32_MAX bytes.
-bool allocatable(Size size) { return int64_t(size.w) * size.h <= INT32_MAX / 4; }
-
 // The first image decoded at `size`, that of the bitmap, straight into it.
 CodecResult decode_whole(const PngDecoded& d, int32_t sample, Size size, BitmapState& b) {
   if (d.codec) {
@@ -1584,13 +1060,13 @@ CodecResult decode_whole(const PngDecoded& d, int32_t sample, Size size, BitmapS
   }
   const std::vector<uint32_t> colors = sampled_pixels(d, 0, 0, sample, size);
   write_colors(b, 0, 0, size.w, size.h, colors.data(), size_t(size.w));
-  return CodecResult::kSuccess;
+  return d.pixels_result;
 }
 
 // The first image decoded at `size`, then drawn into the bitmap through `matrix`.
 CodecResult decode_drawn(const PngDecoded& d, int32_t sample, Size size, BitmapState& b, const SkMatrix& matrix) {
   std::vector<uint32_t> source(size_t(size.w) * size_t(size.h));
-  CodecResult result = CodecResult::kSuccess;
+  CodecResult result = d.pixels_result;
   if (d.codec) {
     result = d.codec->decode(0, {size.w, size.h}, EncodedImage::Alpha::kPremultiplied, source.data(), size_t(size.w) * 4);
     if (!partly_decoded(result)) return result;
@@ -2297,7 +1773,7 @@ void register_region_decoder(rt::NativeRegistry& r) {
 
 bool decode_png_pixels(const uint8_t* data, size_t size, DecodedPng& out) {
   PngDecoded decoded;
-  if (!decode_png(data, size, decoded)) return false;
+  if (!decode_png(data, size, decoded) || decoded.pixels_result != CodecResult::kSuccess) return false;
   out.width = decoded.width;
   out.height = decoded.height;
   if (decoded.codec) {  // the first image of a GIF or of a WebP
@@ -2334,14 +1810,21 @@ PixelTarget bitmap_pixels(rt::Runtime& rt, int64_t handle) {
 }
 
 // libjnigraphics (bionic::Process::bitmap): the Bitmap behind a JNI reference, read through the
-// JNIEnv as native code would (its mNativePtr), then its pixels under the runtime's lock. Only
-// ARGB_8888 is given out: the bridge keeps every Bitmap as 32-bit RGBA, which is
-// ANDROID_BITMAP_FORMAT_RGBA_8888 for that configuration alone. A locked Bitmap's buffer is kept
-// until unlockPixels, which counts as a change of its pixels (Bitmap.notifyPixelsChanged).
+// JNIEnv as native code would (its mNativePtr), then its pixels under the runtime's lock, laid out as
+// its Config says. An ARGB_8888 Bitmap is given as it is, and native code draws straight into it. The
+// bridge keeps the others as 32-bit RGBA too: native code gets a copy in their format (`copy`), which
+// each unlockPixels puts back into the Bitmap when it changed. A locked Bitmap's buffer is kept until
+// unlockPixels, which counts as a change of its pixels (Bitmap.notifyPixelsChanged).
 namespace {
+struct LockedBitmap {
+  std::shared_ptr<PixelBuffer> pixels;
+  int locks = 0;
+  SkImageInfo info;                  // of the copy
+  std::vector<uint8_t> copy, given;  // `given`: the copy as the Bitmap last had it
+};
 struct LockedBitmaps {
   std::mutex lock;
-  std::map<int64_t, std::pair<std::shared_ptr<PixelBuffer>, int>> held;  // handle -> buffer, locks
+  std::map<int64_t, LockedBitmap> held;  // by handle
 };
 LockedBitmaps& locked_bitmaps() {
   static auto* l = new LockedBitmaps;
@@ -2373,39 +1856,119 @@ bitmap_hooks(rt::Runtime& rt) {
     auto b = img_tables().bitmaps.get(h);
     if (!b) return false;
     std::lock_guard<std::mutex> guard(b->lock);
-    constexpr int32_t kArgb8888 = 5, kFormatRgba8888 = 1;
-    constexpr uint32_t kPremul = 0, kOpaque = 1, kUnpremul = 2;
-    if (b->config != kArgb8888 || b->recycled) return false;
+    if (lock && b->recycled) return false;
+    const SkImageInfo info = config_info(*b);
     out->width = uint32_t(b->width);
     out->height = uint32_t(b->height);
-    out->stride = uint32_t(b->width) * 4;
-    out->format = kFormatRgba8888;
-    out->flags = !b->has_alpha ? kOpaque : b->is_premultiplied ? kPremul : kUnpremul;
-    out->pixels = b->pixels->data.data();
-    if (lock) {
-      LockedBitmaps& l = locked_bitmaps();
-      std::lock_guard<std::mutex> held(l.lock);
-      auto& entry = l.held[h];
-      entry.first = b->pixels;
-      ++entry.second;
+    out->stride = uint32_t(info.minRowBytes());
+    out->valid = !b->recycled;
+    switch (info.colorType()) {  // ANDROID_BITMAP_FORMAT_*
+      case kRGB_565_SkColorType: out->format = 4; break;
+      case kAlpha_8_SkColorType: out->format = 8; break;
+      case kRGBA_F16_SkColorType: out->format = 9; break;
+      case kRGBA_1010102_SkColorType: out->format = 10; break;
+      default: out->format = 1; break;  // RGBA_8888
     }
+    switch (info.alphaType()) {  // ANDROID_BITMAP_FLAGS_ALPHA_*
+      case kOpaque_SkAlphaType: out->flags = 1; break;
+      case kUnpremul_SkAlphaType: out->flags = 2; break;
+      default: out->flags = 0; break;
+    }
+    // An ALPHA_8 Bitmap has no colour space.
+    const sk_sp<SkColorSpace> space = b->color_space ? b->color_space : SkColorSpace::MakeSRGB();
+    out->data_space = b->config == kAlpha8 ? kDataSpaceUnknown : data_space_of(space.get(), info.colorType());
+    out->pixels = nullptr;
+    if (!lock) return true;
+    LockedBitmaps& l = locked_bitmaps();
+    std::lock_guard<std::mutex> held(l.lock);
+    LockedBitmap& entry = l.held[h];
+    if (info.colorType() == kN32_SkColorType) {
+      entry.pixels = b->pixels;
+      out->pixels = b->pixels->data.data();
+    } else {
+      if (entry.copy.empty()) {
+        entry.pixels = b->pixels;
+        entry.info = info;
+        entry.copy.resize(info.computeMinByteSize());
+        b->pixmap().readPixels(info, entry.copy.data(), info.minRowBytes());
+        entry.given = entry.copy;
+      }
+      out->pixels = entry.copy.data();
+    }
+    ++entry.locks;
     return true;
   };
   auto unlock = [&rt](void* env, void* object) {
     int64_t h = bitmap_handle(env, object);
     if (!h) return false;
     rt::NativeAccess access(rt);
-    if (auto b = img_tables().bitmaps.get(h)) {
-      std::lock_guard<std::mutex> guard(b->lock);
-      ++b->generation_id;
-    }
+    auto b = img_tables().bitmaps.get(h);
     LockedBitmaps& l = locked_bitmaps();
+    std::unique_lock<std::mutex> guard;
+    if (b) guard = std::unique_lock<std::mutex>(b->lock);
     std::lock_guard<std::mutex> held(l.lock);
+    if (b) ++b->generation_id;
     auto it = l.held.find(h);
-    if (it != l.held.end() && --it->second.second <= 0) l.held.erase(it);
+    if (it == l.held.end()) return true;
+    LockedBitmap& entry = it->second;
+    if (b && entry.copy != entry.given && b->pixels == entry.pixels && config_info(*b) == entry.info) {
+      SkPixmap(entry.info, entry.copy.data(), entry.info.minRowBytes()).readPixels(b->pixmap());
+      entry.given = entry.copy;
+    }
+    if (--entry.locks <= 0) l.held.erase(it);
     return true;
   };
   return {get, unlock};
+}
+
+// ABitmap_compress (libs/hwui/apex/android_bitmap.cpp).
+int compress_native_image(const bionic::BitmapPixels& image, int32_t format, int32_t quality,
+                          const std::function<bool(const void*, size_t)>& write) {
+  constexpr int kSuccess = 0, kBadParameter = -1, kJniException = -2;  // ANDROID_BITMAP_RESULT_*
+  // CompressFormat.WEBP (2) is Java's only.
+  if (format != int32_t(CompressFormat::kJpeg) && format != int32_t(CompressFormat::kPng) &&
+      format != int32_t(CompressFormat::kWebpLossy) && format != int32_t(CompressFormat::kWebpLossless)) {
+    return kBadParameter;
+  }
+  SkColorType type;
+  switch (image.format) {  // ANDROID_BITMAP_FORMAT_*
+    case 1: type = kN32_SkColorType; break;
+    case 4: type = kRGB_565_SkColorType; break;
+    case 8: type = kAlpha_8_SkColorType; break;
+    case 9: type = kRGBA_F16_SkColorType; break;
+    case 10: type = kRGBA_1010102_SkColorType; break;
+    default: return kBadParameter;
+  }
+  SkAlphaType alpha;
+  switch (image.flags & 3 /* ANDROID_BITMAP_FLAGS_ALPHA_MASK */) {
+    case 0: alpha = kPremul_SkAlphaType; break;
+    case 1: alpha = kOpaque_SkAlphaType; break;
+    case 2: alpha = kUnpremul_SkAlphaType; break;
+    default: return kBadParameter;
+  }
+  sk_sp<SkColorSpace> space;
+  if (type != kAlpha_8_SkColorType) {
+    space = image.data_space == kDataSpaceUnknown ? nullptr : color_space_of(image.data_space);
+    if (!space) return kBadParameter;
+  }
+  if (uint64_t(image.stride) * image.height > uint64_t(INT32_MAX)) return kBadParameter;  // computeAllocationSize
+  // SkBitmap::installPixels: a size and a stride that make sense, an alpha the colours can have.
+  if (image.width > uint32_t(INT32_MAX) || image.height > uint32_t(INT32_MAX)) return kBadParameter;
+  SkImageInfo info = SkImageInfo::Make(int(image.width), int(image.height), type, alpha, std::move(space));
+  SkAlphaType kept;
+  if (!info.validRowBytes(image.stride) || !SkColorTypeValidateAlphaType(type, alpha, &kept)) return kBadParameter;
+  info = info.makeAlphaType(kept);
+  try {
+    const std::vector<uint8_t> file = compress_image(SkPixmap(info, image.pixels, image.stride), CompressFormat(format), quality);
+    if (file.empty()) return kJniException;
+    constexpr size_t kBlock = 4096;  // libjpeg's destination buffer; the size of a call is not specified
+    for (size_t at = 0; at < file.size(); at += kBlock) {
+      if (!write(file.data() + at, std::min(kBlock, file.size() - at))) return kJniException;
+    }
+  } catch (const std::exception&) {  // no memory: none may cross the .so's frames
+    return kJniException;
+  }
+  return kSuccess;
 }
 
 std::shared_ptr<EncodedImage> image_decoder_codec(rt::Runtime& rt, int64_t handle) {

@@ -15,7 +15,12 @@
 #include <memory>
 #include <vector>
 
+#include "include/core/SkRefCnt.h"
+
 class SkAndroidCodec;
+class SkColorSpace;
+class SkPixmap;
+struct SkImageInfo;
 
 namespace aa::bridge {
 
@@ -117,6 +122,15 @@ class EncodedImage {
   CodecResult decode(int32_t index, Size size, Alpha alpha, void* pixels, size_t row_bytes,
                      int32_t prior = kNoFrame);
 
+  // The same into pixels of any description Skia's decoders accept: its size, its colour type, its
+  // alpha and its colour space (null: the colours are given as the file holds them). `prior` is
+  // needed for an image that depends on another.
+  CodecResult decode_as(const SkImageInfo& info, int32_t index, void* pixels, size_t row_bytes,
+                        int32_t prior = kNoFrame);
+  // The colour space of the file (HWUI's ImageDecoder::getDefaultColorSpace): sRGB when it has no
+  // profile, null when SkColorSpace cannot hold its profile.
+  sk_sp<SkColorSpace> color_space() const;
+
   // The part of the first image of a WebP a region decoder reads (SkCodec::getValidSubset): left
   // and top become even. False for a rectangle out of the image, and always for a GIF.
   bool readable_region(Rect& region) const;
@@ -135,11 +149,12 @@ class EncodedImage {
   std::unique_ptr<SkAndroidCodec> codec_;
 };
 
-// SkWebpEncoder: an image as a WebP file with its sRGB profile, from rows of `row_bytes` bytes of R,
-// G, B, A in sRGB. `quality`, 0 to 100: of the image when lossy; the effort when lossless, which
+// SkWebpEncoder: an image as a WebP file with the profile of its colour space. `quality`, 0 to 100: of the image when lossy; the effort when lossless, which
 // keeps every colour but that of the transparent pixels. Empty when it cannot be done: more than
 // 16383 pixels on a side (WEBP_MAX_DIMENSION), short rows, no memory.
 enum class WebpCompression { kLossy, kLossless };
+std::vector<uint8_t> encode_webp(const SkPixmap& image, WebpCompression compression, int32_t quality);
+// The same from rows of `row_bytes` bytes of R, G, B, A in sRGB.
 std::vector<uint8_t> encode_webp(const void* pixels, EncodedImage::Size size, size_t row_bytes, EncodedImage::Alpha alpha,
                                  WebpCompression compression, int32_t quality);
 

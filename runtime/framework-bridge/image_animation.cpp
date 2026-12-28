@@ -22,6 +22,7 @@
 #include "include/core/SkSize.h"
 #include "include/core/SkStream.h"
 #include "include/encode/SkWebpEncoder.h"
+#include "modules/skcms/skcms.h"
 
 namespace aa::bridge {
 
@@ -144,15 +145,27 @@ CodecResult EncodedImage::decode(int32_t index, Size size, Alpha alpha, void* pi
   }
   const SkImageInfo to = rgba_info(size, alpha);
   while (!chain.empty()) {
-    SkAndroidCodec::AndroidOptions options;
-    options.fFrameIndex = chain.back();
-    options.fPriorFrame = prior;
-    const SkCodec::Result result = codec_->getAndroidPixels(to, pixels, row_bytes, &options);
-    if (result != SkCodec::kSuccess) return result_of(result);
+    const CodecResult result = decode_as(to, chain.back(), pixels, row_bytes, prior);
+    if (result != CodecResult::kSuccess) return result;
     prior = chain.back();
     chain.pop_back();
   }
   return CodecResult::kSuccess;
+}
+
+CodecResult EncodedImage::decode_as(const SkImageInfo& info, int32_t index, void* pixels, size_t row_bytes, int32_t prior) {
+  if (too_large(size()) || too_large({info.width(), info.height()})) return CodecResult::kOutOfMemory;
+  SkAndroidCodec::AndroidOptions options;
+  options.fFrameIndex = index;
+  options.fPriorFrame = prior;
+  return result_of(codec_->getAndroidPixels(info, pixels, row_bytes, &options));
+}
+
+sk_sp<SkColorSpace> EncodedImage::color_space() const {
+  const skcms_ICCProfile* profile = codec_->getICCProfile();
+  if (!profile) return SkColorSpace::MakeSRGB();
+  if (profile->has_CICP) return codec_->computeOutputColorSpace(kN32_SkColorType);
+  return SkColorSpace::Make(*profile);
 }
 
 bool EncodedImage::readable_region(Rect& region) const {
@@ -178,19 +191,24 @@ CodecResult EncodedImage::decode_region(const Rect& region, Size size, Alpha alp
 
 std::unique_ptr<SkAndroidCodec> EncodedImage::take_codec() { return std::move(codec_); }
 
-std::vector<uint8_t> encode_webp(const void* pixels, EncodedImage::Size size, size_t row_bytes, EncodedImage::Alpha alpha,
-                                 WebpCompression compression, int32_t quality) {
+std::vector<uint8_t> encode_webp(const SkPixmap& image, WebpCompression compression, int32_t quality) {
   // WebPEncode refuses larger sides, but only once SkWebpEncoder has copied the pixels.
   constexpr int32_t kMaxSide = 16383;  // WEBP_MAX_DIMENSION
-  if (size.width < 1 || size.height < 1 || size.width > kMaxSide || size.height > kMaxSide) return {};
-  if (row_bytes < size_t(size.width) * 4) return {};
+  if (image.width() < 1 || image.height() < 1 || image.width() > kMaxSide || image.height() > kMaxSide) return {};
+  if (image.rowBytes() < image.info().minRowBytes()) return {};
   SkWebpEncoder::Options options;
   options.fCompression = compression == WebpCompression::kLossy ? SkWebpEncoder::Compression::kLossy
                                                                 : SkWebpEncoder::Compression::kLossless;
   options.fQuality = float(quality);
-  const sk_sp<SkData> file = SkWebpEncoder::Encode(SkPixmap(rgba_info(size, alpha), pixels, row_bytes), options);
+  const sk_sp<SkData> file = SkWebpEncoder::Encode(image, options);
   if (!file) return {};
   return std::vector<uint8_t>(file->bytes(), file->bytes() + file->size());
+}
+
+std::vector<uint8_t> encode_webp(const void* pixels, EncodedImage::Size size, size_t row_bytes, EncodedImage::Alpha alpha,
+                                 WebpCompression compression, int32_t quality) {
+  if (size.width < 1 || size.height < 1) return {};
+  return encode_webp(SkPixmap(rgba_info(size, alpha), pixels, row_bytes), compression, quality);
 }
 
 }  // namespace aa::bridge
