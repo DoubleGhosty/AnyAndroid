@@ -386,13 +386,18 @@ public final class ContentService extends IContentService.Stub {
 
   /**
    * ContentService.handleIncomingUser for the single user 0: USER_CURRENT is user 0; USER_ALL and
-   * another user need INTERACT_ACROSS_USERS_FULL, which an application never holds.
+   * another user need INTERACT_ACROSS_USERS_FULL, which packages of the image hold (the telephony
+   * provider notifies all users). All the users are user 0.
    */
-  private static int handleIncomingUser(Uri uri, int uid, int userId) {
+  private int handleIncomingUser(Uri uri, int uid, int userId) {
     if (userId == USER_CURRENT) {
       userId = USER_OWNER;
     }
     if (userId == USER_ALL) {
+      if (uid == 0 || uid == 1000
+          || packages.checkUidPermission("android.permission.INTERACT_ACROSS_USERS_FULL", uid) == 0) {
+        return USER_OWNER;
+      }
       throw new SecurityException("No access to " + uri + ": Neither user " + uid
           + " nor current process has android.permission.INTERACT_ACROSS_USERS_FULL.");
     } else if (userId < 0) {
