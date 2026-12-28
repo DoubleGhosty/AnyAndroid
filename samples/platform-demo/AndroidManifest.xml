@@ -24,6 +24,10 @@
   <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
   <!-- L'opération de la caméra, qui suit sa permission (AppOpsProbe). -->
   <uses-permission android:name="android.permission.CAMERA"/>
+  <!-- Enregistrer, puis continuer derrière un autre écran (AudioRecord, RecordProbe). -->
+  <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
   <application android:label="Plateforme">
     <activity android:name=".MainActivity" android:exported="true">
       <intent-filter>
@@ -37,6 +41,8 @@
       </intent-filter>
       <meta-data android:name="android.content.SyncAdapter" android:resource="@xml/syncadapter"/>
     </service>
+    <!-- Au premier plan avec la notification reçue, pour le micro (RecordProbe). -->
+    <service android:name=".MicService" android:exported="false" android:foregroundServiceType="microphone"/>
     <!-- Un service d'accessibilité, installé mais jamais activé (AccessibilityManager, WatchersProbe). -->
     <service android:name=".LectureService" android:exported="true"
         android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">

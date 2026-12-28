@@ -920,6 +920,14 @@ if(AA_LIBCORE_DIR)
       aa_e2e(process-app-ops CODE 0 GOLDEN process-app-ops.txt UNORDERED "(cycle : |activité au|tâche passée)"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.AppOpsProbe)
+      # The microphone (RecordProbe), a sine of 1000 Hz at half scale in place of the host's: AudioRecord records it in
+      # three formats, tells its positions; no recorder without the permission; silence when it is muted, and five
+      # seconds after the application has left the screen, unless a foreground service of type microphone keeps it;
+      # AudioManager lists the recording and tells of its changes.
+      aa_e2e(process-record CODE 0 GOLDEN process-record.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.RecordProbe)
+      set_tests_properties(e2e-process-record PROPERTIES ENVIRONMENT "AA_HOST_MICROPHONE=tone 1000")
       # The routes and the players of the sound (MediaRouterProbe): MediaRouter and MediaRouter2 find the
       # speaker, the one route of the device ("media_router", as MediaRouterService.SystemProvider gives it);
       # AudioManager names it for a media stream and for a call, and tells a listener of the player that

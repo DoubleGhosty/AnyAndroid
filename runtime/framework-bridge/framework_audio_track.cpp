@@ -24,13 +24,17 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include "common/clock.h"
+#include "framework-bridge/audio_capture.h"
 #include "framework-bridge/audio_flinger.h"
+#include "framework-bridge/audio_input.h"
 #include "framework-bridge/handles.h"
 #include "framework-bridge/internal.h"
 #include "framework-bridge/media_bridge.h"
@@ -459,20 +463,40 @@ int32_t min_frame_count(int32_t sample_rate) {
   return int32_t(2 * per_period);
 }
 
-// The host's output as the audio policy describes a phone's speaker (AudioDevicePort, sink): the
-// stereo 16-bit stream of AudioFlinger at its rate, without gain, address nor encapsulation, and
-// the configuration it runs with (convertAudioPortFromNative, android_media_AudioSystem.cpp).
-Handle speaker_port(Runtime& rt) {
-  constexpr int32_t kPortId = 1, kDeviceOutSpeaker = 0x2, kChannelOutStereo = 0xC, kEncodingPcm16 = 2;
-  auto ints = [&rt](std::initializer_list<int32_t> values) {
+// AudioSystem.DEVICE_OUT_SPEAKER, DEVICE_IN_BUILTIN_MIC.
+constexpr int32_t kDeviceOutSpeaker = 0x2, kDeviceInMicrophone = int32_t(0x80000004);
+
+// A device of the audio policy: 16-bit PCM at the rates and channels it takes, without gain, address nor encapsulation,
+// and the configuration it runs with (convertAudioPortFromNative, android_media_AudioSystem.cpp).
+struct DevicePort {
+  int32_t id, type;
+  const char* name;
+  std::span<const int32_t> rates, masks;
+  int32_t rate, mask;
+};
+
+// The host's output, as a phone's speaker: the stream of AudioFlinger.
+DevicePort speaker_port() {
+  static constexpr int32_t kRates[] = {int32_t(audio::kOutputSampleRate)}, kMasks[] = {0xC};  // CHANNEL_OUT_STEREO
+  return {1, kDeviceOutSpeaker, "Speaker", kRates, kMasks, kRates[0], kMasks[0]};
+}
+
+// Its input (audio_capture.h), as the primary input of a phone: AudioFormat.CHANNEL_IN_MONO and CHANNEL_IN_STEREO.
+DevicePort microphone_port() {
+  static constexpr int32_t kRates[] = {8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000}, kMasks[] = {16, 12};
+  return {kMicrophonePort, kDeviceInMicrophone, "Built-In Mic", kRates, kMasks, 48000, kMasks[0]};
+}
+
+Handle device_port(Runtime& rt, const DevicePort& d) {
+  constexpr int32_t kEncodingPcm16 = 2;
+  auto ints = [&rt](std::span<const int32_t> values) {
     Handle h = rt.new_array("[I", int32_t(values.size()));
-    if (values.size() != 0) std::memcpy(rt.array(h, "int[]").data.data(), values.begin(), values.size() * 4);
+    if (!values.empty()) std::memcpy(rt.array(h, "int[]").data.data(), values.data(), values.size_bytes());
     return h;
   };
-  rt::GlobalRef none(rt, ints({})), rates(rt, ints({int32_t(audio::kOutputSampleRate)})),
-      stereo(rt, ints({kChannelOutStereo}));
+  rt::GlobalRef none(rt, ints({})), rates(rt, ints(d.rates)), positions(rt, ints(d.masks));
   rt::GlobalRef masks(rt, construct(rt, "Landroid/media/AudioFormat$ChannelMasksArray;", "([I[I)V",
-                                    {stereo.get(), none.get()}));
+                                    {positions.get(), none.get()}));
   rt::GlobalRef profile(rt, construct(rt, "Landroid/media/AudioProfile;",
                                       "(I[ILandroid/media/AudioFormat$ChannelMasksArray;I)V",
                                       {uint32_t(kEncodingPcm16), rates.get(), masks.get(), 0u}));
@@ -480,25 +504,38 @@ Handle speaker_port(Runtime& rt) {
   rt.call_virtual(profiles.get(), "add", "(Ljava/lang/Object;)Z", {profile.get()});
   rt::GlobalRef descriptors(rt, construct(rt, "Ljava/util/ArrayList;", "()V", {}));
   rt::GlobalRef gains(rt, rt.new_array("[Landroid/media/AudioGain;", 0));
-  rt::GlobalRef handle(rt, construct(rt, "Landroid/media/AudioHandle;", "(I)V", {uint32_t(kPortId)}));
-  rt::GlobalRef name(rt, rt.new_string_utf8("Speaker")), address(rt, rt.new_string_utf8(""));
+  rt::GlobalRef handle(rt, construct(rt, "Landroid/media/AudioHandle;", "(I)V", {uint32_t(d.id)}));
+  rt::GlobalRef name(rt, rt.new_string_utf8(d.name)), address(rt, rt.new_string_utf8(""));
   rt::GlobalRef port(
       rt, construct(rt, "Landroid/media/AudioDevicePort;",
                     "(Landroid/media/AudioHandle;Ljava/lang/String;Ljava/util/List;[Landroid/media/AudioGain;I"
                     "Ljava/lang/String;I[I[ILjava/util/List;)V",
-                    {handle.get(), name.get(), profiles.get(), gains.get(), uint32_t(kDeviceOutSpeaker), address.get(),
-                     uint32_t(kChannelOutStereo), none.get(), none.get(), descriptors.get()}));
+                    {handle.get(), name.get(), profiles.get(), gains.get(), uint32_t(d.type), address.get(),
+                     uint32_t(d.mask), none.get(), none.get(), descriptors.get()}));
   rt::GlobalRef mask(rt, construct(rt, "Landroid/media/AudioFormat$ChannelMasks;", "(II)V",
-                                   {uint32_t(kChannelOutStereo), 0u}));
+                                   {uint32_t(d.mask), 0u}));
   Handle config = construct(rt, "Landroid/media/AudioDevicePortConfig;",
                             "(Landroid/media/AudioDevicePort;ILandroid/media/AudioFormat$ChannelMasks;I"
                             "Landroid/media/AudioGainConfig;)V",
-                            {port.get(), uint32_t(audio::kOutputSampleRate), mask.get(), uint32_t(kEncodingPcm16), kNull});
+                            {port.get(), uint32_t(d.rate), mask.get(), uint32_t(kEncodingPcm16), kNull});
   rt::Object& o = rt.nonnull(port.get(), "AudioDevicePort");
   rt::Field* f = find_field(o.klass, "mActiveConfig", "Landroid/media/AudioPortConfig;");
   if (!f || f->is_static()) rt.throw_new("Ljava/lang/NoSuchFieldError;", "mActiveConfig");
   o.fields.at(f->slot) = config;
   return port.get();
+}
+
+// What a recording is linked to (AudioRecordingConfiguration.getAudioDevice): the microphone.
+Handle microphone_patch(Runtime& rt) {
+  rt::GlobalRef port(rt, device_port(rt, microphone_port()));
+  rt::GlobalRef handle(rt, construct(rt, "Landroid/media/AudioHandle;", "(I)V", {uint32_t(kMicrophonePatch)}));
+  rt::GlobalRef sources(rt, rt.new_array("[Landroid/media/AudioPortConfig;", 1));
+  rt::GlobalRef sinks(rt, rt.new_array("[Landroid/media/AudioPortConfig;", 0));
+  const Handle config = Handle(rt.call_virtual(port.get(), "activeConfig", "()Landroid/media/AudioPortConfig;", {}));
+  set_element(rt, sources.get(), 0, config);
+  return construct(rt, "Landroid/media/AudioPatch;",
+                   "(Landroid/media/AudioHandle;[Landroid/media/AudioPortConfig;[Landroid/media/AudioPortConfig;)V",
+                   {handle.get(), sources.get(), sinks.get()});
 }
 
 // The ports never change here: always the same generation.
@@ -523,19 +560,23 @@ void register_framework_audio_track(rt::NativeRegistry& r) {
   r.bind(as, "newAudioRecorderId", "()I",
          [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(new_unique_id(kUseClient)); });
 
-  // AudioManager.getDevices, registerAudioDeviceCallback: the speaker alone; no microphone
-  // (framework_audio_record.cpp). The type asked for: 0 everything, 1 the devices, 2 the mixes (none).
+  // AudioManager.getDevices, registerAudioDeviceCallback: the speaker, and the microphone when the host has one.
+  // The type asked for: 0 everything, 1 the devices, 2 the mixes (none).
   r.bind(as, "listAudioPorts", "(Ljava/util/ArrayList;[II)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (a.h(0) == kNull || !set_generation(rt, a.h(1))) return rt::ret_int(kBadValue);
     if (a.i32(2) == 0 || a.i32(2) == 1) {
-      rt.call_virtual(a.h(0), "add", "(Ljava/lang/Object;)Z", {speaker_port(rt)});
+      rt.call_virtual(a.h(0), "add", "(Ljava/lang/Object;)Z", {device_port(rt, speaker_port())});
+      if (audio::microphone_present()) {
+        rt.call_virtual(a.h(0), "add", "(Ljava/lang/Object;)Z", {device_port(rt, microphone_port())});
+      }
     }
     return rt::ret_int(kSuccess);
-  }, rt::ApiStatus::kPartial, "le haut-parleur seul ; ni micro, ni flux de mixage");
+  }, rt::ApiStatus::kPartial, "le haut-parleur et le micro ; pas de flux de mixage");
   r.bind(as, "listAudioPatches", "(Ljava/util/ArrayList;[I)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (a.h(0) == kNull || !set_generation(rt, a.h(1))) return rt::ret_int(kBadValue);
+    if (audio::microphone_present()) rt.call_virtual(a.h(0), "add", "(Ljava/lang/Object;)Z", {microphone_patch(rt)});
     return rt::ret_int(kSuccess);
-  }, rt::ApiStatus::kPartial, "aucune liaison audio");
+  }, rt::ApiStatus::kPartial, "celle du micro seule, même quand rien n'enregistre");
 
   // What AudioManager asks the audio server directly (AudioPolicyManager and AudioFlinger with the speaker as the only
   // device): AudioManager.getProperty(PROPERTY_OUTPUT_SAMPLE_RATE, PROPERTY_OUTPUT_FRAMES_PER_BUFFER), isWiredHeadsetOn...
@@ -547,17 +588,21 @@ void register_framework_audio_track(rt::NativeRegistry& r) {
   r.bind(as, "getOutputLatency", "(I)I", [](Runtime&, NativeArgs&) -> uint64_t {
     return rt::ret_int(int32_t(2 * audio::kPeriodFrames * 1000 / audio::kOutputSampleRate));
   });
-  // AUDIO_POLICY_DEVICE_STATE_AVAILABLE for the speaker (AUDIO_DEVICE_OUT_SPEAKER), UNAVAILABLE for the others.
-  r.bind(as, "getDeviceConnectionState", "(ILjava/lang/String;)I",
-         [](Runtime&, NativeArgs& a) -> uint64_t { return rt::ret_int(a.i32(0) == 2 ? 1 : 0); });
-  // GET_DEVICES_OUTPUTS is 2 (AudioManager): the speaker; no input.
+  // AUDIO_POLICY_DEVICE_STATE_AVAILABLE for the speaker and the microphone, UNAVAILABLE for the others.
+  r.bind(as, "getDeviceConnectionState", "(ILjava/lang/String;)I", [](Runtime&, NativeArgs& a) -> uint64_t {
+    return rt::ret_int(a.i32(0) == kDeviceOutSpeaker || (a.i32(0) == kDeviceInMicrophone && audio::microphone_present()) ? 1 : 0);
+  });
+  // AudioManager.GET_DEVICES_OUTPUTS (2) and GET_DEVICES_INPUTS (1).
   r.bind(as, "getSupportedDeviceTypes", "(ILandroid/util/IntArray;)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (a.h(1) == kNull) return rt::ret_int(kBadValue);
-    if (a.i32(0) & 2) rt.call_virtual(a.h(1), "add", "(I)V", {2});
+    if (a.i32(0) & 2) rt.call_virtual(a.h(1), "add", "(I)V", {uint32_t(kDeviceOutSpeaker)});
+    if ((a.i32(0) & 1) && audio::microphone_present()) {
+      rt.call_virtual(a.h(1), "add", "(I)V", {uint32_t(kDeviceInMicrophone)});
+    }
     return rt::ret_int(kSuccess);
   });
   // The output offers no parameter of its own, plays PCM only (no offload, no direct output, no hardware
-  // synchronisation: AUDIO_HW_SYNC_INVALID), without haptic nor ultrasound channels; there is no microphone.
+  // synchronisation: AUDIO_HW_SYNC_INVALID), without haptic nor ultrasound channels.
   r.bind(as, "getParameters", "(Ljava/lang/String;)Ljava/lang/String;",
          [](Runtime& rt, NativeArgs&) -> uint64_t { return rt.new_string_utf8(""); });
   for (const auto& [name, signature] : {std::pair{"getDirectPlaybackSupport", "(Landroid/media/AudioFormat;Landroid/media/AudioAttributes;I)I"},
@@ -565,13 +610,14 @@ void register_framework_audio_track(rt::NativeRegistry& r) {
                                         std::pair{"getAudioHwSyncForSession", "(I)I"},
                                         std::pair{"getDirectProfilesForAttributes", "(Landroid/media/AudioAttributes;ILjava/util/List;)I"},
                                         std::pair{"getSupportedMixerAttributes", "(ILjava/util/List;)I"},
-                                        std::pair{"getMicrophones", "(Ljava/util/ArrayList;)I"},
                                         std::pair{"isHapticPlaybackSupported", "()Z"},
                                         std::pair{"isUltrasoundSupported", "()Z"},
-                                        std::pair{"isSourceActive", "(I)Z"},
                                         std::pair{"isStreamActiveRemotely", "(II)Z"}}) {
     r.bind(as, name, signature, [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(0); });
   }
+
+  // ERROR_INVALID_OPERATION, a HAL that does not describe its microphones: AudioManager makes its answer from the devices.
+  r.bind(as, "getMicrophones", "(Ljava/util/ArrayList;)I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(-3); });
 
   // AudioPortEventHandler: called back when the ports change; they never do.
   const char* events = "Landroid/media/AudioPortEventHandler;";

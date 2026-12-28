@@ -198,6 +198,7 @@ final class AudioModes {
       appliedOwner = owner;
     }
     Reflect.callStatic(Reflect.type("android.media.AudioSystem"), "setPhoneState", mode, uid);
+    AudioPolicyService.phoneStateChanged(mode, uid);
     synchronized (dispatchers) {
       int n = dispatchers.beginBroadcast();
       for (int i = 0; i < n; i++) {

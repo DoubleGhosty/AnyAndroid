@@ -35,6 +35,7 @@ constexpr AttrId kAndroidAttrs[] = {
     {"contentAuthority", 0x01010290}, {"userVisible", 0x01010291}, {"supportsUploading", 0x0101029b},
     {"isAlwaysSyncable", 0x01010333}, {"allowParallelSyncs", 0x01010332}, {"settingsActivity", 0x01010225},
     {"customTokens", 0x0101033b}, {"launchMode", 0x0101001d},   {"noHistory", 0x0101022d}, {"screenOrientation", 0x0101001e}, {"configChanges", 0x0101001f}, {"taskAffinity", 0x01010012},
+    {"foregroundServiceType", 0x01010599},
 };
 
 }  // namespace

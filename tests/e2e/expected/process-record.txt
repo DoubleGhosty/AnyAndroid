@@ -1,0 +1,40 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+micro : appareil : 1 entrée, type 15, déclaré true, décrits 1
+micro : sans la permission : état 0
+micro : un appel téléphonique : état 0
+micro : avec la permission : état 1, session true, tampon de 960 trames pour 1280 octets
+micro : arrêté : lu 0, actifs aucun
+micro : repère 0, période 0
+micro : enregistre : état 3, lu 16000 : 1000 Hz, crête à mi-échelle
+micro : actifs : 1, source 1, 16000 Hz, micro 15 ; relié au type 15
+micro : positions : repère 1 fois, périodes régulières
+micro : horodatage : 0, true, récent true ; prévenu : 1, source 1, 16000 Hz, micro 15
+micro : coupé : true, silence ; rétabli : false, 1000 Hz, crête à mi-échelle
+cycle : MainActivity.onPause
+cycle : MainActivity.onStop
+tâche passée en arrière-plan
+micro : en arrière-plan depuis peu : 1000 Hz, crête à mi-échelle
+micro : en arrière-plan : silence après cinq secondes ; prévenu : 1, source 1, 16000 Hz, micro 15, rendu muet
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+micro : revenue : 1000 Hz, crête à mi-échelle ; prévenu : 1, source 1, 16000 Hz, micro 15
+cycle : MainActivity.onPause
+cycle : MainActivity.onStop
+tâche passée en arrière-plan
+micro : service au premier plan, sept secondes après : 1000 Hz, crête à mi-échelle
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+micro : arrêté : état 1, actifs aucun ; prévenu : aucun
+micro : flottants, 48000 Hz, deux voies : lu 19200 : 1000 Hz, crête à mi-échelle, voies égales true
+micro : 24 bits, 44100 Hz, tampon direct : lu 26460 : 1000 Hz, crête à mi-échelle
+micro : permission retirée : état 0
+boucle principale quittée

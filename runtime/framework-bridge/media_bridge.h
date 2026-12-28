@@ -45,6 +45,7 @@ void register_framework_image_writer(rt::NativeRegistry& r);
 
 // AudioTrack on the output of audio_flinger.h (framework_audio_track.cpp).
 void register_framework_audio_record(rt::NativeRegistry& r);
+void register_framework_audio_input(rt::NativeRegistry& r);
 void register_framework_audio_track(rt::NativeRegistry& r);
 
 // SoundPool on media_decoder.h and audio_flinger.h (framework_sound_pool.cpp).

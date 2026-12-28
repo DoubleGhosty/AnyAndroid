@@ -24,6 +24,7 @@ public final class SystemFeatures {
         "android.hardware.touchscreen",
         "android.hardware.wifi",
         "android.software.app_widgets"));
+    if (AudioPolicyService.hasMicrophone()) names.add("android.hardware.microphone");
     if (aa.host.webkit.WebViewHost.available()) names.add("android.software.webview");
     return Collections.unmodifiableList(names);
   }

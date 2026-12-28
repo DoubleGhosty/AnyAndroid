@@ -1302,6 +1302,7 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_framework_image_reader(r);
   register_framework_image_writer(r);
   register_framework_audio_record(r);
+  register_framework_audio_input(r);
   register_framework_audio_track(r);
   register_framework_sound_pool(r);
   register_framework_tone_generator(r);

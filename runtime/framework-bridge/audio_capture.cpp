@@ -18,6 +18,7 @@
 #include <utility>
 
 #include "common/clock.h"
+#include "common/log.h"
 
 namespace aa::bridge::audio {
 
@@ -93,7 +94,7 @@ std::unique_ptr<CaptureSource> open_source(std::string& error) {
 struct SharedCapture {
   static constexpr size_t kRecords = 256;
   std::atomic<int32_t> muted;
-  std::atomic<int32_t> silenced[kRecords];  // ports
+  std::atomic<int32_t> heard[kRecords];  // ports of the recordings that are not silenced
 };
 
 std::function<std::string()>& capture_domain() {
@@ -378,7 +379,7 @@ void Input::loop() {
     std::string error;
     std::unique_ptr<CaptureSource> source = gave ? open_source(error) : nullptr;
     const bool ok = source && source->start();
-    if (!ok && gave) std::fprintf(stderr, "[AnyAndroid] micro : %s\n", error.empty() ? "l'enregistrement ne démarre pas" : error.c_str());
+    if (!ok && gave) aa::log::print_error("[AnyAndroid] micro : %s\n", error.empty() ? "l'enregistrement ne démarre pas" : error.c_str());
     guard.lock();
     gave = true;
     if (!ok) {
@@ -559,24 +560,24 @@ bool set_record_silenced(int32_t port, bool silenced) {
   if (port == 0) return false;
   // Only the policy writes, one call at a time.
   std::atomic<int32_t>* free = nullptr;
-  for (auto& s : shared().silenced) {
-    const int32_t known = s;
+  for (auto& h : shared().heard) {
+    const int32_t known = h;
     if (known == port) {
-      if (!silenced) s = 0;
+      if (silenced) h = 0;
       return true;
     }
-    if (known == 0 && !free) free = &s;
+    if (known == 0 && !free) free = &h;
   }
-  if (!silenced) return true;
+  if (silenced) return true;
   if (free) *free = port;
   return free != nullptr;
 }
 
-void forget_record(int32_t port) { set_record_silenced(port, false); }
+void forget_record(int32_t port) { set_record_silenced(port, true); }
 
 bool record_silenced(int32_t port) {
-  return port != 0 && std::any_of(std::begin(shared().silenced), std::end(shared().silenced),
-                                  [port](const std::atomic<int32_t>& s) { return s == port; });
+  return port != 0 && std::none_of(std::begin(shared().heard), std::end(shared().heard),
+                                   [port](const std::atomic<int32_t>& h) { return h == port; });
 }
 
 void set_microphone_mute(bool mute) { shared().muted = mute ? 1 : 0; }

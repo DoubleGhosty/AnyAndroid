@@ -129,7 +129,8 @@ class Record {
 
 // What names the shared memory; asked once. Without it, the memory is this process's own.
 void set_capture_domain(std::function<std::string()> name);
-// AudioFlinger::setRecordSilenced; false when no more recording fits. A forgotten port is not silenced.
+// AudioFlinger::setRecordSilenced. A port hears silence until the policy says otherwise, and again once forgotten; false
+// when it still does because no more recording fits. Port 0, that of no policy, is never silenced.
 bool set_record_silenced(int32_t port, bool silenced);
 void forget_record(int32_t port);
 bool record_silenced(int32_t port);

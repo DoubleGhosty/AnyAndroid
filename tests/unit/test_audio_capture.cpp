@@ -207,17 +207,37 @@ TEST(capture_of_a_silenced_or_muted_recording_is_silent) {
     record.stop();
     return *std::max_element(s.begin(), s.end());
   };
-  CHECK(loudest() > 0.49f);
-  CHECK(audio::set_record_silenced(77, true));
+  // Nothing is heard before the policy allows it.
   CHECK(audio::record_silenced(77));
-  CHECK(!audio::record_silenced(78));
   CHECK_EQ(loudest(), 0.0f);
-  audio::forget_record(77);
+  CHECK(audio::set_record_silenced(77, false));
+  CHECK(!audio::record_silenced(77));
+  CHECK(audio::record_silenced(78));
   CHECK(loudest() > 0.49f);
   audio::set_microphone_mute(true);
   CHECK_EQ(loudest(), 0.0f);
   audio::set_microphone_mute(false);
   CHECK(loudest() > 0.49f);
+  CHECK(audio::set_record_silenced(77, true));
+  CHECK_EQ(loudest(), 0.0f);
+  CHECK(audio::set_record_silenced(77, false));
+  audio::forget_record(77);
+  CHECK_EQ(loudest(), 0.0f);
+}
+
+TEST(capture_silences_the_recordings_that_do_not_fit) {
+  int32_t port = 1000;
+  while (port < 2000 && audio::set_record_silenced(port, false)) port++;
+  CHECK_EQ(port, 1256);
+  CHECK(audio::record_silenced(port));
+  CHECK(!audio::record_silenced(1000));
+  audio::forget_record(1000);
+  CHECK(audio::record_silenced(1000));
+  CHECK(audio::set_record_silenced(port, false));
+  CHECK(!audio::record_silenced(port));
+  for (int32_t p = 1000; p <= port; p++) audio::forget_record(p);
+  CHECK(audio::set_record_silenced(port, false));
+  audio::forget_record(port);
 }
 
 TEST(capture_without_a_microphone_does_not_start) {

@@ -56,8 +56,9 @@ public final class SystemServer {
     ServiceManager.addService("permissionmgr", permissionService);
     aa.host.services.AppOpsService appOps = new aa.host.services.AppOpsService(packages, permissionService);
     ServiceManager.addService("appops", appOps);
-    ServiceManager.addService("permission_checker",
-        new aa.host.services.PermissionCheckerService(packages, permissionService, appOps));
+    aa.host.services.PermissionCheckerService checker =
+        new aa.host.services.PermissionCheckerService(packages, permissionService, appOps);
+    ServiceManager.addService("permission_checker", checker);
     ServiceManager.addService("window", new WindowService());
     ServiceManager.addService("display", new DisplayService());
     ServiceManager.addService("input", new InputService());
@@ -72,6 +73,7 @@ public final class SystemServer {
     ServiceManager.addService("alarm", alarms);
     AudioService audio = new AudioService(packages);
     ServiceManager.addService("audio", audio);
+    ServiceManager.addService("media.audio_policy", new aa.host.services.AudioPolicyService(packages, appOps, checker, audio));
     ServiceManager.addService("content", new ContentService(packages));
     NotificationService notifications = new NotificationService(packages);
     ServiceManager.addService("notification", notifications);

@@ -5,7 +5,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <optional>
+#include <span>
 #include <stdexcept>
+#include <string>
+#include <utility>
 
 #include "apk-inspector/axml.h"
 #include "common/bytes.h"
@@ -46,6 +50,22 @@ bool is_integer(const std::string& v) {
   return std::all_of(v.begin() + long(i), v.end(), [](char c) { return c >= '0' && c <= '9'; });
 }
 
+// Flags of an attribute, joined by '|'.
+std::optional<uint32_t> flags_value(std::span<const std::pair<const char*, uint32_t>> flags, const std::string& v) {
+  uint32_t mask = 0;
+  size_t start = 0;
+  while (start <= v.size()) {
+    size_t end = v.find('|', start);
+    if (end == std::string::npos) end = v.size();
+    const std::string name = v.substr(start, end - start);
+    const auto it = std::find_if(flags.begin(), flags.end(), [&](const auto& f) { return name == f.first; });
+    if (it == flags.end()) return std::nullopt;
+    mask |= it->second;
+    start = end + 1;
+  }
+  return mask;
+}
+
 // Enum values of the framework attributes AnyAndroid's layouts and manifests use (values of
 // framework-res's attrs: launchMode's from <attr name="launchMode">).
 std::optional<uint32_t> enum_value(const std::string& attr, const std::string& v) {
@@ -71,30 +91,22 @@ std::optional<uint32_t> enum_value(const std::string& attr, const std::string& v
       if (v == kNames[i]) return i;
     }
   } else if (attr == "configChanges") {
-    // Flags of <attr name="configChanges">, joined by '|'.
+    // Flags of <attr name="configChanges">.
     static const std::pair<const char*, uint32_t> kFlags[] = {
         {"mcc", 0x1},          {"mnc", 0x2},           {"locale", 0x4},           {"touchscreen", 0x8},
         {"keyboard", 0x10},    {"keyboardHidden", 0x20}, {"navigation", 0x40},    {"orientation", 0x80},
         {"screenLayout", 0x100}, {"uiMode", 0x200},    {"screenSize", 0x400},     {"smallestScreenSize", 0x800},
         {"density", 0x1000},   {"layoutDirection", 0x2000}, {"colorMode", 0x4000}, {"grammaticalGender", 0x8000},
         {"fontWeightAdjustment", 0x10000000}, {"fontScale", 0x40000000}};
-    uint32_t mask = 0;
-    size_t start = 0;
-    while (start <= v.size()) {
-      size_t end = v.find('|', start);
-      if (end == std::string::npos) end = v.size();
-      std::string name = v.substr(start, end - start);
-      bool found = false;
-      for (const auto& [n, f] : kFlags) {
-        if (name == n) {
-          mask |= f;
-          found = true;
-        }
-      }
-      if (!found) return std::nullopt;
-      start = end + 1;
-    }
-    return mask;
+    return flags_value(kFlags, v);
+  } else if (attr == "foregroundServiceType") {
+    // ServiceInfo.FOREGROUND_SERVICE_TYPE_*.
+    static const std::pair<const char*, uint32_t> kFlags[] = {
+        {"dataSync", 0x1},   {"mediaPlayback", 0x2}, {"phoneCall", 0x4},       {"location", 0x8},
+        {"connectedDevice", 0x10}, {"mediaProjection", 0x20}, {"camera", 0x40}, {"microphone", 0x80},
+        {"health", 0x100},   {"remoteMessaging", 0x200}, {"systemExempted", 0x400}, {"shortService", 0x800},
+        {"fileManagement", 0x1000}, {"mediaProcessing", 0x2000}, {"specialUse", 0x40000000}};
+    return flags_value(kFlags, v);
   } else if (attr == "visibility") {
     if (v == "visible") return 0;
     if (v == "invisible") return 1;

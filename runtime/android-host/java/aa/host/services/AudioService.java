@@ -34,13 +34,15 @@ public final class AudioService extends IAudioService.Stub {
   private final PackageService packages;
   final StreamVolumes volumes;
   private final AudioModes modes;
+  final RecordingMonitor recordings;
   private final LoudnessUpdates loudness = new LoudnessUpdates();
 
   public AudioService(PackageService packages) {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
     this.volumes = new StreamVolumes(packages);
-    this.modes = new AudioModes(volumes, uid -> plays(uid, false));
+    this.recordings = new RecordingMonitor(packages, this::activityChanged);
+    this.modes = new AudioModes(volumes, uid -> plays(uid, false) || recordings.records(uid, 0));
     AudioPlaybackConfiguration.sPlayerDeathMonitor = this::forget;
   }
 
@@ -213,10 +215,15 @@ public final class AudioService extends IAudioService.Stub {
     monitor = newMonitor;
   }
 
+  /** updateAudioModeHandlers: who plays or records as in a call (MediaRecorder.AudioSource.VOICE_COMMUNICATION). */
+  private void activityChanged() {
+    modes.onPlaybackChanged(uid -> plays(uid, true) || recordings.records(uid, 7));
+  }
+
   /** PlaybackActivityMonitor.dispatchPlaybackChange: each listener is told outside the locks. */
   private void playbackChanged(boolean released) {
     if (monitor != null) monitor.accept(configurations(true));
-    modes.onPlaybackChanged(uid -> plays(uid, true));
+    activityChanged();
     loudness.playbackChanged(configurations(true));
     List<PlaybackListener> to;
     synchronized (listeners) {
@@ -269,10 +276,86 @@ public final class AudioService extends IAudioService.Stub {
     return !remotely && StreamVolumes.isStreamActive(STREAM_MUSIC);
   }
 
-  /** RecordingActivityMonitor: nothing records, there is no microphone. */
+  // --- recordings ---
+
+  @Override
+  public int trackRecorder(IBinder recorder) {
+    return recordings.track(recorder);
+  }
+
+  @Override
+  public void recorderEvent(int riid, int event) {
+    recordings.event(riid, event);
+  }
+
+  @Override
+  public void releaseRecorder(int riid) {
+    recordings.release(riid);
+  }
+
   @Override
   public List getActiveRecordingConfigurations() {
-    return new ArrayList<>();
+    return recordings.active(granted("MODIFY_AUDIO_ROUTING"));
+  }
+
+  @Override
+  public void registerRecordingCallback(android.media.IRecordingConfigDispatcher rcdb) {
+    recordings.register(rcdb, granted("MODIFY_AUDIO_ROUTING"));
+  }
+
+  @Override
+  public void unregisterRecordingCallback(android.media.IRecordingConfigDispatcher rcdb) {
+    recordings.unregister(rcdb);
+  }
+
+  /** mMicMuteFromApi, mMicMuteFromSwitch: either mutes the microphone of the device, for every application. */
+  private boolean micMutedByApi, micMutedBySwitch;
+
+  @Override
+  public boolean isMicrophoneMuted() {
+    return (Boolean) Reflect.callStatic(Reflect.type("android.media.AudioSystem"), "isMicrophoneMuted");
+  }
+
+  @Override
+  public void setMicrophoneMute(boolean on, String callingPackage, int userId, String attributionTag) {
+    int uid = Binder.getCallingUid();
+    AppOpsService ops = (AppOpsService) android.os.ServiceManager.getService("appops");
+    if (!on && ops.noteMode(OP_MUTE_MICROPHONE, uid, callingPackage) != AppOpsService.MODE_ALLOWED) return;
+    if (!volumes.mayChangeSettings(uid)) {
+      System.err.println("W/AudioService: Audio Settings Permission Denial: setMicrophoneMute() from pid="
+          + Binder.getCallingPid() + ", uid=" + uid);
+      return;
+    }
+    synchronized (this) {
+      micMutedByApi = on;
+      applyMicrophoneMute();
+    }
+  }
+
+  @Override
+  public void setMicrophoneMuteFromSwitch(boolean on) {
+    if (Binder.getCallingUid() != 1000) {
+      System.err.println("E/AudioService: setMicrophoneMuteFromSwitch() called from non system user!");
+      return;
+    }
+    synchronized (this) {
+      micMutedBySwitch = on;
+      applyMicrophoneMute();
+    }
+  }
+
+  /** AppOpsManager.OP_MUTE_MICROPHONE. */
+  private static final int OP_MUTE_MICROPHONE = 44;
+
+  /** setMicrophoneMuteNoCallerCheck. */
+  private void applyMicrophoneMute() {
+    boolean muted = micMutedByApi || micMutedBySwitch;
+    if (isMicrophoneMuted() == muted) return;
+    Reflect.callStatic(Reflect.type("android.media.AudioSystem"), "muteMicrophone", muted);
+    android.content.Intent changed = new android.content.Intent("android.media.action.MICROPHONE_MUTE_CHANGED");
+    // FLAG_RECEIVER_REGISTERED_ONLY, FLAG_RECEIVER_FOREGROUND
+    changed.addFlags(0x40000000 | 0x10000000);
+    volumes.handler().post(() -> ActivityTaskService.sActivityService.sendSystemBroadcast(changed));
   }
 
   /** The device every sound goes to: the speaker (AudioSystem.DEVICE_OUT_SPEAKER). */

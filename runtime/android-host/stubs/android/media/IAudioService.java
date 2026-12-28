@@ -42,6 +42,14 @@ public interface IAudioService {
   void registerPlaybackCallback(IPlaybackConfigDispatcher pcdb);
   void unregisterPlaybackCallback(IPlaybackConfigDispatcher pcdb);
   java.util.List getActiveRecordingConfigurations();
+  int trackRecorder(android.os.IBinder recorder);
+  void recorderEvent(int riid, int event);
+  void releaseRecorder(int riid);
+  void registerRecordingCallback(IRecordingConfigDispatcher rcdb);
+  void unregisterRecordingCallback(IRecordingConfigDispatcher rcdb);
+  boolean isMicrophoneMuted();
+  void setMicrophoneMute(boolean on, String callingPackage, int userId, String attributionTag);
+  void setMicrophoneMuteFromSwitch(boolean on);
   boolean isBluetoothA2dpOn();
   int getMode();
   void setMode(int mode, android.os.IBinder cb, String callingPackage);
