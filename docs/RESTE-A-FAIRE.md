@@ -223,8 +223,9 @@ aussi), M4A, ADTS, MP3, Ogg (Vorbis, Opus), WAV, FLAC, Matroska et WebM (e2e `ho
 `process-native-video*`), celle de `MediaPlayer` et de `VideoView` aussi (e2e `process-video-view`,
 `process-media-player-video`). Restent : MPEG-2 TS, le décodage au fil de l'eau, la vitesse de lecture et les
 sous-titres de `MediaPlayer`, ses flux réseau, les encodeurs, VP8/VP9,
-AV1, HEVC, `VolumeShaper`, les effets. Classes de `android.media` encore sans code natif : `MediaMetadataRetriever`,
-`MediaMuxer`, `ImageReader`, `ImageWriter`, `AudioEffect`, `Visualizer`, `ToneGenerator`, `MediaSync`, `MediaDrm`,
+AV1, HEVC, `VolumeShaper`, les effets. `MediaMetadataRetriever`, `ToneGenerator`, `ImageReader` et `ImageWriter` marchent depuis le
+28 décembre. Classes de `android.media` encore sans code natif : `MediaMuxer`,
+`AudioEffect`, `Visualizer`, `MediaSync`, `MediaDrm`,
 `MediaCrypto`, `JetPlayer`, `MediaRecorder`. *Comment* : Media Foundation de Windows, ou libvpx
 et dav1d. *Effort* : L à XL.
 

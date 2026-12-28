@@ -1,7 +1,7 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 28 décembre 2026.* `main` compte 232 suites (`ctest`, configuration complète) et 463
-tests unitaires. **Dernière campagne complète : 232 réussites sur 232 le 28 décembre (1222,70 s). Celle d'avant, le même jour, en avait 228 sur 230 : « Ajouter un compte », dans le Play Store et dans GmsCore, réparé depuis**. Ce qui marche, ce qui n'est pas testé et les défauts connus :
+*Mis à jour le 28 décembre 2026.* `main` compte 236 suites (`ctest`, configuration complète) et 474
+tests unitaires. **Dernière campagne complète : 236 réussites sur 236 le 28 décembre (1240,41 s). Celle d'avant, le même jour : 232 sur 232**. Ce qui marche, ce qui n'est pas testé et les défauts connus :
 [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
@@ -447,7 +447,7 @@ autorisé à appeler Java (`postEventFromNative`), `getMinBufferSize` comme
 (trames lues et rendues, crête, somme de contrôle : déterministe). Preuve : e2e `process-sound`
 (exemple `sound-demo` : un la de 441 Hz statique à 22050 Hz mono avec marqueur, puis un créneau
 de 1 kHz en flux stéréo flottant à 48 kHz), lancé trois fois ; joué aussi sur la sortie de l'hôte.
-Non faits : `SoundPool`, `ToneGenerator`, plus de deux voies, sortie directe ou déchargée,
+Non faits : plus de deux voies, sortie directe ou déchargée,
 `VolumeShaper`, effets, routage.
 
 **Service `netstats`** (10 décembre), d'après `NetworkStatsService` (module Connectivity,
@@ -617,6 +617,33 @@ Matroska coupés ou abîmés ouverts, e2e `process-media-player-mp3`, `host-medi
 `process-media-player-matroska`, trois passages chacun. Non faits : pistes chiffrées, FLAC dans Ogg et MP4, MPEG-2 TS.
 Non vérifié : comparaison avec un appareil, comportement exact de libwebm sur un fichier abîmé.
 
+**Vignettes et étiquettes des fichiers : `MediaMetadataRetriever`** (28 décembre). La classe n'avait aucun code natif : ni
+vignette d'une vidéo, ni titre ou pochette d'une chanson. `media_retriever.cpp` reprend `StagefrightMetadataRetriever` et
+`FrameDecoder` : clés, pochette, image par heure (les quatre options) ou par numéro, à l'échelle, tournée comme le fichier
+le dit, en `ARGB_8888` ou `RGB_565` ; `ThumbnailUtils` marche au-dessus. Les étiquettes suivent `ID3.cpp` (`media_id3.cpp`,
+versions 1, 2.2, 2.3 et 2.4) et `MPEG4Extractor` (`media_mp4_tags.cpp`). Un vieux texte en cyrillique, japonais ou chinois
+est reconnu comme par `CharacterEncodingDetector` (`media_tag_encoding.cpp`), avec l'ICU de Windows. Preuves : 8 tests
+unitaires, dont des fichiers abîmés, et e2e `process-media-retriever` dans une vraie application, trois passages. Non
+faits : vidéos autres que H.264, http, HEIF, images de 10 bits, sous-titres 3GPP, cas du thaï dans le détecteur. Non
+vérifié : comparaison avec un appareil.
+
+**Images lues par l'application : `ImageReader`** (28 décembre). Ce qu'un Canvas, OpenGL ES ou un décodeur dessine dans sa
+surface revient en images : RGBA, RGB_565, YUV_420_888, YV12 ou `PRIVATE`, avec leurs plans, leur `HardwareBuffer`, la
+limite d'images prises et l'image détachée. La file est la même que celle d'`AImageReader` (`image_queue.cpp`). Preuve :
+e2e `host-image-reader`, trois passages. Non faits : JPEG, RAW et profondeur (une caméra les donne), les barrières.
+
+**Images écrites par l'application : `ImageWriter`** (28 décembre). L'application remplit des tampons et les envoie dans
+une surface. Un `ImageReader` du même format reçoit le tampon lui-même, sans copie, et le rend à l'écrivain quand il a
+fini ; une image passe aussi d'un lecteur à un autre écrivain. Une `SurfaceTexture` et une fenêtre reçoivent des pixels,
+cadre découpé. Preuve : e2e `host-image-writer`, `process-surface-texture` et `process-surface-control`, trois passages
+chacune. Non faits : les barrières, l'attente de l'heure d'une image pour une fenêtre, `GraphicBuffer`.
+
+**Sons du téléphone : `ToneGenerator`** (28 décembre). Touches du clavier, tonalités, bips et sonneries d'attente :
+`tone_generator.cpp` reprend l'automate et le calcul d'`android::ToneGenerator`, avec les 131 sons d'AOSP et leurs
+variantes de 11 pays. Preuves : le programme d'AOSP compilé à part donne les mêmes échantillons sur 3705 cas (sons,
+durées, pays, tailles de tampon, un son lancé pendant un autre) ; la somme de contrôle de 130 sons est dans
+`test_tone_generator.cpp` ; e2e `host-tone-generator`, quatre passages identiques. Non vérifié : à l'oreille.
+
 **Son des bibliothèques natives : OpenSL ES et AAudio** (25 décembre). `libOpenSLES.so` (56 symboles) et
 `libaaudio.so` (89) sont complètes à l'édition de liens : 0 absent selon `tools/dev/ndk_coverage.py`, pour les `.so`
 x86_64 et arm64. OpenSL ES suit wilhelm : un lecteur sur file de tampons PCM (8 à 32 bits et flottant, 1 à 8 canaux,
@@ -667,10 +694,11 @@ ne compte plus aucun symbole absent de `libc` sur 1454, contre 778 le 25 décemb
   application, elle échoue. `fork` et `popen` rendent ENOSYS et `system` 127 : il n'y a pas de shell.
 - Résolveur DNS (27 décembre) : le code de bionic lui-même (`third_party/bionic-dns` : `res_*`, `ns_*`, `dn_*`), sur les
   sockets de l'application. Comme sur un téléphone, `res_query` ne connaît aucun serveur ; `gethostbyname` et les siens
-  passent par le système et par le fichier `hosts` de l'image.
+  passent par le système et par le fichier `hosts` de l'image. Le 28 décembre : `res_nsend` abandonnait parfois une question
+  trop tôt, car il lit des paramètres que seul le mode de compilation d'Android met à zéro ; même option ici.
 - Sockets (27 décembre) : une connexion à 0.0.0.0 mène à la machine même, un port sous 1024 est refusé (EACCES), en natif
-  comme en Java ; un datagramme refusé rend ECONNREFUSED ; `sendmmsg`, `recvmmsg`, et `inotify`, que `poll` et `epoll`
-  attendent.
+  comme en Java ; un port UDP qu'un programme de Windows tient sur une seule adresse aussi (EADDRINUSE, 28 décembre) ;
+  un datagramme refusé rend ECONNREFUSED ; `sendmmsg`, `recvmmsg`, et `inotify`, que `poll` et `epoll` attendent.
 - Dérouleur (27 décembre) : `_Unwind_*` et `backtrace` lisent les tables `.eh_frame` des bibliothèques, dans les deux
   architectures : exceptions C++ en deux phases, relancées ou forcées. C'étaient des fonctions vides. Limite : une
   exception ne traverse pas une fonction de l'hôte (un comparateur de `qsort` qui lance vers son appelant finit par
