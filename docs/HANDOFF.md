@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j5                               # 246 suites, environ 24 min ; rien d'autre sur la machine
+ctest -j6                               # 260 suites, environ 22 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -227,6 +227,18 @@ Pièges connus :
 - Après ajout d'API au mode pont : `wine build/apps/cli/anyandroid.exe compat --markdown >
   docs/compatibility/api-matrix.md`. Couverture des natives de la libcore :
   `anyandroid libcore natives --bootclasspath <libcore17>`.
+- **Aucun test n'ouvre le vrai micro.** `AA_HOST_MICROPHONE` vaut `none` pour `unit` et par défaut dans les e2e, ou
+  `tone [hertz [fréquence [voies [ms]]]]` : une sinusoïde ; après `ms`, le micro est débranché. Sondes : `RecordProbe`,
+  `NativeRecordProbe` et l'exemple `samples/native-record`. `ProcessLauncher.permissionFromProbe(paquet, permission,
+  accordée)` accorde ou retire une permission en cours de route ; `InputPolicy` (`opensles_record.h`) est le point par où
+  les tests unitaires remplacent la politique du son.
+- Le motif d'`UNORDERED` (`aa_e2e`, `run_check.cmake`) ne commence pas par « ^ ».
+- **AVX2 sous Windows** : GCC n'aligne pas la pile à 32 octets (bogue 54412). Les fichiers AVX2 de libvpx sont assemblés
+  avec `-Wa,-muse-unaligned-vector-move` ; sans cela, plantage au hasard. `VPX_SIMD_CAPS=0` force le C, `0x3f` coupe AVX2.
+  Sa configuration se régénère par `runtime/third_party/libvpx/config/x86_64/generate.py`.
+- **`flush` d'un décodeur** : `media::drop_decoded`, jamais `pending.clear()` : un changement de format n'est annoncé
+  qu'une fois.
+- **D8 et `--classpath`** : lui donner une archive, pas un dossier (10 s au lieu de 6 min).
 
 ## 7. Outils de développement (`tools/dev/`)
 
@@ -294,9 +306,11 @@ test automatique.
 | Descripteurs surveillés | `MessageQueue.addOnFileDescriptorEventListener` (sockets, tubes) | e2e `host-fd-events` |
 | Images | GIF et WebP par Skia, animés compris (`image_animation.h`, `AnimatedImageDrawable`, `Movie`) ; PNG par notre décodeur ; JPEG, BMP, ICO et HEIF par WIC ; `compress` en JPEG, PNG et WebP ; `BitmapFactory`, `BitmapRegionDecoder` et `ImageDecoder` avec leurs options | tests `graphics_platform_codecs_*`, `image_animation_*`, `animated_image_*`, e2e `host-images`, `process-animated-image` |
 | Photos | `/sdcard` commun à l'appareil, analysé par MediaProvider dans MediaStore ; Gallery2 : album, grille, photo en plein écran, glissement, zoom | e2e `process-gallery-album`, `-photo` |
-| Média | `MediaCodec` AAC, H.264, MP3, Vorbis, Opus, FLAC et PCM (les cinq derniers sans Media Foundation), `MediaExtractor` MP4/M4A/ADTS/MP3/Ogg/WAV/FLAC/Matroska/WebM, `MediaPlayer` : les mêmes conteneurs, vidéo H.264 | e2e `host-media-*`, `process-media-player-*` |
+| Média | `MediaCodec` AAC et H.264 (Media Foundation), MP3, Vorbis, Opus, FLAC, PCM, VP8, VP9, AV1, HEVC, MPEG-4 et H.263 (sans elle), `MediaExtractor` MP4/M4A/ADTS/MP3/Ogg/WAV/FLAC/Matroska/WebM, `MediaPlayer` et `MediaMetadataRetriever` : les mêmes | e2e `host-media-*`, `process-media-player-*`, `process-video-codecs` |
 | Vidéo sur une `Surface` | `MediaCodec` et `AMediaCodec` vers une fenêtre ou une `SurfaceTexture` : heure, rotation, couleurs, `onFrameRendered` | e2e `process-video`, `process-video-texture`, `process-native-video`, `-arm64` ; tests `video_output_*` |
-| Vidéo dans `MediaPlayer` | MP4 H.264 et AAC, `VideoView`, `seekTo`, boucle, rotation, pistes | e2e `process-video-view`, `process-media-player-video` |
+| Vidéo dans `MediaPlayer` | les sept formats vidéo, `VideoView`, `seekTo`, boucle, rotation, pistes | e2e `process-video-view`, `-vp8`, `-vp9`, `-av1`, `-hevc`, `-mpeg4`, `-h263`, `process-media-player-video` |
+| Microphone | `AudioRecord`, AAudio et OpenSL ES ; permission, silence en arrière-plan | e2e `process-record`, `process-native-record`, `-arm64` ; vrai micro non essayé |
+| Opérations des permissions | mode d'après la permission et le premier plan | e2e `process-app-ops` |
 | `SurfaceTexture` | images d'un `Canvas`, d'EGL ou d'un codec en texture externe | e2e `process-surface-texture` |
 | Son natif | `libOpenSLES` (lecteur sur file de tampons) et `libaaudio` (écriture et rappels), x86_64 et arm64 | e2e `process-native-sound`, `-arm64` ; tests `opensles_*`, `aaudio_*` |
 | Plantage | « FATAL EXCEPTION », processus tué, écran d'en dessous relancé avec son état | e2e `process-crash*` |
@@ -313,10 +327,15 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **246 suites** en configuration complète (240 e2e) et **488 tests unitaires**. La CI
-  Windows en voit **29** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
-- **Dernière campagne** (`ctest -j6`) : 246 sur 246 le 28 décembre, 1251,10 s. Celles d'avant, le même jour : 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
+- `main` compte **260 suites** en configuration complète (252 e2e) et **524 tests unitaires**. La CI
+  Windows en voit **31** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
+- **Dernière campagne** (`ctest -j6`) : 260 sur 260 le 28 décembre, 1286,21 s. Celles d'avant, le même jour : 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
   références : `host-services`, `host-platform` s'il y est sondé, et `host-probe`, qui les liste tous.
+- `net-gmscore-fcm` (vrai serveur de Google) échoue parfois : 2 fois sur 17 le 28 décembre, « No service » au lieu de
+  « Server: Connected ». Dans l'échec dont la trace est gardée, le processus principal de GmsCore plante quatre fois, une
+  quinzaine de secondes après chaque départ : une de ses `IntentOperation` attend un résultat qui n'arrive pas (« Timed
+  out: …[status=PENDING] » sur `GmsIntentOperationChimeraService-Executor`). Aucun plantage dans les dix traces réussies
+  comparées. **Cause non trouvée** : il reste à savoir quel appel ne répond pas.
 - `process-gmscore-add-account-single-process` a échoué une fois le 25 décembre, cause inconnue ; vert depuis.
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
@@ -471,7 +490,8 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
    fois le volume interne, un « UNIQUE constraint failed: files._data » qu'il rattrape.
 7. **`TextureView`** ne peut rien afficher : elle exige le rendu matériel des vues, que l'ADR-006
    remplace par du logiciel. Il faut une décision, pas un correctif.
-8. **`MediaCodec`** : le décodage tient le verrou global (la sortie sur une `Surface`, faite le 25 décembre, non).
+8. ~~**`MediaCodec`** : le décodage tient le verrou global~~ : corrigé le 28 décembre, pour `AMediaCodec` aussi ;
+   `flush`, `stop` et `release` attendent la fin du décodage en cours.
 9. **Permissions** : SMS et journal d'appels impossibles à accorder ; « Only this time » vaut un accord
    permanent ; révoquer n'arrête pas l'application.
 10. **Descripteurs surveillés** par sondage toutes les 10 ms, faute d'`epoll`.
@@ -577,8 +597,7 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    25 décembre, puis la vidéo de `MediaPlayer` et de `VideoView` (`file_player.cpp`).
 6. **G4** : `libandroid` et `libmediandk` complètes (§8, « Pour reprendre »), fautes dans les fonctions de l'hôte, `dlclose`
    et un espace de noms par chargeur de classes, état AF_UNIX entre processus.
-7. **Média** : extracteur MPEG-2 TS (MP4, MP3, Ogg, WAV, FLAC, Matroska et WebM sont faits), décodeurs VP8, VP9, AV1 et
-   HEVC, pistes et fragments chiffrés, encodeurs ; dans `MediaPlayer`, décodage au fil de l'eau, vitesse de lecture,
+7. **Média** : extracteur MPEG-2 TS (MP4, MP3, Ogg, WAV, FLAC, Matroska et WebM sont faits), pistes et fragments chiffrés, encodeurs ; dans `MediaPlayer`, décodage au fil de l'eau, vitesse de lecture,
    sous-titres et flux réseau.
 8. **Intégration** : saisie composée (TSF), actions et icônes des notifications, plusieurs fenêtres.
 9. **Permissions** : défaut 9 du §8.5, rôles et octrois par défaut des paquets de l'image, écran de
@@ -600,7 +619,7 @@ compte. Le message FCM, critère de sortie de G5, est reçu depuis le 28 décemb
 **Décisions du propriétaire** : licence du projet, lanceur et installateur, isolation par AppContainer,
 rendu matériel des vues (`TextureView`), ARM 32 bits, téléchargement d'ANGLE.
 
-Pourcentages : G0 à G3 100 %, G4 95 %, G5 66 %, total ≈ 91 % (91,95 calculés, arrondis vers le bas). OpenGL, le média et la vitesse ne comptent dans
+Pourcentages : G0 à G3 100 %, G4 95 %, G5 70 %, total ≈ 92 % (92,75 calculés, arrondis vers le bas). OpenGL, le média et la vitesse ne comptent dans
 aucune étape.
 
 ### 9.1 Historique détaillé des étapes (jusqu'au 23 décembre)

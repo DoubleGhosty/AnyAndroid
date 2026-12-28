@@ -100,7 +100,7 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 - *Manque à `libc`* : aucun symbole, mais `fork`, `popen` et `system` échouent (pas de shell, pas de copie d'un
   processus), et `exec` ne marche que dans un programme lancé seul. Des fichiers : dates d'accès et
   fractions de seconde, droit d'exécution, vrais verrous `fcntl` et `FileChannel.lock`.
-- *Manque au son natif* : enregistrement (l'appareil n'a pas de microphone ; permission `RECORD_AUDIO`), sources URI, descripteur et
+- *Manque au son natif* : entrée rapide (MMAP), choix de l'appareil et effets de capture, sources URI, descripteur et
   `AndroidBufferQueue` d'OpenSL ES, effets, `AcquireJavaProxy`, vitesse sans changement de hauteur, liste des
   périphériques (`getDeviceIds`), rappels de déconnexion et de routage, essai d'un jeu réel sous Oboe ou FMOD.
 - *Manque* : dans `libjnigraphics`, plus de 8 bits par composante pour F16, 1010102 et les PNG de 16 bits, et les
@@ -224,12 +224,20 @@ aussi), M4A, ADTS, MP3, Ogg (Vorbis, Opus), WAV, FLAC, Matroska et WebM (e2e `ho
 `process-media-player-*`). La sortie vidéo sur une `Surface` est faite depuis le 25 décembre (e2e `process-video*`,
 `process-native-video*`), celle de `MediaPlayer` et de `VideoView` aussi (e2e `process-video-view`,
 `process-media-player-video`). Restent : MPEG-2 TS, le décodage au fil de l'eau, la vitesse de lecture et les
-sous-titres de `MediaPlayer`, ses flux réseau, les encodeurs, VP8/VP9,
-AV1, HEVC, `VolumeShaper`, les effets. `MediaMetadataRetriever`, `ToneGenerator`, `ImageReader`, `ImageWriter` et `MediaMuxer` (MP4) marchent depuis le
+sous-titres de `MediaPlayer`, ses flux réseau, les encodeurs, `VolumeShaper`, les effets. `MediaMetadataRetriever`, `ToneGenerator`, `ImageReader`, `ImageWriter` et `MediaMuxer` (MP4) marchent depuis le
 28 décembre. Classes de `android.media` encore sans code natif :
 `AudioEffect`, `Visualizer`, `MediaSync`, `MediaDrm`,
-`MediaCrypto`, `JetPlayer`, `MediaRecorder`. *Comment* : Media Foundation de Windows, ou libvpx
-et dav1d. *Effort* : L à XL.
+`MediaCrypto`, `JetPlayer`, `MediaRecorder`. *Comment* : Media Foundation de Windows pour les encodeurs. *Effort* : L.
+VP8, VP9, AV1, HEVC, MPEG-4 et H.263 sont décodés depuis le 28 décembre par les bibliothèques d'AOSP. Il reste de ce
+côté l'assembleur de libvpx (nasm : toutes les fonctions rapides de VP8, la prédiction interne et les copies de VP9 en
+8 bits), la sortie P010 et les métadonnées HDR. *Effort* : S pour nasm, M pour P010 et HDR. *Utilisateur* : accepter
+nasm comme outil de construction.
+
+**Microphone.** Essayer le vrai micro du PC (à la main, avec le propriétaire), puis une application d'appel ou un
+dictaphone. Effets de capture, historique partagé, direction du micro. *Effort* : S pour l'essai, M pour le reste.
+
+**Opérations des permissions.** `startWatchingActive`, `startWatchingNoted` et `startWatchingStarted`, capacités reçues
+par une liaison, importance réelle des processus (`getUidProcessState` et `UidObserver` disent toujours TOP). *Effort* : M.
 
 **Matériel.**
 - Caméra : aucune (`getNumberOfCameras` = 0) ; Media Foundation vers une HAL Camera2. *XL*.
