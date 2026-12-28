@@ -32,6 +32,7 @@ add_executable(aa_unit_tests
   unit/test_media_opus.cpp
   unit/test_media_mkv.cpp
   unit/test_media_retriever.cpp
+  unit/test_media_muxer.cpp
   unit/test_tone_generator.cpp
   unit/test_image_animation.cpp
   unit/test_mediandk.cpp
@@ -777,6 +778,11 @@ if(AA_LIBCORE_DIR)
       # Media Foundation). The numbers are those of tests/unit/test_media_retriever.cpp.
       set(retriever_push)
       foreach(f numbered-tags.mp4 cyrillic-tags.mp3 testsrc2-sine440.mp4)
+      # MediaMuxer (MediaMuxerProbe): the MP4 above copied sample by sample, turned and given a place; its sound alone;
+      # a cut; and what is refused. The files written are read back by MediaExtractor.
+      aa_e2e(host-media-muxer CODE 0 GOLDEN host-media-muxer.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${media_push} ${S}/hello-dex.apk aa.host.MediaMuxerProbe)
         list(APPEND retriever_push --push ${E}/data/media/${f}=/data/local/tmp/${f})
       endforeach()
       aa_e2e(process-media-retriever CODE 0 GOLDEN process-media-retriever.txt

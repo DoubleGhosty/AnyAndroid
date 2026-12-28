@@ -228,7 +228,8 @@ Handle input_format_map(Runtime& rt, const Configuration& c) {
   return map;
 }
 
-// The bytes of a ByteBuffer from its position to its limit (a csd-N value).
+}  // namespace
+
 std::vector<uint8_t> byte_buffer_bytes(Runtime& rt, Handle buffer) {
   Handle dup = Handle(rt.call_virtual(buffer, "duplicate", "()Ljava/nio/ByteBuffer;"));
   rt::GlobalRef keep(rt, dup);
@@ -240,6 +241,8 @@ std::vector<uint8_t> byte_buffer_bytes(Runtime& rt, Handle buffer) {
   const auto& data = rt.array(array, "byte[]").data;
   return std::vector<uint8_t>(data.begin(), data.begin() + n);
 }
+
+namespace {
 
 // JMediaCodec::createByteBufferFromABuffer: a direct buffer over the codec's memory, in native
 // order, read-only for an output; cleared (0 to capacity), or the range of the data.

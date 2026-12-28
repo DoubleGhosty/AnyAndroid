@@ -62,6 +62,8 @@ add_library(aa_bridge STATIC
   video_output.cpp
   framework_media_extractor.cpp
   framework_media_retriever.cpp
+  framework_media_muxer.cpp
+  media_muxer.cpp
   media_retriever.cpp
   media_extractor.cpp
   media_fragments.cpp

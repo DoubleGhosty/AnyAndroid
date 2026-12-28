@@ -1,0 +1,12 @@
+copie des deux pistes, tournée, avec un lieu : lieu +48.8584-002.2945/ ; 0 : csd-0=000000016742c00ad90527ef011000000300100000030140f1226480, csd-1=0000000168cb83cb20, display-height=60, display-width=80, durationUs=500000L, frame-count=5, frame-rate=10, height=60, language=und, level=1, max-input-size=1913, mime=video/avc, profile=65536, rotation-degrees=90, sar-height=1, sar-width=1, track-id=1, width=80 | 1 : aac-profile=2, bitrate=49853, channel-count=1, csd-0=1208, durationUs=232200L, language=und, max-bitrate=52268, max-input-size=229, mime=audio/mp4a-latm, profile=2, sample-rate=44100, track-id=2 | ordre 011111011110100 ; piste 0 : 5 échantillons, 0..400000 µs, drapeaux 10000, CRC-32 032858b4 ; piste 1 : 10 échantillons, 0..208979 µs, drapeaux 1111111111, CRC-32 7c8b2491
+mêmes échantillons que l'original : true
+le son seul, par un descripteur et un tampon du tas : 0 : aac-profile=2, bitrate=49853, channel-count=1, csd-0=1208, durationUs=232200L, language=und, max-bitrate=52268, max-input-size=229, mime=audio/mp4a-latm, profile=2, sample-rate=44100, track-id=1 | ordre 0000000000 ; piste 0 : 10 échantillons, 0..208979 µs, drapeaux 1111111111, CRC-32 7c8b2491
+coupée à 100 ms : la vidéo attend son image clé : accepté : stop ; 0 : aac-profile=2, bitrate=49853, channel-count=1, csd-0=1208, durationUs=116100L, language=und, max-bitrate=52268, max-input-size=153, mime=audio/mp4a-latm, profile=2, sample-rate=44100, track-id=2 | ordre 00000 ; piste 0 : 5 échantillons, 0..92879 µs, drapeaux 11111, CRC-32 9d6b5151
+WebM : IllegalArgumentException « Muxer creation failed »
+format inconnu : IllegalArgumentException « format: 99 is invalid »
+descripteur en lecture : IOException « File descriptor is not in read-write mode or write-only mode »
+sans piste : IllegalStateException « Failed to start the muxer »
+format refusé : IllegalStateException « Failed to add the track to the muxer » ; IllegalStateException « Failed to add the track to the muxer »
+orientation et lieu : IllegalArgumentException « Unsupported angle: 45 » ; IllegalArgumentException « Latitude: 91.0 out of range. »
+sans configuration du codec : IllegalStateException « Can't write, muxer is not started » ; IllegalArgumentException « bufferInfo must specify a valid buffer offset and size » ; IllegalArgumentException « trackIndex is invalid » ; stop : IllegalStateException « Error during stop(), muxer would have stopped already »
+fin

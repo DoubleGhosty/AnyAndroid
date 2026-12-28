@@ -20,9 +20,10 @@
 //   Its files and the decoders are those of the Java classes: Ogg, WAV, Vorbis and raw PCM included
 //   (tests/unit/test_media_ogg_wav.cpp).
 //
-// Not done: encoders (createEncoderByType answers NULL, as on a device without one) and therefore
-// AMediaMuxer (AMediaMuxer_new answers NULL: there is no MP4 writer), encrypted samples, http
-// sources. AMediaCrypto, AMediaCodecCryptoInfo,
+// - AMediaMuxer: the MP4 writer of media_muxer.h, on a descriptor of its own.
+//
+// Not done: encoders (createEncoderByType answers NULL, as on a device without one), AMediaMuxer_append
+// (NULL), WebM and Ogg files, encrypted samples, http sources. AMediaCrypto, AMediaCodecCryptoInfo,
 // queueSecureInputBuffer, AMediaDrm, createPersistentInputSurface, AImage, AImageReader and the codec
 // capabilities of Android 15 and later (AMediaCodecStore...) are not exported: a library that
 // imports them fails to load, naming them.
@@ -52,6 +53,7 @@
 #include "framework-bridge/internal.h"
 #include "framework-bridge/media_codec_mf.h"
 #include "framework-bridge/media_extractor.h"
+#include "framework-bridge/media_muxer.h"
 #include "framework-bridge/video_output.h"
 
 namespace aa::bridge {
@@ -1002,15 +1004,96 @@ void* AA_SYSV ex_none(NativeExtractor*) { return nullptr; }          // nothing 
 
 // --- AMediaMuxer ----------------------------------------------------------------------------------
 
-void* AA_SYSV mux_new(int, int32_t) {
-  log_error("NdkMediaMuxer", "[AnyAndroid] AMediaMuxer non pris en charge (ni encodeur ni écriture de MP4)");
+class DescriptorSink : public media::MuxerSink {
+ public:
+  explicit DescriptorSink(int own_fd) : fd_(own_fd) {}
+  ~DescriptorSink() override { shim<int AA_SYSV(int)>("close")(fd_); }
+  bool write_at(uint64_t offset, std::span<const uint8_t> data) override {
+    static const auto pwrite = shim<int64_t AA_SYSV(int, const void*, size_t, int64_t)>("pwrite64");
+    while (!data.empty()) {
+      const int64_t n = pwrite(fd_, data.data(), data.size(), int64_t(offset));
+      if (n <= 0) return false;
+      offset += uint64_t(n);
+      data = data.subspan(size_t(n));
+    }
+    return true;
+  }
+
+ private:
+  int fd_;
+};
+
+struct NativeMuxer {
+  std::mutex lock;
+  std::unique_ptr<media::Muxer> muxer;
+};
+
+// The values the writer knows: whole numbers, texts and bytes.
+media::Format to_container(const MediaFormat& f) {
+  media::Format out;
+  for (const auto& [key, value] : f.entries) {
+    if (const auto* i = std::get_if<int32_t>(&value)) out.set_int32(key, *i);
+    if (const auto* l = std::get_if<int64_t>(&value)) out.set_int64(key, *l);
+    if (const auto* s = std::get_if<std::string>(&value)) out.set_string(key, *s);
+    if (const auto* b = std::get_if<std::vector<uint8_t>>(&value)) out.set_buffer(key, *b);
+  }
+  return out;
+}
+
+NativeMuxer* AA_SYSV mux_new(int fd, int32_t format) {
+  const int own = shim<int AA_SYSV(int)>("dup")(fd);
+  if (own < 0) return nullptr;
+  auto writer = media::Muxer::create(format, std::make_unique<DescriptorSink>(own),
+                                     system_property("ro.build.version.release").value_or(std::string()));
+  if (!writer) return nullptr;
+  auto* m = new NativeMuxer;
+  m->muxer = std::move(writer);
+  return m;
+}
+void* AA_SYSV mux_append(int, int32_t) {
+  log_error("NdkMediaMuxer", "[AnyAndroid] AMediaMuxer_append non pris en charge");
   return nullptr;
 }
-// Of the muxer nobody has.
-int32_t AA_SYSV mux_delete(void*) { return kOk; }
-int32_t AA_SYSV mux_fails(void*) { return kErrorInvalidParameter; }
-int64_t AA_SYSV mux_add_track(void*, const MediaFormat*) { return kErrorInvalidParameter; }
-int64_t AA_SYSV mux_track_count(void*) { return -1; }
+int32_t AA_SYSV mux_delete(NativeMuxer* m) {
+  delete m;
+  return kOk;
+}
+// translate_error: whatever the writer refuses is AMEDIA_ERROR_UNKNOWN.
+template <typename Do>
+int32_t with_muxer(NativeMuxer* m, Do&& what) {
+  std::lock_guard<std::mutex> guard(m->lock);
+  return what(*m->muxer) ? kOk : kErrorUnknown;
+}
+int32_t AA_SYSV mux_location(NativeMuxer* m, float latitude, float longitude) {
+  return with_muxer(m, [&](media::Muxer& w) { return w.set_location(int32_t(latitude * 10000), int32_t(longitude * 10000)); });
+}
+int32_t AA_SYSV mux_orientation(NativeMuxer* m, int32_t degrees) {
+  return with_muxer(m, [&](media::Muxer& w) { return w.set_orientation(degrees); });
+}
+int64_t AA_SYSV mux_add_track(NativeMuxer* m, const MediaFormat* f) {
+  std::lock_guard<std::mutex> guard(m->lock);
+  const int64_t track = f ? m->muxer->add_track(to_container(*f)) : -1;
+  return track >= 0 ? track : kErrorUnknown;
+}
+int32_t AA_SYSV mux_start(NativeMuxer* m) {
+  return with_muxer(m, [](media::Muxer& w) { return w.start(); });
+}
+int32_t AA_SYSV mux_stop(NativeMuxer* m) {
+  return with_muxer(m, [](media::Muxer& w) { return w.stop(); });
+}
+int32_t AA_SYSV mux_write(NativeMuxer* m, size_t track, const uint8_t* data, const BufferInfo* info) {
+  const std::span<const uint8_t> bytes(data + info->offset, size_t(std::max(0, info->size)));
+  return with_muxer(m, [&](media::Muxer& w) { return w.write_sample(track, bytes, info->presentation_time_us, info->flags); });
+}
+int64_t AA_SYSV mux_track_count(NativeMuxer* m) {
+  std::lock_guard<std::mutex> guard(m->lock);
+  return m->muxer->track_count();
+}
+MediaFormat* AA_SYSV mux_track_format(NativeMuxer* m, size_t track) {
+  std::lock_guard<std::mutex> guard(m->lock);
+  const media::Format* f = m->muxer->track_format(track);
+  return f ? from_container(*f) : nullptr;
+}
 
 // --- Symbols --------------------------------------------------------------------------------------
 
@@ -1275,16 +1358,16 @@ const std::unordered_map<std::string_view, void*>& symbols() {
         {"AMediaExtractor_getSampleCryptoInfo", addr(&ex_none)},
 
         {"AMediaMuxer_new", addr(&mux_new)},
-        {"AMediaMuxer_append", addr(&mux_new)},
+        {"AMediaMuxer_append", addr(&mux_append)},
         {"AMediaMuxer_delete", addr(&mux_delete)},
-        {"AMediaMuxer_setLocation", addr(&mux_fails)},
-        {"AMediaMuxer_setOrientationHint", addr(&mux_fails)},
+        {"AMediaMuxer_setLocation", addr(&mux_location)},
+        {"AMediaMuxer_setOrientationHint", addr(&mux_orientation)},
         {"AMediaMuxer_addTrack", addr(&mux_add_track)},
-        {"AMediaMuxer_start", addr(&mux_fails)},
-        {"AMediaMuxer_stop", addr(&mux_fails)},
-        {"AMediaMuxer_writeSampleData", addr(&mux_fails)},
+        {"AMediaMuxer_start", addr(&mux_start)},
+        {"AMediaMuxer_stop", addr(&mux_stop)},
+        {"AMediaMuxer_writeSampleData", addr(&mux_write)},
         {"AMediaMuxer_getTrackCount", addr(&mux_track_count)},
-        {"AMediaMuxer_getTrackFormat", addr(&ex_none)},
+        {"AMediaMuxer_getTrackFormat", addr(&mux_track_format)},
     };
     for (Key& k : g_keys) t->emplace(k.symbol, &k.value);
     return t;

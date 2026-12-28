@@ -2,6 +2,7 @@
 // android.media natives.
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "dex-engine/native_registry.h"
 #include "dex-engine/runtime.h"
@@ -18,6 +19,9 @@ std::shared_ptr<media::ByteSource> file_source(int32_t own_fd, int64_t offset, i
 std::shared_ptr<media::ByteSource> data_source_copy(rt::Runtime& rt, rt::Handle source);
 void close_data_source(rt::Runtime& rt, rt::Handle source);
 
+// The bytes of a ByteBuffer from its position to its limit (a csd-N value of a MediaFormat).
+std::vector<uint8_t> byte_buffer_bytes(rt::Runtime& rt, rt::Handle buffer);
+
 // MediaPlayer with its player in this process (framework_media_player.cpp): WAV, Ogg Vorbis, MP3, AAC,
 // and MP4 with its pictures.
 void register_framework_media_player(rt::NativeRegistry& r);
@@ -30,6 +34,9 @@ void register_framework_media_extractor(rt::NativeRegistry& r);
 
 // MediaMetadataRetriever on media_retriever.h (framework_media_retriever.cpp).
 void register_framework_media_retriever(rt::NativeRegistry& r);
+
+// MediaMuxer on media_muxer.h (framework_media_muxer.cpp).
+void register_framework_media_muxer(rt::NativeRegistry& r);
 
 // ImageReader on image_queue.h (framework_image_reader.cpp).
 void register_framework_image_reader(rt::NativeRegistry& r);

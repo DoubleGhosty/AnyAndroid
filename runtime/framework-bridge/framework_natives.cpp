@@ -1297,6 +1297,7 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_framework_media_codec(r);
   register_framework_media_extractor(r);
   register_framework_media_retriever(r);
+  register_framework_media_muxer(r);
   register_framework_image_reader(r);
   register_framework_image_writer(r);
   register_framework_audio_record(r);
