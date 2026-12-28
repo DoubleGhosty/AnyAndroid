@@ -1,17 +1,29 @@
 package aa.host.webkit;
 
 import android.webkit.CookieManager;
+import android.webkit.GeolocationPermissions;
+import android.webkit.ServiceWorkerController;
+import android.webkit.TokenBindingService;
+import android.webkit.TracingController;
 import android.webkit.ValueCallback;
+import android.webkit.WebIconDatabase;
+import android.webkit.WebStorage;
 import android.webkit.WebView;
+import android.webkit.WebViewDatabase;
 import android.webkit.WebViewFactoryProvider;
 import android.webkit.WebViewProvider;
 
 /**
  * The application's WebViewFactoryProvider (WebViewFactory.sProviderInstance): its WebViews are
- * WebView2 instances (ADR-010). Its static part (WebView's static methods) too. What it leaves
- * out (geolocation, web storage, service workers, tracing) answers null, logged once.
+ * WebView2 instances (ADR-010). Its static part (WebView's static methods) too.
  */
 public final class HostFactoryProvider implements WebViewFactoryProvider, WebViewFactoryProvider.Statics {
+  static final HostWebData.Database database = new HostWebData.Database();
+  private final HostWebData.Geolocation geolocation = new HostWebData.Geolocation();
+  private final HostWebData.ServiceWorkers serviceWorkers = new HostWebData.ServiceWorkers();
+  private final HostWebData.Tracing tracing = new HostWebData.Tracing();
+  private final HostWebData.Icons icons = new HostWebData.Icons();
+  private final HostWebStorage storage = new HostWebStorage();
   private HostCookieManager cookies;
 
   /** WebViewFactory.CHROMIUM_WEBVIEW_FACTORY_METHOD, called once per process. */
@@ -31,6 +43,35 @@ public final class HostFactoryProvider implements WebViewFactoryProvider, WebVie
   public synchronized CookieManager getCookieManager() {
     if (cookies == null) cookies = new HostCookieManager();
     return cookies;
+  }
+
+  public WebStorage getWebStorage() {
+    return storage;
+  }
+
+  public WebViewDatabase getWebViewDatabase(android.content.Context context) {
+    return database;
+  }
+
+  public GeolocationPermissions getGeolocationPermissions() {
+    return geolocation;
+  }
+
+  public ServiceWorkerController getServiceWorkerController() {
+    return serviceWorkers;
+  }
+
+  public TracingController getTracingController() {
+    return tracing;
+  }
+
+  public WebIconDatabase getWebIconDatabase() {
+    return icons;
+  }
+
+  /** None, as Chromium's WebViewChromiumFactoryProvider. */
+  public TokenBindingService getTokenBindingService() {
+    return null;
   }
 
   public ClassLoader getWebViewClassLoader() {

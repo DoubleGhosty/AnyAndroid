@@ -28,6 +28,7 @@
 #include <atomic>
 #include <cstdio>
 #include <thread>
+#include <utility>
 
 #include "aa_webview2_uuids.h"
 #include "common/log.h"
@@ -107,6 +108,9 @@ void apply_settings(int32_t, const Settings&) {}
 void evaluate(int32_t, const std::string&, int64_t) {}
 void add_interface(int32_t, const std::string&, const std::vector<std::string>&) {}
 void remove_interface(int32_t, const std::string&) {}
+void add_start_script(int32_t, int64_t, const std::string&) {}
+void remove_start_script(int32_t, int64_t) {}
+void post_message(int32_t, int64_t, const std::string&) {}
 void reply_call(int64_t, bool, const std::string&) {}
 void decide_navigation(int64_t, bool) {}
 void touch(int32_t, int32_t, float, float) {}
@@ -116,6 +120,8 @@ bool copy_frame(int32_t, std::vector<uint32_t>&, int32_t&, int32_t&) { return fa
 std::string get_cookies(const std::string&, int32_t) { return {}; }
 void set_cookie(const std::string&, const std::string&) {}
 void remove_all_cookies() {}
+void clear_storage(const std::string&) {}
+std::string storage_usage(const std::string&, int32_t) { return {}; }
 
 #else
 
@@ -353,7 +359,11 @@ struct View {
   Settings settings;
   int app_navigations = 0;  // navigations started by the application (no shouldOverrideUrlLoading)
   std::map<std::string, std::vector<std::string>> interfaces;
-  std::wstring interface_script;  // id of the script of the interfaces
+  int64_t interface_script = 0;  // the start script of the interfaces
+  std::map<int64_t, std::wstring> start_scripts;  // number -> WebView2's id, empty until it answers
+  // The documents shown now, by number, and their frame (null: the main one).
+  std::map<int64_t, ICoreWebView2Frame2*> documents;
+  int64_t main_document = 0;
   Bridge* bridge = nullptr;
   // loadDataWithBaseURL with an http(s) base: the document served for that URL, once.
   std::string source;  // the main frame's URL at the last SourceChanged
@@ -573,11 +583,36 @@ class Bridge final : public IDispatch {
   int32_t view_;
 };
 
+// Scripts run at the start of the documents (AddScriptToExecuteOnDocumentCreated).
+void add_script(View& v, int64_t number, const std::string& code) {
+  v.start_scripts[number].clear();
+  int32_t id = v.id;
+  v.web->AddScriptToExecuteOnDocumentCreated(widen(code).c_str(),
+      handler<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler, HRESULT, LPCWSTR>(
+          [id, number](HRESULT r, LPCWSTR script_id) -> HRESULT {
+            View* view = find_view(id);
+            if (!view || FAILED(r) || !script_id) return S_OK;
+            auto it = view->start_scripts.find(number);
+            if (it != view->start_scripts.end()) {
+              it->second = script_id;
+            } else {  // removed before this answer
+              view->web->RemoveScriptToExecuteOnDocumentCreated(script_id);
+            }
+            return S_OK;
+          }));
+}
+
+void remove_script(View& v, int64_t number) {
+  auto it = v.start_scripts.find(number);
+  if (it == v.start_scripts.end()) return;
+  if (!it->second.empty()) v.web->RemoveScriptToExecuteOnDocumentCreated(it->second.c_str());
+  v.start_scripts.erase(it);
+}
+
+int64_t g_next_interface_script = -1;  // the caller's numbers are positive
+
 void update_interfaces(View& v) {
-  if (!v.interface_script.empty()) {
-    v.web->RemoveScriptToExecuteOnDocumentCreated(v.interface_script.c_str());
-    v.interface_script.clear();
-  }
+  remove_script(v, v.interface_script);
   if (v.interfaces.empty()) return;
   std::string defs = "{";
   for (const auto& [name, methods] : v.interfaces) {
@@ -598,14 +633,36 @@ void update_interfaces(View& v) {
       "if(r.e!==undefined)throw new Error(r.e);return r.v;};}"
       "for(var n in defs){var o={};defs[n].forEach(function(m){o[m]=mk(n,m);});"
       "Object.defineProperty(window,n,{value:o,configurable:true,writable:true});}}catch(e){}})();";
-  int32_t id = v.id;
-  v.web->AddScriptToExecuteOnDocumentCreated(widen(script).c_str(),
-      handler<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler, HRESULT, LPCWSTR>(
-          [id](HRESULT r, LPCWSTR script_id) -> HRESULT {
-            View* view = find_view(id);
-            if (view && SUCCEEDED(r) && script_id) view->interface_script = script_id;
-            return S_OK;
-          }));
+  v.interface_script = g_next_interface_script--;
+  add_script(v, v.interface_script, script);
+}
+
+// --- Messages of the documents -----------------------------------------------------------------
+
+// A message names the document it comes from, so that an answer never reaches the one that replaced
+// it in the same frame, maybe of another origin.
+int64_t g_next_document = 1;
+
+void drop_document(View& v, int64_t document) {
+  auto it = v.documents.find(document);
+  if (it == v.documents.end()) return;
+  if (it->second) it->second->Release();
+  v.documents.erase(it);
+}
+
+void new_document(View& v, int64_t& current, ICoreWebView2Frame2* frame) {
+  drop_document(v, current);
+  current = g_next_document++;
+  if (frame) frame->AddRef();
+  v.documents[current] = frame;
+}
+
+void push_message(int32_t view, int64_t document, bool main, ICoreWebView2WebMessageReceivedEventArgs* args) {
+  LPWSTR source = nullptr, json = nullptr;
+  args->get_Source(&source);
+  args->get_WebMessageAsJson(&json);
+  std::string url = take(source);
+  push_event(view, EventKind::kWebMessage, document, url, main ? "main" : "", take(json));
 }
 
 // --- Navigation decisions ----------------------------------------------------------------------
@@ -615,6 +672,43 @@ std::mutex g_decisions_lock;
 std::map<int64_t, bool> g_decisions;  // navigation -> cancel
 int64_t g_next_navigation = 1;
 
+// The documents of a frame and their messages.
+void watch_documents(View& v, ICoreWebView2Frame* frame) {
+  ICoreWebView2Frame2* frame2 = nullptr;
+  if (FAILED(frame->QueryInterface(__uuidof(ICoreWebView2Frame2), reinterpret_cast<void**>(&frame2)))) return;
+  int32_t id = v.id;
+  auto current = std::make_shared<int64_t>(0);
+  new_document(v, *current, frame2);
+  EventRegistrationToken token;
+  frame2->add_ContentLoading(
+      handler<ICoreWebView2FrameContentLoadingEventHandler, ICoreWebView2Frame*, ICoreWebView2ContentLoadingEventArgs*>(
+          [id, current](ICoreWebView2Frame* sender, ICoreWebView2ContentLoadingEventArgs*) -> HRESULT {
+            View* view = find_view(id);
+            ICoreWebView2Frame2* same = nullptr;
+            if (view && SUCCEEDED(sender->QueryInterface(__uuidof(ICoreWebView2Frame2), reinterpret_cast<void**>(&same)))) {
+              new_document(*view, *current, same);
+              release(same);
+            }
+            return S_OK;
+          }),
+      &token);
+  frame2->add_WebMessageReceived(
+      handler<ICoreWebView2FrameWebMessageReceivedEventHandler, ICoreWebView2Frame*,
+              ICoreWebView2WebMessageReceivedEventArgs*>(
+          [id, current](ICoreWebView2Frame*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+            push_message(id, *current, false, args);
+            return S_OK;
+          }),
+      &token);
+  frame2->add_Destroyed(handler<ICoreWebView2FrameDestroyedEventHandler, ICoreWebView2Frame*, IUnknown*>(
+                            [id, current](ICoreWebView2Frame*, IUnknown*) -> HRESULT {
+                              if (View* view = find_view(id)) drop_document(*view, *current);
+                              return S_OK;
+                            }),
+                        &token);
+  release(frame2);
+}
+
 // The host object in a frame (and, through FrameCreated of ICoreWebView2Frame7, its children).
 void add_bridge_to_frame(View& v, ICoreWebView2Frame* frame) {
   VARIANT var;
@@ -623,6 +717,7 @@ void add_bridge_to_frame(View& v, ICoreWebView2Frame* frame) {
   var.pdispVal = v.bridge;
   LPCWSTR origins[] = {L"*"};
   frame->AddHostObjectToScriptWithOrigins(L"aaBridge", &var, 1, origins);
+  watch_documents(v, frame);
   ICoreWebView2Frame7* frame7 = nullptr;
   if (SUCCEEDED(frame->QueryInterface(__uuidof(ICoreWebView2Frame7), reinterpret_cast<void**>(&frame7)))) {
     int32_t id = v.id;
@@ -719,7 +814,15 @@ void setup_view(View& v) {
           [id](ICoreWebView2* web, ICoreWebView2ContentLoadingEventArgs*) -> HRESULT {
             LPWSTR src = nullptr;
             web->get_Source(&src);
+            if (View* view = find_view(id)) new_document(*view, view->main_document, nullptr);
             push_event(id, EventKind::kPageStarted, 0, take(src));
+            return S_OK;
+          }),
+      &token);
+  v.web->add_WebMessageReceived(
+      handler<ICoreWebView2WebMessageReceivedEventHandler, ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs*>(
+          [id](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+            if (View* view = find_view(id)) push_message(id, view->main_document, true, args);
             return S_OK;
           }),
       &token);
@@ -844,8 +947,19 @@ void setup_view(View& v) {
   if (SUCCEEDED(v.web->QueryInterface(__uuidof(ICoreWebView2_4), reinterpret_cast<void**>(&web4)))) {
     web4->add_DownloadStarting(
         handler<ICoreWebView2DownloadStartingEventHandler, ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs*>(
-            [](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args) -> HRESULT {
+            [id](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args) -> HRESULT {
               args->put_Cancel(TRUE);  // a download goes through DownloadListener, not to the host
+              args->put_Handled(TRUE);  // nor through the browser's own window
+              ICoreWebView2DownloadOperation* download = nullptr;
+              if (FAILED(args->get_DownloadOperation(&download)) || !download) return S_OK;
+              LPWSTR url = nullptr, disposition = nullptr, mime = nullptr;
+              INT64 size = -1;
+              download->get_Uri(&url);
+              download->get_ContentDisposition(&disposition);
+              download->get_MimeType(&mime);
+              download->get_TotalBytesToReceive(&size);
+              push_event(id, EventKind::kDownload, size, take(url), take(disposition), take(mime));
+              release(download);
               return S_OK;
             }),
         &token);
@@ -883,6 +997,8 @@ void setup_view(View& v) {
   }
   devtools(v, "Runtime.enable", "{}");
   devtools(v, "Emulation.setTouchEmulationEnabled", "{\"enabled\":true,\"maxTouchPoints\":5}");
+  // Android's pages have no scrollbar of their own beside them: the View draws one over the page.
+  devtools(v, "Emulation.setScrollbarsHidden", "{\"hidden\":true}");
   v.bridge = new Bridge(v.id);
   VARIANT var;
   VariantInit(&var);
@@ -962,6 +1078,7 @@ void create_view(View& v) {
 }
 
 void destroy_view(View& v) {
+  while (!v.documents.empty()) drop_document(v, v.documents.begin()->first);
   if (v.controller) v.controller->Close();
   release(v.web);
   release(v.controller);
@@ -988,11 +1105,36 @@ void thread_main(std::promise<void>* started) {
   }
 }
 
-// The cookie manager needs a view: the first one, or a hidden one of its own.
-int32_t g_cookie_view = 0;
+// Cookies and storage are the profile's, but need a view: the first one, or a hidden one of its own.
+int32_t g_profile_view = 0;
+
+void with_profile(std::function<void(View&)> run) {
+  post_task([run] {
+    for (auto& [id, v] : g_views) {
+      if (v->ready) {
+        run(*v);
+        return;
+      }
+    }
+    if (!g_profile_view) {
+      g_profile_view = g_next_view++;
+      auto v = std::make_unique<View>();
+      v->id = g_profile_view;
+      View& ref = *v;
+      g_views[g_profile_view] = std::move(v);
+      create_view(ref);
+    }
+    View* v = find_view(g_profile_view);
+    if (v && v->ready) {
+      run(*v);
+    } else if (v) {
+      v->pending.push_back(run);
+    }
+  });
+}
 
 void with_cookies(std::function<void(ICoreWebView2CookieManager*)> fn) {
-  auto run = [fn](View& v) {
+  with_profile([fn](View& v) {
     ICoreWebView2_2* web2 = nullptr;
     ICoreWebView2CookieManager* cm = nullptr;
     if (SUCCEEDED(v.web->QueryInterface(__uuidof(ICoreWebView2_2), reinterpret_cast<void**>(&web2)))) {
@@ -1001,30 +1143,50 @@ void with_cookies(std::function<void(ICoreWebView2CookieManager*)> fn) {
     }
     fn(cm);
     release(cm);
-  };
-  post_task([run] {
-    for (auto& [id, v] : g_views) {
-      if (v->ready) {
-        run(*v);
-        return;
-      }
-    }
-    if (!g_cookie_view) {
-      g_cookie_view = g_next_view++;
-      auto v = std::make_unique<View>();
-      v->id = g_cookie_view;
-      View& ref = *v;
-      g_views[g_cookie_view] = std::move(v);
-      create_view(ref);
-    }
-    View* v = find_view(g_cookie_view);
-    if (v && v->ready) {
-      run(*v);
-    } else if (v) {
-      v->pending.push_back(run);
-    }
   });
 }
+
+// A clearing of the storage in progress, until WebView2 calls its completion handler (or drops it uncalled: it keeps the
+// called ones a long time). The usage is asked after it, as Android's quota manager does one then the other: read
+// meanwhile, the old figure would stay in WebView2's cache.
+int32_t g_clearings = 0;
+std::vector<std::function<void()>> g_after_clearings;
+
+struct Clearing {
+  bool ended = false;
+  Clearing() { ++g_clearings; }
+  ~Clearing() { end(); }
+  void end() {
+    if (std::exchange(ended, true) || --g_clearings) return;
+    std::vector<std::function<void()>> waiting;
+    waiting.swap(g_after_clearings);
+    for (auto& run : waiting) run();
+  }
+  Clearing(const Clearing&) = delete;
+  Clearing& operator=(const Clearing&) = delete;
+};
+
+// The answer of WebView2 a caller waits for, on another thread than WebView2's.
+struct Answer {
+  std::mutex lock;
+  std::condition_variable changed;
+  bool given = false;
+  std::string text;
+
+  void give(std::string s) {
+    {
+      std::lock_guard<std::mutex> guard(lock);
+      given = true;
+      text = std::move(s);
+    }
+    changed.notify_all();
+  }
+  std::string wait(int32_t timeout_ms) {
+    std::unique_lock<std::mutex> guard(lock);
+    changed.wait_for(guard, std::chrono::milliseconds(timeout_ms), [&] { return given; });
+    return text;
+  }
+};
 
 }  // namespace
 
@@ -1204,6 +1366,28 @@ void remove_interface(int32_t view, const std::string& name) {
   });
 }
 
+void add_start_script(int32_t view, int64_t script, const std::string& code) {
+  on_view(view, [script, code](View& v) { add_script(v, script, code); });
+}
+
+void remove_start_script(int32_t view, int64_t script) {
+  on_view(view, [script](View& v) { remove_script(v, script); });
+}
+
+void post_message(int32_t view, int64_t document, const std::string& json) {
+  on_view(view, [document, json](View& v) {
+    auto it = v.documents.find(document);
+    if (it == v.documents.end()) return;
+    std::wstring message = widen(json);
+    if (it->second) {
+      it->second->PostWebMessageAsJson(message.c_str());
+    } else {
+      v.web->PostWebMessageAsJson(message.c_str());
+    }
+    activity(v);
+  });
+}
+
 void reply_call(int64_t call, bool ok, const std::string& value) {
   {
     std::lock_guard<std::mutex> guard(g_calls_lock);
@@ -1267,20 +1451,11 @@ bool copy_frame(int32_t view, std::vector<uint32_t>& pixels, int32_t& width, int
 }
 
 std::string get_cookies(const std::string& url, int32_t timeout_ms) {
-  auto state = std::make_shared<std::pair<std::mutex, std::condition_variable>>();
-  auto result = std::make_shared<std::pair<bool, std::string>>(false, std::string());
-  with_cookies([url, state, result](ICoreWebView2CookieManager* cm) {
-    auto finish = [state, result](std::string s) {
-      {
-        std::lock_guard<std::mutex> guard(state->first);
-        result->first = true;
-        result->second = std::move(s);
-      }
-      state->second.notify_all();
-    };
+  auto answer = std::make_shared<Answer>();
+  with_cookies([url, answer](ICoreWebView2CookieManager* cm) {
     if (!cm || FAILED(cm->GetCookies(widen(url).c_str(),
                    handler<ICoreWebView2GetCookiesCompletedHandler, HRESULT, ICoreWebView2CookieList*>(
-                       [finish](HRESULT r, ICoreWebView2CookieList* list) -> HRESULT {
+                       [answer](HRESULT r, ICoreWebView2CookieList* list) -> HRESULT {
                          std::string out;
                          UINT n = 0;
                          if (SUCCEEDED(r) && list) list->get_Count(&n);
@@ -1294,15 +1469,13 @@ std::string get_cookies(const std::string& url, int32_t timeout_ms) {
                            out += take(name) + "=" + take(value);
                            c->Release();
                          }
-                         finish(out);
+                         answer->give(out);
                          return S_OK;
                        })))) {
-      finish({});
+      answer->give({});
     }
   });
-  std::unique_lock<std::mutex> lock(state->first);
-  state->second.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] { return result->first; });
-  return result->second;
+  return answer->wait(timeout_ms);
 }
 
 void set_cookie(const std::string& url, const std::string& cookie) {
@@ -1366,6 +1539,62 @@ void remove_all_cookies() {
   with_cookies([](ICoreWebView2CookieManager* cm) {
     if (cm) cm->DeleteAllCookies();
   });
+}
+
+void clear_storage(const std::string& origin) {
+  with_profile([origin](View& v) {
+    auto clearing = std::make_shared<Clearing>();
+    if (!origin.empty()) {
+      const std::string params = "{\"origin\":" + json_quote(origin) + ",\"storageTypes\":\"indexeddb,local_storage,websql\"}";
+      v.web->CallDevToolsProtocolMethod(L"Storage.clearDataForOrigin", widen(params).c_str(),
+          handler<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, HRESULT, LPCWSTR>(
+              [clearing](HRESULT, LPCWSTR) -> HRESULT {
+                clearing->end();
+                return S_OK;
+              }));
+      return;
+    }
+    ICoreWebView2_13* web13 = nullptr;
+    ICoreWebView2Profile* profile = nullptr;
+    ICoreWebView2Profile2* profile2 = nullptr;
+    if (SUCCEEDED(v.web->QueryInterface(__uuidof(ICoreWebView2_13), reinterpret_cast<void**>(&web13)))) web13->get_Profile(&profile);
+    if (profile && SUCCEEDED(profile->QueryInterface(__uuidof(ICoreWebView2Profile2), reinterpret_cast<void**>(&profile2)))) {
+      profile2->ClearBrowsingData(COREWEBVIEW2_BROWSING_DATA_KINDS_INDEXED_DB | COREWEBVIEW2_BROWSING_DATA_KINDS_LOCAL_STORAGE |
+                                      COREWEBVIEW2_BROWSING_DATA_KINDS_WEB_SQL,
+                                  handler<ICoreWebView2ClearBrowsingDataCompletedHandler, HRESULT>(
+                                      [clearing](HRESULT) -> HRESULT {
+                                        clearing->end();
+                                        return S_OK;
+                                      }));
+    }
+    release(profile2);
+    release(profile);
+    release(web13);
+  });
+}
+
+std::string storage_usage(const std::string& origin, int32_t timeout_ms) {
+  auto answer = std::make_shared<Answer>();
+  auto ask = [origin, answer] {
+    with_profile([origin, answer](View& v) {
+      if (FAILED(v.web->CallDevToolsProtocolMethod(L"Storage.getUsageAndQuota", widen("{\"origin\":" + json_quote(origin) + "}").c_str(),
+              handler<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, HRESULT, LPCWSTR>(
+                  [answer](HRESULT r, LPCWSTR json) -> HRESULT {
+                    answer->give(SUCCEEDED(r) && json ? narrow(json) : "");
+                    return S_OK;
+                  })))) {
+        answer->give({});
+      }
+    });
+  };
+  with_profile([ask](View&) {
+    if (g_clearings) {
+      g_after_clearings.push_back(ask);
+    } else {
+      ask();
+    }
+  });
+  return answer->wait(timeout_ms);
 }
 
 #endif  // _WIN32

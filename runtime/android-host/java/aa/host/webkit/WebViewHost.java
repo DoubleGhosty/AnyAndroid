@@ -29,6 +29,8 @@ public final class WebViewHost {
   static final int CONSOLE = 11;
   static final int PROGRESS = 12;
   static final int FAILED = 13;
+  static final int DOWNLOAD = 14;
+  static final int WEB_MESSAGE = 15;
 
   private static final Map<Integer, HostWebView> views = new HashMap<>();
   private static boolean checked;
@@ -76,6 +78,11 @@ public final class WebViewHost {
         + browserVersion() + " Mobile Safari/537.36";
   }
 
+  /** Where Chromium answers what no WebView of its own asked. */
+  static void onMain(Runnable r) {
+    new android.os.Handler(android.os.Looper.getMainLooper()).post(r);
+  }
+
   static synchronized void register(HostWebView view) {
     views.put(view.id, view);
     if (dispatcher == null) {
@@ -115,7 +122,7 @@ public final class WebViewHost {
           break;
         default:
           if (v != null) {
-            v.post(() -> v.onEvent(kind, arg, e[3], e[4]));
+            v.post(() -> v.onEvent(kind, arg, e[3], e[4], e[5]));
           } else if (kind == SHOULD_OVERRIDE) {
             nativeDecideNavigation(arg, false);
           }
@@ -175,6 +182,9 @@ public final class WebViewHost {
   static native void nativeEvaluate(int view, String script, long callback);
   static native void nativeAddInterface(int view, String name, String[] methods);
   static native void nativeRemoveInterface(int view, String name);
+  static native void nativeAddStartScript(int view, long script, String code);
+  static native void nativeRemoveStartScript(int view, long script);
+  static native void nativePostMessage(int view, long document, String json);
   static native void nativeReplyCall(long call, boolean ok, String value);
   static native void nativeDecideNavigation(long navigation, boolean cancel);
   static native void nativeTouch(int view, int action, float x, float y);
@@ -184,5 +194,7 @@ public final class WebViewHost {
   static native String nativeGetCookies(String url);
   static native void nativeSetCookie(String url, String cookie);
   static native void nativeRemoveAllCookies();
+  static native void nativeClearStorage(String origin);
+  static native String nativeStorageUsage(String origin);
   static native String[] nativeNextEvent(int timeoutMs);
 }

@@ -70,6 +70,7 @@ aa_sample(jobs-demo)
 aa_sample(resources-demo)
 aa_sample(net-demo)
 aa_sample(permission-demo)
+aa_sample(webkit-demo)
 # A native library of a sample, <name>.so for lib/<abi>, built by clang and lld for
 # <arch>-linux-android26 without the NDK, against empty stand-ins of the platform libraries it names
 # (LIBS) so that its DT_NEEDED has them. Built as the NDK builds: -fstack-protector-strong (bionic's

@@ -1584,7 +1584,21 @@ quit"
           MATCH "suffixe accepté, agent true, fournisseur HostFactoryProvider, ensuite Can't set data directory suffix: WebView already initialized ; Can't disable WebView: WebView already initialized"
           ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --probe aa.host.WebViewSetupProbe)
-        set_tests_properties(e2e-process-webview-setup PROPERTIES ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
+        # What a page keeps on the device: WebStorage's usage and quota, an origin cleared, then all of them (the cookie
+        # stays); postVisualStateCallback; a download told to the DownloadListener; the provider's other objects.
+        aa_e2e(process-webview-storage CODE 0
+          MATCH "page : origine : \"https://exemple.test\"\npage : rempli : 1, localStorage 1, cookie \"c=1\"\npage : prête à dessiner : 7\npage : espace pris : true\npage : espace permis : true\npage : origines : {}\npage : autre origine effacée : localStorage 1, true\npage : tout effacé : localStorage 0, bases 0, espace rendu true, cookie \"c=1\"\npage : téléchargement : data:application/octet-stream.base64,AAECAw==, application/octet-stream, agent de la page true\npage : identifiants : \\[nom, secret\\] true, puis null, formulaires false\npage : position : \\[https://exemple.test\\], false\npage : service workers : -1 true false, trace false"
+          ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --probe aa.host.WebStorageProbe)
+        # androidx.webkit (SupportLibrary), reached as WebViewCompat does by an application that carries its interfaces:
+        # message listeners by origin, in the page and in a frame of another origin, answers to the right document alone,
+        # a message forged by a page refused, scripts at the start of the documents.
+        aa_e2e(process-webview-support CODE 0
+          MATCH "page : fonctions : \\[WEB_MESSAGE_LISTENER, DOCUMENT_START_SCRIPT:1\\]\npage : refus : jsObjectName canal was already added. . allowedOriginRules exemple.test is invalid . allowedOriginRules https://\\* is invalid . allowedOriginRules https://a.\\*.test is invalid . jsObjectName shouldn't be null or empty string\npage : au début : \"1 object undefined undefined undefined\"\npage : message : « un « texte »\n2 » de http://127.0.0.1:PORT, principale true, vue true, ports 0\npage : réponse : \"réponse .\"1.\"[|]réponse .\"1.\"\"\npage : second : « encore » de http://127.0.0.1:PORT, principale true, vue true, ports 0\npage : même page : true\npage : autre type : \"TypeError\"\npage : origine refusée : true\npage : cadre : « 1 undefined 1 » de http://localhost:PORT, principale false, vue true, ports 0\npage : réponse du cadre : « reçu au cadre » de http://localhost:PORT, principale false, vue true, ports 0\npage : page principale : \"réponse .\"1.\"[|]undefined\"\npage : page suivante : \" object undefined undefined undefined\"\npage : message de b : « page b » de http://127.0.0.1:PORT, principale true, vue true, ports 0\npage : réponses : \"à b\""
+          ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/webkit-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.webkit --probe aa.host.WebSupportProbe)
+        set_tests_properties(e2e-process-webview-setup e2e-process-webview-storage e2e-process-webview-support
+          PROPERTIES ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
         set_tests_properties(e2e-process-webview-page e2e-process-webview-input PROPERTIES
           FIXTURES_REQUIRED gsi-apps ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
         # ADR-011 P4: on a device with the WebView, the provider of the ":remote" process asks

@@ -6,6 +6,8 @@ public abstract class Uri {
   }
 
   public abstract String getScheme();
+  public abstract String getHost();
+  public abstract int getPort();
 
   public abstract String getAuthority();
 

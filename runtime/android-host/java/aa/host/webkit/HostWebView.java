@@ -11,6 +11,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -54,12 +55,15 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
   private HostWebSettings settings;
   private WebViewClient client;
   private WebChromeClient chrome;
+  private DownloadListener downloads;
   private String url, originalUrl, title;
   private int progress;
   private boolean canGoBack, canGoForward, destroyed;
   private final Map<String, Object> interfaces = new HashMap<>();
   private final Map<Long, ValueCallback<String>> evaluations = new HashMap<>();
   private long nextEvaluation = 1;
+  private final List<Runnable> awaitingFrame = new ArrayList<>();
+  private SupportLibrary.Page supportLibrary;
   private Bitmap bitmap;
   private boolean frameReady;
   private int background = 0xFFFFFFFF;
@@ -174,6 +178,24 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
     if (!destroyed) WebViewHost.nativeRemoveInterface(id, name);
   }
 
+  /** What androidx.webkit adds to this view. */
+  synchronized SupportLibrary.Page supportLibrary() {
+    if (supportLibrary == null) supportLibrary = new SupportLibrary.Page(this);
+    return supportLibrary;
+  }
+
+  void addStartScript(long script, String code) {
+    if (!destroyed) WebViewHost.nativeAddStartScript(id, script, code);
+  }
+
+  void removeStartScript(long script) {
+    if (!destroyed) WebViewHost.nativeRemoveStartScript(id, script);
+  }
+
+  void postMessage(long document, String json) {
+    if (!destroyed) WebViewHost.nativePostMessage(id, document, json);
+  }
+
   public void setWebViewClient(WebViewClient client) {
     this.client = client;
   }
@@ -188,6 +210,24 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
 
   public WebChromeClient getWebChromeClient() {
     return chrome;
+  }
+
+  public void setDownloadListener(DownloadListener listener) {
+    downloads = listener;
+  }
+
+  /**
+   * "Once the current state of the page is ready to be drawn": with the first image made after its
+   * scripts ran, or a little later when that image is the one already shown.
+   */
+  public void insertVisualStateCallback(long requestId, WebView.VisualStateCallback callback) {
+    evaluateJavaScript("0", ignored -> {
+      Runnable complete = () -> callback.onComplete(requestId);
+      awaitingFrame.add(complete);
+      handler.postDelayed(() -> {
+        if (awaitingFrame.remove(complete)) complete.run();
+      }, 400);
+    });
   }
 
   public String getUrl() {
@@ -247,6 +287,14 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
     WebViewHost.nativeDestroy(id);
   }
 
+  public void setHttpAuthUsernamePassword(String host, String realm, String username, String password) {
+    HostFactoryProvider.database.setHttpAuthUsernamePassword(host, realm, username, password);
+  }
+
+  public String[] getHttpAuthUsernamePassword(String host, String realm) {
+    return HostFactoryProvider.database.getHttpAuthUsernamePassword(host, realm);
+  }
+
   public void clearHistory() {}
 
   public void clearCache(boolean includeDiskFiles) {}
@@ -291,7 +339,7 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
 
   // --- Events of WebView2 (the WebView's thread) ---
 
-  void onEvent(int kind, long arg, String a, String b) {
+  void onEvent(int kind, long arg, String a, String b, String c) {
     if (destroyed) {
       if (kind == WebViewHost.SHOULD_OVERRIDE) WebViewHost.nativeDecideNavigation(arg, false);
       return;
@@ -340,6 +388,15 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
       case WebViewHost.FRAME:
         frameReady = true;
         webView.invalidate();
+        List<Runnable> waiting = new ArrayList<>(awaitingFrame);
+        awaitingFrame.clear();
+        for (Runnable r : waiting) r.run();
+        break;
+      case WebViewHost.DOWNLOAD:
+        if (downloads != null) downloads.onDownloadStart(a, settings.getUserAgentString(), b, c, arg);
+        break;
+      case WebViewHost.WEB_MESSAGE:
+        if (supportLibrary != null) supportLibrary.onMessage(arg, a, b.equals("main"), c);
         break;
       case WebViewHost.PROGRESS:
         progress = (int) arg;

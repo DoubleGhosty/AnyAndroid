@@ -8,6 +8,13 @@ import android.view.WindowInsets;
 
 // Declaration of the framework class for javac only (see ../../../README.md).
 public class WebView extends ViewGroup {
+  public abstract static class VisualStateCallback {
+    public VisualStateCallback() {}
+    public abstract void onComplete(long requestId);
+  }
+  public WebViewProvider getWebViewProvider() {
+    throw new RuntimeException("stub");
+  }
   public class PrivateAccess {
     public void setMeasuredDimension(int measuredWidth, int measuredHeight) {
       throw new RuntimeException("stub");

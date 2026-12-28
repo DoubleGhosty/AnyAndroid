@@ -1,6 +1,6 @@
 // Natives of aa.host.webkit.WebViewHost: the application's WebViewFactoryProvider (host DEX)
 // over the WebView2 host of runtime/webview (ADR-010). Every call only queues work for the
-// WebView2 thread, except nativeGetCookies and nativeNextEvent, which wait with the GIL released.
+// WebView2 thread, except nativeGetCookies, nativeStorageUsage and nativeNextEvent, which wait with the GIL released.
 #include <atomic>
 #include <cstring>
 
@@ -128,6 +128,18 @@ void register_android_webkit(rt::NativeRegistry& r) {
     webview::remove_interface(a.i32(0), utf8(rt, a.h(1)));
     return 0;
   });
+  r.bind(c, "nativeAddStartScript", "(IJLjava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    webview::add_start_script(a.i32(0), a.i64(1), utf8(rt, a.h(3)));
+    return 0;
+  });
+  r.bind(c, "nativeRemoveStartScript", "(IJ)V", [](Runtime&, NativeArgs& a) -> uint64_t {
+    webview::remove_start_script(a.i32(0), a.i64(1));
+    return 0;
+  });
+  r.bind(c, "nativePostMessage", "(IJLjava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    webview::post_message(a.i32(0), a.i64(1), utf8(rt, a.h(3)));
+    return 0;
+  });
   r.bind(c, "nativeReplyCall", "(JZLjava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     webview::reply_call(a.i64(0), a.z(2), utf8(rt, a.h(3)));
     return 0;
@@ -174,6 +186,16 @@ void register_android_webkit(rt::NativeRegistry& r) {
   r.bind(c, "nativeRemoveAllCookies", "()V", [](Runtime&, NativeArgs&) -> uint64_t {
     webview::remove_all_cookies();
     return 0;
+  });
+  // The storage of an origin, or of all for null.
+  r.bind(c, "nativeClearStorage", "(Ljava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    webview::clear_storage(a.h(0) ? utf8(rt, a.h(0)) : std::string());
+    return 0;
+  });
+  r.bind(c, "nativeStorageUsage", "(Ljava/lang/String;)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::string origin = utf8(rt, a.h(0)), out;
+    rt.run_blocking([&] { out = webview::storage_usage(origin, 10000); });
+    return out.empty() ? kNull : rt.new_string_utf8(out);
   });
   // The next event, {view, kind, id, a, b, c}, or null after timeoutMs.
   r.bind(c, "nativeNextEvent", "(I)[Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {

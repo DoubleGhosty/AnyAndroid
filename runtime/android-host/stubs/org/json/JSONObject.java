@@ -15,6 +15,12 @@ public class JSONObject {
   public org.json.JSONArray optJSONArray(String name) {
     throw new RuntimeException("stub");
   }
+  public long optLong(String name) {
+    throw new RuntimeException("stub");
+  }
+  public String getString(String name) throws JSONException {
+    throw new RuntimeException("stub");
+  }
   public String optString(String name) {
     throw new RuntimeException("stub");
   }

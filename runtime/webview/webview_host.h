@@ -29,6 +29,8 @@ enum class EventKind : int32_t {
   kConsole = 11,          // a: level; b: message
   kProgress = 12,         // id: 0 to 100
   kFailed = 13,           // the instance could not be created; a: reason
+  kDownload = 14,         // a download the page asked for, refused here; id: its size or -1; a: url; b: Content-Disposition; c: MIME type
+  kWebMessage = 15,       // chrome.webview.postMessage; id: the document (post_message); a: its URL; b: "main" or ""; c: JSON
 };
 
 struct Event {
@@ -70,6 +72,12 @@ void evaluate(int32_t view, const std::string& script, int64_t callback);
 // An object of the page's window named `name`, whose `methods` call kJsCall synchronously.
 void add_interface(int32_t view, const std::string& name, const std::vector<std::string>& methods);
 void remove_interface(int32_t view, const std::string& name);
+// A script run at the start of every document of the view made from now on, frames included, before
+// the page's own; `script` is the caller's number for it.
+void add_start_script(int32_t view, int64_t script, const std::string& code);
+void remove_start_script(int32_t view, int64_t script);
+// Posts a message to the document a kWebMessage came from, if it is still the one shown.
+void post_message(int32_t view, int64_t document, const std::string& json);
 // Answer of a kJsCall: the JSON value returned, or the message of an exception when !ok.
 void reply_call(int64_t call, bool ok, const std::string& value);
 void decide_navigation(int64_t navigation, bool cancel);
@@ -87,6 +95,13 @@ bool copy_frame(int32_t view, std::vector<uint32_t>& pixels, int32_t& width, int
 std::string get_cookies(const std::string& url, int32_t timeout_ms);
 void set_cookie(const std::string& url, const std::string& cookie);
 void remove_all_cookies();
+
+// The storage of the pages (WebStorage): IndexedDB, localStorage and Web SQL, of an origin
+// ("https://example.com") or, when it is empty, of all. Cookies and the cache stay.
+void clear_storage(const std::string& origin);
+// What an origin uses and may use, the JSON of DevTools' Storage.getUsageAndQuota; empty without an
+// answer in timeout_ms.
+std::string storage_usage(const std::string& origin, int32_t timeout_ms);
 
 // Waits at most timeout_ms for the next event; false on timeout or when `stop` becomes true.
 bool next_event(Event& out, int32_t timeout_ms, const bool* stop);
