@@ -130,6 +130,9 @@ function(aa_e2e name)
     list(APPEND defs -DGOLDEN=${E}/expected/${T_GOLDEN})
   endif()
   if(T_UNORDERED)
+    if(T_UNORDERED MATCHES "^\\^")  # run_check.cmake looks for it inside the output, whose start alone ^ finds
+      message(FATAL_ERROR "${name} : UNORDERED ne peut pas commencer par ^")
+    endif()
     list(APPEND defs "-DUNORDERED=${T_UNORDERED}")
   endif()
   if(T_MATCH)
@@ -914,7 +917,7 @@ if(AA_LIBCORE_DIR)
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.ClipboardProbe)
       # G5: the operation of a runtime permission (AppOpsProbe): the camera's follows the permission granted and
       # revoked, is allowed in front only, five seconds after the application has left; its watcher is told.
-      aa_e2e(process-app-ops CODE 0 GOLDEN process-app-ops.txt UNORDERED "^(cycle|activité|tâche)"
+      aa_e2e(process-app-ops CODE 0 GOLDEN process-app-ops.txt UNORDERED "(cycle : |activité au|tâche passée)"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.AppOpsProbe)
       # The routes and the players of the sound (MediaRouterProbe): MediaRouter and MediaRouter2 find the
