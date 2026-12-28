@@ -1460,6 +1460,27 @@ std::shared_ptr<ImageConsumer> native_surface_consumer(int64_t handle) {
   return s && s->queue ? s->queue->consumer : nullptr;
 }
 
+bool native_surface_defaults(int64_t handle, QueueDefaults& defaults, uint64_t* queue) {
+  auto s = surfaces().get(handle);
+  if (!s || !s->queue) return false;
+  if (queue) *queue = uint64_t(uintptr_t(s->queue.get()));
+  std::shared_ptr<ImageConsumer> consumer;
+  {
+    std::lock_guard<std::mutex> guard(s->queue->lock);
+    consumer = s->queue->consumer;
+    // A window's (BLASTBufferQueue): GRALLOC_USAGE_HW_COMPOSER | HW_TEXTURE, and two buffers at SurfaceFlinger's.
+    if (!consumer) {
+      const int32_t format = s->queue->format;  // convertBufferFormat: TRANSLUCENT, TRANSPARENT and OPAQUE are no buffer's
+      defaults = {format == -3 || format == -2 ? 1u : format == -1 ? 2u : uint32_t(format), 0, 0x900, 2};
+    }
+  }
+  if (!consumer) return true;
+  int32_t width = 0, height = 0;
+  if (!consumer->default_size(width, height)) return false;
+  defaults = consumer->defaults();
+  return true;
+}
+
 std::function<void(Runtime&)> post_native_surface_frame(int64_t handle, std::shared_ptr<PixelBuffer> pixels,
                                                         int32_t width, int32_t height) {
   auto s = surfaces().get(handle);

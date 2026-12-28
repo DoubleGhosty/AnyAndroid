@@ -1,0 +1,14 @@
+format de la surface : 64x48, 3 image(s), format 0x23, tampons 0x23, espace 0x8c20000
+format et taille demandés : 32x16, 1 image(s), format 0x4, tampons 0x4, espace 0x0 ; 64x48, 2 image(s), format 0x1, tampons 0x1, espace 0x8810000, usage 33
+RGBA_8888 : 64x48, format 0x1 [4/256, 12288] ; lue : format 0x1, même tampon true, 12288 octets dont 0 faux
+RGB_565 : 64x48, format 0x4 [2/128, 6144] ; lue : format 0x4, même tampon true, 6144 octets dont 0 faux
+YUV_420_888 : 64x48, format 0x23 [1/64, 3072] [1/32, 768] [1/32, 768] ; lue : format 0x23, même tampon true, 3072 octets dont 0 faux, 768 octets dont 0 faux, 768 octets dont 0 faux
+RGBA_8888 lue en YUV_420_888 : 64x48, format 0x1 [4/256, 12288] ; lue : format 0x23, même tampon false, 4c, 55, ff
+heure, cadre et couleurs : Rect(0, 0 - 64, 48), daté à l'envoi, barrière false ; lue Rect(8, 4 - 40, 28), 32x24, heure 123456789, espace 0x8810000 ; suivante Rect(0, 0 - 64, 48), datée true
+d'un lecteur à l'autre : rendue : IllegalStateException ; reçue : 64x48, format 0x1, heure 77, même tampon true, 0x4030201, suivante neuve true
+d'un lecteur PRIVATE à l'autre : rendue : IllegalStateException ; reçue : 64x48, format 0x22, heure 77, même tampon true, suivante neuve true
+PRIVATE vers RGBA_8888 : rendue : IllegalStateException ; reçue : 64x48, format 0x1, heure 77, même tampon true, suivante neuve true
+places : deuxième : IllegalStateException, annulée puis reprise : true, IllegalArgumentException, envoyée : IllegalStateException, troisième après le lecteur : true
+places rendues : avant 0, une 1, détachée 1
+lecteur fermé : envoyer : IllegalStateException ; prendre : IllegalStateException ; nouvel écrivain : IllegalArgumentException ; image : IllegalStateException ; surface libérée : IllegalArgumentException
+arguments refusés : IllegalArgumentException ; IllegalArgumentException ; IllegalArgumentException ; trop d'images : RuntimeException ; PRIVATE vers RGBA demandé : IllegalStateException ; d'un autre écrivain : IllegalArgumentException

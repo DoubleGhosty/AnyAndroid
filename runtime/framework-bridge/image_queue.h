@@ -2,9 +2,10 @@
 // The queue of images behind AImageReader (native_image_reader.cpp) and android.media.ImageReader
 // (framework_image_reader.cpp): what a BufferItemConsumer is to both on Android.
 //
-// The producers here (EGL, Canvas, video) all give RGBA images (QueuedImage): one becomes a buffer of the reader's
+// EGL, Canvas and video give RGBA images (QueuedImage): one becomes a buffer of the reader's
 // format when it is taken, so that those nobody takes cost nothing. As with a BufferQueue, a buffer comes back once its
-// image is released: an application that keeps an EGLImage per buffer finds the same few again.
+// image is released: an application that keeps an EGLImage per buffer finds the same few again. ImageWriter has buffers
+// of its own (LentBuffer): one of the reader's format is given as it is, and goes back to the writer.
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -36,9 +37,11 @@ uint32_t public_format(uint32_t hal, int32_t data_space);     // mapHalFormatDat
 // An image taken from the queue: a BufferItem.
 struct TakenImage {
   std::shared_ptr<HardwareBuffer> buffer;  // null once released
-  int32_t width = 0, height = 0;
+  std::shared_ptr<LentBuffer> lent;        // whose it is, null for one of the queue's
+  int32_t width = 0, height = 0;           // of the crop when there is one
   int64_t timestamp = 0;
-  int32_t data_space = 0, transform = 0;
+  int32_t data_space = 0, transform = 0, scaling_mode = 0;
+  CropRect crop;
 };
 
 enum class Taken { kImage, kNothing, kTooMany, kFailed };
@@ -52,6 +55,9 @@ struct ImageQueue : ImageConsumer {
   int32_t window_format() override;
   std::function<void(rt::Runtime&)> queue_image(QueuedImage image) override;
   bool has_room(int64_t nanos) override;
+  QueueDefaults defaults() override { return {hal, space, usage, max_images}; }
+  // A PRIVATE reader takes them all.
+  bool takes_buffer(uint32_t format) override { return format == hal || hal == kBufferImplementationDefined; }
 
   // --- The application's side, with the lock ---
   Taken take(TakenImage& image);
@@ -83,5 +89,8 @@ struct ImageQueue : ImageConsumer {
   std::deque<QueuedImage> queue_;
   std::vector<std::shared_ptr<HardwareBuffer>> free_;  // the first given back first
 };
+
+// The buffer of an image of android.media.ImageReader (Image.getNativeContext), null when it is none.
+std::shared_ptr<HardwareBuffer> reader_image_buffer(int64_t image);
 
 }  // namespace aa::bridge

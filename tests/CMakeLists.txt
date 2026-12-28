@@ -648,10 +648,12 @@ if(AA_LIBCORE_DIR)
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.SurfaceTextureProbe)
       set_tests_properties(e2e-process-surface-texture PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # Surfaces made from a SurfaceControl (SurfaceControlProbe), under a SurfaceView's own (blue): a layer drawn
-      # red, resized by a transaction then drawn green, one drawn yellow over it, one drawn white then removed.
+      # red, resized by a transaction then drawn green, one drawn yellow over it, one drawn white then removed, one filled
+      # by an ImageWriter (magenta), whose image of another size is refused.
       aa_e2e(process-surface-control CODE 0
-        MATCH "surfaces de couches : 300x200 100x100 300x200 puis 500x200, copie valide true, producteur retenu true puis false.*après destroy : false, l'autre surface de la couche true"
+        MATCH "ImageWriter vers une fenêtre : 3000200 puis 2000100.*surfaces de couches : 300x200 100x100 300x200 puis 500x200, copie valide true, producteur retenu true puis false.*après destroy : false, l'autre surface de la couche true"
         FRAME 1080x1920 "110,360,#00FF00" "590,540,#00FF00" "200,450,#FFFF00" "90,360,#0000FF" "610,540,#0000FF" "200,800,#0000FF"
+              "110,1160,#FF00FF" "390,1340,#FF00FF" "410,1200,#0000FF"
         ARGS exec --input "after-frames 1\nsleep 3000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
              --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.SurfaceControlProbe)
@@ -764,6 +766,11 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-image-reader CODE 0 GOLDEN host-image-reader.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/hello-dex.apk aa.host.ImageReaderProbe)
+      # ImageWriter (ImageWriterProbe): images filled by the application, read by an ImageReader in the same buffers, and
+      # an image passed on from one reader to another; the free places, what is told of them, and a reader gone.
+      aa_e2e(host-image-writer CODE 0 GOLDEN host-image-writer.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/hello-dex.apk aa.host.ImageWriterProbe)
       # MediaMetadataRetriever and ThumbnailUtils (RetrieverProbe), from platform-demo: the tags and covers of a video
       # and of a song whose texts are in an old encoding, a descriptor with an offset, a MediaDataSource, the
       # errors; then the pictures by time, by number, scaled, in RGB_565, turned as the file says (skipped without

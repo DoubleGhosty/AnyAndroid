@@ -74,7 +74,7 @@ size_t ImageQueue::room() const { return size_t(std::max(max_images, 2)); }
 
 std::function<void(rt::Runtime&)> ImageQueue::queue_image(QueuedImage image) {
   std::lock_guard<std::mutex> guard(lock);
-  if (!open || !image.pixels || image.width <= 0 || image.height <= 0) return nullptr;
+  if (!open || (!image.pixels && !image.lent) || image.width <= 0 || image.height <= 0) return nullptr;
   // A producer that does not wait for room sees its last image replaced: nobody is told (onFrameReplaced).
   if (queue_.size() >= room() && queue_.back().droppable) {
     queue_.back() = std::move(image);
@@ -92,9 +92,21 @@ bool ImageQueue::has_room(int64_t nanos) {
 Taken ImageQueue::take(TakenImage& image) {
   if (taken_count >= max_images) return Taken::kTooMany;
   if (queue_.empty()) return Taken::kNothing;
-  const QueuedImage from = std::move(queue_.front());
+  QueuedImage from = std::move(queue_.front());
   queue_.pop_front();
   changed_.notify_all();
+  image.width = from.width, image.height = from.height;
+  image.timestamp = from.timestamp, image.transform = int32_t(from.transform), image.scaling_mode = from.scaling_mode;
+  if (!from.pixels) {
+    if (!from.lent->buffer) return Taken::kFailed;
+    image.crop = from.crop;
+    if (!image.crop.empty()) image.width = image.crop.right - image.crop.left, image.height = image.crop.bottom - image.crop.top;
+    image.data_space = from.data_space ? from.data_space : space;
+    image.buffer = from.lent->buffer;
+    image.lent = std::move(from.lent);
+    ++taken_count;
+    return Taken::kImage;
+  }
   auto buffer = take_buffer(uint32_t(from.width), uint32_t(from.height));
   if (!buffer) return Taken::kFailed;
   {
@@ -105,8 +117,6 @@ Taken ImageQueue::take(TakenImage& image) {
       return Taken::kFailed;
     }
   }
-  image.width = from.width, image.height = from.height;
-  image.timestamp = from.timestamp, image.transform = int32_t(from.transform);
   image.data_space = buffer->layout.yuv ? kDataSpaceJfif : from.data_space ? from.data_space : space;  // what the pixels were written as
   buffer->data_space = image.data_space;
   image.buffer = std::move(buffer);
@@ -134,13 +144,16 @@ std::shared_ptr<HardwareBuffer> ImageQueue::take_buffer(uint32_t w, uint32_t h) 
 
 void ImageQueue::release(TakenImage& image) {
   if (!image.buffer) return;
-  if (open) free_.push_back(std::move(image.buffer));
+  if (open && !image.lent) free_.push_back(std::move(image.buffer));
   image.buffer = nullptr;
+  image.lent = nullptr;
   --taken_count;
 }
 
 void ImageQueue::detach(TakenImage& image) {
   if (!image.buffer) return;
+  if (image.lent) image.lent->buffer = nullptr;  // its producer has a free place, without a buffer
+  image.lent = nullptr;
   removed(std::move(image.buffer));
   image.buffer = nullptr;
   --taken_count;

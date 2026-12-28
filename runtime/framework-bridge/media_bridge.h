@@ -33,6 +33,8 @@ void register_framework_media_retriever(rt::NativeRegistry& r);
 
 // ImageReader on image_queue.h (framework_image_reader.cpp).
 void register_framework_image_reader(rt::NativeRegistry& r);
+// ImageWriter, and SurfaceUtils of camera2 (framework_image_writer.cpp).
+void register_framework_image_writer(rt::NativeRegistry& r);
 
 // AudioTrack on the output of audio_flinger.h (framework_audio_track.cpp).
 void register_framework_audio_record(rt::NativeRegistry& r);

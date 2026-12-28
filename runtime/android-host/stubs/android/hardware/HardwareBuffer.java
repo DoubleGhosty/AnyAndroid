@@ -6,6 +6,10 @@ public final class HardwareBuffer implements AutoCloseable {
     throw new RuntimeException("stub");
   }
 
+  public long getId() {
+    throw new RuntimeException("stub");
+  }
+
   public int getWidth() {
     throw new RuntimeException("stub");
   }

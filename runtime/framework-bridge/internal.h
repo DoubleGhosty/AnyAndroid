@@ -22,6 +22,8 @@ struct ResConfig;
 
 namespace aa::bridge {
 
+struct HardwareBuffer;  // hardware_buffer.h
+
 template <typename P>
 P& peer_or_throw(rt::Runtime& rt, rt::Handle h, const char* what) {
   rt::Object& o = rt.nonnull(h, what);
@@ -234,14 +236,37 @@ void release_native_surface(int64_t handle);
 // Another Surface of the same buffer queue (Surface(IGraphicBufferProducer)), 0 if there is none.
 int64_t another_native_surface(int64_t handle);
 
+// A buffer of the producer's (ImageWriter) that goes with an image: the producer has it back once the last holder of the
+// image lets it go, which the destructor tells it. That may be on any thread and with the consumer's lock: the
+// destructor calls no consumer. A consumer that keeps the buffer for itself (detachBuffer) takes `buffer` out first.
+struct LentBuffer {
+  virtual ~LentBuffer() = default;
+  std::shared_ptr<HardwareBuffer> buffer;
+};
+struct CropRect {
+  int32_t left = 0, top = 0, right = 0, bottom = 0;
+  bool empty() const { return right <= left || bottom <= top; }
+};
 // An image queued to a consumer that is not a window: a BufferItem.
 struct QueuedImage {
-  std::shared_ptr<PixelBuffer> pixels;  // RGBA bytes, top row first; not written to any more
+  // RGBA bytes, top row first; not written to any more. Null when the image is the lent buffer itself, for a consumer
+  // that takes_buffer().
+  std::shared_ptr<PixelBuffer> pixels;
+  std::shared_ptr<LentBuffer> lent;
   int32_t width = 0, height = 0;
+  CropRect crop;            // the part to show, with a lent buffer; empty: all of it
+  int32_t scaling_mode = 0;  // NATIVE_WINDOW_SCALING_MODE_*
   int64_t timestamp = 0;   // nanoseconds: the producer's, or when it was queued
   uint32_t transform = 0;  // NATIVE_WINDOW_TRANSFORM_*, for whoever shows it
   int32_t data_space = 0;  // android_dataspace, 0 when the producer gives none
   bool droppable = true;   // replaced by the next image when that one comes before it was taken
+};
+// What a producer reads of a queue (IGraphicBufferProducer::query, getConsumerUsage).
+struct QueueDefaults {
+  uint32_t format = 1;        // NATIVE_WINDOW_FORMAT: AHARDWAREBUFFER_FORMAT_*
+  int32_t data_space = 0;     // NATIVE_WINDOW_DEFAULT_DATASPACE
+  uint64_t usage = 0x100;     // the consumer's: GRALLOC_USAGE_HW_TEXTURE
+  int32_t undequeued = 1;     // NATIVE_WINDOW_MIN_UNDEQUEUED_BUFFERS: what the consumer may hold
 };
 // The consumer of a queue whose images no window shows (SurfaceTexture, framework_surface_texture.cpp).
 // Any thread may call it, with or without the runtime's lock.
@@ -253,6 +278,9 @@ class ImageConsumer {
   virtual bool default_size(int32_t& width, int32_t& height) = 0;
   // setDefaultBufferFormat, among those a window can have: AHARDWAREBUFFER_FORMAT_*.
   virtual int32_t window_format() { return 1; }  // RGBA_8888, a BufferQueue's default
+  virtual QueueDefaults defaults() { return {}; }
+  // Whether an image may be a lent buffer of this format, rather than RGBA pixels.
+  virtual bool takes_buffer(uint32_t) { return false; }
   // What it returns, when it is not empty, is to be called once with the runtime's lock.
   virtual std::function<void(rt::Runtime&)> queue_image(QueuedImage image) = 0;
   // Whether an image that must not be dropped can be queued now, after waiting at most `nanos`;
@@ -263,6 +291,9 @@ class ImageConsumer {
 // null for a window's.
 int64_t consumer_surface(std::shared_ptr<ImageConsumer> consumer);
 std::shared_ptr<ImageConsumer> native_surface_consumer(int64_t handle);
+// What a producer reads of any Surface, a window's too; false when it is gone, or nobody consumes any more. `queue`: the
+// same number for all the Surfaces of a queue.
+bool native_surface_defaults(int64_t handle, QueueDefaults& defaults, uint64_t* queue = nullptr);
 // The Surface's native object an ANativeWindow draws into, and the runtime native code draws for
 // (gles_native.cpp).
 int64_t native_window_surface(void* window);

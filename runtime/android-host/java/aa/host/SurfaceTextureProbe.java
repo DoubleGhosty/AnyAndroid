@@ -2,7 +2,10 @@ package aa.host;
 
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
+import android.media.Image;
+import android.media.ImageWriter;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
 import android.opengl.EGL14;
@@ -18,7 +21,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * android.graphics.SurfaceTexture with each kind of producer (e2e process-surface-texture), in
- * platform-demo's process: a Canvas, OpenGL ES through an EGL window surface, and a video decoder.
+ * platform-demo's process: a Canvas, OpenGL ES through an EGL window surface, an ImageWriter, and a video decoder.
  * Its images are drawn as GL_TEXTURE_EXTERNAL_OES through its transform into a pbuffer, whose four
  * quadrants are read back (top left, top right, bottom left, bottom right). Also: when
  * onFrameAvailable is called, the images replaced while they wait, the timestamps, the OpenGL state
@@ -136,6 +139,7 @@ public final class SurfaceTextureProbe {
     int es2 = OffscreenGl.program(false), es3 = OffscreenGl.program(true);
     canvas(gl, es2);
     openGl(gl, es3);
+    written(gl, es2);
     errors(gl);
     if (VideoClip.decoderAvailable()) {
       video(gl, es2, 0);
@@ -215,6 +219,49 @@ public final class SurfaceTextureProbe {
     System.out.println("détachée : texture gardée " + kept + ", deux fois " + twice + ", rattachée " + gl.draw(program, transform(texture))
         + ", deux fois " + thrown(() -> texture.attachToGLContext(second)));
     EGL14.eglDestroySurface(gl.display, window);
+    texture.release();
+  }
+
+  /** Images of an ImageWriter: RGBA quadrants, whole then the right half alone, and one of YUV planes. */
+  private static void written(OffscreenGl gl, int program) throws Exception {
+    SurfaceTexture texture = new SurfaceTexture(OffscreenGl.texture());
+    Listener listener = Listener.on(texture);
+    texture.setDefaultBufferSize(16, 16);
+    Surface surface = new Surface(texture);
+    StringBuilder line = new StringBuilder("ImageWriter :");
+    try (ImageWriter writer = ImageWriter.newInstance(surface, 1)) {
+      line.append(" format 0x").append(Integer.toHexString(writer.getFormat())).append(' ').append(writer.getWidth()).append('x').append(writer.getHeight());
+      for (int i = 0; i < 2; ++i) {
+        Image image = writer.dequeueInputImage();
+        Image.Plane plane = image.getPlanes()[0];
+        for (int y = 0; y < 16; ++y) {
+          for (int x = 0; x < 16; ++x) {
+            int argb = COLORS[y / 8 * 2 + x / 8];
+            plane.getBuffer().putInt(y * plane.getRowStride() + x * 4, argb & 0xFF00FF00 | argb << 16 & 0xFF0000 | argb >> 16 & 0xFF);
+          }
+        }
+        image.setTimestamp(1000 + i);
+        if (i == 1) image.setCropRect(new Rect(8, 0, 16, 16));
+        writer.queueInputImage(image);
+        listener.await(i + 1);
+        texture.updateTexImage();
+        line.append(i == 0 ? ", image " : ", moitié droite ").append(gl.draw(program, transform(texture))).append(" heure ").append(texture.getTimestamp());
+      }
+    }
+    try (ImageWriter writer = ImageWriter.newInstance(surface, 1, 0x23 /* YUV_420_888 */)) {
+      Image image = writer.dequeueInputImage();
+      int[] red = {0x4C, 0x55, 0xFF};
+      for (int p = 0; p < 3; ++p) {
+        java.nio.ByteBuffer b = image.getPlanes()[p].getBuffer();
+        for (int i = 0; i < b.capacity(); ++i) b.put(i, (byte) red[p]);
+      }
+      writer.queueInputImage(image);
+      listener.await(3);
+      texture.updateTexImage();
+      line.append(", YUV ").append(gl.draw(program, transform(texture)).substring(0, 8));
+    }
+    System.out.println(line);
+    surface.release();
     texture.release();
   }
 

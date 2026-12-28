@@ -3,6 +3,8 @@ package aa.host;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.media.Image;
+import android.media.ImageWriter;
 import android.view.Surface;
 import android.view.SurfaceControl;
 import android.view.SurfaceHolder;
@@ -13,7 +15,8 @@ import android.view.View;
  * Surfaces made from a SurfaceControl, as a video player keeps its pictures from one view to the next (e2e
  * process-surface-control, in platform-demo's process): under a SurfaceView's own surface (blue), one layer drawn
  * red, made wider by a transaction then drawn green, one drawn yellow over it, and one drawn white whose surface is
- * destroyed and layer removed. A layer's surface is one whatever the number of Surface objects.
+ * destroyed and layer removed; one more is filled by an ImageWriter. A layer's surface is one whatever the number of
+ * Surface objects.
  */
 public final class SurfaceControlProbe implements SurfaceHolder.Callback {
   private final SurfaceView view;
@@ -43,9 +46,26 @@ public final class SurfaceControlProbe implements SurfaceHolder.Callback {
     return new SurfaceControl.Builder().setName(name).setParent(view.getSurfaceControl()).setBufferSize(width, height).build();
   }
 
+  /** An image of one colour (R, G, B and A bytes) for a window, of its size or not; the writer's width and height as one number. */
+  private static long write(Surface surface, int width, int height, int abgr) {
+    try (ImageWriter writer = width == 0 ? ImageWriter.newInstance(surface, 1) : ImageWriter.newInstance(surface, 1, 1 /* RGBA_8888 */, width, height)) {
+      Image image = writer.dequeueInputImage();
+      java.nio.ByteBuffer b = image.getPlanes()[0].getBuffer();
+      for (int i = 0; i + 4 <= b.capacity(); i += 4) b.putInt(i, abgr);
+      writer.queueInputImage(image);
+      return writer.getWidth() * 10000L + writer.getHeight();
+    }
+  }
+
   @Override
   public void surfaceCreated(SurfaceHolder holder) {
     fill(holder.getSurface(), 0xFF0000FF);
+    SurfaceControl written = layer("écrite", 300, 200);
+    Surface images = new Surface(written);
+    new SurfaceControl.Transaction().setVisibility(written, true).setLayer(written, 1).setPosition(written, 100, 1000).apply();
+    long size = write(images, 0, 0, 0xFFFF00FF);
+    // Of another size than the window's: it is not shown.
+    System.out.println("ImageWriter vers une fenêtre : " + size + " puis " + write(images, 200, 100, 0xFF00FFFF));
     SurfaceControl first = layer("première", 300, 200), over = layer("dessus", 100, 100), removed = layer("retirée", 300, 200);
     Surface surface = new Surface(first), again = new Surface(first), top = new Surface(over), last = new Surface(removed);
     new SurfaceControl.Transaction()
