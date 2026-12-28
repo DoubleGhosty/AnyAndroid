@@ -36,6 +36,7 @@ add_executable(aa_unit_tests
   unit/test_native_audio.cpp
   unit/test_native_buffers.cpp
   unit/test_native_images.cpp
+  unit/test_native_families.cpp
   unit/test_elf.cpp
   unit/test_elf_tls.cpp
   unit/test_bionic.cpp)
@@ -1085,6 +1086,20 @@ if(AA_LIBCORE_DIR)
           ARGS exec --input "wait-pixel 950 1450 #FFFF00 60000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
                --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativeimages)
+      endforeach()
+      # The fonts of libandroid (samples/native-system): those of ASystemFontIterator are those of
+      # SystemFonts.getAvailableFonts(), and each opens; the one of a text, by AFontMatcher. Green: all of them agree.
+      set(native_system_apks native-system)
+      if(AA_ARM64)
+        list(APPEND native_system_apks native-system-arm64)
+      endif()
+      foreach(apk ${native_system_apks})
+        aa_e2e(process-${apk} CODE 0 MATCH "activité au premier plan"
+          ERROR_MATCH "I/native-system: polices : les mêmes que Java 1, toutes ouvertes 1, plus de 100 1.*I/native-system: sans-serif 400 0, U.0041 : Roboto-Regular.ttf no 0, 400 0 wdth=100000, 2 sur 3.*I/native-system: sans-serif 700 1, U.0041 : Roboto-Regular.ttf no 0, 400 0 wdth=100000, 2 sur 2.*I/native-system: serif 700 1, U.0041 : NotoSerif-BoldItalic.ttf no 0, 700 1, 2 sur 2.*I/native-system: monospace 400 0, U.0041 : DroidSansMono.ttf no 0, 400 0, 2 sur 2.*I/native-system: inconnue 400 0, U.0041 : Roboto-Regular.ttf no 0, 400 0 wdth=100000, 2 sur 2.*I/native-system: sans-serif 400 0, U.3042 : NotoSansCJK-Regular.ttc no 0, 400 0, 2 sur 2.*I/native-system: sans-serif 400 0, U.4E9C : NotoSansCJK-Regular.ttc no 1, 400 0, 1 sur 1.*I/native-system: sans-serif 400 0, U.D83D : NotoColorEmoji.ttf no 0, 400 0, 2 sur 2.*I/native-system: sans-serif 400 0, U.0628 : NotoNaskhArabicUI-Regular.ttf no 0, 400 0, 1 sur 1"
+          FRAME 1080x1920 "500,900,#00FF00"
+          ARGS exec --input "wait-pixel 500 900 #00FF00 60000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+               --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativesystem)
       endforeach()
       # android.app.NativeActivity (GL3; samples/native-activity): an application without Java
       # code, whose own thread polls its looper (ALooper_pollOnce) for the commands of the

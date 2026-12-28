@@ -29,6 +29,7 @@
 #include "common/text.h"
 #include "framework-bridge/handles.h"
 #include "framework-bridge/native_memory.h"
+#include "framework-bridge/native_symbols.h"
 #include "framework-bridge/skia_bridge.h"
 #include "text/font_collection.h"
 #include "text/locale.h"
@@ -292,6 +293,42 @@ std::shared_ptr<const Collection> with_variation(const Collection& c, const text
   return out;
 }
 
+// minikin's SystemFonts::getFontSet: the fonts of each family of the font map, the families in the order of their
+// registration (there, that of an unordered set). On a device, a process has registered the typefaces of the shared
+// memory of FontManagerService by then (Typeface.setSystemFontMap). Here it has loaded those of the system's files,
+// which only loadNativeSystemFonts registers: the first caller asks for it.
+std::vector<std::shared_ptr<const Font>> system_font_set(Runtime& rt) {
+  std::vector<std::shared_ptr<const Collection>> collections;
+  bool loaded;
+  {
+    std::lock_guard<std::mutex> guard(tables().lock);
+    loaded = !tables().font_map.empty() || !tables().default_typeface;
+  }
+  if (!loaded) rt.call_static("Landroid/graphics/Typeface;", "loadNativeSystemFonts", "()V", {});
+  {
+    std::lock_guard<std::mutex> guard(tables().lock);
+    collections = tables().font_map;
+  }
+  std::vector<std::shared_ptr<const Font>> fonts;
+  std::set<const Family*> seen;
+  for (const auto& collection : collections) {
+    for (const auto& family : collection->families) {
+      if (seen.insert(family.get()).second) fonts.insert(fonts.end(), family->fonts.begin(), family->fonts.end());
+    }
+  }
+  return fonts;
+}
+
+// minikin's getLocaleString of the font's list; none for the empty list.
+std::optional<std::string> locale_string(const Font& font) {
+  const uint32_t id = font.engine->locale_list_id();
+  if (id == text::kEmptyLocaleListId) return std::nullopt;
+  const text::LocaleList& locales = text::locale_list(id);
+  std::string out;
+  for (size_t i = 0; i < locales.size(); ++i) out += (i ? "," : "") + locales[i].str();
+  return out;
+}
+
 void register_fonts(rt::NativeRegistry& r) {
   const char* fb = "Landroid/graphics/fonts/Font$Builder;";
   r.bind(fb, "nInitBuilder", "()J", [](Runtime&, NativeArgs&) -> uint64_t {
@@ -351,12 +388,22 @@ void register_fonts(rt::NativeRegistry& r) {
   r.bind(fo, "nCloneFont", "(J)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     return uint64_t(tables().fonts.add(get(rt, tables().fonts, a.i64(0), "Font")));
   });
+  // Font.getAvailableFonts, of SystemFonts.getAvailableFonts.
+  r.bind(fo, "nGetAvailableFontSet", "()[J", [](Runtime& rt, NativeArgs&) -> uint64_t {
+    std::vector<int64_t> handles;
+    for (auto& font : system_font_set(rt)) handles.push_back(tables().fonts.add(std::move(font)));
+    const Handle h = rt.new_array("[J", int32_t(handles.size()));
+    if (!handles.empty()) std::memcpy(rt.array(h, "long[]").data.data(), handles.data(), handles.size() * sizeof(int64_t));
+    return rt::ret_obj(h);
+  });
   r.bind(fo, "nGetFontPath", "(J)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto f = get(rt, tables().fonts, a.i64(0), "Font");
     return f->data->path.empty() ? kNull : rt::ret_obj(rt.new_string_utf8(f->data->path));
   });
   r.bind(fo, "nGetLocaleList", "(J)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    return rt::ret_obj(rt.new_string(get(rt, tables().fonts, a.i64(0), "Font")->locales));
+    ensure_text_services(rt);
+    const std::string tags = locale_string(*get(rt, tables().fonts, a.i64(0), "Font")).value_or("");
+    return tags.empty() ? kNull : rt::ret_obj(rt.new_string_utf8(tags));
   });
   r.bind(fo, "nGetIndex", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     return rt::ret_int(get(rt, tables().fonts, a.i64(0), "Font")->ttc_index);
@@ -653,6 +700,67 @@ int64_t font_handle_from_engine(rt::Runtime&, const std::shared_ptr<const text::
   f->data = std::move(d);
   tables().engine_to_font[engine_font.get()] = f;
   return tables().fonts.add(f);
+}
+
+namespace {
+// The bridge's font of an engine font, or of the one it was made from by variation settings; under tables().lock.
+std::shared_ptr<const Font> font_of(const text::Font* engine) {
+  for (; engine; engine = engine->parent().get()) {
+    if (const auto it = tables().engine_to_font.find(engine); it != tables().engine_to_font.end()) return it->second;
+  }
+  return nullptr;
+}
+
+NativeFont described(const text::Font& engine, const Font& font) {
+  NativeFont f;
+  f.path = font.data->path;
+  f.weight = engine.style().weight;
+  f.italic = engine.style().italic;
+  f.index = uint32_t(std::max(0, font.ttc_index));
+  for (const text::Variation& v : text::sorted_variations(engine.variations())) f.axes.emplace_back(v.tag, v.value);
+  return f;
+}
+}  // namespace
+
+std::vector<NativeFont> native_system_fonts(rt::Runtime& rt) {
+  std::vector<NativeFont> fonts;
+  std::set<std::string> paths;
+  ensure_text_services(rt);
+  for (const auto& font : system_font_set(rt)) {
+    NativeFont f = described(*font->engine, *font);
+    f.locale = locale_string(*font);
+    // A file seldom comes twice: only then are the fonts compared.
+    if (paths.insert(f.path).second || std::find(fonts.begin(), fonts.end(), f) == fonts.end()) fonts.push_back(std::move(f));
+  }
+  return fonts;
+}
+
+std::optional<NativeFont> match_native_font(rt::Runtime& rt, const FontQuery& query, uint32_t& run_end) {
+  const std::u16string name = text::utf8_to_utf16(query.family);
+  std::shared_ptr<const Collection> collection;
+  {
+    std::lock_guard<std::mutex> guard(tables().lock);
+    for (const auto& [family, c] : tables().generic_families) {
+      if (family == name) collection = c;
+    }
+    if (!collection && tables().default_typeface) collection = tables().default_typeface->collection;
+  }
+  if (!collection || !collection->engine) return std::nullopt;
+  ensure_text_services(rt);
+  uint32_t locales = query.locales.empty() ? text::kEmptyLocaleListId : text::locale_list_id(query.locales);
+  if (!text::locale_list_id_valid(locales)) locales = text::kEmptyLocaleListId;
+  const text::FontStyle style{query.weight, query.italic};
+  const auto runs = collection->engine->itemize(query.text, style, locales,
+                                                query.compact ? text::FamilyVariant::kCompact : text::FamilyVariant::kDefault, 1);
+  // Android reads the first run of an empty text, which has none: the family's own font here.
+  const text::FakedFont found =
+      runs.empty() ? collection->engine->base_font_faked(style) : collection->engine->best_font(query.text, runs[0], style, {});
+  run_end = runs.empty() ? 0 : uint32_t(runs[0].end);
+  if (!found.font) return std::nullopt;
+  std::lock_guard<std::mutex> guard(tables().lock);
+  const std::shared_ptr<const Font> font = font_of(found.font.get());
+  if (!font) return std::nullopt;
+  return described(*found.font, *font);
 }
 
 int64_t font_clone_handle(rt::Runtime& rt, int64_t font_handle) {

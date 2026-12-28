@@ -9,8 +9,10 @@
 // already loaded (the application's lib/<abi>), not among /system's libraries.
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -33,11 +35,14 @@
 #include "framework-bridge/hardware_buffer.h"
 #include "framework-bridge/internal.h"
 #include "framework-bridge/native_memory.h"
+#include "framework-bridge/native_symbols.h"
 #include "vfs/vfs.h"
 
 namespace aa::bridge {
 
 namespace {
+
+std::atomic<rt::Runtime*> g_runtime{nullptr};  // of with_native_runtime
 
 // ART's SharedLibrary: the result of a library's JNI_OnLoad, kPending on `thread` until it returns.
 struct OnLoad {
@@ -191,6 +196,7 @@ elf::Linker& linker(rt::Runtime& rt) {
     // (framework_native_activity.cpp).
     attach_native_graphics(rt);
     attach_native_activities(rt);
+    g_runtime = &rt;  // for the rest of libandroid (native_symbols.h)
     p.symbols = &platform_symbol;
     p.linker = l.linker.get();
     // The GIL guards the VFS and the Linker; native code runs without it (invoke_jni). No C++
@@ -309,9 +315,21 @@ bool on_load_succeeded(rt::Runtime& rt, const OnLoad& state) {
 
 void attach_native_libraries(rt::Runtime& rt) { linker(rt); }
 
+bool with_native_runtime(const std::function<void(rt::Runtime&)>& work) {
+  rt::Runtime* rt = g_runtime;
+  if (!rt) return false;
+  try {
+    rt::NativeAccess access(*rt);
+    work(*rt);
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
 void* platform_symbol(std::string_view name) {
-  for (auto* library : {&graphics_symbol, &hardware_buffer_symbol, &surface_texture_symbol, &activity_symbol, &media_symbol,
-                        &image_reader_symbol, &opensles_symbol, &aaudio_symbol}) {
+  for (auto* library : {&graphics_symbol, &hardware_buffer_symbol, &surface_texture_symbol, &activity_symbol,
+                        &media_symbol, &image_reader_symbol, &opensles_symbol, &aaudio_symbol, &font_symbol}) {
     if (void* symbol = library(name)) return symbol;
   }
   return nullptr;
