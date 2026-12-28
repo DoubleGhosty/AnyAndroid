@@ -32,6 +32,7 @@ aa_elf_test_lib(libaa_elftest_rela.so SOURCES test.c DEPENDS ${dep}
   OPTIONS -Wl,--pack-dyn-relocs=none -Wl,--hash-style=both -Wl,-z,lazy ${dep})
 aa_elf_test_lib(libaa_elfunresolved.so SOURCES unresolved.c)
 aa_elf_test_lib(libaa_ifunctest.so SOURCES ifunc.c)
+aa_elf_test_lib(libaa_hostfault.so SOURCES host_fault.c)
 # Libraries linked together (linked_group.h), for both ABIs: a stand-in of each, with its DT_SONAME, is what the others
 # are linked against, as they need each other.
 foreach(arch x86_64 aarch64)

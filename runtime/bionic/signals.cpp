@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <functional>
 #include <map>
 #include <memory>
@@ -559,15 +560,92 @@ LinuxSiginfo info_of_fault(int sig, int32_t code, uint64_t address) {
   return info;
 }
 
+// The module of the host that holds `address` and the offset there, "anyandroid.exe+0x1234"; empty for none.
+std::string host_place(uint64_t address) {
+  HMODULE module = nullptr;
+  wchar_t path[MAX_PATH];
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<const wchar_t*>(uintptr_t(address)), &module) ||
+      !GetModuleFileNameW(module, path, MAX_PATH)) {
+    return {};
+  }
+  const wchar_t* name = std::wcsrchr(path, L'\\');
+  std::string place;
+  for (const wchar_t* c = name ? name + 1 : path; *c; ++c) place += *c < 128 ? char(*c) : '?';
+  char offset[32];
+  std::snprintf(offset, sizeof offset, "+0x%llx", static_cast<unsigned long long>(address - reinterpret_cast<uintptr_t>(module)));
+  return place + offset;
+}
+
+// Whether nothing will take a fault outside the libraries: its frames, up to the first of the program's own (which
+// handles none, C++ aside) or to code without unwind information, have no exception handler. A DLL of Windows may
+// handle its own faults.
+bool is_unhandled(CONTEXT c) {
+  const HMODULE program = GetModuleHandleW(nullptr);
+  for (int depth = 0; depth < 64; ++depth) {
+    HMODULE module = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<const wchar_t*>(uintptr_t(c.Rip)), &module);
+    if (module == program) return true;
+    DWORD64 base = 0;
+    PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c.Rip, &base, nullptr);
+    if (!f) return !module;  // a call to nowhere, or a leaf function of a DLL
+    void* data = nullptr;
+    DWORD64 frame = 0;
+    if (RtlVirtualUnwind(UNW_FLAG_EHANDLER, base, c.Rip, f, &c, &data, &frame, nullptr)) return false;
+    if (!c.Rip) return false;
+  }
+  return false;
+}
+
+// What debuggerd would log of a fault of the host itself. The frames of the libraries have no unwind information for
+// Windows, whose own report then never comes: the places are the words of the stack that point into code.
+void report_host_fault(const EXCEPTION_RECORD& r, const CONTEXT& c, int sig, int32_t code, uint64_t address) {
+  static std::atomic<bool> reported{false};
+  if (reported.exchange(true)) return;
+  char line[160];
+  std::snprintf(line, sizeof line, "F/libc: Fatal signal %d (%s), code %d, fault addr 0x%llx in tid %lu (exception 0x%lx in the host)\n",
+                sig, name_of(sig), code, static_cast<unsigned long long>(address), GetCurrentThreadId(), r.ExceptionCode);
+  std::string text = line;
+  auto place = [](uint64_t at) {
+    std::string s = code_place(at);
+    return s.empty() ? host_place(at) : s;
+  };
+  int frame = 0;
+  auto add = [&](uint64_t at, const std::string& where) {
+    std::snprintf(line, sizeof line, "F/DEBUG:   #%02d pc %016llx  ", frame++, static_cast<unsigned long long>(at));
+    text += line + (where.empty() ? std::string("<unknown>") : where) + "\n";
+  };
+  add(c.Rip, place(c.Rip));
+  MEMORY_BASIC_INFORMATION stack{};
+  if (VirtualQuery(reinterpret_cast<const void*>(uintptr_t(c.Rsp)), &stack, sizeof stack)) {
+    const auto* top = reinterpret_cast<const uint64_t*>(reinterpret_cast<uintptr_t>(stack.BaseAddress) + stack.RegionSize);
+    for (const auto* p = reinterpret_cast<const uint64_t*>(uintptr_t(c.Rsp) & ~uintptr_t(7)); p < top && frame < 48; ++p) {
+      MEMORY_BASIC_INFORMATION code_page{};
+      if (*p < 0x10000 || !VirtualQuery(reinterpret_cast<const void*>(uintptr_t(*p)), &code_page, sizeof code_page)) continue;
+      if (code_page.State != MEM_COMMIT || !(code_page.Protect & 0xF0)) continue;  // not executable
+      if (const std::string where = place(*p); !where.empty()) add(*p, where);
+    }
+  }
+  aa::log::print_error("%s", text.c_str());
+}
+
 // Last of the vectored handlers (the %fs patcher and the AArch64 translator come first): a fault
-// at an instruction of a library.
+// at an instruction of a library, or of the host that nothing takes.
 LONG CALLBACK on_library_fault(EXCEPTION_POINTERS* e) {
   int sig = 0;
   int32_t code = 0;
   uint64_t address = 0;
   if (!signal_of(*e->ExceptionRecord, sig, code, address)) return EXCEPTION_CONTINUE_SEARCH;
   CONTEXT& context = *e->ContextRecord;
-  if (!elf::is_library_code(uintptr_t(context.Rip))) return EXCEPTION_CONTINUE_SEARCH;
+  if (!elf::is_library_code(uintptr_t(context.Rip))) {
+    static std::atomic<DWORD> looking{0};  // the thread whose stack is read: a fault of that is not looked at in turn
+    DWORD nobody = 0;
+    if (!looking.compare_exchange_strong(nobody, GetCurrentThreadId())) return EXCEPTION_CONTINUE_SEARCH;
+    if (is_unhandled(context)) report_host_fault(*e->ExceptionRecord, context, sig, code, address);
+    looking = 0;
+    return EXCEPTION_CONTINUE_SEARCH;
+  }
   ThreadSignals& t = self();
   LinuxSigaction action;
   if (!fault_action(t, sig, action)) {

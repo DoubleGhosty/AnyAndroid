@@ -415,7 +415,14 @@ void reader(std::shared_ptr<Link> l) {
       }
     }
   }
-  log::info("process", "lien avec " + l->name + " (pid " + std::to_string(l->peer) + ") fermé");
+  // How it ended, as Zygote tells it ("Process 123 exited due to signal 11"): nothing else may say why a process is gone.
+  std::string end;
+  if (DWORD code = 0; l->process && WaitForSingleObject(l->process, 500) == WAIT_OBJECT_0 && GetExitCodeProcess(l->process, &code) && code) {
+    char text[32];
+    std::snprintf(text, sizeof text, ", code 0x%lX", code);
+    end = text;
+  }
+  log::info("process", "lien avec " + l->name + " (pid " + std::to_string(l->peer) + ") fermé" + end);
   if (is_child()) end_child(0);  // system_server is gone: so is every application process
   surface_child_died(uint32_t(l->peer));
   input_peer_died(uint32_t(l->peer));
