@@ -1,4 +1,15 @@
 package android.os;
 
-/** Declaration of android.os.PersistableBundle, a parameter of IActivityClientController.activityStopped. */
-public final class PersistableBundle {}
+public final class PersistableBundle {
+  public PersistableBundle() {
+    throw new RuntimeException("stub");
+  }
+
+  public void putInt(String key, int value) {
+    throw new RuntimeException("stub");
+  }
+
+  public void putPersistableBundle(String key, PersistableBundle value) {
+    throw new RuntimeException("stub");
+  }
+}

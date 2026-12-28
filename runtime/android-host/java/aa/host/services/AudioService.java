@@ -7,7 +7,9 @@ import android.media.AudioDeviceAttributes;
 import android.media.AudioPlaybackConfiguration;
 import android.media.IAudioModeDispatcher;
 import android.media.IAudioService;
+import android.media.ILoudnessCodecUpdatesDispatcher;
 import android.media.IPlaybackConfigDispatcher;
+import android.media.LoudnessCodecInfo;
 import android.media.PlayerBase;
 import android.media.audiopolicy.AudioProductStrategy;
 import android.media.audiopolicy.AudioVolumeGroup;
@@ -32,6 +34,7 @@ public final class AudioService extends IAudioService.Stub {
   private final PackageService packages;
   final StreamVolumes volumes;
   private final AudioModes modes;
+  private final LoudnessUpdates loudness = new LoudnessUpdates();
 
   public AudioService(PackageService packages) {
     super(LocalPermissionEnforcer.INSTANCE);
@@ -214,6 +217,7 @@ public final class AudioService extends IAudioService.Stub {
   private void playbackChanged(boolean released) {
     if (monitor != null) monitor.accept(configurations(true));
     modes.onPlaybackChanged(uid -> plays(uid, true));
+    loudness.playbackChanged(configurations(true));
     List<PlaybackListener> to;
     synchronized (listeners) {
       if (listeners.isEmpty()) return;
@@ -670,6 +674,116 @@ public final class AudioService extends IAudioService.Stub {
   @Override
   public void adjustVolumeGroupVolume(int groupId, int direction, int flags, String callingPackage) {
     volumes.adjustGroup(groupId, direction, flags, callingPackage);
+  }
+
+  // --- spatializer ---
+  // ro.audio.spatializer_enabled is not set in the image: SpatializerHelper.init leaves it STATE_NOT_SUPPORTED for good,
+  // which is what these answer. Nothing being ever dispatched, the callbacks are not kept.
+
+  /** mCapableSpatLevel: SPATIALIZER_IMMERSIVE_LEVEL_NONE. */
+  @Override
+  public int getSpatializerImmersiveAudioLevel() {
+    return 0;
+  }
+
+  @Override
+  public boolean isSpatializerEnabled() {
+    return false;
+  }
+
+  @Override
+  public boolean isSpatializerAvailable() {
+    return false;
+  }
+
+  @Override
+  public boolean isSpatializerAvailableForDevice(AudioDeviceAttributes device) {
+    enforceAnyOf("MODIFY_DEFAULT_AUDIO_EFFECTS");
+    java.util.Objects.requireNonNull(device);
+    return false;
+  }
+
+  @Override
+  public boolean hasHeadTracker(AudioDeviceAttributes device) {
+    enforceAnyOf("MODIFY_DEFAULT_AUDIO_EFFECTS");
+    java.util.Objects.requireNonNull(device);
+    return false;
+  }
+
+  @Override
+  public boolean isHeadTrackerAvailable() {
+    return false;
+  }
+
+  @Override
+  public boolean canBeSpatialized(AudioAttributes attributes, android.media.AudioFormat format) {
+    java.util.Objects.requireNonNull(attributes);
+    java.util.Objects.requireNonNull(format);
+    return false;
+  }
+
+  @Override
+  public List<Integer> getSpatializedChannelMasks() {
+    return new ArrayList<>();
+  }
+
+  @Override
+  public void registerSpatializerCallback(android.media.ISpatializerCallback cb) {
+    java.util.Objects.requireNonNull(cb);
+  }
+
+  @Override
+  public void unregisterSpatializerCallback(android.media.ISpatializerCallback cb) {
+    java.util.Objects.requireNonNull(cb);
+  }
+
+  @Override
+  public void registerSpatializerHeadTrackerAvailableCallback(android.media.ISpatializerHeadTrackerAvailableCallback cb,
+      boolean register) {
+    java.util.Objects.requireNonNull(cb);
+  }
+
+  // --- loudness of the decoders ---
+
+  @Override
+  public void registerLoudnessCodecUpdatesDispatcher(ILoudnessCodecUpdatesDispatcher dispatcher) {
+    loudness.register(dispatcher);
+  }
+
+  @Override
+  public void unregisterLoudnessCodecUpdatesDispatcher(ILoudnessCodecUpdatesDispatcher dispatcher) {
+    loudness.unregister(dispatcher);
+  }
+
+  @Override
+  public void startLoudnessCodecUpdates(int sessionId) {
+    loudness.start(sessionId, activeConfigurations());
+  }
+
+  @Override
+  public void stopLoudnessCodecUpdates(int sessionId) {
+    loudness.stop(sessionId);
+  }
+
+  @Override
+  public void addLoudnessCodecInfo(int sessionId, int mediaCodecHash, LoudnessCodecInfo codecInfo) {
+    loudness.add(sessionId, mediaCodecHash, codecInfo, activeConfigurations());
+  }
+
+  @Override
+  public void removeLoudnessCodecInfo(int sessionId, LoudnessCodecInfo codecInfo) {
+    loudness.remove(sessionId, codecInfo);
+  }
+
+  @Override
+  public android.os.PersistableBundle getLoudnessParams(LoudnessCodecInfo codecInfo) {
+    return loudness.parameters(codecInfo);
+  }
+
+  private List<AudioPlaybackConfiguration> activeConfigurations() {
+    List<AudioPlaybackConfiguration> out = configurations(true);
+    out.removeIf(p -> !p.isActive());
+    return out;
   }
 
   /** Registered by SystemUI on a phone: none here, Ringtone plays with a local player. */

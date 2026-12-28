@@ -932,6 +932,11 @@ if(AA_LIBCORE_DIR)
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.VolumeProbe)
       set_tests_properties(e2e-process-volume PROPERTIES FIXTURES_SETUP volume)
       set_tests_properties(e2e-process-volume-restart PROPERTIES FIXTURES_REQUIRED volume)
+      # G5: no spatializer, and the loudness parameters of the decoders on the built-in speaker (LoudnessUpdates).
+      aa_e2e(process-loudness CODE 0 GOLDEN process-loudness.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.LoudnessProbe)
+      set_tests_properties(e2e-process-loudness PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # J3: local system services ("package" through the framework's PackageParser), and the
       # trace of the framework's calls to them.
       aa_e2e(host-services CODE 0 GOLDEN host-services.txt

@@ -24,4 +24,8 @@ public class RemoteCallbackList<E extends IInterface> {
   }
 
   public void finishBroadcast() {}
+
+  public void onCallbackDied(E callback, Object cookie) {
+    throw new RuntimeException("stub");
+  }
 }

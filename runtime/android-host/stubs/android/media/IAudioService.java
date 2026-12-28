@@ -89,5 +89,23 @@ public interface IAudioService {
   int getLastAudibleVolumeForVolumeGroup(int groupId);
   boolean isVolumeGroupMuted(int groupId);
   void adjustVolumeGroupVolume(int groupId, int direction, int flags, String callingPackage);
+  int getSpatializerImmersiveAudioLevel();
+  boolean isSpatializerEnabled();
+  boolean isSpatializerAvailable();
+  boolean isSpatializerAvailableForDevice(AudioDeviceAttributes device);
+  boolean hasHeadTracker(AudioDeviceAttributes device);
+  boolean isHeadTrackerAvailable();
+  boolean canBeSpatialized(AudioAttributes attributes, AudioFormat format);
+  java.util.List getSpatializedChannelMasks();
+  void registerSpatializerCallback(ISpatializerCallback cb);
+  void unregisterSpatializerCallback(ISpatializerCallback cb);
+  void registerSpatializerHeadTrackerAvailableCallback(ISpatializerHeadTrackerAvailableCallback cb, boolean register);
+  void registerLoudnessCodecUpdatesDispatcher(ILoudnessCodecUpdatesDispatcher dispatcher);
+  void unregisterLoudnessCodecUpdatesDispatcher(ILoudnessCodecUpdatesDispatcher dispatcher);
+  void startLoudnessCodecUpdates(int sessionId);
+  void stopLoudnessCodecUpdates(int sessionId);
+  void addLoudnessCodecInfo(int sessionId, int mediaCodecHash, LoudnessCodecInfo codecInfo);
+  void removeLoudnessCodecInfo(int sessionId, LoudnessCodecInfo codecInfo);
+  android.os.PersistableBundle getLoudnessParams(LoudnessCodecInfo codecInfo);
   AudioRoutesInfo startWatchingRoutes(IAudioRoutesObserver observer);
 }

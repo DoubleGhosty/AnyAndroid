@@ -1,0 +1,19 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+sonie : spatialiseur : niveau 0, disponible false, activé false, suivi de la tête false, canaux []
+sonie : 5.1 spatialisé : false
+sonie : écouteur du spatialiseur : ajouté, retiré, retiré encore : refusé (IllegalArgumentException, attempt to call removeOnSpatializerStateChangedListener on an unregistered listener)
+sonie : spatialiseur d'un appareil : refusé (SecurityException, Access denied, requires: android.permission.MODIFY_DEFAULT_AUDIO_EFFECTS)
+sonie : décodeur ajouté : true, aac-target-ref-level 64, aac-drc-heavy-compression 1
+sonie : décodeur ajouté deux fois : refusé (IllegalArgumentException, Loudness controller already added android.media.MediaCodec)
+sonie : lecture de la session : aac-target-ref-level 64, aac-drc-heavy-compression 1
+sonie : paramètres : aac-target-ref-level 64, aac-drc-heavy-compression 1
+sonie : décodeur retiré : puis refusé (IllegalArgumentException, MediaCodec was not added for loudness annotation)
+sonie : mises à jour arrêtées : ajout sans suite null
+boucle principale quittée
