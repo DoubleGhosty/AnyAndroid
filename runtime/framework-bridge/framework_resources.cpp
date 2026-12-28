@@ -4,6 +4,7 @@
 // framework-res.apk, /data/app/...). Native objects are HandleTable handles.
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -814,6 +815,11 @@ void register_string_block(rt::NativeRegistry& r) {
 
 // --- XmlBlock ---------------------------------------------------------------------------------
 
+// What the natives answer for a closed parser (mParseState 0), which XmlBlock.Parser reaches at the end of the
+// document already: android_util_XmlBlock.cpp's kNullDocument (UNEXPECTED_NULL) and kBadDocument (BAD_VALUE).
+constexpr int32_t kNullDocument = std::numeric_limits<int32_t>::min() + 8;
+constexpr int32_t kBadDocument = -22;
+
 void register_xml_block(rt::NativeRegistry& r) {
   const char* c = "Landroid/content/res/XmlBlock;";
   r.bind(c, "nativeCreate", "([BII)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -846,6 +852,7 @@ void register_xml_block(rt::NativeRegistry& r) {
     return 0;
   });
   r.bind(c, "nativeNext", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.i64(0) == 0) return 1;
     auto p = parser(rt, a.i64(0));
     for (;;) {
       switch (p->next()) {
@@ -858,28 +865,31 @@ void register_xml_block(rt::NativeRegistry& r) {
         case res::XmlParser::kEndNamespace:
           continue;
         default:
-          rt.throw_new("Lorg/xmlpull/v1/XmlPullParserException;", "Corrupt XML binary file");
+          return rt::ret_int(kBadDocument);  // XmlPullParserException "Corrupt XML binary file" in Java
       }
     }
   });
-  auto by_state = [&r, c](const char* name, int32_t (*fn)(const res::XmlParser&)) {
-    r.bind(c, name, "(J)I", [fn](Runtime& rt, NativeArgs& a) -> uint64_t { return rt::ret_int(fn(*parser(rt, a.i64(0)))); });
+  auto by_state = [&r, c](const char* name, int32_t closed, int32_t (*fn)(const res::XmlParser&)) {
+    r.bind(c, name, "(J)I", [closed, fn](Runtime& rt, NativeArgs& a) -> uint64_t {
+      if (a.i64(0) == 0) return rt::ret_int(closed);
+      return rt::ret_int(fn(*parser(rt, a.i64(0))));
+    });
   };
-  by_state("nativeGetNamespace", [](const res::XmlParser& p) { return p.element_namespace(); });
-  by_state("nativeGetName", [](const res::XmlParser& p) { return p.element_name(); });
-  by_state("nativeGetText", [](const res::XmlParser& p) { return p.text(); });
-  by_state("nativeGetLineNumber", [](const res::XmlParser& p) { return p.line(); });
-  by_state("nativeGetAttributeCount", [](const res::XmlParser& p) { return p.attribute_count(); });
-  by_state("nativeGetSourceResId", [](const res::XmlParser& p) { return int32_t(p.source_resid()); });
-  by_state("nativeGetIdAttribute", [](const res::XmlParser& p) {
+  by_state("nativeGetNamespace", -1, [](const res::XmlParser& p) { return p.element_namespace(); });
+  by_state("nativeGetName", -1, [](const res::XmlParser& p) { return p.element_name(); });
+  by_state("nativeGetText", -1, [](const res::XmlParser& p) { return p.text(); });
+  by_state("nativeGetLineNumber", kNullDocument, [](const res::XmlParser& p) { return p.line(); });
+  by_state("nativeGetAttributeCount", kNullDocument, [](const res::XmlParser& p) { return p.attribute_count(); });
+  by_state("nativeGetSourceResId", 0, [](const res::XmlParser& p) { return int32_t(p.source_resid()); });
+  by_state("nativeGetIdAttribute", kNullDocument, [](const res::XmlParser& p) {
     int32_t i = p.index_of_id();
     return i >= 0 ? p.attribute_raw_value(i) : -1;
   });
-  by_state("nativeGetClassAttribute", [](const res::XmlParser& p) {
+  by_state("nativeGetClassAttribute", kNullDocument, [](const res::XmlParser& p) {
     int32_t i = p.index_of_class();
     return i >= 0 ? p.attribute_raw_value(i) : -1;
   });
-  by_state("nativeGetStyleAttribute", [](const res::XmlParser& p) {
+  by_state("nativeGetStyleAttribute", kNullDocument, [](const res::XmlParser& p) {
     int32_t i = p.index_of_style();
     if (i < 0) return 0;
     res::Value v = p.attribute_value(i);
@@ -887,6 +897,7 @@ void register_xml_block(rt::NativeRegistry& r) {
   });
   auto by_index = [&r, c](const char* name, int32_t (*fn)(const res::XmlParser&, int32_t)) {
     r.bind(c, name, "(JI)I", [fn](Runtime& rt, NativeArgs& a) -> uint64_t {
+      if (a.i64(0) == 0) return rt::ret_int(kNullDocument);
       return rt::ret_int(fn(*parser(rt, a.i64(0)), a.i32(2)));
     });
   };
@@ -901,6 +912,7 @@ void register_xml_block(rt::NativeRegistry& r) {
   by_index("nativeGetAttributeData", [](const res::XmlParser& p, int32_t i) { return int32_t(p.attribute_value(i).data); });
   by_index("nativeGetAttributeStringValue", [](const res::XmlParser& p, int32_t i) { return p.attribute_raw_value(i); });
   r.bind(c, "nativeGetAttributeIndex", "(JLjava/lang/String;Ljava/lang/String;)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.i64(0) == 0) rt.throw_npe("parser");
     auto p = parser(rt, a.i64(0));
     if (a.h(3) == kNull) rt.throw_npe("name");
     std::optional<std::u16string> ns;

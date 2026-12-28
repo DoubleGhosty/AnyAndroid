@@ -113,6 +113,7 @@ public final class PlatformProbe {
     check("MediaCodec", PlatformProbe::mediaCodec);
     check("verrou de veille", PlatformProbe::wakeLock);
     check("AudioManager", PlatformProbe::audioDevices);
+    check("XML lu jusqu'au bout", PlatformProbe::finishedXml);
     check("tâches de l'application", PlatformProbe::appTasks);
   }
 
@@ -135,6 +136,31 @@ public final class PlatformProbe {
     call(lock, "setWorkSource", new Class<?>[] {source}, new Object[] {null});
     call(lock, "release");
     return out.append(", repris, tenu ").append(call(lock, "isHeld")).toString();
+  }
+
+  // --- XmlBlock.Parser -----------------------------------------------------------------------------
+
+  /** A compiled XML parser closes itself at the end of its document: its getters then have neutral answers. */
+  static String finishedXml() throws Exception {
+    Object parser = call(call(context, "getResources"), "getLayout", new Class<?>[] {int.class},
+        0x01090003 /* android.R.layout.simple_list_item_1 */);
+    String tags = "";
+    int event;
+    while ((event = (Integer) call(parser, "next")) != 1 /* END_DOCUMENT */) {
+      if (event == 2 /* START_TAG */) tags += call(parser, "getName") + " ";
+    }
+    StringBuilder out = new StringBuilder(tags).append("puis nom ").append(call(parser, "getName")).append(", texte ")
+        .append(call(parser, "getText")).append(", espace de noms « ").append(call(parser, "getNamespace"))
+        .append(" », suite ").append(call(parser, "next"));
+    for (String getter : new String[] {"getLineNumber", "getStyleAttribute"}) {
+      try {
+        out.append(", ").append(getter).append(' ').append(call(parser, getter));
+      } catch (java.lang.reflect.InvocationTargetException e) {
+        out.append(' ').append(e.getCause().getClass().getSimpleName()).append(" (").append(e.getCause().getMessage())
+            .append(')');
+      }
+    }
+    return out.toString();
   }
 
   // --- ShortcutManager -------------------------------------------------------------------------
