@@ -84,8 +84,8 @@ public final class ActivityService extends IActivityManager.Stub {
   public void finishAttachApplication(long startSeq, long timestamp) {}
 
   /**
-   * getHistoricalProcessExitReasons (AppExitInfoTracker): the caller's own package only; the
-   * device keeps no record of earlier runs, so the history is empty.
+   * getHistoricalProcessExitReasons (AppExitInfoTracker): the caller's own package only, and what
+   * ended since the device started ({@link ProcessExits}); nothing of earlier runs.
    */
   public android.content.pm.ParceledListSlice getHistoricalProcessExitReasons(String packageName, int pid,
       int maxNum, int userId) {
@@ -93,7 +93,227 @@ public final class ActivityService extends IActivityManager.Stub {
     if (packageName != null && uid != 1000 && packages.getPackageUid(packageName, 0, userId) != uid) {
       throw new SecurityException("Calling uid " + uid + " doesn't own package " + packageName);
     }
-    return new android.content.pm.ParceledListSlice<>(new java.util.ArrayList<>());
+    if (packageName != null && !packageName.isEmpty()) {
+      return new android.content.pm.ParceledListSlice<>(exits.of(packageName, pid, maxNum));
+    }
+    java.util.List<Object> all = new java.util.ArrayList<>();
+    String[] own = packages.getPackagesForUid(uid);
+    if (own != null) for (String p : own) all.addAll(exits.of(p, pid, maxNum));
+    return new android.content.pm.ParceledListSlice<>(all);
+  }
+
+  /** ApplicationExitInfo of the processes that ended, with their state summaries. */
+  private final ProcessExits exits = new ProcessExits();
+  /** ActivityManagerService.MAX_STATE_DATA_SIZE. */
+  private static final int MAX_STATE_DATA_SIZE = 128;
+
+  /** setProcessStateSummary: kept for the ApplicationExitInfo of the calling process's end. */
+  @Override
+  public void setProcessStateSummary(byte[] state) {
+    if (state != null && state.length > MAX_STATE_DATA_SIZE) throw new IllegalArgumentException("Data size is too large");
+    exits.setSummary(Binder.getCallingPid(), state);
+  }
+
+  /** ProcessRecord.mPkgDeps, by pid: the packages whose code a process loaded (addPackageDependency). */
+  private final java.util.Map<Integer, java.util.Set<String>> packageDependencies = new java.util.HashMap<>();
+
+  /**
+   * addPackageDependency (LoadedApk, for a package a process loads the code of): kept while the
+   * process lives, as forceStopPackage ends those that depend on a package. Nothing for
+   * system_server itself.
+   */
+  @Override
+  public void addPackageDependency(String packageName) {
+    int pid = Binder.getCallingPid();
+    if (pid == android.os.Process.myPid()) return;
+    if (!"android".equals(packageName) && packages.parsedPackage(packageName) == null) {
+      System.err.println("W/ActivityManager: Failed trying to add dependency on non-existing package: " + packageName);
+      return;
+    }
+    synchronized (packageDependencies) {
+      packageDependencies.computeIfAbsent(pid, k -> new java.util.HashSet<>()).add(packageName);
+    }
+  }
+
+  /** A child process ended: what was kept for it goes, its uid may be gone. */
+  private void processEnded(int pid, String key) {
+    synchronized (packageDependencies) {
+      packageDependencies.remove(pid);
+    }
+    int uid = ProcessList.uidOf(key);
+    exits.died(pid, processes.packageOf(key), ProcessList.nameOf(key), uid);
+    // Without a system_server of its own, the application's main process is this one: it lives on.
+    boolean hosted = !aa.host.Processes.systemServer() && uid == aa.host.SystemServer.APP_UID;
+    if (!hosted && processes.attachedOf(uid).isEmpty()) uidObservers.gone(uid);
+  }
+
+  // --- Observers of the uids (UidObserverController) ---------------------------------------------
+
+  private final UidObservers uidObservers = new UidObservers();
+  private static volatile AppOpsService appOps;
+
+  /** The app operations, made after this service. */
+  public static void setAppOps(AppOpsService service) {
+    appOps = service;
+  }
+
+  /** hasUsageStatsPermission, else enforceCallingPermission(PACKAGE_USAGE_STATS). */
+  private void enforceUsageStats(String callingPackage) {
+    int uid = Binder.getCallingUid();
+    if (uid == 0 || uid == SYSTEM_UID) return;
+    boolean holds = packages.checkUidPermission("android.permission.PACKAGE_USAGE_STATS", uid) == 0;
+    int mode = appOps.noteMode(43, uid, callingPackage);  // AppOpsManager.OP_GET_USAGE_STATS
+    if (mode == 0 || holds) return;  // MODE_ALLOWED
+    throw new SecurityException("Permission Denial: registerUidObserver from pid=" + Binder.getCallingPid() + ", uid="
+        + uid + " requires android.permission.PACKAGE_USAGE_STATS");
+  }
+
+  @Override
+  public void registerUidObserver(android.app.IUidObserver observer, int which, int cutpoint, String callingPackage) {
+    registerUidObserverForUids(observer, which, cutpoint, callingPackage, null);
+  }
+
+  @Override
+  public IBinder registerUidObserverForUids(android.app.IUidObserver observer, int which, int cutpoint,
+      String callingPackage, int[] uids) {
+    enforceUsageStats(callingPackage);
+    return uidObservers.register(observer, which, cutpoint, callingPackage, uids);
+  }
+
+  @Override
+  public void unregisterUidObserver(android.app.IUidObserver observer) {
+    uidObservers.unregister(observer);
+  }
+
+  @Override
+  public void addUidToObserver(IBinder observerToken, String callingPackage, int uid) {
+    enforceUsageStats(callingPackage);
+    uidObservers.addUid(observerToken, uid);
+  }
+
+  @Override
+  public void removeUidFromObserver(IBinder observerToken, String callingPackage, int uid) {
+    enforceUsageStats(callingPackage);
+    uidObservers.removeUid(observerToken, uid);
+  }
+
+  // --- URI permissions (UriGrantsManagerService): see {@link UriGrants} ----------------------------
+
+  private final UriGrants uriGrants;
+
+  UriGrants uriGrants() {
+    return uriGrants;
+  }
+
+  /** The uid of the caller's process (getRecordForAppLOSP); a caller without one is refused. */
+  private static int callerUid(IApplicationThread caller, String doing, Object uri) {
+    if (caller == null) {
+      throw new SecurityException("Unable to find app for caller " + caller + " when " + doing + " permission to uri " + uri);
+    }
+    return Binder.getCallingUid();
+  }
+
+  private boolean isGranted(android.net.Uri uri, int pid, int uid, int modeFlags, int userId, boolean full) {
+    if (pid == android.os.Process.myPid()) return true;  // "Our own process gets to do everything."
+    UriGrants.GrantUri grantUri = new UriGrants.GrantUri(userId, uri, modeFlags);
+    return full ? uriGrants.checkFull(grantUri, uid, modeFlags) : uriGrants.check(grantUri, uid, modeFlags);
+  }
+
+  /** checkUriPermission: only what was granted; the caller checks the provider's permissions itself. */
+  @Override
+  public int checkUriPermission(android.net.Uri uri, int pid, int uid, int modeFlags, int userId, IBinder callerToken) {
+    return isGranted(uri, pid, uid, modeFlags, userId, false) ? 0 : -1;  // PERMISSION_GRANTED, PERMISSION_DENIED
+  }
+
+  @Override
+  public int checkContentUriPermissionFull(android.net.Uri uri, int pid, int uid, int modeFlags, int userId) {
+    return isGranted(uri, pid, uid, modeFlags, userId, true) ? 0 : -1;
+  }
+
+  @Override
+  public int[] checkUriPermissions(java.util.List<android.net.Uri> uris, int pid, int uid, int modeFlags, int userId,
+      IBinder callerToken) {
+    int[] res = new int[uris.size()];
+    for (int i = 0; i < res.length; i++) {
+      android.net.Uri uri = uris.get(i);
+      res[i] = checkUriPermission(android.content.ContentProvider.getUriWithoutUserId(uri), pid, uid, modeFlags,
+          android.content.ContentProvider.getUserIdFromUri(uri, userId), callerToken);
+    }
+    return res;
+  }
+
+  /** grantUriPermission: a global permission, until it is revoked. */
+  @Override
+  public void grantUriPermission(IApplicationThread caller, String targetPkg, android.net.Uri uri, int modeFlags,
+      int userId) {
+    int uid = callerUid(caller, "granting", new UriGrants.GrantUri(userId, uri, modeFlags));
+    if (targetPkg == null) throw new IllegalArgumentException("null target");
+    if ((modeFlags & ~UriGrants.ALL_FLAGS) != 0) {  // Preconditions.checkFlagsArgument
+      throw new IllegalArgumentException("Requested flags 0x" + Integer.toHexString(modeFlags) + ", but only 0x"
+          + Integer.toHexString(UriGrants.ALL_FLAGS) + " are allowed");
+    }
+    Intent intent = new Intent();
+    intent.setData(android.content.ContentProvider.maybeAddUserId(uri, userId));
+    intent.setFlags(modeFlags);
+    uriGrants.grant(uriGrants.checkGrantFromIntent(intent, uid, targetPkg), null);
+  }
+
+  @Override
+  public void revokeUriPermission(IApplicationThread caller, String targetPackage, android.net.Uri uri, int modeFlags,
+      int userId) {
+    int uid = callerUid(caller, "revoking", uri);
+    if (uri == null) {
+      System.err.println("W/ActivityManager: revokeUriPermission: null uri");
+      return;
+    }
+    if (!Intent.isAccessUriMode(modeFlags)) return;
+    uriGrants.revoke(targetPackage, uid, new UriGrants.GrantUri(userId, uri, modeFlags), modeFlags);
+  }
+
+  /**
+   * ContentProviderHelper.checkContentProviderUriPermission: the provider's own answer
+   * (ContentProvider.checkUriPermission), asked as the system; refused if it cannot answer.
+   */
+  private boolean providerAllows(android.net.Uri uri, int uid, int modeFlags) {
+    if (Thread.holdsLock(ActivityTaskService.getInstance())) {
+      System.err.println("WTF/ContentProviderHelper: Unable to check Uri permission because caller is holding WM lock;"
+          + " assuming permission denied");
+      return false;
+    }
+    long ident = Binder.clearCallingIdentity();
+    IBinder connection = null;
+    try {
+      ContentProviderHolder holder = applicationProvider(uri.getAuthority(), false);
+      if (holder == null || holder.provider == null) return false;
+      connection = holder.connection;
+      return holder.provider.checkUriPermission(new android.content.AttributionSource(uid, "android", null), uri, uid,
+          modeFlags) == 0;
+    } catch (Exception e) {
+      System.err.println("W/ContentProviderHelper: Exception while determining type of " + uri + " : " + e);
+      return false;
+    } finally {
+      if (connection != null) providers.remove(connection, false);
+      Binder.restoreCallingIdentity(ident);
+    }
+  }
+
+  // --- References on the providers (ContentProviderHelper): see {@link ProviderRecords} ------------
+
+  private final ProviderRecords providers;
+
+  @Override
+  public boolean refContentProvider(IBinder connection, int stable, int unstable) {
+    return providers.ref(connection, stable, unstable);
+  }
+
+  @Override
+  public void removeContentProvider(IBinder connection, boolean stable) {
+    providers.remove(connection, stable);
+  }
+
+  @Override
+  public void unstableProviderDied(IBinder connection) {
+    providers.unstableDied(connection);
   }
 
   /** ActivityThread.attach: the process announces itself; the launcher takes it from there. */
@@ -134,7 +354,12 @@ public final class ActivityService extends IActivityManager.Stub {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
     this.processes = new ProcessList(packages);
+    this.providers = new ProviderRecords(packages, processes);
+    this.uriGrants = new UriGrants(packages, this::providerAllows);
+    this.processes.addPidDeathListener(this::processEnded);
+    this.processes.setUidAttachListener(uidObservers::started);
     this.services = new ActiveServices(packages, notifications);
+    this.services.setUriGrants(uriGrants);
     this.services.setPackagePreparer(this::preparePackage);
     this.services.setProcessList(processes);
     this.broadcasts = new BroadcastQueue(packages);
@@ -169,7 +394,7 @@ public final class ActivityService extends IActivityManager.Stub {
       throw new SecurityException("Permission Denial: startService asks to run as user " + userId
           + " but is calling from uid " + Binder.getCallingUid());
     }
-    return services.startService(service, resolvedType, requireForeground, callingPackage);
+    return services.startService(service, resolvedType, requireForeground, callingPackage, Binder.getCallingUid());
   }
 
   @Override
@@ -349,7 +574,7 @@ public final class ActivityService extends IActivityManager.Stub {
     // Not under the service's monitor: a provider's onCreate may start threads that acquire
     // other providers while it runs (ContactsProvider2), as AMS waits for a publication
     // without holding its lock.
-    if (!SettingsProvider.AUTHORITY.equals(name)) return applicationProvider(name);
+    if (!SettingsProvider.AUTHORITY.equals(name)) return applicationProvider(name, stable);
     return settingsProvider();
   }
 
@@ -638,29 +863,11 @@ public final class ActivityService extends IActivityManager.Stub {
     resultCallback.sendResult(result);
   }
 
-  /** Providers the process has published (ContentProviderHelper.publishContentProviders), by authority. */
-  private final java.util.Map<String, ContentProviderHolder> publishedProviders = new java.util.HashMap<>();
-
-  /**
-   * publishContentProviders: the providers the process installed (installContentProviders), kept
-   * by authority. A provider of the application is still handed back without its object (see
-   * {@link #applicationProvider}), as AMS does for a caller whose process can run it.
-   */
+  /** publishContentProviders: the providers the process installed (installContentProviders). */
   @Override
   public void publishContentProviders(IApplicationThread caller, java.util.List providers) {
-    if (providers == null) return;
-    synchronized (publishedProviders) {
-      for (Object o : providers) {
-        ContentProviderHolder src = (ContentProviderHolder) o;
-        if (src == null || src.info == null || src.provider == null || src.info.authority == null) continue;
-        for (String a : src.info.authority.split(";")) publishedProviders.put(a, src);
-      }
-      publishedProviders.notifyAll();
-    }
+    if (providers != null) this.providers.publish(providers, Binder.getCallingUid(), Binder.getCallingPid());
   }
-
-  /** ContentProviderHelper.CONTENT_PROVIDER_WAIT_TIMEOUT: how long a caller waits for a publication. */
-  private static final long CONTENT_PROVIDER_WAIT_TIMEOUT = 20_000;
 
   /** The process of the caller of a transaction: one of the application's children, or its first. */
   private String callerProcess() {
@@ -684,34 +891,15 @@ public final class ActivityService extends IActivityManager.Stub {
    * needed (startProcessLocked), installs its providers when bound and publishes them; the
    * caller gets the published provider's binder, as from ContentProviderHelper once published.
    */
-  private ContentProviderHolder remoteProvider(String name, ProviderInfo info, String process, String first) {
+  private ContentProviderHolder remoteProvider(String name, ProviderInfo info, String process, String first,
+      boolean stable) {
     // Another package's provider (ADR-012): its process, even its first one, is started here.
     boolean foreign = !info.packageName.equals(packages.packageName());
-    if (foreign || !process.equals(first) || aa.host.Processes.systemServer()) {
-      processes.whenAttached(process, info.packageName, () -> {}, null);
-    }
-    long until = System.currentTimeMillis() + CONTENT_PROVIDER_WAIT_TIMEOUT;
-    synchronized (publishedProviders) {
-      while (!publishedProviders.containsKey(name)) {
-        long left = until - System.currentTimeMillis();
-        if (left <= 0) {
-          System.err.println("W/ActivityManager: Timeout waiting for provider " + name + " in process " + process);
-          return null;
-        }
-        try {
-          publishedProviders.wait(left);
-        } catch (InterruptedException e) {
-          return null;
-        }
-      }
-      ContentProviderHolder published = publishedProviders.get(name);
-      ContentProviderHolder holder = new ContentProviderHolder(info);
-      holder.provider = published.provider;
-      return holder;
-    }
+    boolean start = foreign || !process.equals(first) || aa.host.Processes.systemServer();
+    return providers.acquire(name, info, process, start, Binder.getCallingPid(), stable);
   }
 
-  private ContentProviderHolder applicationProvider(String name) {
+  private ContentProviderHolder applicationProvider(String name, boolean stable) {
     ProviderInfo info = packages.providerForAuthority(name, 0x400 | 0x800);  // STOCK_PM_FLAGS | GET_URI_PERMISSION_PATTERNS
     if (info == null) return null;
     String first = info.applicationInfo == null ? packages.processName() : info.applicationInfo.processName;
@@ -730,10 +918,10 @@ public final class ActivityService extends IActivityManager.Stub {
         aa.host.Reflect.set(holder, "mLocal", true);
         return holder;
       }
-      return remoteProvider(name, info, process, first);
+      return remoteProvider(name, info, process, first, stable);
     }
     if (aa.host.Processes.enabled()) {
-      if (!info.multiprocess && !process.equals(callerProcess())) return remoteProvider(name, info, process, first);
+      if (!info.multiprocess && !process.equals(callerProcess())) return remoteProvider(name, info, process, first, stable);
     } else if (!info.multiprocess && !process.equals(first)
         && aa.host.Reflect.callStatic(aa.host.Reflect.type("android.app.ActivityThread"), "currentApplication") == null) {
       // One process for all (without --processes): before the application exists (its
@@ -760,26 +948,36 @@ public final class ActivityService extends IActivityManager.Stub {
   }
 
   /**
-   * getRunningAppProcesses (ActivityManagerService): the processes of the caller's uid. The
-   * application's own process; for the code of a system package that runs here (its provider,
-   * see systemProvider), that package's process. All of them are this foreground process (an
-   * activity of the application is on screen while it runs).
+   * getRunningAppProcesses (ActivityManagerService): the processes of the caller's uid, each with
+   * its pid. For the code of a system package that runs in this process (its provider, see
+   * systemProvider), that package's process. All of them are told in the foreground (an activity
+   * of the application is on screen while it runs).
    */
   public java.util.List<android.app.ActivityManager.RunningAppProcessInfo> getRunningAppProcesses() {
     java.util.List<android.app.ActivityManager.RunningAppProcessInfo> out = new java.util.ArrayList<>();
-    int uid = android.os.Binder.getCallingUid();
-    if (uid == aa.host.SystemServer.APP_UID) out.add(processInfo(packages.processName(), uid, packages.packageName()));
+    int uid = Binder.getCallingUid(), pid = Binder.getCallingPid(), own = android.os.Process.myPid();
+    if (uid == aa.host.SystemServer.APP_UID && !aa.host.Processes.systemServer()) {
+      out.add(processInfo(packages.processName(), own, uid, packages.packageName()));
+    }
+    java.util.Map<Integer, String> children = processes.attachedOf(uid);
+    // The caller, which may ask while it is being bound (Application.onCreate): not attached yet here.
+    String callerName = pid != own && !children.containsKey(pid) ? aa.host.Processes.nameOf(pid) : null;
+    if (callerName != null) children.put(pid, ProcessList.key(callerName, uid));
+    for (java.util.Map.Entry<Integer, String> e : children.entrySet()) {
+      out.add(processInfo(ProcessList.nameOf(e.getValue()), e.getKey(), uid, processes.packageOf(e.getValue())));
+    }
     synchronized (runningPackages) {
       for (android.content.pm.ApplicationInfo ai : runningPackages.values()) {
-        if (ai.uid == uid) out.add(processInfo(ai.processName != null ? ai.processName : ai.packageName, uid, ai.packageName));
+        if (ai.uid == uid) out.add(processInfo(ai.processName != null ? ai.processName : ai.packageName, own, uid, ai.packageName));
       }
     }
     return out;
   }
 
-  private static android.app.ActivityManager.RunningAppProcessInfo processInfo(String processName, int uid, String pkg) {
+  private static android.app.ActivityManager.RunningAppProcessInfo processInfo(String processName, int pid, int uid,
+      String pkg) {
     android.app.ActivityManager.RunningAppProcessInfo info =
-        new android.app.ActivityManager.RunningAppProcessInfo(processName, android.os.Process.myPid(), new String[] {pkg});
+        new android.app.ActivityManager.RunningAppProcessInfo(processName, pid, new String[] {pkg});
     info.uid = uid;
     info.importance = android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
     return info;
@@ -789,13 +987,6 @@ public final class ActivityService extends IActivityManager.Stub {
   public java.util.List<android.app.ActivityManager.RunningServiceInfo> getServices(int maxNum, int flags) {
     return activeServices().runningServices(maxNum, android.os.Binder.getCallingUid());
   }
-
-  /**
-   * revokeUriPermission: nothing to revoke, as no URI permission is ever granted here (the
-   * application's providers serve their own process, which needs none).
-   */
-  public void revokeUriPermission(android.app.IApplicationThread caller, String targetPackage, android.net.Uri uri,
-      int mode, int userId) {}
 
   /** isUserAMonkey: no UI exerciser (monkey) drives this device. */
   public boolean isUserAMonkey() {
@@ -836,11 +1027,11 @@ public final class ActivityService extends IActivityManager.Stub {
 
   /**
    * getUidProcessState (ActivityManager.PROCESS_STATE_*): the application's uid and those of the
-   * system packages whose code runs here are on top (its one process is in front); any other
-   * uid has no process.
+   * packages with a process, or whose code runs here, are on top (no process is told in the
+   * background); any other uid has no process.
    */
   public int getUidProcessState(int uid, String callingPackage) {
-    if (uid == aa.host.SystemServer.APP_UID) return 2;  // PROCESS_STATE_TOP
+    if (uid == aa.host.SystemServer.APP_UID || !processes.attachedOf(uid).isEmpty()) return 2;  // PROCESS_STATE_TOP
     synchronized (runningPackages) {
       for (android.content.pm.ApplicationInfo ai : runningPackages.values()) {
         if (ai.uid == uid) return 2;
@@ -850,7 +1041,7 @@ public final class ActivityService extends IActivityManager.Stub {
   }
 
   private void getMyMemoryStateInto(android.app.ActivityManager.RunningAppProcessInfo outState) {
-    outState.pid = android.os.Process.myPid();
+    outState.pid = Binder.getCallingPid();
     outState.uid = android.os.Binder.getCallingUid();
     outState.importance = android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
     outState.importanceReasonCode = 0;

@@ -14,6 +14,14 @@ public class ClipData {
   }
 
   public static class Item {
+    public Intent getIntent() {
+      throw new RuntimeException("stub");
+    }
+
+    public android.net.Uri getUri() {
+      throw new RuntimeException("stub");
+    }
+
     public CharSequence getText() {
       throw new RuntimeException("stub");
     }

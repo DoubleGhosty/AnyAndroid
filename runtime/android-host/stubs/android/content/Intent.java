@@ -62,6 +62,22 @@ public class Intent {
     return null;
   }
 
+  public static boolean isAccessUriMode(int modeFlags) {
+    throw new RuntimeException("stub");
+  }
+
+  public int getContentUserHint() {
+    throw new RuntimeException("stub");
+  }
+
+  public ClipData getClipData() {
+    throw new RuntimeException("stub");
+  }
+
+  public Intent setData(Uri data) {
+    throw new RuntimeException("stub");
+  }
+
   public Uri getData() {
     return null;
   }

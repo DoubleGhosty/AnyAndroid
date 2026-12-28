@@ -6,6 +6,8 @@
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
   <!-- Une fenêtre ajoutée par le service « :remote » (WindowManager.addView, TYPE_APPLICATION_OVERLAY). -->
   <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+  <!-- Observer les processus d'un autre uid (ActivityManager.registerUidObserver, ProvidersProbe). -->
+  <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"/>
   <application android:label="Services liés">
     <activity android:name=".MainActivity" android:exported="true">
       <intent-filter>

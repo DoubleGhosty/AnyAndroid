@@ -77,5 +77,37 @@ public interface IActivityManager {
   void setServiceForeground(android.content.ComponentName className, android.os.IBinder token, int id,
       Notification notification, int flags, int foregroundServiceType);
 
+  boolean refContentProvider(android.os.IBinder connection, int stableDelta, int unstableDelta);
+
+  void unstableProviderDied(android.os.IBinder connection);
+
+  void removeContentProvider(android.os.IBinder connection, boolean stable);
+
+  int checkUriPermission(android.net.Uri uri, int pid, int uid, int mode, int userId, android.os.IBinder callerToken);
+
+  int checkContentUriPermissionFull(android.net.Uri uri, int pid, int uid, int mode, int userId);
+
+  int[] checkUriPermissions(java.util.List<android.net.Uri> uris, int pid, int uid, int mode, int userId,
+      android.os.IBinder callerToken);
+
+  void grantUriPermission(IApplicationThread caller, String targetPkg, android.net.Uri uri, int mode, int userId);
+
+  void revokeUriPermission(IApplicationThread caller, String targetPkg, android.net.Uri uri, int mode, int userId);
+
+  void registerUidObserver(IUidObserver observer, int which, int cutpoint, String callingPackage);
+
+  android.os.IBinder registerUidObserverForUids(IUidObserver observer, int which, int cutpoint, String callingPackage,
+      int[] uids);
+
+  void unregisterUidObserver(IUidObserver observer);
+
+  void addUidToObserver(android.os.IBinder observerToken, String callingPackage, int uid);
+
+  void removeUidFromObserver(android.os.IBinder observerToken, String callingPackage, int uid);
+
+  void setProcessStateSummary(byte[] state);
+
+  void addPackageDependency(String packageName);
+
   ActivityManager.PendingIntentInfo getInfoForIntentSender(android.content.IIntentSender sender);
 }

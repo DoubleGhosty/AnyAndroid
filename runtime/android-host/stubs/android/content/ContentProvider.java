@@ -7,6 +7,18 @@ import android.os.Bundle;
 public abstract class ContentProvider {
   public ContentProvider() {}
 
+  public static int getUserIdFromUri(Uri uri, int defaultUserId) {
+    throw new RuntimeException("stub");
+  }
+
+  public static Uri getUriWithoutUserId(Uri uri) {
+    throw new RuntimeException("stub");
+  }
+
+  public static Uri maybeAddUserId(Uri uri, int userId) {
+    throw new RuntimeException("stub");
+  }
+
   public void attachInfo(Context context, android.content.pm.ProviderInfo info) {}
 
   public IContentProvider getIContentProvider() {

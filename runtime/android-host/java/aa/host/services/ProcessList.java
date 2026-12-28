@@ -32,6 +32,7 @@ final class ProcessList {
   private final Set<String> starting = new HashSet<>();
   private final List<java.util.function.Consumer<String>> deathListeners = new ArrayList<>();
   private java.util.function.Consumer<String> attachListener;
+  private java.util.function.IntConsumer uidAttachListener;
 
   ProcessList(PackageService packages) {
     this.packages = packages;
@@ -157,6 +158,12 @@ final class ProcessList {
     }
     if (run != null) for (Runnable r : run) r.run();
     if (attachListener != null) attachListener.accept(packageOf(key));
+    if (uidAttachListener != null) uidAttachListener.accept(uidOf(key));
+  }
+
+  /** Told the uid of each process that attaches; set before any process starts. */
+  void setUidAttachListener(java.util.function.IntConsumer listener) {
+    uidAttachListener = listener;
   }
 
   /** Told the package of each process that attaches; set before any process starts. */
@@ -169,12 +176,58 @@ final class ProcessList {
     deathListeners.add(listener);
   }
 
+  /** Told the pid and key of each process that dies, attached or not, before the other listeners. */
+  interface PidDeathListener {
+    void died(int pid, String key);
+  }
+
+  private final List<PidDeathListener> pidDeathListeners = new ArrayList<>();
+
+  synchronized void addPidDeathListener(PidDeathListener listener) {
+    pidDeathListeners.add(listener);
+  }
+
+  /** The IApplicationThread of the process `pid`: a child, or this one (null if not attached). */
+  Object threadOf(int pid) {
+    if (pid == android.os.Process.myPid()) return ActivityTaskService.sApplicationThread;
+    synchronized (this) {
+      String key = keys.get(pid);
+      return key == null ? null : threads.get(key);
+    }
+  }
+
+  /** The pid of the process of `key`, once it is started; 0 if none. */
+  synchronized int pidOf(String key) {
+    for (Map.Entry<Integer, String> e : keys.entrySet()) if (e.getValue().equals(key)) return e.getKey();
+    return 0;
+  }
+
+  /** The key of the process `pid`, null if it is not one of the children. */
+  synchronized String keyOf(int pid) {
+    return keys.get(pid);
+  }
+
+  /** The attached processes of a uid: pid to key. */
+  synchronized Map<Integer, String> attachedOf(int uid) {
+    Map<Integer, String> out = new java.util.TreeMap<>();
+    for (Map.Entry<Integer, String> e : keys.entrySet()) {
+      if (threads.containsKey(e.getValue()) && uidOf(e.getValue()) == uid % 100000) out.put(e.getKey(), e.getValue());
+    }
+    return out;
+  }
+
+  /** The uid of the process of `key`. */
+  static int uidOf(String key) {
+    return Integer.parseInt(key.substring(key.lastIndexOf('#') + 1));
+  }
+
   /** appDiedLocked: the process is forgotten, its components' records are told. */
   private void died(int pid) {
     String key;
     boolean wasAttached;
     boolean relaunch = false;
     List<java.util.function.Consumer<String>> listeners;
+    List<PidDeathListener> pidListeners;
     synchronized (this) {
       key = keys.remove(pid);
       if (key == null) return;
@@ -187,9 +240,11 @@ final class ProcessList {
         if (!relaunch) starting.remove(key);
       }
       listeners = new ArrayList<>(deathListeners);
+      pidListeners = new ArrayList<>(pidDeathListeners);
     }
     System.err.println("I/ActivityManager: Process " + nameOf(key) + " (pid " + pid + ") has died"
         + (wasAttached ? "" : " before attaching"));
+    for (PidDeathListener l : pidListeners) l.died(pid, key);
     if (relaunch) launch(key);
     if (wasAttached) for (java.util.function.Consumer<String> l : listeners) l.accept(key);
   }

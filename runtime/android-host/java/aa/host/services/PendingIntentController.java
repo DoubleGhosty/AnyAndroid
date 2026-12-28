@@ -230,7 +230,7 @@ final class PendingIntentController {
       case INTENT_SENDER_FOREGROUND_SERVICE:
         try {
           services.startService(finalIntent, resolvedType, rec.key.type == INTENT_SENDER_FOREGROUND_SERVICE,
-              rec.key.packageName);
+              rec.key.packageName, rec.uid);
         } catch (RuntimeException e) {
           System.err.println("W/PendingIntentRecord: Unable to send startService intent: " + e);
         }
@@ -249,7 +249,7 @@ final class PendingIntentController {
           if (tasks == null) throw new IllegalStateException("no activity task manager");
           return allIntents != null
               ? tasks.startActivitiesInPackage(rec.key.packageName, rec.uid, allIntents, allResolvedTypes)
-              : tasks.startActivityInPackage(rec.key.packageName, finalIntent, resolvedType, resultTo, resultWho,
+              : tasks.startActivityInPackage(rec.key.packageName, rec.uid, finalIntent, resolvedType, resultTo, resultWho,
                   requestCode);
         } catch (RuntimeException e) {
           System.err.println("W/PendingIntentRecord: Unable to send startActivity intent: " + e);
@@ -257,7 +257,8 @@ final class PendingIntentController {
         break;
       case INTENT_SENDER_ACTIVITY_RESULT:
         // ActivityTaskManagerInternal.sendActivityResult to the activity that made it.
-        if (tasks != null) tasks.sendActivityResult(rec.key.activity, rec.key.who, rec.key.requestCode, code, finalIntent);
+        if (tasks != null) tasks.sendActivityResult(rec.key.activity, rec.key.who, rec.key.requestCode, code, finalIntent,
+            rec.uid);
         break;
       default:
         break;

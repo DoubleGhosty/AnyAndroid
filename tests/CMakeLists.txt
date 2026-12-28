@@ -1307,6 +1307,20 @@ if(AA_LIBCORE_DIR)
              --host-dex ${AA_HOST_DEX} --input "after-frames 1\nsettle 2000\nsleep 3000\nquit"
              ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind
              --action com.anyandroid.samples.bind.SELF_RESTART)
+      # Providers and processes (ProvidersProbe): a file of Contacts' provider, which is not
+      # exported, read by the application only between grantUriPermission and revokeUriPermission; the stable
+      # and unstable references of ContentProviderHelper; the death of the provider's process (its
+      # client told, its state summary in ApplicationExitInfo, started again on demand); the uid
+      # observers. Another application is refused the observers.
+      aa_e2e(process-providers CODE 0 GOLDEN process-providers.txt UNORDERED "(processus attaché|application) : "
+        ARGS exec --system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE}
+             --host-dex ${AA_HOST_DEX} ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind
+             --probe aa.host.ProvidersProbe --action com.anyandroid.samples.bind.PING_OTHER)
+      aa_e2e(process-providers-refused CODE 0
+        MATCH "observateur : SecurityException : Permission Denial: registerUidObserver from pid=N, uid=N requires android\\.permission\\.PACKAGE_USAGE_STATS"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
+             --probe aa.host.ProvidersProbe)
       # Then BACK: the key goes to the :remote activity, whose finish request comes back across
       # processes (onBackPressed, requestFinish); it finishes there and OpenRemote, of the first
       # process, resumes. Probe: OpenRemote's background where the :remote window was.

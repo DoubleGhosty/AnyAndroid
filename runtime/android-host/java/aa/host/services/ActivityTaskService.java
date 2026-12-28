@@ -98,6 +98,8 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
      * enter transition ended (scheduleEnterAnimationComplete).
      */
     boolean enteringAnimation = true;
+    /** ActivityRecord.uriPermissions: what intents and results gave it; gone with it. */
+    UriGrants.Owner uriPermissions;
     /** ActivityRecord.mOccludesParent: false for a translucent or floating theme; null until read. */
     Boolean occludesParent;
 
@@ -167,22 +169,64 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     }
   }
 
+  /**
+   * The activity a start resolves to and what its intent gives it (ActivityStarter.Request
+   * .resolveActivity, intentGrants): found before the lock, as a provider may have to be asked.
+   */
+  private static final class Resolved {
+    final ActivityInfo info;
+    final int callingUid;
+    final UriGrants.Needed intentGrants;
+
+    Resolved(ActivityInfo info, int callingUid, UriGrants.Needed intentGrants) {
+      this.info = info;
+      this.callingUid = callingUid;
+      this.intentGrants = intentGrants;
+    }
+  }
+
+  private Resolved resolve(Intent intent, String resolvedType, int callingUid) {
+    ActivityInfo info = resolveActivity(intent, resolvedType);
+    UriGrants.Needed grants = info == null || sActivityService == null ? null
+        : sActivityService.uriGrants().checkGrantFromIntent(intent, callingUid, info.packageName);
+    return new Resolved(info, callingUid, grants);
+  }
+
+  /** getUriPermissionsLocked, then grantUriPermissionUncheckedFromIntent. */
+  private static void grantTo(ActivityRecord rec, UriGrants.Needed needed) {
+    if (needed == null) return;
+    UriGrants grants = sActivityService.uriGrants();
+    if (rec.uriPermissions == null) rec.uriPermissions = grants.newOwner();
+    grants.grant(needed, rec.uriPermissions);
+  }
+
+  /** removeUriPermissionsLocked: the activity left the history. */
+  private static void removeUriPermissions(ActivityRecord rec) {
+    if (rec == null || rec.uriPermissions == null) return;
+    rec.uriPermissions.removeUriPermissions();
+    rec.uriPermissions = null;
+  }
+
   @Override
-  public synchronized int startActivity(
-      IApplicationThread caller,
-      String callingPackage,
-      String callingFeatureId,
-      Intent intent,
-      String resolvedType,
-      IBinder resultTo,
-      String resultWho,
-      int requestCode,
-      int flags,
-      ProfilerInfo profilerInfo,
+  public int startActivity(IApplicationThread caller, String callingPackage, String callingFeatureId, Intent intent,
+      String resolvedType, IBinder resultTo, String resultWho, int requestCode, int flags, ProfilerInfo profilerInfo,
       Bundle options) {
     if (intent == null) return START_INTENT_NOT_RESOLVED;
+    return startResolved(callingPackage, intent, resolve(intent, resolvedType, Binder.getCallingUid()), resultTo,
+        resultWho, requestCode);
+  }
+
+  private synchronized int startResolved(
+      String callingPackage,
+      Intent intent,
+      Resolved resolved,
+      IBinder resultTo,
+      String resultWho,
+      int requestCode) {
     launchingPackage = callingPackage;
-    ActivityInfo info = resolveActivity(intent, resolvedType);
+    launchingUid = resolved.callingUid;
+    launchingGrants = resolved.intentGrants;
+    ActivityInfo info = resolved.info;
     if (info == null) {
       // Instrumentation.checkStartActivityResult turns both into ActivityNotFoundException.
       return intent.getComponent() != null ? START_CLASS_NOT_FOUND : START_INTENT_NOT_RESOLVED;
@@ -243,7 +287,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     if (top != null && target != null && top.task == target && sameComponent(top.info, info)
         && ((launchFlags & FLAG_ACTIVITY_SINGLE_TOP) != 0 || launchMode == LAUNCH_SINGLE_TOP)) {
       if (resultRecord != null) sendResult(resultRecord, who, code, RESULT_CANCELED, null);
-      deliverNewIntent(top, intent, callingPackage);
+      deliverNewIntent(top, intent, callingPackage, resolved.intentGrants);
       switchTop();
       return START_DELIVERED_TO_TOP;
     }
@@ -270,7 +314,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
         boolean recreate = launchMode == LAUNCH_MULTIPLE && (launchFlags & FLAG_ACTIVITY_SINGLE_TOP) == 0;
         if (!recreate) {
           if (resultRecord != null) sendResult(resultRecord, who, code, RESULT_CANCELED, null);
-          deliverNewIntent(found, intent, callingPackage);
+          deliverNewIntent(found, intent, callingPackage, resolved.intentGrants);
           switchTop();
           return START_DELIVERED_TO_TOP;
         }
@@ -293,7 +337,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
         for (ActivityRecord r : stack) if (r != found && r.state == STATE_RESUMED) pauseFirst = true;
         if (pauseFirst) switchTop();
         if (resultRecord != null) sendResult(resultRecord, who, code, RESULT_CANCELED, null);
-        deliverNewIntent(found, intent, callingPackage);
+        deliverNewIntent(found, intent, callingPackage, resolved.intentGrants);
         if (!pauseFirst) switchTop();
         return START_SUCCESS;
       }
@@ -425,13 +469,13 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   }
 
   /** ActivityTaskManagerInternal.startActivityInPackage: a pending intent sent as its creator. */
-  synchronized int startActivityInPackage(String packageName, Intent intent, String resolvedType, IBinder resultTo,
+  int startActivityInPackage(String packageName, int uid, Intent intent, String resolvedType, IBinder resultTo,
       String resultWho, int requestCode) {
-    return startActivity(null, packageName, null, intent, resolvedType, resultTo, resultWho, requestCode, 0, null, null);
+    return startResolved(packageName, intent, resolve(intent, resolvedType, uid), resultTo, resultWho, requestCode);
   }
 
   /** ActivityTaskManagerInternal.startActivitiesInPackage: a pending intent of several activities, as its creator. */
-  synchronized int startActivitiesInPackage(String packageName, int uid, Intent[] intents, String[] resolvedTypes) {
+  int startActivitiesInPackage(String packageName, int uid, Intent[] intents, String[] resolvedTypes) {
     return startActivities(packageName, uid, intents, resolvedTypes, null);
   }
 
@@ -448,8 +492,8 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
    * activity in front is still under way when the others are added; they start when it finishes, as the history below
    * it. An intent that fails stops there, the ones before it stay.
    */
-  private synchronized int startActivities(String callingPackage, int callingUid, Intent[] intents,
-      String[] resolvedTypes, IBinder resultTo) {
+  private int startActivities(String callingPackage, int callingUid, Intent[] intents, String[] resolvedTypes,
+      IBinder resultTo) {
     if (intents == null) throw new NullPointerException("intents is null");
     if (resolvedTypes == null) throw new NullPointerException("resolvedTypes is null");
     if (intents.length != resolvedTypes.length) {
@@ -460,6 +504,15 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
         throw new IllegalArgumentException("File descriptors passed in Intent");
       }
     }
+    Resolved[] resolved = new Resolved[intents.length];
+    for (int i = 0; i < intents.length; i++) {
+      if (intents[i] != null) resolved[i] = resolve(intents[i], resolvedTypes[i], callingUid);
+    }
+    return startSeveral(callingPackage, callingUid, intents, resolved, resultTo);
+  }
+
+  private synchronized int startSeveral(String callingPackage, int callingUid, Intent[] intents, Resolved[] resolved,
+      IBinder resultTo) {
     IBinder source = resultTo;
     boolean newTask = false;
     startingSeveral = true;
@@ -468,7 +521,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
         if (intents[i] == null) continue;  // ArrayUtils.filterNotNull
         Intent intent = new Intent(intents[i]);
         if (newTask) intent.addFlags(FLAG_ACTIVITY_NEW_TASK);
-        int result = startActivity(null, callingPackage, null, intent, resolvedTypes[i], source, null, -1, 0, null, null);
+        int result = startResolved(callingPackage, intent, resolved[i], source, null, -1);
         if (result < START_SUCCESS) return result;
         ActivityRecord started = topNonFinishing();
         boolean own = started != null && started.info.applicationInfo.uid == callingUid;
@@ -486,9 +539,21 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   private boolean startingSeveral;
 
   /** ActivityTaskManagerInternal.sendActivityResult: an activity result pending intent was sent. */
-  synchronized void sendActivityResult(IBinder token, String resultWho, int requestCode, int resultCode, Intent data) {
-    ActivityRecord r = activities.get(token);
-    if (r != null) sendResult(r, resultWho, requestCode, resultCode, data);
+  void sendActivityResult(IBinder token, String resultWho, int requestCode, int resultCode, Intent data,
+      int callingUid) {
+    String target;
+    synchronized (this) {
+      ActivityRecord r = activities.get(token);
+      if (r == null) return;
+      target = r.info.packageName;
+    }
+    UriGrants.Needed grants = sActivityService.uriGrants().checkGrantFromIntent(data, callingUid, target);
+    synchronized (this) {
+      ActivityRecord r = activities.get(token);
+      if (r == null) return;
+      grantTo(r, grants);
+      sendResult(r, resultWho, requestCode, resultCode, data);
+    }
   }
 
   /** The pending intents of the activity service, for startActivityIntentSender. */
@@ -512,12 +577,16 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   /** A new ActivityRecord on top of its task (a new one when null), the task in front. */
   /** The calling package of the start in progress (startActivity, startActivities), for addRecord. */
   private String launchingPackage;
+  /** Its caller's uid (the creator's for a pending intent), and what its intent gives the activity. */
+  private int launchingUid;
+  private UriGrants.Needed launchingGrants;
 
   private ActivityRecord addRecord(Intent intent, ActivityInfo info, int launchFlags, ActivityRecord resultTo,
       String resultWho, int requestCode, Task task) {
     ActivityRecord next = new ActivityRecord(new Binder(), intent, info);
     next.launchedFromPackage = launchingPackage;
-    next.launchedFromUid = Binder.getCallingUid();
+    next.launchedFromUid = launchingUid;
+    grantTo(next, launchingGrants);
     if (task == null) task = new Task(affinityOf(info), info.launchMode == LAUNCH_SINGLE_INSTANCE);
     if (task != frontTask() && !stack.isEmpty()) bringTaskToFront(task);
     next.task = task;
@@ -596,7 +665,8 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
    * ActivityRecord.deliverNewIntentLocked: onNewIntent at once for a resumed or paused activity
    * (resumed again after it), otherwise kept for its next resume.
    */
-  private void deliverNewIntent(ActivityRecord rec, Intent intent, String referrer) {
+  private void deliverNewIntent(ActivityRecord rec, Intent intent, String referrer, UriGrants.Needed grants) {
+    grantTo(rec, grants);
     Object ri = Reflect.newInstance(Reflect.type("com.android.internal.content.ReferrerIntent"), new Intent(intent),
         referrer);
     if ((rec.state == STATE_RESUMED || rec.state == STATE_PAUSED) && threadOf(rec) != null) {
@@ -784,11 +854,30 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
 
   void onActivityDestroyed(IBinder token) {
     synchronized (this) {
-      activities.remove(token);
+      removeUriPermissions(activities.remove(token));
     }
   }
 
   boolean doFinishActivity(IBinder token, int resultCode, Intent resultData) {
+    return doFinishActivity(token, resultCode, resultData, null);
+  }
+
+  /**
+   * ActivityClientController.finishActivity (collectGrants): the caller gives the activity that
+   * asked the URIs of its result, checked before the lock (the provider may have to be asked).
+   */
+  boolean finishWithResult(IBinder token, int resultCode, Intent resultData) {
+    String target;
+    synchronized (this) {
+      ActivityRecord rec = activities.get(token);
+      target = rec == null || rec.resultTo == null ? null : rec.resultTo.info.packageName;
+    }
+    UriGrants.Needed grants = resultData == null || target == null ? null
+        : sActivityService.uriGrants().checkGrantFromIntent(resultData, Binder.getCallingUid(), target);
+    return doFinishActivity(token, resultCode, resultData, grants);
+  }
+
+  private boolean doFinishActivity(IBinder token, int resultCode, Intent resultData, UriGrants.Needed grants) {
     synchronized (this) {
       ActivityRecord rec = activities.get(token);
       if (rec == null) return false;
@@ -796,6 +885,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       rec.finishing = true;
       // ActivityRecord.finishActivityResults then addResultLocked on the activity that asked.
       if (rec.resultTo != null && !rec.resultTo.finishing) {
+        grantTo(rec.resultTo, grants);
         addResult(rec.resultTo, rec.resultWho, rec.requestCode, resultCode, resultData);
         rec.resultTo = null;
       }
@@ -895,6 +985,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     boolean wasTop = stack.peek() == rec;
     stack.remove(rec);
     activities.remove(rec.token);
+    removeUriPermissions(rec);
     if (stack.isEmpty()) {
       Runnable empty = onStackEmpty;
       if (empty != null) empty.run();
@@ -1496,7 +1587,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
 
     @Override
     public boolean finishActivity(IBinder token, int resultCode, Intent resultData, int finishTask) {
-      return service.doFinishActivity(token, resultCode, resultData);
+      return service.finishWithResult(token, resultCode, resultData);
     }
 
     @Override

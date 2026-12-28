@@ -42,6 +42,10 @@ public class Binder implements IBinder {
     return null;
   }
 
+  public boolean pingBinder() {
+    throw new RuntimeException("stub");
+  }
+
   public boolean isBinderAlive() {
     throw new RuntimeException("stub");
   }

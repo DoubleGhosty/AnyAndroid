@@ -1,0 +1,42 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.bind (un autre processus Windows : true)
+application : android.app.Application
+cycle : PingOtherPackage.onCreate
+principal : diffusion envoyée à DeskClock
+cycle : PingOtherPackage.onStart
+cycle : PingOtherPackage.onResume
+activité au premier plan
+processus attaché : com.android.deskclock (un autre processus Windows : true)
+application : com.android.deskclock.DeskClockApplication
+processus attaché : com.android.contacts (un autre processus Windows : true)
+application : com.android.contacts.ContactsApplication
+processus attaché : android.process.acore (un autre processus Windows : true)
+application : android.app.Application
+sans octroi : refusé, lu : SecurityException : Permission Denial: reading androidx.core.content.FileProvider uri content://com.android.contacts.files/my_cache/1 from pid=N, uid=N requires the provider be exported, or grantUriPermission()
+octroi en lecture : lecture accordé, écriture refusé, autre adresse refusé, autre uid refusé, lu : carte de Contacts
+révoqué : refusé, lu : SecurityException : Permission Denial: reading androidx.core.content.FileProvider uri content://com.android.contacts.files/my_cache/1 from pid=N, uid=N requires the provider be exported, or grantUriPermission()
+octroi par préfixe : dessous accordé, à côté refusé
+révoqué pour le paquet : refusé
+donner ce qu'on n'a pas : SecurityException : UID N does not have permission to content://com.android.contacts.files/my_cache/1 [user 0]
+fournisseur qui n'accorde pas : SecurityException : Provider com.anyandroid.samples.bind/com.anyandroid.samples.bind.RemoteProvider does not allow granting of Uri permissions (uri content://com.anyandroid.samples.bind.remote/a [user 0])
+drapeau étranger : IllegalArgumentException : Requested flags 0x10000000, but only 0xc3 are allowed
+donner par une intention : SecurityException : UID N does not have permission to content://com.android.contacts.files/my_cache/1 [user 0]
+processus attaché : com.anyandroid.samples.bind:remote (un autre processus Windows : true)
+connexion donnée : true, la même pour les deux : true
+une référence de plus, puis de moins : true, true
+trop de moins : IllegalStateException : stableCount < 0: -8
+autre objet : IllegalArgumentException : refContentProvider: android.os.BinderProxy@N not a ContentProviderConnection
+rien : NullPointerException : connection is null
+dit mort à tort : true
+processus : principal true, distant true
+getMyMemoryState : true
+observateur : true
+résumé trop long : IllegalArgumentException : Data size is too large
+processus distant fini, fournisseur oublié du client : true, référence : false
+fin de com.anyandroid.samples.bind:remote, pid juste : true, résumé : à l'écran 3
+processus attaché : com.anyandroid.samples.bind:remote (un autre processus Windows : true)
+redemandé : com.anyandroid.samples.bind:remote, nouveau processus : true
+DeskClock : fini
+dépendance : com.android.deskclock
+boucle principale quittée

@@ -103,6 +103,7 @@ public final class SystemServer {
     ServiceManager.addService("platform_compat", new PlatformCompatService(packages));
     aa.host.services.AppOpsService appOps = new aa.host.services.AppOpsService(packages);
     ServiceManager.addService("appops", appOps);
+    ActivityService.setAppOps(appOps);
     ServiceManager.addService("usagestats", new aa.host.services.UsageStatsService(packages, appOps));
     ServiceManager.addService("connectivity", new aa.host.services.ConnectivityService(packages));
     ServiceManager.addService("wifi", new aa.host.services.WifiService(packages));

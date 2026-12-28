@@ -149,6 +149,8 @@ final class ActiveServices {
     int foregroundServiceType;
     /** ServiceRecord.pendingStarts: the starts not yet delivered. */
     final List<Object> pendingStarts = new ArrayList<>();
+    /** The URI permissions its starts hold, by start id. */
+    final java.util.TreeMap<Integer, UriGrants.Owner> startGrants = new java.util.TreeMap<>();
 
     /** ServiceRecord.createRealTime: when it was created (SystemClock.elapsedRealtime). */
     final long createRealTime = android.os.SystemClock.elapsedRealtime();
@@ -176,7 +178,9 @@ final class ActiveServices {
       if (!r.created || r.serviceInfo.applicationInfo == null || r.serviceInfo.applicationInfo.uid != callingUid) continue;
       android.app.ActivityManager.RunningServiceInfo info = new android.app.ActivityManager.RunningServiceInfo();
       info.service = r.name;
-      info.pid = android.os.Process.myPid();
+      info.pid = inOwnProcess(r)
+          ? processes.pidOf(ProcessList.key(r.serviceInfo.processName, r.serviceInfo.applicationInfo.uid))
+          : android.os.Process.myPid();
       info.uid = r.serviceInfo.applicationInfo.uid;
       info.process = r.serviceInfo.processName;
       info.foreground = r.isForeground;
@@ -372,16 +376,46 @@ final class ActiveServices {
     return thread;
   }
 
+  /** The URI permissions the intents of the starts give. */
+  private UriGrants uriGrants;
+
+  void setUriGrants(UriGrants grants) {
+    uriGrants = grants;
+  }
+
+  /**
+   * ServiceRecord.StartItem's uriPermissions, by start id: what a start's intent gave the service,
+   * until that start is stopped (stopServiceToken, clearDeliveredStartsLocked).
+   */
+  private static void endStarts(ServiceRecord r, int upTo) {
+    java.util.Iterator<java.util.Map.Entry<Integer, UriGrants.Owner>> it = r.startGrants.entrySet().iterator();
+    while (it.hasNext()) {
+      java.util.Map.Entry<Integer, UriGrants.Owner> e = it.next();
+      if (e.getKey() > upTo) break;
+      e.getValue().removeUriPermissions();
+      it.remove();
+    }
+  }
+
   /** startServiceLocked: the component started, or null when no such service exists. */
-  ComponentName startService(Intent service, String resolvedType, boolean fgRequired, String callingPackage) {
+  ComponentName startService(Intent service, String resolvedType, boolean fgRequired, String callingPackage,
+      int callingUid) {
     ServiceInfo info = packages.resolveService(service, resolvedType, STOCK_PM_FLAGS);
     if (info == null) {
       System.err.println("W/ActivityManager: Unable to start service " + service + " U=0: not found");
       return null;
     }
+    // Before the lock: a provider may have to be asked.
+    UriGrants.Needed needed =
+        uriGrants == null ? null : uriGrants.checkGrantFromIntent(service, callingUid, info.packageName);
     ServiceRecord r;
     synchronized (byName) {
       r = record(info);
+      if (needed != null) {
+        UriGrants.Owner owner = uriGrants.newOwner();
+        uriGrants.grant(needed, owner);
+        r.startGrants.put(r.lastStartId + 1, owner);
+      }
       r.startRequested = true;
       // ServiceRecord.StartItem: taskRemoved false, the start id, no flags (first delivery); sent
       // once the service is created (sendServiceArgsLocked after realStartServiceLocked).
@@ -484,6 +518,7 @@ final class ActiveServices {
     synchronized (byName) {
       ServiceRecord r = className == null ? null : byName.get(className);
       if (r == null || r.token != token) return false;
+      if (startId >= 0) endStarts(r, startId);
       if (startId >= 0 && r.lastStartId != startId) return false;
       r.startRequested = false;
       bringDownIfNeeded(r, after);
@@ -497,6 +532,7 @@ final class ActiveServices {
    * bound intents are unbound, the service is stopped, then its foreground notification goes.
    */
   private void bringDown(ServiceRecord r, After after) {
+    endStarts(r, Integer.MAX_VALUE);
     for (IntentBindRecord b : r.bindings) {
       for (ConnectionRecord c : b.connections) after.tell(c, null, true);
       if (b.hasBound) send(r, "scheduleUnbindService", r.token, b, b.intent);
