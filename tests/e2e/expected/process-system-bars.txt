@@ -1,0 +1,21 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+barres : contrôle : état true, navigation true
+barres : captures d'écran : refusé (Permission Denial: registerScreenCaptureObserver from pid, uid requires android.permission.DETECT_SCREEN_CAPTURE)
+barres : clavier : suivi true, attente refusée (TimeoutException)
+barres : état 63 true, navigation 126 true, en tout 63+126
+barres : masquer la barre d'état
+barres : état 0 false, navigation 126 true, en tout 63+126
+barres : contrôle : état true, navigation false
+barres : sous un dialogue : état 0 false, navigation 126 true, en tout 63+126
+barres : contrôle : état true, navigation true
+barres : montrer la barre d'état
+barres : état 63 true, navigation 126 true, en tout 63+126
+barres : masquer la navigation
+barres : état 63 true, navigation 0 false, en tout 63+126

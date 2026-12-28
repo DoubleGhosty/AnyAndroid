@@ -10,10 +10,13 @@ import android.view.IWindowManager;
 import android.view.IWindowSession;
 import android.view.IWindowSessionCallback;
 import android.view.InputChannel;
+import android.view.InsetsSourceControl;
+import android.view.InsetsState;
 import android.view.SurfaceControl;
 import android.view.WindowLayout;
 import android.view.WindowManager;
 import android.view.WindowRelayoutResult;
+import android.view.inputmethod.ImeTracker;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -21,7 +24,7 @@ import java.util.Map;
 
 /**
  * The "window" service (ADR-006 J4, J9): what the application side asks the window manager about
- * the display (the one of {@link DisplayService}, without system bars) and its window session:
+ * the display (the one of {@link DisplayService}, its {@link SystemBars}) and its window session:
  * windows, their frames by the framework's WindowLayout, their layers in the compositor's tree, and
  * their input channels.
  */
@@ -32,7 +35,7 @@ public final class WindowService extends IWindowManager.Stub {
 
   @Override
   public boolean hasNavigationBar(int displayId) {
-    return false;
+    return displayId == Display.DEFAULT_DISPLAY && SystemBars.hasNavigationBar();
   }
 
   /**
@@ -107,6 +110,19 @@ public final class WindowService extends IWindowManager.Stub {
    * from their relayout when they show again; a relaunched activity's are removed by its client.
    */
   static void reportResized(IBinder activity) {
+    SystemBars.displayChanged();
+    for (WindowRecord rec : allWindows()) {
+      WindowRecord root = rec;
+      while (root.parent != null) root = root.parent;
+      if (root.attrs.token != activity) continue;
+      WindowRelayoutResult result = (WindowRelayoutResult) Reflect.newInstance(
+          Reflect.type("android.view.WindowRelayoutResult"));
+      layoutWindow(rec, result);
+      Reflect.call(rec.window, "resized", result, true, true, Display.DEFAULT_DISPLAY, false, false);
+    }
+  }
+
+  private static List<WindowRecord> allWindows() {
     List<WindowRecord> records = new ArrayList<>();
     synchronized (SESSIONS) {
       for (WindowSession s : SESSIONS) {
@@ -115,14 +131,39 @@ public final class WindowService extends IWindowManager.Stub {
         }
       }
     }
-    for (WindowRecord rec : records) {
-      WindowRecord root = rec;
-      while (root.parent != null) root = root.parent;
-      if (root.attrs.token != activity) continue;
+    return records;
+  }
+
+  /**
+   * After a change of windows: the bars follow the window that has the focus (WindowManagerService.updateFocusedWindowLocked,
+   * then InsetsPolicy.updateBarControlTarget) and the topmost full screen one (DisplayPolicy.applyPostLayoutPolicyLw).
+   */
+  private static void updateBars() {
+    if (!SystemBars.present()) return;
+    Map<IBinder, WindowRecord> records = new HashMap<>();
+    for (WindowRecord rec : allWindows()) records.put(rec.window.asBinder(), rec);
+    WindowRecord focused = null, topFullscreen = null;
+    for (IBinder client : InputWindows.visibleFromTop()) {
+      WindowRecord rec = records.get(client);
+      if (rec == null) continue;
+      if (focused == null && InputWindows.isFocused(client)) focused = rec;
+      if (topFullscreen == null && rec.isFullscreen()) topFullscreen = rec;
+    }
+    if (SystemBars.updateControlTarget(focused, topFullscreen)) insetsChanged();
+  }
+
+  /** notifyInsetsChanged: a bar was shown or hidden, the visible windows get the new state (WindowState.reportResized). */
+  private static void insetsChanged() {
+    for (WindowRecord rec : allWindows()) {
+      if (!rec.visible) continue;
       WindowRelayoutResult result = (WindowRelayoutResult) Reflect.newInstance(
           Reflect.type("android.view.WindowRelayoutResult"));
       layoutWindow(rec, result);
-      Reflect.call(rec.window, "resized", result, true, true, Display.DEFAULT_DISPLAY, false, false);
+      try {
+        Reflect.call(rec.window, "resized", result, false, false, Display.DEFAULT_DISPLAY, false, false);
+      } catch (RuntimeException e) {  // its process died
+        System.err.println("W/WindowManager: Failed to report insets to " + rec + ": " + e);
+      }
     }
   }
 
@@ -168,6 +209,13 @@ public final class WindowService extends IWindowManager.Stub {
         rec = new WindowRecord(window, attrs, parent, requestedVisibleTypes);
         windows.put(window.asBinder(), rec);
       }
+      try {
+        // WindowState.DeathRecipient: the window goes with its process, and what it asked of the bars.
+        window.asBinder().linkToDeath(() -> remove(window.asBinder()), 0);
+      } catch (android.os.RemoteException e) {
+        remove(window.asBinder());
+        return ADD_APP_EXITING;
+      }
       layoutWindow(rec, outResult);
       rec.placeSurface(null, viewVisibility == VISIBLE);
       if (outInputChannel != null) {
@@ -175,6 +223,12 @@ public final class WindowService extends IWindowManager.Stub {
         // Input (J8): the window joins the dispatcher's list with the server end.
         InputWindows.add(window, attrs, viewVisibility, pair[0], rec.frame);
         pair[1].copyTo(outInputChannel);
+      }
+      rec.visible = viewVisibility == VISIBLE;
+      if (SystemBars.present()) {
+        updateBars();
+        layoutWindow(rec, outResult);
+        rec.fillControls(outResult.activeControls, true);
       }
       return ADD_FLAG_IN_TOUCH_MODE | ADD_FLAG_APP_VISIBLE;  // ADD_OKAY (0) with these flags
     }
@@ -205,6 +259,15 @@ public final class WindowService extends IWindowManager.Stub {
       if (surfaceControl != null && !(window instanceof IWindow.Stub)) surfaceControl.release();
       // Input (J8): attributes, visibility and frame of the window for the dispatcher.
       InputWindows.update(window, attrs, viewVisibility, outRelayoutResult != null ? rec.frame : null);
+      rec.visible = visible;
+      if (SystemBars.present()) {
+        updateBars();
+        if (outRelayoutResult != null) {
+          // The bars this window hides or shows by having the focus are in what it gets.
+          layoutWindow(rec, outRelayoutResult);
+          rec.fillControls(outRelayoutResult.activeControls, true);
+        }
+      }
       return 0;
     }
 
@@ -267,7 +330,38 @@ public final class WindowService extends IWindowManager.Stub {
       }
       if (rec != null) rec.removeSurfaces();
       InputWindows.remove(clientToken);
+      updateBars();
     }
+
+    /** What the window wants of the bars and of the keyboard (Session, then InsetsPolicy.onRequestedVisibleTypesChanged). */
+    @Override
+    public void updateRequestedVisibleTypes(IWindow window, int requestedVisibleTypes, ImeTracker.Token imeStatsToken) {
+      WindowRecord rec;
+      synchronized (windows) {
+        rec = window != null ? windows.get(window.asBinder()) : null;
+      }
+      if (rec == null) return;
+      int changedTypes = rec.requestedVisibleTypes ^ requestedVisibleTypes;
+      rec.requestedVisibleTypes = requestedVisibleTypes;
+      if (SystemBars.requestedVisibleTypesChanged(rec, changedTypes)) insetsChanged();
+      updateBars();
+    }
+
+    /** setAnimatingTypes: for the transient bars and the keyboard's, none here. */
+    @Override
+    public void updateAnimatingTypes(IWindow window, int animatingTypes, ImeTracker.Token statsToken) {}
+
+    /** For a screen magnifier that follows what is asked to be seen (hasWindowManagerEventDispatcher): none runs. */
+    @Override
+    public void onRectangleOnScreenRequested(IBinder token, Rect rectangle, int source) {}
+
+    /** What the back gesture leaves to the window: there is no such gesture, nor a listener of the exclusion. */
+    @Override
+    public void reportSystemGestureExclusionChanged(IWindow window, List<Rect> exclusionRects) {}
+
+    /** The same, for a DecorView that takes the gesture (updateDecorViewGestureIntercepted): no listener. */
+    @Override
+    public void reportDecorViewGestureInterceptionChanged(IWindow window, boolean intercepted) {}
   }
 
   /**
@@ -275,11 +369,13 @@ public final class WindowService extends IWindowManager.Stub {
    * its layer, under which the application's own surface goes, with Dimmer's dim layer when the
    * window dims behind it.
    */
-  private static final class WindowRecord {
+  private static final class WindowRecord implements SystemBars.Target {
     final IWindow window;
     final WindowManager.LayoutParams attrs = new WindowManager.LayoutParams();
     final WindowRecord parent;  // a sub-window's: the window of attrs.token
-    final int requestedVisibleTypes;
+    volatile int requestedVisibleTypes;
+    volatile boolean visible;
+    private int seq;  // of the last insets and controls the window was given
     int requestedWidth = UNSPECIFIED_LENGTH, requestedHeight = UNSPECIFIED_LENGTH;
     final Rect frame = new Rect();
     final SurfaceControl surface;  // WindowContainer.mSurfaceControl
@@ -293,6 +389,46 @@ public final class WindowService extends IWindowManager.Stub {
       this.requestedVisibleTypes = requestedVisibleTypes;
       this.surface = new SurfaceControl.Builder().setContainerLayer().setName(toString())
           .setCallsite("WindowContainer.setInitialSurfaceControlProperties").build();
+    }
+
+    @Override
+    public int requestedVisibleTypes() {
+      return requestedVisibleTypes;
+    }
+
+    @Override
+    public boolean isFullscreen() {
+      return attrs.type >= WindowPolicy.FIRST_APPLICATION_WINDOW && attrs.type <= WindowPolicy.LAST_APPLICATION_WINDOW
+          && attrs.x == 0 && attrs.y == 0 && attrs.width == MATCH_PARENT && attrs.height == MATCH_PARENT;
+    }
+
+    /** getNextSeq: the client leaves out what is older than what it has. */
+    synchronized int nextSeq() {
+      return ++seq;
+    }
+
+    /** fillInsetsSourceControls; a copy of the leashes for a client of another process goes with the Parcel. */
+    void fillControls(InsetsSourceControl.Array out, boolean copy) {
+      synchronized (SystemBars.class) {
+        out.set(SystemBars.controlsOf(this), copy);
+        out.setSeq(nextSeq());
+      }
+      if (copy) out.setParcelableFlags(PARCELABLE_WRITE_RETURN_VALUE);
+    }
+
+    @Override
+    public void insetsControlChanged() {
+      InsetsState state = new InsetsState();
+      state.setDisplayFrame(new Rect(0, 0, DisplayService.width(), DisplayService.height()));
+      SystemBars.addTo(state);
+      state.setSeq(nextSeq());
+      InsetsSourceControl.Array controls = new InsetsSourceControl.Array();
+      fillControls(controls, !(window instanceof IWindow.Stub));  // the client copies its own process's
+      try {
+        window.insetsControlChanged(state, controls);
+      } catch (Exception e) {  // its process died
+        System.err.println("W/WindowManager: Failed to deliver insets control state change to " + this + ": " + e);
+      }
     }
 
     /**
@@ -368,24 +504,30 @@ public final class WindowService extends IWindowManager.Stub {
   }
 
   // WindowManagerGlobal's results of addToDisplay.
-  private static final int ADD_BAD_SUBWINDOW_TOKEN = -2, ADD_INVALID_DISPLAY = -9;
+  private static final int ADD_BAD_SUBWINDOW_TOKEN = -2, ADD_APP_EXITING = -4, ADD_INVALID_DISPLAY = -9;
   /** WindowManagerGlobal.ADD_FLAG_IN_TOUCH_MODE (phones start in touch mode), ADD_FLAG_APP_VISIBLE. */
   private static final int ADD_FLAG_IN_TOUCH_MODE = 1, ADD_FLAG_APP_VISIBLE = 2;
   /** WindowLayout.UNSPECIFIED_LENGTH, WindowConfiguration.WINDOWING_MODE_FULLSCREEN. */
   private static final int UNSPECIFIED_LENGTH = -1, WINDOWING_MODE_FULLSCREEN = 1;
   private static final int FLAG_DIM_BEHIND = 0x2;  // WindowManager.LayoutParams
   private static final int VISIBLE = 0;  // View.VISIBLE
+  private static final int MATCH_PARENT = -1;  // ViewGroup.LayoutParams
+  private static final int PARCELABLE_WRITE_RETURN_VALUE = 1;  // Parcelable
 
   /** DisplayPolicy's, used under its own lock. */
   private static final WindowLayout WINDOW_LAYOUT = new WindowLayout();
 
   /**
    * DisplayPolicy.layoutWindowLw: the frames of the framework's own WindowLayout.computeFrames, on
-   * a display without bars nor cutout, in full screen; then the configuration of the window.
+   * a display without cutout, in full screen; then the configuration of the window.
    */
   private static void layoutWindow(WindowRecord rec, WindowRelayoutResult out) {
     Rect display = new Rect(0, 0, DisplayService.width(), DisplayService.height());
     out.insetsState.setDisplayFrame(display);
+    if (SystemBars.present()) {
+      SystemBars.addTo(out.insetsState);
+      out.insetsState.setSeq(rec.nextSeq());
+    }
     Rect cutoutSafe = new Rect();
     out.insetsState.getDisplayCutoutSafe(cutoutSafe);
     out.frames.attachedFrame = rec.parent != null ? new Rect(rec.parent.frame) : null;

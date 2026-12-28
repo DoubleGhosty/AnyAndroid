@@ -937,6 +937,28 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.LoudnessProbe)
       set_tests_properties(e2e-process-loudness PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # G5: the system bars (SystemBars) of a device that has them: the status bar hidden (the application's green
+      # reaches the top of the image), then under a dialog, shown again (its background's colour at the top), the
+      # navigation bar hidden; the first step alone; and a device without bars, where nothing is to control.
+      set(system_bars --push ${E}/data/system_bars=/data/system/system_bars)
+      set(bars_ready "after-frames 1\nwait-pixel 540 1000 #2E7D32 60000\nsettle 500")
+      aa_e2e(process-system-bars CODE 0 GOLDEN process-system-bars.txt
+        FRAME 1080x1920 "540,30,#1A1B20" "540,62,#1A1B20" "540,63,#2E7D32" "540,1000,#2E7D32" "540,1900,#2E7D32"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX} ${system_bars}
+             --input "${bars_ready}\nwait-pixel 540 30 #1A1B20 60000\ntap 540 1000\nwait-pixel 540 30 #2E7D32 60000\ntap 540 1000\nsettle 1500\ntap 540 1000\nwait-pixel 540 30 #1A1B20 60000\nsettle 500\ntap 540 1000\nwait-pixel 540 1900 #2E7D32 60000\nsettle 500\nquit"
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.SystemBarsProbe)
+      aa_e2e(process-system-bars-hidden CODE 0 MATCH "masquer la barre d'état.*état 0 false, navigation 126 true"
+        FRAME 1080x1920 "540,0,#2E7D32" "540,30,#2E7D32" "540,1793,#2E7D32" "540,1794,#000000" "540,1900,#000000"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX} ${system_bars}
+             --input "${bars_ready}\ntap 540 1000\nwait-pixel 540 30 #2E7D32 60000\nsettle 500\nquit"
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.SystemBarsProbe)
+      aa_e2e(process-system-bars-none CODE 0 MATCH "contrôle : état false, navigation false.*état 0 false, navigation 0 false, en tout 0.0"
+        FRAME 1080x1920 "540,0,#2E7D32" "540,1919,#2E7D32"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "${bars_ready}\ntap 540 1000\nsettle 500\nquit"
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.SystemBarsProbe)
+      set_tests_properties(e2e-process-system-bars e2e-process-system-bars-hidden e2e-process-system-bars-none
+        PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # J3: local system services ("package" through the framework's PackageParser), and the
       # trace of the framework's calls to them.
       aa_e2e(host-services CODE 0 GOLDEN host-services.txt

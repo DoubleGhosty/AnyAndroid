@@ -104,6 +104,14 @@ public final class InputWindows {
     return false;
   }
 
+  /** The clients of the visible windows, from the topmost. */
+  static synchronized List<IBinder> visibleFromTop() {
+    List<IBinder> out = new ArrayList<>();
+    List<Window> order = zOrder();
+    for (int i = order.size() - 1; i >= 0; i--) if (order.get(i).visibility == VISIBLE) out.add(order.get(i).client);
+    return out;
+  }
+
   private static List<Window> zOrder() {
     List<Window> top = new ArrayList<>();
     Map<IBinder, List<Window>> children = new LinkedHashMap<>();

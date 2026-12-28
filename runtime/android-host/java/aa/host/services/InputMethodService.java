@@ -11,8 +11,23 @@ public final class InputMethodService extends IInputMethodManager.Stub {
   /** IMMS.mClientController: the registered clients. */
   private final java.util.Set<android.os.IBinder> clients = new java.util.HashSet<>();
 
-  public InputMethodService() {
+  private final PackageService packages;
+  private ImeTrackerService tracker;
+
+  public InputMethodService(PackageService packages) {
     super(LocalPermissionEnforcer.INSTANCE);
+    this.packages = packages;
+  }
+
+  /** The tracker of the requests to show or hide the keyboard, once an application makes one. */
+  @Override
+  public synchronized com.android.internal.inputmethod.IImeTracker getImeTrackerService() {
+    if (tracker == null) {
+      android.os.HandlerThread thread = new android.os.HandlerThread("ImeTracker");
+      thread.start();
+      tracker = new ImeTrackerService(packages, new android.os.Handler(thread.getLooper()));
+    }
+    return tracker;
   }
 
   /** ClientController.addClient: once per client (IllegalStateException for a second time). */

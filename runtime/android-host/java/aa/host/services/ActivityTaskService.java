@@ -137,6 +137,27 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     return sInstance;
   }
 
+  /** enforceCallingPermission(DETECT_SCREEN_CAPTURE), of ActivityManagerService. */
+  private static void enforceDetectScreenCapture(String func) {
+    int uid = Binder.getCallingUid();
+    if (uid == 0 || uid == 1000) return;
+    String permission = "android.permission.DETECT_SCREEN_CAPTURE";
+    if (((PackageService) android.os.ServiceManager.getService("package")).checkUidPermission(permission, uid) == 0) return;
+    throw new SecurityException("Permission Denial: " + func + " from pid=" + Binder.getCallingPid() + ", uid=" + uid
+        + " requires " + permission);
+  }
+
+  /** Told of the screenshots taken with the device's buttons (reportScreenCaptured): there are none to tell of. */
+  @Override
+  public void registerScreenCaptureObserver(IBinder activityToken, android.app.IScreenCaptureObserver observer) {
+    enforceDetectScreenCapture("registerScreenCaptureObserver");
+  }
+
+  @Override
+  public void unregisterScreenCaptureObserver(IBinder activityToken, android.app.IScreenCaptureObserver observer) {
+    enforceDetectScreenCapture("unregisterScreenCaptureObserver");
+  }
+
   @Override
   public IActivityClientController getActivityClientController() {
     return client;

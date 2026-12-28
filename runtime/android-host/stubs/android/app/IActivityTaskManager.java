@@ -40,4 +40,8 @@ public interface IActivityTaskManager {
   int startActivityIntentSender(IApplicationThread caller, android.content.IIntentSender target, IBinder allowlistToken,
       Intent fillInIntent, String resolvedType, IBinder resultTo, String resultWho, int requestCode, int flagsMask,
       int flagsValues, Bundle bOptions);
+
+  void registerScreenCaptureObserver(IBinder activityToken, IScreenCaptureObserver observer);
+
+  void unregisterScreenCaptureObserver(IBinder activityToken, IScreenCaptureObserver observer);
 }

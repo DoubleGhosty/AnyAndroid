@@ -23,4 +23,15 @@ public interface IWindowSession {
       int viewVisibility, int flags, int seq, int lastSyncSeqId, SurfaceControl outSurfaceControl);
 
   void remove(IBinder clientToken);
+
+  void updateRequestedVisibleTypes(IWindow window, int requestedVisibleTypes,
+      android.view.inputmethod.ImeTracker.Token imeStatsToken);
+
+  void updateAnimatingTypes(IWindow window, int animatingTypes, android.view.inputmethod.ImeTracker.Token statsToken);
+
+  void onRectangleOnScreenRequested(IBinder token, android.graphics.Rect rectangle, int source);
+
+  void reportSystemGestureExclusionChanged(IWindow window, java.util.List<android.graphics.Rect> exclusionRects);
+
+  void reportDecorViewGestureInterceptionChanged(IWindow window, boolean intercepted);
 }

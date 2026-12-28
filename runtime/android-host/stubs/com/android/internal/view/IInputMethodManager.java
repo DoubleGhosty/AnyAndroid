@@ -10,4 +10,6 @@ public interface IInputMethodManager {
       throw new RuntimeException("stub");
     }
   }
+
+  com.android.internal.inputmethod.IImeTracker getImeTrackerService();
 }
