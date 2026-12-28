@@ -38,4 +38,7 @@ void register_framework_audio_track(rt::NativeRegistry& r);
 // SoundPool on media_decoder.h and audio_flinger.h (framework_sound_pool.cpp).
 void register_framework_sound_pool(rt::NativeRegistry& r);
 
+// ToneGenerator on tone_generator.h (framework_tone_generator.cpp).
+void register_framework_tone_generator(rt::NativeRegistry& r);
+
 }  // namespace aa::bridge

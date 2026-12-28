@@ -1260,6 +1260,7 @@ int cmd_exec(const Args& a) {
     code = e.code;
   }
   if (exit_code >= 0) code = exit_code;
+  print_audio_summary();
   report_runtime(runtime);
   if (a.has("--profile")) report_profile(runtime);
   end_process(code);

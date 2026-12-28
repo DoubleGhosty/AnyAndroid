@@ -1,0 +1,10 @@
+touche 5 à 80 : session true, commencé true
+double bip à 100 : session true, commencé true
+sans volume : session true, commencé true
+son inconnu : false
+après release : java.lang.RuntimeException: Method called after release()
+sortie audio : piste 1 : 48000 Hz mono, 10560 trames lues, 10560 trames rendues, crête 6219, somme 0362521d3209e713
+sortie audio : piste 2 : 48000 Hz mono, 15360 trames lues, 15360 trames rendues, crête 15418, somme 83d9af0e34654fc3
+sortie audio : piste 3 : 48000 Hz mono, 5760 trames lues, 5760 trames rendues, crête 0, somme 66683436db9b3b83
+sortie audio : piste 4 : 48000 Hz mono, 0 trames lues, 0 trames rendues, crête 0, somme 14650fb0739d0383
+sortie audio : piste 5 : 48000 Hz mono, 0 trames lues, 0 trames rendues, crête 0, somme 14650fb0739d0383

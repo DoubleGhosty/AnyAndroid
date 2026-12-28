@@ -32,6 +32,7 @@ add_executable(aa_unit_tests
   unit/test_media_opus.cpp
   unit/test_media_mkv.cpp
   unit/test_media_retriever.cpp
+  unit/test_tone_generator.cpp
   unit/test_image_animation.cpp
   unit/test_mediandk.cpp
   unit/test_native_audio.cpp
@@ -753,6 +754,11 @@ if(AA_LIBCORE_DIR)
              ${mp4_push} ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform
              --probe aa.host.Mp4Probe)
       set_tests_properties(e2e-process-media-player-mp4 PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # ToneGenerator (ToneProbe): a key of the dial pad, a double beep, no volume, an unknown tone, a released one;
+      # then what the output rendered of them.
+      aa_e2e(host-tone-generator CODE 0 GOLDEN host-tone-generator.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --audio-summary ${S}/hello-dex.apk aa.host.ToneProbe)
       # MediaMetadataRetriever and ThumbnailUtils (RetrieverProbe), from platform-demo: the tags and covers of a video
       # and of a song whose texts are in an old encoding, a descriptor with an offset, a MediaDataSource, the
       # errors; then the pictures by time, by number, scaled, in RGB_565, turned as the file says (skipped without

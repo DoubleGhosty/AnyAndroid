@@ -50,6 +50,7 @@ add_library(aa_bridge STATIC
   framework_audio_record.cpp
   framework_audio_track.cpp
   framework_sound_pool.cpp
+  framework_tone_generator.cpp
   audio_flinger.cpp
   media_decoder.cpp
   framework_media_codec.cpp
@@ -83,6 +84,7 @@ add_library(aa_bridge STATIC
   opensles_engine.cpp
   opensles_player.cpp
   opensles_track.cpp
+  tone_generator.cpp
   framework_velocity_tracker.cpp
   input_dispatcher.cpp
   input_routing.cpp

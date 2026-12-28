@@ -1300,6 +1300,7 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_framework_audio_record(r);
   register_framework_audio_track(r);
   register_framework_sound_pool(r);
+  register_framework_tone_generator(r);
   register_android_webkit(r);
   register_framework_egl(r);
   register_framework_gles(r);
