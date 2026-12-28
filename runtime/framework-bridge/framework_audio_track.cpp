@@ -23,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include "common/clock.h"
 #include "framework-bridge/audio_flinger.h"
@@ -354,6 +355,43 @@ void register_framework_audio_track(rt::NativeRegistry& r) {
     if (a.h(0) == kNull || !set_generation(rt, a.h(1))) return rt::ret_int(kBadValue);
     return rt::ret_int(kSuccess);
   }, rt::ApiStatus::kPartial, "aucune liaison audio");
+
+  // What AudioManager asks the audio server directly (AudioPolicyManager and AudioFlinger with the speaker as the only
+  // device): AudioManager.getProperty(PROPERTY_OUTPUT_SAMPLE_RATE, PROPERTY_OUTPUT_FRAMES_PER_BUFFER), isWiredHeadsetOn...
+  r.bind(as, "getPrimaryOutputSamplingRate", "()I",
+         [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(int32_t(audio::kOutputSampleRate)); });
+  r.bind(as, "getPrimaryOutputFrameCount", "()I",
+         [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(int32_t(audio::kPeriodFrames)); });
+  // Two periods of the output, in milliseconds.
+  r.bind(as, "getOutputLatency", "(I)I", [](Runtime&, NativeArgs&) -> uint64_t {
+    return rt::ret_int(int32_t(2 * audio::kPeriodFrames * 1000 / audio::kOutputSampleRate));
+  });
+  // AUDIO_POLICY_DEVICE_STATE_AVAILABLE for the speaker (AUDIO_DEVICE_OUT_SPEAKER), UNAVAILABLE for the others.
+  r.bind(as, "getDeviceConnectionState", "(ILjava/lang/String;)I",
+         [](Runtime&, NativeArgs& a) -> uint64_t { return rt::ret_int(a.i32(0) == 2 ? 1 : 0); });
+  // GET_DEVICES_OUTPUTS is 2 (AudioManager): the speaker; no input.
+  r.bind(as, "getSupportedDeviceTypes", "(ILandroid/util/IntArray;)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(1) == kNull) return rt::ret_int(kBadValue);
+    if (a.i32(0) & 2) rt.call_virtual(a.h(1), "add", "(I)V", {2});
+    return rt::ret_int(kSuccess);
+  });
+  // The output offers no parameter of its own, plays PCM only (no offload, no direct output, no hardware
+  // synchronisation: AUDIO_HW_SYNC_INVALID), without haptic nor ultrasound channels; there is no microphone.
+  r.bind(as, "getParameters", "(Ljava/lang/String;)Ljava/lang/String;",
+         [](Runtime& rt, NativeArgs&) -> uint64_t { return rt.new_string_utf8(""); });
+  for (const auto& [name, signature] : {std::pair{"getDirectPlaybackSupport", "(Landroid/media/AudioFormat;Landroid/media/AudioAttributes;I)I"},
+                                        std::pair{"native_get_offload_support", "(IILjava/lang/Object;I)I"},
+                                        std::pair{"getAudioHwSyncForSession", "(I)I"},
+                                        std::pair{"getDirectProfilesForAttributes", "(Landroid/media/AudioAttributes;ILjava/util/List;)I"},
+                                        std::pair{"getSupportedMixerAttributes", "(ILjava/util/List;)I"},
+                                        std::pair{"getMicrophones", "(Ljava/util/ArrayList;)I"},
+                                        std::pair{"isHapticPlaybackSupported", "()Z"},
+                                        std::pair{"isUltrasoundSupported", "()Z"},
+                                        std::pair{"isSourceActive", "(I)Z"},
+                                        std::pair{"isStreamActiveRemotely", "(II)Z"}}) {
+    r.bind(as, name, signature, [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(0); });
+  }
+
   // AudioPortEventHandler: called back when the ports change; they never do.
   const char* events = "Landroid/media/AudioPortEventHandler;";
   r.bind(events, "native_setup", "(Ljava/lang/Object;)V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });

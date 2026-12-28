@@ -33,6 +33,8 @@ public final class PowerService extends IPowerManager.Stub {
   /** PackageManager.PERMISSION_GRANTED; Process.SYSTEM_UID. */
   private static final int PERMISSION_GRANTED = 0;
   private static final int SYSTEM_UID = 1000;
+  /** PowerManager.ServiceType.SCREEN_BRIGHTNESS. */
+  private static final int SERVICE_SCREEN_BRIGHTNESS = 7;
 
   /** PowerManagerService.WakeLock, as far as it is kept. */
   static final class WakeLock {
@@ -131,6 +133,16 @@ public final class PowerService extends IPowerManager.Stub {
   @Override
   public boolean isInteractive() {
     return true;
+  }
+
+  /**
+   * BatterySaverPolicy.getBatterySaverPolicy with OFF_POLICY: nothing is restricted for any service; the brightness
+   * factor of the screen is 1, the others keep the builder's values.
+   */
+  @Override
+  public android.os.PowerSaveState getPowerSaveState(int serviceType) {
+    android.os.PowerSaveState.Builder state = new android.os.PowerSaveState.Builder();
+    return serviceType == SERVICE_SCREEN_BRIGHTNESS ? state.setBrightnessFactor(1f).build() : state.build();
   }
 
   /** isPowerSaveMode: battery saver is off (it is never turned on here). */

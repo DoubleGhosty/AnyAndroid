@@ -68,7 +68,8 @@ public final class SystemServer {
     ServiceManager.addService("grammatical_inflection", new aa.host.services.GrammaticalInflectionService(packages));
     AlarmService alarms = new AlarmService(packages);
     ServiceManager.addService("alarm", alarms);
-    ServiceManager.addService("audio", new AudioService());
+    AudioService audio = new AudioService(packages);
+    ServiceManager.addService("audio", audio);
     ServiceManager.addService("content", new ContentService(packages));
     NotificationService notifications = new NotificationService(packages);
     ServiceManager.addService("notification", notifications);
@@ -117,6 +118,7 @@ public final class SystemServer {
       ServiceManager.addService("webviewupdate", new aa.host.services.WebViewUpdateService(packages));
     }
     ServiceManager.addService("media_session", new aa.host.services.MediaSessionService(packages));
+    ServiceManager.addService("media_router", new aa.host.services.MediaRouterService(packages, audio));
     ServiceManager.addService("advanced_protection", new aa.host.services.AdvancedProtectionService(packages));
     ServiceManager.addService("domain_verification", new aa.host.services.DomainVerificationService(packages));
     ServiceManager.addService("jobscheduler", new aa.host.services.JobSchedulerService(packages, activity));

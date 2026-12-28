@@ -15,4 +15,6 @@ public interface IPowerManager {
   boolean isWakeLockLevelSupported(int level);
 
   boolean isInteractive();
+
+  PowerSaveState getPowerSaveState(int serviceType);
 }

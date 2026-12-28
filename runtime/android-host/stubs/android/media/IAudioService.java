@@ -29,4 +29,19 @@ public interface IAudioService {
   int getStreamMaxVolume(int streamType);
   int getStreamMinVolume(int streamType);
   IRingtonePlayer getRingtonePlayer();
+  boolean isVolumeFixed();
+  int getRingerModeExternal();
+  int getRingerModeInternal();
+  boolean isValidRingerMode(int ringerMode);
+  boolean isAudioServerRunning();
+  boolean isMusicActive(boolean remotely);
+  java.util.List<AudioDeviceAttributes> getDevicesForAttributes(AudioAttributes attributes);
+  java.util.List<AudioDeviceAttributes> getDevicesForAttributesUnprotected(AudioAttributes attributes);
+  java.util.List<AudioDeviceAttributes> getAvailableCommunicationDevices();
+  java.util.List<AudioPlaybackConfiguration> getActivePlaybackConfigurations();
+  void registerPlaybackCallback(IPlaybackConfigDispatcher pcdb);
+  void unregisterPlaybackCallback(IPlaybackConfigDispatcher pcdb);
+  java.util.List getActiveRecordingConfigurations();
+  boolean isBluetoothA2dpOn();
+  AudioRoutesInfo startWatchingRoutes(IAudioRoutesObserver observer);
 }

@@ -250,6 +250,12 @@ public final class DisplayService extends IDisplayManager.Stub {
     throw new IllegalArgumentException("Invalid brightness unit: " + unit);
   }
 
+  /** Without a WifiDisplayAdapter (config_enableWifiDisplay): the feature is unavailable. */
+  @Override
+  public android.hardware.display.WifiDisplayStatus getWifiDisplayStatus() {
+    return new android.hardware.display.WifiDisplayStatus();
+  }
+
   /** getStableDisplaySize: the natural size of the default display, whatever its rotation. */
   public android.graphics.Point getStableDisplaySize() {
     return new android.graphics.Point(WIDTH, HEIGHT);
