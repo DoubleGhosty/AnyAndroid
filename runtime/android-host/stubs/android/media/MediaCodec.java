@@ -61,6 +61,14 @@ public final class MediaCodec {
     throw new RuntimeException("stub");
   }
 
+  public Image getInputImage(int index) {
+    throw new RuntimeException("stub");
+  }
+
+  public Image getOutputImage(int index) {
+    throw new RuntimeException("stub");
+  }
+
   public ByteBuffer[] getOutputBuffers() {
     throw new RuntimeException("stub");
   }

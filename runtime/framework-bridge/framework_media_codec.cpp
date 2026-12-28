@@ -22,7 +22,9 @@
 //   synchronous dequeueOutputBuffer waits for that. setOutputSurface, setVideoScalingMode,
 //   KEY_ROTATION, KEY_ALLOW_FRAME_DROP, the colour keys, onFrameRendered.
 //
-// Not done: encoders, getOutputImage (null), the block model (LinearBlock), MediaCrypto and
+// - getOutputImage: the picture of an output buffer, its three planes in the buffer itself (MediaImage2).
+//
+// Not done: encoders and their getInputImage, the block model (LinearBlock), MediaCrypto and
 // tunneling.
 //
 // Handle table: 0x113A (one entry per codec, in MediaCodec.mNativeContext).
@@ -253,6 +255,44 @@ Handle byte_buffer(Runtime& rt, int64_t address, uint64_t capacity, bool read_on
   rt.call_virtual(result, "limit", "(I)Ljava/nio/Buffer;", {uint32_t(limit)});
   rt.call_virtual(result, "position", "(I)Ljava/nio/Buffer;", {uint32_t(position)});
   return result;
+}
+
+// MediaCodec::getBufferAndFormat: a buffer the application has, by its index.
+Buffer dequeued(Runtime& rt, const Codec& c, bool input, int32_t index) {
+  const auto& list = input ? c.inputs : c.outputs;
+  if ((c.state != State::kStarted && c.state != State::kFlushed) || index < 0 || size_t(index) >= list.size() || !list[size_t(index)].owned) {
+    rt.throw_new("Ljava/lang/IllegalStateException;");
+  }
+  return list[size_t(index)];
+}
+
+// The MediaCodec.MediaImage of an output picture: its buffer, and where the planes lie (MediaImage2, VideoAPI.h).
+Handle media_image(Runtime& rt, const Buffer& b) {
+  constexpr int32_t kTypeYuv = 1;
+  const media::OutputFormat& f = b.format;
+  const bool semi_planar = f.color_format == media::kColorYUV420SemiPlanar;
+  const int32_t luma = f.stride * f.slice_height, step = semi_planar ? 2 : 1, row = semi_planar ? f.stride : f.stride / 2;
+  const int32_t info[] = {kTypeYuv, 3, f.width, f.height, 8, 8,
+                          0, 1, f.stride, 1, 1,         // Y: offset, pixel and row strides, subsampling
+                          luma, step, row, 2, 2,        // Cb
+                          semi_planar ? luma + 1 : luma + row * (f.slice_height / 2), step, row, 2, 2};  // Cr
+  constexpr int32_t kInfoSize = 104;  // sizeof(MediaImage2): a fourth plane, left at zero
+  static_assert(sizeof info + 5 * sizeof(int32_t) == kInfoSize);
+  const Handle bytes = rt.new_array("[B", kInfoSize);
+  rt::GlobalRef keep_bytes(rt, bytes);
+  std::memcpy(rt.array(bytes, "byte[]").data.data(), info, sizeof info);
+  const Handle info_buffer = Handle(rt.call_static("Ljava/nio/ByteBuffer;", "wrap", "([B)Ljava/nio/ByteBuffer;", {bytes}));
+  rt::GlobalRef keep_info(rt, info_buffer);
+  const Handle order = Handle(rt.call_static("Ljava/nio/ByteOrder;", "nativeOrder", "()Ljava/nio/ByteOrder;"));
+  rt.call_virtual(info_buffer, "order", "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;", {order});
+  const Handle buffer = byte_buffer(rt, b.address, b.capacity, true, 0, b.size);
+  rt::GlobalRef keep_buffer(rt, buffer);
+  const Handle crop = construct(rt, "Landroid/graphics/Rect;", "(IIII)V", {0, 0, uint32_t(f.width), uint32_t(f.height)});
+  rt::GlobalRef keep_crop(rt, crop);
+  const uint64_t time = uint64_t(b.pts_us * 1000);
+  return construct(rt, "Landroid/media/MediaCodec$MediaImage;",
+                   "(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;ZJIILandroid/graphics/Rect;)V",
+                   {buffer, info_buffer, 1, uint32_t(time), uint32_t(time >> 32), 0, 0, crop});
 }
 
 // --- Buffers ------------------------------------------------------------------------------------
@@ -864,18 +904,9 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
   // JMediaCodec::getBuffer: the buffer of a dequeued index (null for an output to a surface).
   r.bind(mc, "getBuffer", "(ZI)Ljava/nio/ByteBuffer;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto c = codec_of(rt, a.h(0));
-    bool input = a.z(1);
-    int32_t index = a.i32(2);
-    Buffer b;
-    {
-      if (c->state != State::kStarted && c->state != State::kFlushed) rt.throw_new("Ljava/lang/IllegalStateException;");
-      const auto& list = input ? c->inputs : c->outputs;
-      if (index < 0 || size_t(index) >= list.size() || !list[size_t(index)].owned) {
-        rt.throw_new("Ljava/lang/IllegalStateException;");
-      }
-      if (!input && c->output) return rt::ret_obj(kNull);
-      b = list[size_t(index)];
-    }
+    const bool input = a.z(1);
+    const Buffer b = dequeued(rt, *c, input, a.i32(2));
+    if (!input && c->output) return rt::ret_obj(kNull);
     if (input) return rt::ret_obj(byte_buffer(rt, b.address, b.capacity, false, 0, int32_t(b.capacity)));
     return rt::ret_obj(byte_buffer(rt, b.address, b.capacity, true, 0, b.size));
   });
@@ -899,10 +930,13 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     }
     return rt::ret_obj(array);
   });
+  // JMediaCodec::getImage: null for a buffer that holds no picture (sound, a decoder's input, an output to a surface).
   r.bind(mc, "getImage", "(ZI)Landroid/media/Image;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    codec_of(rt, a.h(0));
-    return rt::ret_obj(kNull);
-  }, rt::ApiStatus::kPartial, "pas d'Image : getOutputBuffer seulement");
+    auto c = codec_of(rt, a.h(0));
+    const Buffer b = dequeued(rt, *c, a.z(1), a.i32(2));
+    if (a.z(1) || c->output || b.format.audio || b.size <= 0) return rt::ret_obj(kNull);
+    return rt::ret_obj(media_image(rt, b));
+  });
   r.bind(mc, "getFormatNative", "(Z)Ljava/util/Map;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto c = codec_of(rt, a.h(0));
     Configuration input;

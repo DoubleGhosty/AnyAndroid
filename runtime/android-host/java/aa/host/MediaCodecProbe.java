@@ -1,5 +1,6 @@
 package aa.host;
 
+import android.media.Image;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
@@ -264,6 +265,59 @@ public final class MediaCodecProbe {
     return out;
   }
 
+  /** The picture an Image shows, as I420 whatever the layout of its planes. */
+  static byte[] i420(Image image) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    Image.Plane[] planes = image.getPlanes();
+    for (int p = 0; p < planes.length; p++) {
+      ByteBuffer b = planes[p].getBuffer();
+      int width = p == 0 ? image.getWidth() : image.getWidth() / 2, height = p == 0 ? image.getHeight() : image.getHeight() / 2;
+      for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) out.write(b.get(y * planes[p].getRowStride() + x * planes[p].getPixelStride()));
+      }
+    }
+    return out.toByteArray();
+  }
+
+  /** Decodes up to the first output buffer with something in it and describes its getOutputImage. */
+  static String firstImage(MediaCodec codec, MediaFormat format, List<byte[]> units, long step) {
+    codec.configure(format, null, null, 0);
+    codec.start();
+    MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+    String result = "rien";
+    for (int round = 0, next = 0; round < 1000; round++) {
+      int in = codec.dequeueInputBuffer(10000);
+      if (in >= 0) {
+        if (next == 0) result = "entrée " + codec.getInputImage(in);
+        byte[] unit = next < units.size() ? units.get(next) : new byte[0];
+        codec.getInputBuffer(in).put(unit);
+        codec.queueInputBuffer(in, 0, unit.length, next * step, next < units.size() ? 0 : FLAG_END_OF_STREAM);
+        next++;
+      }
+      int index = codec.dequeueOutputBuffer(info, 10000);
+      if (index < 0 || info.size == 0) continue;
+      Image image = codec.getOutputImage(index);
+      if (image == null) {
+        result += ", sortie null";
+      } else {
+        StringBuilder planes = new StringBuilder();
+        for (Image.Plane p : image.getPlanes()) {
+          planes.append(" [").append(p.getPixelStride()).append('/').append(p.getRowStride()).append(", ").append(p.getBuffer().remaining())
+              .append(p.getBuffer().isReadOnly() ? ", lecture seule]" : "]");
+        }
+        result += ", sortie " + image.getWidth() + "x" + image.getHeight() + " format 0x" + Integer.toHexString(image.getFormat()) + " heure "
+            + image.getTimestamp() + " cadre " + image.getCropRect() + planes + ", CRC-32 en I420 " + crc(i420(image));
+      }
+      codec.releaseOutputBuffer(index, false);
+      if (image != null) result += ", une fois rendue : " + thrown(() -> image.getWidth());
+      result += ", tampon rendu : " + thrown(() -> codec.getOutputImage(index));
+      break;
+    }
+    codec.stop();
+    codec.release();
+    return result;
+  }
+
   static String crc(byte[] data) {
     CRC32 crc = new CRC32();
     crc.update(data, 0, data.length);
@@ -467,6 +521,15 @@ public final class MediaCodecProbe {
       byte[] luma = java.util.Arrays.copyOf(out.first, 80 * 60);
       return out.formats + ", " + out.buffers + " images, CRC-32 de la luminance de la première " + crc(luma);
     });
+    check("H.264 (getOutputImage)", () -> firstImage(MediaCodec.createDecoderByType("video/avc"),
+        avcFormat(sps.toByteArray(), pps.toByteArray()), units, 100000));
+    check("H.264 NV12 (getOutputImage)", () -> {
+      MediaFormat format = avcFormat(sps.toByteArray(), pps.toByteArray());
+      format.setInteger("color-format", COLOR_FORMAT_YUV420_SEMIPLANAR);
+      return firstImage(MediaCodec.createDecoderByType("video/avc"), format, units, 100000);
+    });
+    check("AAC (getOutputImage)", () -> firstImage(MediaCodec.createDecoderByType("audio/mp4a-latm"), aacFormat(asc.toByteArray()),
+        frames, 1024L * 1000000 / 44100));
     check("H.264 asynchrone (setCallback)", () -> {
       Output out = decodeAsync(MediaCodec.createDecoderByType("video/avc"), avcFormat(sps.toByteArray(), pps.toByteArray()), units, 100000);
       return out.formats + ", " + out.buffers + " images, pts " + out.firstPts + ".." + out.lastPts + ", fin " + out.endOfStream

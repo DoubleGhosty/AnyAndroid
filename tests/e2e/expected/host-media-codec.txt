@@ -9,6 +9,9 @@ AAC (getInputBuffer) : 10 trames → [audio/raw 44100 Hz 1 canal(aux) pcm-encodi
 AAC (codec config en tampon, getInputBuffers) : [audio/raw 44100 Hz 1 canal(aux) pcm-encoding 2], 10 tampons, 10240 échantillons, fin true
 H.264 (getOutputBuffer) : 5 unités → [video/raw 80x60 stride 80 slice-height 60 color-format 19], 5 images de 7200 octets, pts 0..400000, fin true, CRC-32 de la première 26f85dc8
 H.264 NV12 (getOutputBuffers) : [video/raw 80x60 stride 80 slice-height 60 color-format 21], 5 images, CRC-32 de la luminance de la première 583cf975
+H.264 (getOutputImage) : entrée null, sortie 80x60 format 0x23 heure 0 cadre Rect(0, 0 - 80, 60) [1/80, 4800, lecture seule] [1/40, 1200, lecture seule] [1/40, 1200, lecture seule], CRC-32 en I420 26f85dc8, une fois rendue : IllegalStateException, tampon rendu : IllegalStateException
+H.264 NV12 (getOutputImage) : entrée null, sortie 80x60 format 0x23 heure 0 cadre Rect(0, 0 - 80, 60) [1/80, 4800, lecture seule] [2/80, 2399, lecture seule] [2/80, 2399, lecture seule], CRC-32 en I420 26f85dc8, une fois rendue : IllegalStateException, tampon rendu : IllegalStateException
+AAC (getOutputImage) : entrée null, sortie null, tampon rendu : IllegalStateException
 H.264 asynchrone (setCallback) : [video/raw 80x60 stride 80 slice-height 60 color-format 19], 5 images, pts 0..400000, fin true, CRC-32 de la première 26f85dc8
 après une erreur de décodage : dequeueOutputBuffer CodecException, queueInputBuffer IllegalStateException, getOutputFormat CodecException, flush CodecException ; après stop et configure : getOutputFormat → audio/raw 44100 Hz 1 canal(aux) pcm-encoding 2
 setCallback pour une seule exécution : en marche : dequeueInputBuffer IllegalStateException, getInputBuffers IllegalStateException, setCallback IllegalStateException ; après stop, configure et start : dequeueInputBuffer → 0
