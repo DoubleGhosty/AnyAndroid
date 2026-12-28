@@ -34,6 +34,7 @@ add_executable(aa_unit_tests
   unit/test_image_animation.cpp
   unit/test_mediandk.cpp
   unit/test_native_audio.cpp
+  unit/test_native_buffers.cpp
   unit/test_elf.cpp
   unit/test_elf_tls.cpp
   unit/test_bionic.cpp)
@@ -1023,6 +1024,7 @@ if(AA_LIBCORE_DIR)
       # context: a yellow triangle (upper right), a round point of gl_PointSize (upper left: its
       # centre magenta, the corner of its square the background), four texels blitted from a
       # texture (lower left); the lower one by ANativeWindow_lock in 4x2 RGB565 pixels, enlarged.
+      # Before them, an image taken from the application's own SurfaceTexture by ASurfaceTexture.
       # In x86_64 code, then in arm64 code by translation.
       set(gl_native_abis "gl-native:x86_64")
       if(AA_ARM64)
@@ -1033,7 +1035,7 @@ if(AA_LIBCORE_DIR)
         list(GET entry 0 apk)
         list(GET entry 1 abi)
         aa_e2e(process-${apk} CODE 0 MATCH "activité au premier plan"
-          ERROR_MATCH "I/gl-native: fenêtre obtenue 1, la même 1, sans Surface 1.*I/gl-native: ANativeWindow : 1080 pixels de large, géométrie 0, tampon 4x2 pas 4 format 4, zone 0,0,4,2, verrou 0 puis -38.*I/gl-native: ANativeWindow : envoyé 0 puis -38, format 4, hauteur d'origine rendue 1.*I/gl-native: ${abi} : EGL 1.4 \\(1.4 Android META-EGL\\), OpenGL ES 3.0 AnyAndroid, contexte courant 1 1, 0x3000.*I/gl-native: fenêtre : même taille 1, viewport initial 1, format 1 . extensions énumérées 1.*I/gl-native: dlsym : vsnprintf « 7 1.50 ok ».*I/gl-native: dlsym : glClear identique 1, eglGetProcAddress : glGenVertexArraysOES 1, nom inconnu 1.*I/gl-native: framebuffer 0 : lié 1, type par défaut 1, glGetError 0x0.*I/gl-native: géométrie 0 : surface de 64x32, puis celle de la fenêtre 1, glGetError 0x0.*I/gl-native: texture attachée : complète 1.*I/gl-native: 20 images échangées, au rythme de l'écran 1 . pixel relu FF0000FF, glGetError 0x0"
+          ERROR_MATCH "I/gl-native: fenêtre obtenue 1, la même 1, sans Surface 1.*I/gl-native: ANativeWindow : 1080 pixels de large, géométrie 0, tampon 4x2 pas 4 format 4, zone 0,0,4,2, verrou 0 puis -38.*I/gl-native: ANativeWindow : envoyé 0 puis -38, format 4, hauteur d'origine rendue 1.*I/gl-native: ${abi} : EGL 1.4 \\(1.4 Android META-EGL\\), OpenGL ES 3.0 AnyAndroid, contexte courant 1 1, 0x3000.*I/gl-native: fenêtre : même taille 1, viewport initial 1, format 1 . extensions énumérées 1.*I/gl-native: dlsym : vsnprintf « 7 1.50 ok ».*I/gl-native: dlsym : glClear identique 1, eglGetProcAddress : glGenVertexArraysOES 1, nom inconnu 1.*I/gl-native: framebuffer 0 : lié 1, type par défaut 1, glGetError 0x0.*I/gl-native: géométrie 0 : surface de 64x32, puis celle de la fenêtre 1, glGetError 0x0.*I/gl-native: ASurfaceTexture : attachée 0 puis -38, image de 4x4 envoyée 0 et prise 0, matrice 1 -1 1, heure 1, pixel 336699FF.*I/gl-native: ASurfaceTexture : détachée 0, prise sans contexte -38, glGetError 0x0.*I/gl-native: texture attachée : complète 1.*I/gl-native: 20 images échangées, au rythme de l'écran 1 . pixel relu FF0000FF, glGetError 0x0"
           FRAME 1080x1920 "810,400,#FFFF00" "270,368,#FF00FF" "180,278,#003366" "100,700,#0000FF" "400,700,#FFFFFF"
                 "100,900,#FF0000" "400,900,#00FF00" "60,1100,#FF0000" "405,1100,#00FF00" "675,1100,#0000FF"
                 "1020,1100,#FFFFFF" "60,1850,#000000" "405,1850,#FFFF00" "675,1850,#FF00FF" "1020,1850,#00FFFF"

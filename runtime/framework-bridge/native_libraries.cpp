@@ -30,6 +30,7 @@
 #include "dex-engine/jni.h"
 #include "elf/elf_loader.h"
 #include "elf/elf_tls.h"
+#include "framework-bridge/hardware_buffer.h"
 #include "framework-bridge/internal.h"
 #include "framework-bridge/native_memory.h"
 #include "vfs/vfs.h"
@@ -306,7 +307,8 @@ bool on_load_succeeded(rt::Runtime& rt, const OnLoad& state) {
 void attach_native_libraries(rt::Runtime& rt) { linker(rt); }
 
 void* platform_symbol(std::string_view name) {
-  for (auto* library : {&graphics_symbol, &activity_symbol, &media_symbol, &opensles_symbol, &aaudio_symbol}) {
+  for (auto* library : {&graphics_symbol, &hardware_buffer_symbol, &surface_texture_symbol, &activity_symbol, &media_symbol,
+                        &image_reader_symbol, &opensles_symbol, &aaudio_symbol}) {
     if (void* symbol = library(name)) return symbol;
   }
   return nullptr;

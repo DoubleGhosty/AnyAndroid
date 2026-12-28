@@ -1298,8 +1298,8 @@ int64_t another_native_surface(int64_t handle) {
 int64_t consumer_surface(std::shared_ptr<ImageConsumer> consumer) {
   auto s = std::make_shared<NativeSurface>();
   s->queue = std::make_shared<BufferQueue>();
+  s->queue->format = consumer->window_format();
   s->queue->consumer = std::move(consumer);
-  s->queue->format = 1;  // PIXEL_FORMAT_RGBA_8888, a BufferQueue's default
   return surfaces().add(std::move(s));
 }
 

@@ -6,6 +6,8 @@
 #include <atomic>
 #include <cstdint>
 
+#include "framework-bridge/gl_host.h"
+
 namespace aa::bridge::gl {
 
 // The OpenGL ES function `name` with the host's calling convention: a wrapper where desktop
@@ -17,6 +19,38 @@ void* es_proc(const char* name);
 
 // The extensions announced (glGetString, glGetStringi): only what works through this layer.
 const char* es_extensions();
+
+// The driver's own function, looked up once: for what is below the wrappers of es_proc.
+template <typename Fn>
+class Driver {
+ public:
+  explicit Driver(const char* name) : name_(name) {}
+  template <typename... A>
+  auto operator()(A... args) {
+    void* p = p_.load(std::memory_order_acquire);
+    if (!p) p_.store(p = proc(name_), std::memory_order_release);
+    return reinterpret_cast<Fn>(p)(args...);
+  }
+
+ private:
+  const char* name_;
+  std::atomic<void*> p_{nullptr};
+};
+
+// Images read from memory (unpacked) or written to it (packed) as plain rows without padding, from no buffer object:
+// the application's own way is put back at the end.
+class PlainRows {
+ public:
+  enum class Way { kUnpack, kPack };
+  explicit PlainRows(Way way);
+  ~PlainRows();
+  PlainRows(const PlainRows&) = delete;
+  PlainRows& operator=(const PlainRows&) = delete;
+
+ private:
+  bool pack_;
+  int32_t buffer_ = 0, had_[4] = {};
+};
 
 // An OpenGL ES function, looked up once (the driver answers the same for all its contexts).
 template <typename Fn>

@@ -15,6 +15,7 @@
 
 #include "common/clock.h"
 #include "common/log.h"
+#include "framework-bridge/egl_image.h"
 #include "framework-bridge/gl_host.h"
 #include "framework-bridge/handles.h"
 #include "framework-bridge/internal.h"
@@ -224,6 +225,7 @@ SwapMeter& swap_meter() {
 // Before the thread leaves its draw surface: the images still on their way are shown, so that none
 // comes over what another user of the window draws next.
 void finish_current() {
+  gl::images_flush();
   if (auto s = egl_surfaces().get(t_current_draw)) gl::finish(*s->surface);
 }
 
@@ -392,6 +394,7 @@ bool core_swap(Runtime& rt, int64_t handle) {
   if (!s) return fail(kEglBadSurface), false;
   if (!s->window) return true;  // a pbuffer has no back buffer to show
   if (handle != t_current_draw) return fail(kEglBadSurface), false;
+  gl::images_flush();
   const int64_t start = clock::monotonic_nanos(), native = s->native_surface;
   if (!retain_native_surface(native)) return fail(kEglBadNativeWindow), false;
   std::shared_ptr<void> held(nullptr, [native](void*) { release_native_surface(native); });
@@ -484,6 +487,7 @@ int64_t core_create_sync(int32_t type, bool has_attributes) {
   using Finish = void (*)();
   auto finish = reinterpret_cast<Finish>(gl::proc("glFinish"));
   if (!finish) return fail_long(kEglBadAlloc), 0;
+  gl::images_flush();
   finish();
   return syncs().add(std::make_shared<EglSync>());
 }
@@ -516,7 +520,8 @@ bool core_wait_sync(int64_t sync, int32_t flags) {
 // Only what has its code here, among the names Android's libEGL shows to applications
 // (gBuiltinExtensionString, gExtensionString), which it ends with a space.
 constexpr const char* kDisplayExtensions =
-    "EGL_ANDROID_presentation_time EGL_ANDROID_recordable EGL_KHR_create_context EGL_KHR_fence_sync "
+    "EGL_ANDROID_get_native_client_buffer EGL_ANDROID_image_native_buffer EGL_ANDROID_presentation_time "
+    "EGL_ANDROID_recordable EGL_KHR_create_context EGL_KHR_fence_sync EGL_KHR_image_base "
     "EGL_KHR_surfaceless_context EGL_KHR_wait_sync ";
 
 const char* core_query_string(int32_t name) {

@@ -8,6 +8,8 @@
 //  - the lower one writes the pixels itself: ANativeWindow_setBuffersGeometry to 4x2 RGB565 pixels,
 //    ANativeWindow_lock and unlockAndPost; the compositor enlarges them.
 // The threads log what they see, then keep their surface until surfaceDestroyed.
+// The upper one also reads a SurfaceTexture made by the application, through its ASurfaceTexture: an image written in its
+// window by the processor, sampled as an external texture.
 #include <stddef.h>
 #include <stdint.h>
 
@@ -27,6 +29,16 @@ extern int32_t ANativeWindow_getFormat(ANativeWindow*);
 extern int32_t ANativeWindow_setBuffersGeometry(ANativeWindow*, int32_t, int32_t, int32_t);
 extern int32_t ANativeWindow_lock(ANativeWindow*, ANativeWindow_Buffer*, ARect*);
 extern int32_t ANativeWindow_unlockAndPost(ANativeWindow*);
+
+typedef struct ASurfaceTexture ASurfaceTexture;
+extern ASurfaceTexture* ASurfaceTexture_fromSurfaceTexture(JNIEnv*, jobject);
+extern void ASurfaceTexture_release(ASurfaceTexture*);
+extern ANativeWindow* ASurfaceTexture_acquireANativeWindow(ASurfaceTexture*);
+extern int ASurfaceTexture_attachToGLContext(ASurfaceTexture*, uint32_t);
+extern int ASurfaceTexture_detachFromGLContext(ASurfaceTexture*);
+extern int ASurfaceTexture_updateTexImage(ASurfaceTexture*);
+extern void ASurfaceTexture_getTransformMatrix(ASurfaceTexture*, float[16]);
+extern int64_t ASurfaceTexture_getTimestamp(ASurfaceTexture*);
 
 typedef void *EGLDisplay, *EGLConfig, *EGLSurface, *EGLContext;
 extern EGLDisplay eglGetDisplay(void*);
@@ -133,6 +145,7 @@ typedef struct {
   int gl, running;
 } Renderer;
 static Renderer g_renderers[2];
+static ASurfaceTexture* g_texture;
 static pthread_mutex_t g_lock;
 static pthread_cond_t g_changed;
 static int g_pixels_sent;  // the lower window is drawn: the upper one follows, for an ordered log
@@ -160,10 +173,15 @@ static const char kFragment[] =
     "  gl_FragColor = color;\n"
     "}\n";
 
-static unsigned program(void) {
+static const char* const kExternal =
+    "#extension GL_OES_EGL_image_external : require\n"
+    "precision mediump float;\n"
+    "uniform samplerExternalOES image;\n"
+    "void main() { gl_FragColor = texture2D(image, vec2(0.5)); }\n";
+
+static unsigned program(const char* fragment) {
   unsigned p = glCreateProgram();
   unsigned v = glCreateShader(GL_VERTEX_SHADER), f = glCreateShader(GL_FRAGMENT_SHADER);
-  const char* fragment = kFragment;
   glShaderSource(v, 3, kVertex, 0);
   glShaderSource(f, 1, &fragment, 0);
   glCompileShader(v);
@@ -180,6 +198,46 @@ static unsigned program(void) {
     LOG("programme refusé : %s", text);
   }
   return p;
+}
+
+// new SurfaceTexture(false), without a texture until a context takes it.
+static ASurfaceTexture* surface_texture(JNIEnv* env) {
+  jobject (*find_class)(JNIEnv*, const char*) = (jobject (*)(JNIEnv*, const char*))(*env)[6];
+  void* (*method)(JNIEnv*, jobject, const char*, const char*) = (void* (*)(JNIEnv*, jobject, const char*, const char*))(*env)[33];
+  jobject (*new_object)(JNIEnv*, jobject, void*, ...) = (jobject (*)(JNIEnv*, jobject, void*, ...))(*env)[28];
+  jobject cls = find_class(env, "android/graphics/SurfaceTexture");
+  return ASurfaceTexture_fromSurfaceTexture(env, new_object(env, cls, method(env, cls, "<init>", "(Z)V"), 0));
+}
+
+static void read_surface_texture(void) {
+  unsigned texture = 0;
+  glGenTextures(1, &texture);
+  const int attached = ASurfaceTexture_attachToGLContext(g_texture, texture), again = ASurfaceTexture_attachToGLContext(g_texture, texture);
+  ANativeWindow* window = ASurfaceTexture_acquireANativeWindow(g_texture);
+  ANativeWindow_setBuffersGeometry(window, 4, 4, 1 /* WINDOW_FORMAT_RGBA_8888 */);
+  ANativeWindow_Buffer b = {0};
+  if (ANativeWindow_lock(window, &b, 0) == 0) {
+    for (int i = 0; i < b.stride * b.height; ++i) ((uint32_t*)b.bits)[i] = 0xFF996633;
+  }
+  const int posted = ANativeWindow_unlockAndPost(window), updated = ASurfaceTexture_updateTexImage(g_texture);
+  float m[16] = {0};
+  ASurfaceTexture_getTransformMatrix(g_texture, m);
+  static const float corners[] = {-1, -1, 1, -1, -1, 1, 1, 1}, identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  unsigned p = program(kExternal);
+  glUseProgram(p);
+  glUniformMatrix4fv(glGetUniformLocation(p, "transform"), 1, 0, identity);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, corners);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  uint8_t pixel[4] = {0};
+  glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+  LOG("ASurfaceTexture : attachée %d puis %d, image de %dx%d envoyée %d et prise %d, matrice %.0f %.0f %.0f, heure %d, pixel %02X%02X%02X%02X",
+      attached, again, b.width, b.height, posted, updated, m[0], m[5], m[13], ASurfaceTexture_getTimestamp(g_texture) > 0, pixel[0],
+      pixel[1], pixel[2], pixel[3]);
+  const int detached = ASurfaceTexture_detachFromGLContext(g_texture), without = ASurfaceTexture_updateTexImage(g_texture);
+  LOG("ASurfaceTexture : détachée %d, prise sans contexte %d, glGetError 0x%x", detached, without, glGetError());
+  ANativeWindow_release(window);
+  ASurfaceTexture_release(g_texture);
 }
 
 static void* draw_gl(void* arg) {
@@ -258,7 +316,8 @@ static void* draw_gl(void* arg) {
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
   glGenFramebuffers(1, &framebuffer);
 
-  unsigned p = program();
+  read_surface_texture();
+  unsigned p = program(kFragment);
   glUseProgram(p);
   const int color = glGetUniformLocation(p, "color"), size = glGetUniformLocation(p, "size");
   const int transform = glGetUniformLocation(p, "transform"), round_point = glGetUniformLocation(p, "round_point");
@@ -348,6 +407,7 @@ void Java_com_anyandroid_samples_glnative_MainActivity_start(JNIEnv* env, jobjec
   Renderer* r = &g_renderers[gl ? 0 : 1];
   r->window = ANativeWindow_fromSurface(env, surface);
   ANativeWindow* same = ANativeWindow_fromSurface(env, surface);
+  if (gl) g_texture = surface_texture(env);
   if (gl) LOG("fenêtre obtenue %d, la même %d, sans Surface %d", r->window != 0, same == r->window, ANativeWindow_fromSurface(env, 0) == 0);
   ANativeWindow_release(same);
   r->gl = gl;

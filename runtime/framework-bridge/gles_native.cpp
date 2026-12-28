@@ -30,8 +30,10 @@
 #include "dex-engine/jni.h"
 #include "elf/elf_loader.h"  // AA_SYSV
 #include "framework-bridge/egl_core.h"
+#include "framework-bridge/egl_image.h"
 #include "framework-bridge/gl_host.h"
 #include "framework-bridge/gles_host.h"
+#include "framework-bridge/hardware_buffer.h"
 #include "framework-bridge/internal.h"
 
 namespace aa::bridge {
@@ -73,6 +75,9 @@ R nothing() {
     return f args;                                                     \
   }
 #include "framework-bridge/gles_native_generated.inc"
+// GL_OES_EGL_image, which is in none of the headers the generator reads.
+AA_GL(void, glEGLImageTargetTexture2DOES, (uint32_t target, void* image), (target, image))
+AA_GL(void, glEGLImageTargetRenderbufferStorageOES, (uint32_t target, void* image), (target, image))
 #undef AA_GL
 
 // The debug callback is the application's: the driver calls one of ours, with the host's calling
@@ -99,6 +104,13 @@ void AA_SYSV es_glDebugMessageCallback(DebugCallback callback, const void* user)
   std::lock_guard<std::mutex> guard(lock);
   auto it = targets->try_emplace({callback, user}, DebugTarget{callback, user}).first;
   f(&debug_message, &it->second);
+}
+
+void AA_SYSV es_glGetVertexAttribPointerv(uint32_t index, uint32_t name, void** pointer) {
+  if (!gl::current_context()) return no_context("glGetVertexAttribPointerv");
+  static constinit gl::GlProc<void (*)(uint32_t, uint32_t, void**)> f("glGetVertexAttribPointerv");
+  if (!f) return no_function("glGetVertexAttribPointerv");
+  f(index, name, pointer);
 }
 
 // --- ANativeWindow ------------------------------------------------------------------------------------
@@ -138,6 +150,7 @@ std::map<int64_t, NativeWindow*>& windows() {
 // Under the runtime's lock. No C++ exception may cross the native frames that called us: one that
 // ends `work` (the runtime shuts down) leaves the call unfinished.
 void with_runtime(const std::function<void()>& work) {
+  if (!g_runtime) return work();  // native code tested on its own
   try {
     rt::NativeAccess access(*g_runtime);
     work();
@@ -160,9 +173,14 @@ int64_t surface_field(JNIEnv* e, jobject surface) {
   return native;
 }
 
+NativeWindow* window_of(int64_t native);
+
 NativeWindow* AA_SYSV aw_from_surface(JNIEnv* env, jobject surface) {
   if (!env || !surface) return nullptr;
-  int64_t native = surface_field(env, surface);
+  return window_of(surface_field(env, surface));
+}
+
+NativeWindow* window_of(int64_t native) {
   if (native == 0) return nullptr;  // released, or not a Surface
   std::lock_guard<std::mutex> guard(g_windows_lock);
   auto it = windows().find(native);
@@ -170,6 +188,7 @@ NativeWindow* AA_SYSV aw_from_surface(JNIEnv* env, jobject surface) {
     if (!retain_native_surface(native)) return nullptr;
     auto* w = new NativeWindow;
     w->surface = native;
+    if (auto consumer = native_surface_consumer(native)) w->format = consumer->window_format();
     it = windows().emplace(native, w).first;
   }
   ++it->second->refs;
@@ -497,12 +516,17 @@ EglBool AA_SYSV eg_GetSyncAttrib(EglHandle display, EglHandle sync, int32_t attr
   return 1;
 }
 
-// No image from a client buffer yet: the extension strings do not announce EGL_KHR_image_base.
-EglHandle AA_SYSV eg_CreateImage(EglHandle display, EglHandle, uint32_t, void*, const void*) {
-  return core_display_ok(display) ? EglHandle(fail(kEglBadParameter)) : 0;
+// The attributes are EGLAttrib in EGL 1.5, EGLint in the extension.
+template <typename Int>
+EglHandle AA_SYSV eg_CreateImage(EglHandle display, EglHandle context, uint32_t target, void* buffer, const Int* attribs) {
+  return core_display_ok(display) ? core_create_image(context, int32_t(target), buffer, attributes(attribs)) : 0;
 }
-EglBool AA_SYSV eg_DestroyImage(EglHandle display, EglHandle) {
-  return core_display_ok(display) ? refused(kEglBadParameter) : 0;
+EglBool AA_SYSV eg_DestroyImage(EglHandle display, EglHandle image) {
+  return as_bool(core_display_ok(display) && core_destroy_image(image));
+}
+void* AA_SYSV eg_GetNativeClientBuffer(const void* buffer) {
+  if (!known_buffer(buffer)) return fail(kEglBadParameter), nullptr;
+  return const_cast<void*>(buffer);
 }
 
 void* AA_SYSV eg_GetProcAddress(const char* name);
@@ -515,6 +539,9 @@ const Symbols& symbols() {
 #define AA_GL(R, name, params, args) (*t)[#name] = addr(&es_##name);
 #include "framework-bridge/gles_native_generated.inc"
 #undef AA_GL
+    (*t)["glEGLImageTargetTexture2DOES"] = addr(&es_glEGLImageTargetTexture2DOES);
+    (*t)["glEGLImageTargetRenderbufferStorageOES"] = addr(&es_glEGLImageTargetRenderbufferStorageOES);
+    (*t)["glGetVertexAttribPointerv"] = addr(&es_glGetVertexAttribPointerv);
     (*t)["glDebugMessageCallback"] = (*t)["glDebugMessageCallbackKHR"] = addr(&es_glDebugMessageCallback);
 #define AA_EGL(name) (*t)["egl" #name] = addr(&eg_##name);
     AA_EGL(GetDisplay) AA_EGL(GetPlatformDisplay) AA_EGL(Initialize) AA_EGL(Terminate) AA_EGL(QueryString)
@@ -525,7 +552,7 @@ const Symbols& symbols() {
     AA_EGL(QueryContext) AA_EGL(MakeCurrent) AA_EGL(GetCurrentContext) AA_EGL(GetCurrentDisplay)
     AA_EGL(GetCurrentSurface) AA_EGL(ReleaseThread) AA_EGL(BindAPI) AA_EGL(QueryAPI) AA_EGL(WaitClient)
     AA_EGL(WaitNative) AA_EGL(CopyBuffers) AA_EGL(SwapInterval) AA_EGL(SwapBuffers) AA_EGL(CreateSync)
-    AA_EGL(CreateSyncKHR) AA_EGL(DestroySync) AA_EGL(ClientWaitSync) AA_EGL(WaitSync) AA_EGL(CreateImage)
+    AA_EGL(CreateSyncKHR) AA_EGL(DestroySync) AA_EGL(ClientWaitSync) AA_EGL(WaitSync)
     AA_EGL(DestroyImage) AA_EGL(GetProcAddress)
 #undef AA_EGL
     (*t)["eglWaitGL"] = addr(&eg_WaitClient);
@@ -536,7 +563,9 @@ const Symbols& symbols() {
     (*t)["eglWaitSyncKHR"] = addr(&eg_WaitSync);
     (*t)["eglGetSyncAttrib"] = addr(&eg_GetSyncAttrib<intptr_t>);
     (*t)["eglGetSyncAttribKHR"] = addr(&eg_GetSyncAttrib<int32_t>);
-    (*t)["eglCreateImageKHR"] = addr(&eg_CreateImage);
+    (*t)["eglCreateImage"] = addr(&eg_CreateImage<intptr_t>);
+    (*t)["eglCreateImageKHR"] = addr(&eg_CreateImage<int32_t>);
+    (*t)["eglGetNativeClientBufferANDROID"] = addr(&eg_GetNativeClientBuffer);
     (*t)["eglDestroyImageKHR"] = addr(&eg_DestroyImage);
     (*t)["eglPresentationTimeANDROID"] = addr(&eg_PresentationTime);
     (*t)["eglSwapBuffersWithDamageKHR"] = addr(&eg_SwapBuffersWithDamage);
@@ -587,6 +616,8 @@ void attach_native_graphics(rt::Runtime& rt) { g_runtime = &rt; }
 
 rt::Runtime& native_graphics_runtime() { return *g_runtime; }
 
+void* native_window_of(int64_t surface) { return window_of(surface); }
+void release_native_window(void* window) { aw_release(static_cast<NativeWindow*>(window)); }
 int64_t native_window_surface(void* window) { return window ? static_cast<NativeWindow*>(window)->surface : 0; }
 
 }  // namespace aa::bridge

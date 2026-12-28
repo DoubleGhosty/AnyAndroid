@@ -249,6 +249,8 @@ class ImageConsumer {
   // setDefaultBufferSize: the size of a producer that has none of its own (a Canvas, EGL); false
   // once nobody consumes any more (an abandoned queue).
   virtual bool default_size(int32_t& width, int32_t& height) = 0;
+  // setDefaultBufferFormat, among those a window can have: AHARDWAREBUFFER_FORMAT_*.
+  virtual int32_t window_format() { return 1; }  // RGBA_8888, a BufferQueue's default
   // What it returns, when it is not empty, is to be called once with the runtime's lock.
   virtual std::function<void(rt::Runtime&)> queue_image(QueuedImage image) = 0;
   // Whether an image that must not be dropped can be queued now, after waiting at most `nanos`;
@@ -262,11 +264,16 @@ std::shared_ptr<ImageConsumer> native_surface_consumer(int64_t handle);
 // The Surface's native object an ANativeWindow draws into, and the runtime native code draws for
 // (gles_native.cpp).
 int64_t native_window_surface(void* window);
+// The ANativeWindow of a Surface's native object, one reference taken; null once the Surface is gone.
+void* native_window_of(int64_t surface);
+void release_native_window(void* window);  // null: nothing
 rt::Runtime& native_graphics_runtime();
 // android.graphics.SurfaceTexture (framework_surface_texture.cpp), registered by
 // register_framework_graphics; the Surface of its producer (mProducer), 0 once it is finalized.
 void register_framework_surface_texture(rt::NativeRegistry& r);
 int64_t surface_texture_producer(rt::Runtime& rt, rt::Handle surface_texture);
+// The ASurfaceTexture_* functions of libandroid, by name; null for any other.
+void* surface_texture_symbol(std::string_view name);
 // The functions of libEGL, libGLESv2 and libandroid's ANativeWindow for native code, by name
 // (gles_native.cpp); null for any other name. They run on the runtime attached.
 void* graphics_symbol(std::string_view name);
@@ -278,6 +285,8 @@ void attach_native_activities(rt::Runtime& rt);
 void register_framework_native_activity(rt::NativeRegistry& r);
 // The same for libmediandk (mediandk_native.cpp); its functions need no runtime.
 void* media_symbol(std::string_view name);
+// Its AImageReader and AImage (native_image_reader.cpp), on the runtime attached.
+void* image_reader_symbol(std::string_view name);
 // The same for libOpenSLES (opensles_engine.cpp).
 void* opensles_symbol(std::string_view name);
 // The same for libaaudio (aaudio_native.cpp).

@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "common/clock.h"
+#include "framework-bridge/egl_image.h"
 #include "framework-bridge/internal.h"
 
 #ifdef _WIN32
@@ -350,6 +351,7 @@ struct Context {
   bool has_boxes = false;    // its first surface has given its viewport and scissor box
   std::shared_ptr<Reader> reader;  // from the first eglSwapBuffers on
   std::shared_ptr<Trash> trash = std::make_shared<Trash>();
+  std::shared_ptr<ImageTextures> images;  // its share group's
   ~Context() {
     if (reader) reader->stop();
     if (rc) wglDeleteContext(rc);
@@ -557,6 +559,7 @@ std::shared_ptr<Context> create_context(const std::shared_ptr<Context>& share, i
   if (!c->rc) return nullptr;
   static std::atomic<uint64_t> ids{0};
   c->id = ++ids;
+  c->images = share ? share->images : make_image_textures();
   c->es_version = es_version;  // 4.3's compatibility profile serves GLES 1.1, 2.0 and 3.0 alike
   return c;
 }
@@ -610,6 +613,7 @@ bool make_current(const std::shared_ptr<Context>& c, const std::shared_ptr<Surfa
 std::shared_ptr<Context> current_context() { return t_context; }
 std::shared_ptr<Surface> current_surface() { return t_surface; }
 int32_t context_version() { return t_context ? t_context->es_version : 0; }
+ImageTextures* image_textures() { return t_context ? t_context->images.get() : nullptr; }
 
 bool swap(Surface& s, Deliver deliver) {
   if (!t_context || s.owner != t_context->id || !s.fbo) return false;
@@ -693,6 +697,7 @@ bool make_current(const std::shared_ptr<Context>&, const std::shared_ptr<Surface
 std::shared_ptr<Context> current_context() { return nullptr; }
 std::shared_ptr<Surface> current_surface() { return nullptr; }
 int32_t context_version() { return 0; }
+ImageTextures* image_textures() { return nullptr; }
 bool swap(Surface&, Deliver) { return false; }
 void finish(Surface&) {}
 void* proc(const char*) { return nullptr; }

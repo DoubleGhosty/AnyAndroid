@@ -20,6 +20,7 @@
 #include <string>
 
 #include "framework-bridge/handles.h"
+#include "framework-bridge/hardware_buffer.h"
 #include "framework-bridge/skia_bridge.h"
 #include "include/core/SkMatrix.h"
 #include "include/core/SkPicture.h"
@@ -641,6 +642,7 @@ void register_framework_graphics(rt::NativeRegistry& r) {
   register_framework_vector_drawable(r);
   register_framework_surface(r);
   register_framework_surface_texture(r);
+  register_framework_hardware_buffer(r);
   register_framework_interpolator(r);
 }
 

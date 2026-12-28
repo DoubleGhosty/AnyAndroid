@@ -21,6 +21,7 @@ bool available(std::string* why = nullptr);
 
 struct Context;
 struct Surface;
+struct ImageTextures;  // egl_image.h
 
 // A context sharing objects with `share` (null: none). Null without a driver.
 std::shared_ptr<Context> create_context(const std::shared_ptr<Context>& share, int32_t es_version);
@@ -39,6 +40,8 @@ std::shared_ptr<Context> current_context();
 std::shared_ptr<Surface> current_surface();
 // The current context's EGL_CONTEXT_CLIENT_VERSION (1, 2 or 3); 0 without one.
 int32_t context_version();
+// The textures its share group made from images; null without one.
+ImageTextures* image_textures();
 
 // An image of a surface: top row first, in RGBA bytes (Skia's N32 in this build, as the
 // compositor's buffers hold it), premultiplied as GL leaves it; and what reading it took. Called

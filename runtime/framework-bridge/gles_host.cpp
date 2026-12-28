@@ -12,28 +12,12 @@
 #include <unordered_map>
 #include <vector>
 
+#include "framework-bridge/egl_image.h"
 #include "framework-bridge/gl_host.h"
 
 namespace aa::bridge::gl {
 
 namespace {
-
-// The driver's own function, looked up once.
-template <typename Fn>
-class Driver {
- public:
-  explicit Driver(const char* name) : name_(name) {}
-  template <typename... A>
-  auto operator()(A... args) {
-    void* p = p_.load(std::memory_order_acquire);
-    if (!p) p_.store(p = proc(name_), std::memory_order_release);
-    return reinterpret_cast<Fn>(p)(args...);
-  }
-
- private:
-  const char* name_;
-  std::atomic<void*> p_{nullptr};
-};
 
 using GetIntegerv = void (*)(uint32_t, int32_t*);
 using BindFramebuffer = void (*)(uint32_t, uint32_t);
@@ -72,6 +56,7 @@ uint32_t window_attachment(uint32_t buffer) {
 void es_BindFramebuffer(uint32_t target, uint32_t framebuffer) {
   static Driver<BindFramebuffer> bind("glBindFramebuffer");
   bind(target, framebuffer == 0 ? default_framebuffer() : framebuffer);
+  images_target_changed();
 }
 
 // A deleted framebuffer that was bound leaves framebuffer 0 bound.
@@ -79,6 +64,7 @@ void es_DeleteFramebuffers(int32_t n, const uint32_t* names) {
   static Driver<void (*)(int32_t, const uint32_t*)> remove("glDeleteFramebuffers");
   static Driver<BindFramebuffer> bind("glBindFramebuffer");
   remove(n, names);
+  images_target_changed();
   uint32_t window = default_framebuffer();
   if (window == 0) return;
   if (get_integer(kDrawFramebufferBinding) == 0) bind(kDrawFramebuffer, window);
@@ -140,6 +126,7 @@ uint32_t texture_target(uint32_t target) { return target == kExternal ? kTexture
 
 void es_BindTexture(uint32_t target, uint32_t texture) {
   static Driver<void (*)(uint32_t, uint32_t)> bind("glBindTexture");
+  images_bound(texture);
   bind(texture_target(target), texture);
   if (target != kExternal || texture == 0) return;
   // An external texture starts with GL_LINEAR and GL_CLAMP_TO_EDGE, and has no mipmap to filter.
@@ -362,6 +349,7 @@ int32_t internal_format(int32_t format, uint32_t type) {
 
 void es_TexImage2D(uint32_t target, int32_t level, int32_t internal, int32_t width, int32_t height, int32_t border,
                    uint32_t format, uint32_t type, const void* pixels) {
+  if (target == kTexture2d && level == 0) images_replaced();
   static Driver<void (*)(uint32_t, int32_t, int32_t, int32_t, int32_t, int32_t, uint32_t, uint32_t, const void*)> image(
       "glTexImage2D");
   image(target, level, internal_format(internal, type), width, height, border, format, component_type(type), pixels);
@@ -371,19 +359,23 @@ void es_TexSubImage2D(uint32_t target, int32_t level, int32_t x, int32_t y, int3
                       uint32_t format, uint32_t type, const void* pixels) {
   static Driver<void (*)(uint32_t, int32_t, int32_t, int32_t, int32_t, int32_t, uint32_t, uint32_t, const void*)> image(
       "glTexSubImage2D");
+  if (target == kTexture2d) images_before_read();  // the rest of the image stays
   image(target, level, x, y, width, height, format, component_type(type), pixels);
+  if (target == kTexture2d) images_written();
 }
 
 void es_CompressedTexImage2D(uint32_t target, int32_t level, uint32_t internal, int32_t width, int32_t height,
                              int32_t border, int32_t size, const void* data) {
   static Driver<void (*)(uint32_t, int32_t, uint32_t, int32_t, int32_t, int32_t, int32_t, const void*)> image(
       "glCompressedTexImage2D");
+  if (target == kTexture2d && level == 0) images_replaced();
   // Every ETC1 block is an ETC2 RGB8 block with the same meaning.
   image(target, level, internal == kEtc1 ? kEtc2Rgb8 : internal, width, height, border, size, data);
 }
 
 void es_ReadPixels(int32_t x, int32_t y, int32_t width, int32_t height, uint32_t format, uint32_t type, void* pixels) {
   static Driver<void (*)(int32_t, int32_t, int32_t, int32_t, uint32_t, uint32_t, void*)> read("glReadPixels");
+  images_before_read();
   read(x, y, width, height, format, component_type(type), pixels);
 }
 
@@ -391,6 +383,96 @@ void es_VertexAttribPointer(uint32_t index, int32_t size, uint32_t type, uint8_t
                             const void* pointer) {
   static Driver<void (*)(uint32_t, int32_t, uint32_t, uint8_t, int32_t, const void*)> set("glVertexAttribPointer");
   set(index, size, component_type(type), normalized, stride, pointer);
+}
+
+// --- Textures made from images (egl_image.h) ---------------------------------------------------------
+// The commands that use them, write to them, end them, or let others see what was written.
+
+void es_EGLImageTargetTexture2DOES(uint32_t target, void* image) {
+  image_target_texture(target, int64_t(reinterpret_cast<intptr_t>(image)));
+}
+// No renderbuffer has a buffer's memory: "unable to specify a renderbuffer using the supplied image".
+void es_EGLImageTargetRenderbufferStorageOES(uint32_t, void*) {
+  static Driver<void (*)()> end("glEnd");
+  end();  // GL_INVALID_OPERATION outside glBegin
+}
+
+#define AA_THROUGH(R, name, params, args)       \
+  R es_##name params {                          \
+    static Driver<R(*) params> f("gl" #name);   \
+    AA_BEFORE;                                  \
+    return f args;                              \
+  }
+#define AA_BEFORE images_before_draw()
+AA_THROUGH(void, DrawArrays, (uint32_t mode, int32_t first, int32_t count), (mode, first, count))
+AA_THROUGH(void, DrawArraysIndirect, (uint32_t mode, const void* at), (mode, at))
+AA_THROUGH(void, DrawArraysInstanced, (uint32_t mode, int32_t first, int32_t count, int32_t n), (mode, first, count, n))
+AA_THROUGH(void, DrawElements, (uint32_t mode, int32_t count, uint32_t type, const void* at), (mode, count, type, at))
+AA_THROUGH(void, DrawElementsBaseVertex, (uint32_t mode, int32_t count, uint32_t type, const void* at, int32_t base),
+           (mode, count, type, at, base))
+AA_THROUGH(void, DrawElementsIndirect, (uint32_t mode, uint32_t type, const void* at), (mode, type, at))
+AA_THROUGH(void, DrawElementsInstanced, (uint32_t mode, int32_t count, uint32_t type, const void* at, int32_t n), (mode, count, type, at, n))
+AA_THROUGH(void, DrawElementsInstancedBaseVertex, (uint32_t mode, int32_t count, uint32_t type, const void* at, int32_t n, int32_t base),
+           (mode, count, type, at, n, base))
+AA_THROUGH(void, DrawRangeElements, (uint32_t mode, uint32_t start, uint32_t end, int32_t count, uint32_t type, const void* at),
+           (mode, start, end, count, type, at))
+AA_THROUGH(void, DrawRangeElementsBaseVertex,
+           (uint32_t mode, uint32_t start, uint32_t end, int32_t count, uint32_t type, const void* at, int32_t base),
+           (mode, start, end, count, type, at, base))
+AA_THROUGH(void, Clear, (uint32_t buffers), (buffers))
+AA_THROUGH(void, ClearBufferfi, (uint32_t buffer, int32_t which, float depth, int32_t stencil), (buffer, which, depth, stencil))
+AA_THROUGH(void, ClearBufferfv, (uint32_t buffer, int32_t which, const float* v), (buffer, which, v))
+AA_THROUGH(void, ClearBufferiv, (uint32_t buffer, int32_t which, const int32_t* v), (buffer, which, v))
+AA_THROUGH(void, ClearBufferuiv, (uint32_t buffer, int32_t which, const uint32_t* v), (buffer, which, v))
+AA_THROUGH(void, BlitFramebuffer,
+           (int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f0, int32_t g, int32_t h, uint32_t buffers, uint32_t filter),
+           (a, b, c, d, e, f0, g, h, buffers, filter))
+#undef AA_BEFORE
+#define AA_BEFORE images_before_read()
+AA_THROUGH(void, DispatchCompute, (uint32_t x, uint32_t y, uint32_t z), (x, y, z))
+AA_THROUGH(void, DispatchComputeIndirect, (intptr_t at), (at))
+AA_THROUGH(void, GenerateMipmap, (uint32_t target), (target))
+#undef AA_BEFORE
+#define AA_BEFORE images_flush()
+AA_THROUGH(void, Flush, (), ())
+AA_THROUGH(void, Finish, (), ())
+AA_THROUGH(void*, FenceSync, (uint32_t condition, uint32_t flags), (condition, flags))
+AA_THROUGH(uint32_t, ClientWaitSync, (void* sync, uint32_t flags, uint64_t nanos), (sync, flags, nanos))
+#undef AA_BEFORE
+#define AA_BEFORE images_target_changed()
+AA_THROUGH(void, FramebufferTexture, (uint32_t target, uint32_t attachment, uint32_t texture, int32_t level),
+           (target, attachment, texture, level))
+AA_THROUGH(void, FramebufferTexture2D, (uint32_t target, uint32_t attachment, uint32_t kind, uint32_t texture, int32_t level),
+           (target, attachment, texture_target(kind), texture, level))
+AA_THROUGH(void, FramebufferTextureLayer, (uint32_t target, uint32_t attachment, uint32_t texture, int32_t level, int32_t layer),
+           (target, attachment, texture, level, layer))
+AA_THROUGH(void, FramebufferRenderbuffer, (uint32_t target, uint32_t attachment, uint32_t kind, uint32_t renderbuffer),
+           (target, attachment, kind, renderbuffer))
+#undef AA_BEFORE
+#define AA_BEFORE images_deleted(n, textures)
+AA_THROUGH(void, DeleteTextures, (int32_t n, const uint32_t* textures), (n, textures))
+#undef AA_BEFORE
+#define AA_BEFORE \
+  if (target == kTexture2d) images_replaced()
+AA_THROUGH(void, TexStorage2D, (uint32_t target, int32_t levels, uint32_t internal, int32_t width, int32_t height),
+           (target, levels, internal, width, height))
+#undef AA_BEFORE
+#undef AA_THROUGH
+
+void es_CopyTexImage2D(uint32_t target, int32_t level, uint32_t internal, int32_t x, int32_t y, int32_t width, int32_t height,
+                       int32_t border) {
+  static Driver<void (*)(uint32_t, int32_t, uint32_t, int32_t, int32_t, int32_t, int32_t, int32_t)> copy("glCopyTexImage2D");
+  images_before_read();
+  if (target == kTexture2d && level == 0) images_replaced();
+  copy(target, level, internal, x, y, width, height, border);
+}
+
+void es_CopyTexSubImage2D(uint32_t target, int32_t level, int32_t to_x, int32_t to_y, int32_t x, int32_t y, int32_t width,
+                          int32_t height) {
+  static Driver<void (*)(uint32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t)> copy("glCopyTexSubImage2D");
+  images_before_read();
+  copy(target, level, to_x, to_y, x, y, width, height);
+  if (target == kTexture2d) images_written();
 }
 
 // --- OpenGL ES 1.x: what desktop OpenGL only has with doubles, and the fixed-point functions ----------
@@ -605,6 +687,10 @@ void es_GetTexParameterxv(uint32_t target, uint32_t name, int32_t* x) {
   query(f, texture_target(target), name, x);
 }
 
+// GL_UNPACK_ALIGNMENT, _ROW_LENGTH, _SKIP_ROWS, _SKIP_PIXELS, those of GL_PACK_ sixteen further, and plain rows.
+constexpr uint32_t kStores[] = {0x0CF5, 0x0CF2, 0x0CF3, 0x0CF4}, kPackStores = 0x10, kPackBuffer = 0x88EB, kUnpackBuffer = 0x88EC;
+constexpr int32_t kPlain[] = {1, 0, 0, 0};
+
 const std::unordered_map<std::string_view, void*>& wrappers() {
   static const auto* all = new std::unordered_map<std::string_view, void*>{
 #define AA_ES(name) {"gl" #name, reinterpret_cast<void*>(&es_##name)}
@@ -614,7 +700,15 @@ const std::unordered_map<std::string_view, void*>& wrappers() {
       AA_ES(GetTexParameteriv), AA_ES(GetTexParameterfv), AA_ES(Enable), AA_ES(Disable), AA_ES(IsEnabled),
       AA_ES(GetIntegerv), AA_ES(GetInteger64v), AA_ES(GetFloatv), AA_ES(GetString), AA_ES(GetStringi),
       AA_ES(ShaderSource), AA_ES(TexImage2D), AA_ES(TexSubImage2D), AA_ES(CompressedTexImage2D), AA_ES(ReadPixels),
-      AA_ES(VertexAttribPointer),
+      AA_ES(VertexAttribPointer), AA_ES(EGLImageTargetTexture2DOES), AA_ES(EGLImageTargetRenderbufferStorageOES),
+      AA_ES(DrawArrays), AA_ES(DrawArraysIndirect), AA_ES(DrawArraysInstanced), AA_ES(DrawElements),
+      AA_ES(DrawElementsBaseVertex), AA_ES(DrawElementsIndirect), AA_ES(DrawElementsInstanced),
+      AA_ES(DrawElementsInstancedBaseVertex), AA_ES(DrawRangeElements), AA_ES(DrawRangeElementsBaseVertex), AA_ES(Clear),
+      AA_ES(ClearBufferfi), AA_ES(ClearBufferfv), AA_ES(ClearBufferiv), AA_ES(ClearBufferuiv), AA_ES(BlitFramebuffer),
+      AA_ES(DispatchCompute), AA_ES(DispatchComputeIndirect), AA_ES(GenerateMipmap), AA_ES(Flush), AA_ES(Finish),
+      AA_ES(FenceSync), AA_ES(ClientWaitSync), AA_ES(FramebufferTexture), AA_ES(FramebufferTexture2D),
+      AA_ES(FramebufferTextureLayer), AA_ES(FramebufferRenderbuffer), AA_ES(DeleteTextures), AA_ES(TexStorage2D),
+      AA_ES(CopyTexImage2D), AA_ES(CopyTexSubImage2D),
       AA_ES(Frustumf), AA_ES(Orthof), AA_ES(Frustumx), AA_ES(Orthox), AA_ES(ClipPlanef), AA_ES(ClipPlanex),
       AA_ES(GetClipPlanef), AA_ES(GetClipPlanex), AA_ES(AlphaFuncx), AA_ES(ClearColorx), AA_ES(ClearDepthx),
       AA_ES(Color4x), AA_ES(DepthRangex), AA_ES(LineWidthx), AA_ES(PointSizex), AA_ES(PolygonOffsetx),
@@ -631,15 +725,37 @@ const std::unordered_map<std::string_view, void*>& wrappers() {
 
 }  // namespace
 
+PlainRows::PlainRows(Way way) : pack_(way == Way::kPack) {
+  static Driver<void (*)(uint32_t, uint32_t)> bind("glBindBuffer");
+  static Driver<void (*)(uint32_t, int32_t)> store("glPixelStorei");
+  buffer_ = get_integer(pack_ ? 0x88ED : 0x88EF);  // GL_PIXEL_PACK_BUFFER_BINDING, GL_PIXEL_UNPACK_BUFFER_BINDING
+  if (buffer_) bind(pack_ ? kPackBuffer : kUnpackBuffer, 0u);
+  for (int i = 0; i < 4; ++i) {
+    const uint32_t name = kStores[i] + (pack_ ? kPackStores : 0);
+    had_[i] = get_integer(name);
+    if (had_[i] != kPlain[i]) store(name, kPlain[i]);
+  }
+}
+PlainRows::~PlainRows() {
+  static Driver<void (*)(uint32_t, uint32_t)> bind("glBindBuffer");
+  static Driver<void (*)(uint32_t, int32_t)> store("glPixelStorei");
+  for (int i = 0; i < 4; ++i) {
+    if (had_[i] != kPlain[i]) store(kStores[i] + (pack_ ? kPackStores : 0), had_[i]);
+  }
+  if (buffer_) bind(pack_ ? kPackBuffer : kUnpackBuffer, uint32_t(buffer_));
+}
+
 const char* es_extensions() {
   return context_version() == 1
              ? "GL_OES_byte_coordinates GL_OES_fixed_point GL_OES_single_precision GL_OES_compressed_ETC1_RGB8_texture "
                "GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_depth24 GL_OES_packed_depth_stencil "
-               "GL_OES_texture_npot GL_OES_mapbuffer GL_OES_EGL_image_external GL_EXT_texture_format_BGRA8888"
+               "GL_OES_texture_npot GL_OES_mapbuffer GL_OES_EGL_image GL_OES_EGL_image_external "
+               "GL_EXT_texture_format_BGRA8888"
              : "GL_OES_element_index_uint GL_OES_texture_npot GL_OES_rgb8_rgba8 GL_OES_depth24 GL_OES_depth_texture "
                "GL_OES_packed_depth_stencil GL_OES_standard_derivatives GL_OES_vertex_array_object "
                "GL_OES_vertex_half_float GL_OES_texture_float GL_OES_texture_half_float GL_OES_mapbuffer "
-               "GL_OES_compressed_ETC1_RGB8_texture GL_OES_EGL_image_external GL_OES_EGL_image_external_essl3 "
+               "GL_OES_compressed_ETC1_RGB8_texture GL_OES_EGL_image GL_OES_EGL_image_external "
+               "GL_OES_EGL_image_external_essl3 "
                "GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra "
                "GL_EXT_color_buffer_float GL_EXT_texture_filter_anisotropic GL_EXT_blend_minmax "
                "GL_EXT_discard_framebuffer";
@@ -648,15 +764,15 @@ const char* es_extensions() {
 void* es_proc(const char* name) {
   const auto& all = wrappers();
   if (auto it = all.find(name); it != all.end()) return it->second;
-  if (void* p = proc(name)) return p;
+  // Without the suffix: a wrapper comes before the driver's own function of the extension.
   std::string_view base = name;
+  std::string plain;
   for (std::string_view suffix : {"OES", "EXT", "KHR", "ANGLE"}) {
-    if (base.size() > suffix.size() && base.ends_with(suffix)) {
-      std::string plain(base.substr(0, base.size() - suffix.size()));
-      if (auto it = all.find(plain); it != all.end()) return it->second;
-      return proc(plain.c_str());
-    }
+    if (base.size() > suffix.size() && base.ends_with(suffix)) plain = base.substr(0, base.size() - suffix.size());
   }
+  if (auto it = all.find(plain); it != all.end()) return it->second;
+  if (void* p = proc(name)) return p;
+  if (!plain.empty()) return proc(plain.c_str());
   // ES 3.2 functions that desktop OpenGL only has as extensions.
   if (base == "glPrimitiveBoundingBox") return proc("glPrimitiveBoundingBoxARB");
   if (base == "glBlendBarrier") return proc("glBlendBarrierKHR");

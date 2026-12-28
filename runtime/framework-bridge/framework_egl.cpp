@@ -18,7 +18,9 @@
 #include <vector>
 
 #include "framework-bridge/egl_core.h"
+#include "framework-bridge/egl_image.h"
 #include "framework-bridge/gl_host.h"
+#include "framework-bridge/hardware_buffer.h"
 #include "framework-bridge/internal.h"
 
 namespace aa::bridge {
@@ -393,22 +395,28 @@ void register_egl15(rt::NativeRegistry& r) {
          [](Runtime& rt, NativeArgs&) -> uint64_t {
            rt.throw_new("Ljava/lang/UnsupportedOperationException;", "eglCreatePlatformPixmapSurface");
          }, S::kUnsupported, "refusée par AOSP aussi");
-  // EGL_KHR_image_base is not announced: no source of an image is known.
+  // Of a HardwareBuffer only (EGLExt.eglGetNativeClientBufferANDROID gives its value).
   r.bind(k, "eglCreateImage", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLContext;IJ[JI)Landroid/opengl/EGLImage;",
          [](Runtime& rt, NativeArgs& a) -> uint64_t {
-           int64_t display = required_handle(rt, a.h(0));
-           required_handle(rt, a.h(1));
-           long_elements(rt, a.h(5), a.i32(6), "attrib_list == null");
-           if (core_display_ok(display)) fail(kEglBadParameter);
+           const int64_t display = required_handle(rt, a.h(0)), context = required_handle(rt, a.h(1));
+           const auto values = long_elements(rt, a.h(5), a.i32(6), "attrib_list == null");
+           Attributes attributes;
+           for (size_t i = 0; i + 1 < values.size() && values[i] != kNone; i += 2) {
+             attributes.emplace_back(int32_t(values[i]), int32_t(values[i + 1]));
+           }
+           if (core_display_ok(display)) {
+             const void* buffer = reinterpret_cast<const void*>(intptr_t(a.i64(3)));
+             if (const int64_t image = core_create_image(context, a.i32(2), buffer, attributes)) {
+               return rt::ret_obj(new_impl(rt, "Landroid/opengl/EGLImage;", image));
+             }
+           }
            rt::Class* c = rt.find_class("Landroid/opengl/EGL15;");
            rt::Field* f = c->declared_field("EGL_NO_IMAGE", "Landroid/opengl/EGLImage;");
            return rt::ret_obj(f ? Handle(c->statics.at(f->slot)) : kNull);
-         }, S::kUnsupported, "images EGL non prises en charge : EGL_NO_IMAGE, EGL_BAD_PARAMETER");
+         });
   r.bind(k, "eglDestroyImage", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLImage;)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    int64_t display = required_handle(rt, a.h(0));
-    required_handle(rt, a.h(1));
-    if (core_display_ok(display)) fail(kEglBadParameter);  // no image exists
-    return rt::ret_bool(false);
+    const int64_t display = required_handle(rt, a.h(0)), image = required_handle(rt, a.h(1));
+    return rt::ret_bool(core_display_ok(display) && core_destroy_image(image));
   });
 }
 
@@ -432,9 +440,10 @@ void register_egl_ext(rt::NativeRegistry& r) {
            if (core_display_ok(display) && core_sync_ok(sync)) fail(kEglBadParameter);
            return rt::ret_int(-1);
          });
-  r.bind(k, "eglGetNativeClientBufferANDROID", "(Landroid/hardware/HardwareBuffer;)J", [](Runtime&, NativeArgs&) -> uint64_t {
-    return fail_long(kEglBadParameter);
-  }, S::kUnsupported, "HardwareBuffer sans tampon GPU : EGL_BAD_PARAMETER");
+  r.bind(k, "eglGetNativeClientBufferANDROID", "(Landroid/hardware/HardwareBuffer;)J", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    const auto buffer = buffer_of(rt, a.h(0));  // kept by the object, as on Android
+    return buffer ? rt::ret_long(int64_t(reinterpret_cast<intptr_t>(buffer.get()))) : fail_long(kEglBadParameter);
+  });
 }
 
 }  // namespace

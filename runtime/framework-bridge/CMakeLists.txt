@@ -29,6 +29,9 @@ add_library(aa_bridge STATIC
   framework_region.cpp
   framework_surface.cpp
   framework_surface_texture.cpp
+  hardware_buffer.cpp
+  egl_image.cpp
+  native_image_reader.cpp
   shared_frames.cpp
   host_notifications.cpp
   egl_core.cpp

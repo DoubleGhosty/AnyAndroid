@@ -265,9 +265,10 @@ foreach(abi x86_64 arm64)
     VERBATIM)
   list(APPEND exec_outputs ${exe})
 endforeach()
-# The sound of native code (test_native_audio.cpp), for both ABIs. Their imports of the platform's libraries
-# are left undefined, as those of the libraries above.
-foreach(lib ndk_opensles ndk_aaudio)
+# The sound of native code (test_native_audio.cpp) and its shared pictures (test_native_buffers.cpp),
+# for both ABIs. Their imports of the platform's libraries are left undefined, as those of the
+# libraries above.
+foreach(lib ndk_opensles ndk_aaudio ndk_buffers)
   aa_elf_test_lib(libaa_${lib}test.so SOURCES ${lib}.c OPTIONS -fno-builtin -fstack-protector-strong)
   set(out ${CMAKE_CURRENT_BINARY_DIR}/libaa_arm64${lib}.so)
   add_custom_command(OUTPUT ${out}

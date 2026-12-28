@@ -24,9 +24,12 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <utility>
 
 #include "common/log.h"
+#include "dex-engine/jni.h"
+#include "elf/elf_loader.h"  // AA_SYSV
 #include "framework-bridge/egl_core.h"
 #include "framework-bridge/gles_host.h"
 #include "framework-bridge/handles.h"
@@ -96,32 +99,12 @@ QueuedImage released_image() {
 void upload(uint32_t name, const QueuedImage& image) {
   using gl::GlProc;
   static GlProc<void (*)(uint32_t, uint32_t)> bind_texture("glBindTexture");
-  static GlProc<void (*)(uint32_t, uint32_t)> bind_buffer("glBindBuffer");
-  static GlProc<void (*)(uint32_t, int32_t*)> get("glGetIntegerv");
-  static GlProc<void (*)(uint32_t, int32_t)> store("glPixelStorei");
   static GlProc<void (*)(uint32_t, int32_t, int32_t, int32_t, int32_t, int32_t, uint32_t, uint32_t, const void*)> texture(
       "glTexImage2D");
-  constexpr uint32_t kTexture2d = 0x0DE1, kRgba = 0x1908, kUnsignedByte = 0x1401, kUnpackBuffer = 0x88EC,
-                     kUnpackBufferBinding = 0x88EF;
-  // The application's way of reading its own images, put back after.
-  struct Store {
-    uint32_t name;
-    int32_t wanted, had;
-  };
-  Store stores[] = {{0x0CF5, 4, 4}, {0x0CF2, 0, 0}, {0x0CF3, 0, 0}, {0x0CF4, 0, 0}};  // GL_UNPACK_ALIGNMENT, _ROW_LENGTH, _SKIP_*
-  int32_t buffer = 0;
-  get(kUnpackBufferBinding, &buffer);
-  if (buffer) bind_buffer(kUnpackBuffer, 0u);
-  for (Store& s : stores) {
-    get(s.name, &s.had);
-    if (s.had != s.wanted) store(s.name, s.wanted);
-  }
+  constexpr uint32_t kTexture2d = 0x0DE1, kRgba = 0x1908, kUnsignedByte = 0x1401;
+  gl::PlainRows rows(gl::PlainRows::Way::kUnpack);
   bind_texture(kTextureExternal, name);
   texture(kTexture2d, 0, int32_t(kRgba), image.width, image.height, 0, kRgba, kUnsignedByte, image.pixels->data.data());
-  for (const Store& s : stores) {
-    if (s.had != s.wanted) store(s.name, s.had);
-  }
-  if (buffer) bind_buffer(kUnpackBuffer, uint32_t(buffer));
 }
 
 class SurfaceTexture final : public ImageConsumer, public std::enable_shared_from_this<SurfaceTexture> {
@@ -354,7 +337,66 @@ int32_t without_lock(Runtime& rt, const std::function<int32_t()>& call) {
   return status;
 }
 
+// --- libandroid (native/android/surface_texture_jni.cpp, libs/nativedisplay/surfacetexture/surface_texture.cpp) ---
+
+// ASurfaceTexture: its own hold of the consumer and of the producer's Surface.
+struct NativeTexture {
+  std::shared_ptr<SurfaceTexture> consumer;
+  int64_t producer = 0;  // one reference
+  NativeTexture(std::shared_ptr<SurfaceTexture> c, int64_t p) : consumer(std::move(c)), producer(retain_native_surface(p) ? p : 0) {}
+  ~NativeTexture() {
+    if (producer) release_native_surface(producer);
+  }
+  NativeTexture(const NativeTexture&) = delete;
+  NativeTexture& operator=(const NativeTexture&) = delete;
+};
+
+NativeTexture* AA_SYSV st_from_java(JNIEnv* env, jobject object) {
+  if (!env || !object) return nullptr;
+  const JNINativeInterface* f = env->functions;
+  jclass cls = f->FindClass(env, "android/graphics/SurfaceTexture");
+  if (!cls) return f->ExceptionClear(env), nullptr;
+  std::shared_ptr<SurfaceTexture> consumer;
+  int64_t producer = 0;
+  if (f->IsInstanceOf(env, object, cls)) {
+    if (jfieldID id = f->GetFieldID(env, cls, "mSurfaceTexture", "J")) consumer = textures().get(f->GetLongField(env, object, id));
+    if (jfieldID id = f->GetFieldID(env, cls, "mProducer", "J")) producer = f->GetLongField(env, object, id);
+  }
+  f->DeleteLocalRef(env, cls);
+  if (!consumer) return nullptr;  // finalized: Android keeps a null consumer, and crashes when it is used
+  return new NativeTexture{std::move(consumer), producer};
+}
+
+void AA_SYSV st_release(NativeTexture* t) { delete t; }
+void* AA_SYSV st_window(NativeTexture* t) { return t ? native_window_of(t->producer) : nullptr; }
+int32_t AA_SYSV st_attach(NativeTexture* t, uint32_t texture) { return t->consumer->attach(texture); }
+int32_t AA_SYSV st_detach(NativeTexture* t) { return t->consumer->detach(); }
+int32_t AA_SYSV st_update(NativeTexture* t) { return t->consumer->update(); }
+void AA_SYSV st_matrix(NativeTexture* t, float* out) {
+  const Matrix m = t->consumer->matrix();
+  std::memcpy(out, m.data(), sizeof m);
+}
+int64_t AA_SYSV st_timestamp(NativeTexture* t) { return t->consumer->timestamp(); }
+
+template <typename Fn>
+void* addr(Fn* fn) {
+  return reinterpret_cast<void*>(fn);
+}
+
 }  // namespace
+
+void* surface_texture_symbol(std::string_view name) {
+  static const std::pair<std::string_view, void*> all[] = {
+      {"ASurfaceTexture_fromSurfaceTexture", addr(&st_from_java)}, {"ASurfaceTexture_release", addr(&st_release)},
+      {"ASurfaceTexture_acquireANativeWindow", addr(&st_window)},  {"ASurfaceTexture_attachToGLContext", addr(&st_attach)},
+      {"ASurfaceTexture_detachFromGLContext", addr(&st_detach)},   {"ASurfaceTexture_updateTexImage", addr(&st_update)},
+      {"ASurfaceTexture_getTransformMatrix", addr(&st_matrix)},    {"ASurfaceTexture_getTimestamp", addr(&st_timestamp)},
+  };
+  for (const auto& [known, fn] : all) {
+    if (known == name) return fn;
+  }
+  return nullptr;
+}
 
 int64_t surface_texture_producer(Runtime& rt, Handle surface_texture) {
   return get_long(rt, surface_texture, "mProducer");
