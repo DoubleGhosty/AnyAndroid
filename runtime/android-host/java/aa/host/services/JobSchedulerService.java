@@ -34,8 +34,9 @@ import java.util.Objects;
  * latest] of its period); it is ready when its delay passed and its constraints hold, or, not
  * periodic, when its deadline passed. Constraints: charging and battery not low from the battery
  * state SystemBroadcasts sends, storage not low always, device idle never (the application is in
- * front), a network when the connectivity service's network satisfies the job's request (its
- * Ethernet network; JobParameters.getNetwork then names it), content triggers never.
+ * front), a network when the connectivity service's network satisfies the job's request
+ * (JobParameters.getNetwork then names it; a running job stops when it no longer does,
+ * STOP_REASON_CONSTRAINT_CONNECTIVITY), content triggers never.
  * A ready job is bound like a phone binds it (bindService of its JobService with
  * BIND_AUTO_CREATE), then startJob(JobParameters) with an IJobCallback: onStartJob returning false
  * finishes it, true waits for jobFinished; enqueue's work items are dequeued (the last one
@@ -63,8 +64,8 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
       PENDING_BATTERY_NOT_LOW = 4, PENDING_CHARGING = 5, PENDING_CONNECTIVITY = 6, PENDING_CONTENT_TRIGGER = 7,
       PENDING_DEVICE_IDLE = 8, PENDING_MINIMUM_LATENCY = 9;
   /** JobParameters.STOP_REASON_* and INTERNAL_STOP_REASON_*. */
-  private static final int STOP_REASON_CANCELLED_BY_APP = 1, STOP_REASON_TIMEOUT = 3;
-  private static final int INTERNAL_CANCELED = 0, INTERNAL_TIMEOUT = 3, INTERNAL_SUCCESSFUL_FINISH = 10;
+  private static final int STOP_REASON_CANCELLED_BY_APP = 1, STOP_REASON_TIMEOUT = 3, STOP_REASON_CONSTRAINT_CONNECTIVITY = 7;
+  private static final int INTERNAL_CANCELED = 0, INTERNAL_CONSTRAINTS = 1, INTERNAL_TIMEOUT = 3, INTERNAL_SUCCESSFUL_FINISH = 10;
   private static final long BIND_AUTO_CREATE = 0x1;
 
   private final PackageService packages;
@@ -319,12 +320,37 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
     if (job.isRequireCharging() && !SystemBroadcasts.sPlugged) return PENDING_CHARGING;
     if (job.isRequireBatteryNotLow() && SystemBroadcasts.sLow) return PENDING_BATTERY_NOT_LOW;
     if (job.isRequireDeviceIdle()) return PENDING_DEVICE_IDLE;
-    if (job.getRequiredNetwork() != null
-        && !(Boolean) aa.host.Reflect.call(job.getRequiredNetwork(), "canBeSatisfiedBy", ConnectivityService.capabilities())) {
-      return PENDING_CONNECTIVITY;
-    }
+    if (lacksNetwork(job)) return PENDING_CONNECTIVITY;
     if (job.getTriggerContentUris() != null) return PENDING_CONTENT_TRIGGER;
     return PENDING_UNDEFINED;
+  }
+
+  /** What the connectivity service calls after each change of the network. */
+  public static Runnable networkListener(JobSchedulerService service) {
+    return service::networkChanged;
+  }
+
+  private static boolean lacksNetwork(JobInfo job) {
+    return job.getRequiredNetwork() != null && !ConnectivityService.satisfies(job.getRequiredNetwork());
+  }
+
+  /**
+   * ConnectivityController: the network changed. The running jobs it no longer satisfies stop
+   * (stopNonReadyActiveJobsLocked), unless their deadline passed; the ones it satisfies start.
+   */
+  private void networkChanged() {
+    List<JobContext> toStop = new ArrayList<>();
+    synchronized (lock) {
+      for (Map<Integer, JobRecord> m : jobs.values()) {
+        for (JobRecord r : m.values()) {
+          if (r.running != null && blockingReason(r, now()) == PENDING_CONNECTIVITY) toStop.add(r.running);
+        }
+      }
+    }
+    for (JobContext c : toStop) {
+      c.stop(STOP_REASON_CONSTRAINT_CONNECTIVITY, INTERNAL_CONSTRAINTS, "cancelled due to unsatisfied constraints");
+    }
+    wake();
   }
 
   private void wake() {
@@ -438,7 +464,7 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
       }
       params.setStopReason(reason, internal, debug);
       if (s == null) {
-        finish(internal == INTERNAL_TIMEOUT, internal);
+        finish(internal != INTERNAL_CANCELED, internal);  // "cancelled while waiting for bind"
         return;
       }
       Reflect.call(jobService(s), "stopJob", params);

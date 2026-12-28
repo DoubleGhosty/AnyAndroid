@@ -46,7 +46,8 @@ R shim(const char* name, A... args) {
 
 constexpr uint32_t kHandleMagic = 0xcafed00d;
 constexpr uint32_t kLocalNameServers = 0x80000000;  // NETID_USE_LOCAL_NAMESERVERS: past private DNS
-constexpr uint32_t kTheNetwork = 100;               // ConnectivityService.NET_ID, NetIdManager's first
+constexpr uint32_t kTheNetwork = 100;               // NetIdManager.MIN_NET_ID: ConnectivityService's first network
+constexpr uint32_t kLastNetwork = 65535 - 0x0400;   // MAX_NET_ID
 
 std::atomic<uint32_t> g_process_network{0}, g_names_network{0};
 
@@ -65,7 +66,10 @@ int check_socket(int fd) {
   if (shim<int>("getsockopt", fd, int(lx::kSolSocket), int(lx::kSoDomain), &family, &length) != 0) return -error_number();
   return family == lx::kAfInet || family == lx::kAfInet6 ? 0 : -lx::kEAFNOSUPPORT;
 }
-int select_network(uint32_t id) { return id == 0 || id == kTheNetwork ? 0 : -kENONET; }
+// The device has one network at a time, with a new number each time it comes back. Which one it is, only the
+// system's process knows: an application's takes any number ConnectivityService can have given (netd refuses
+// those of networks that are gone).
+int select_network(uint32_t id) { return id == 0 || (id >= kTheNetwork && id <= kLastNetwork) ? 0 : -kENONET; }
 
 int set_network(uint64_t handle, std::atomic<uint32_t>& target) {
   uint32_t id = 0;

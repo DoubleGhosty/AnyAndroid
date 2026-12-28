@@ -9,6 +9,10 @@ public class ConnectivityManager {
   public static class NetworkCallback {
     public NetworkCallback() {}
     public void onAvailable(Network network) {}
+    public void onLost(Network network) {}
+
+    public void onUnavailable() {}
+
     public void onCapabilitiesChanged(Network network, NetworkCapabilities networkCapabilities) {}
     public void onLinkPropertiesChanged(Network network, LinkProperties linkProperties) {}
     public void onBlockedStatusChanged(Network network, boolean blocked) {}

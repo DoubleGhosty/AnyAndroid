@@ -12,6 +12,8 @@
   <uses-permission android:name="android.permission.REGISTER_STATS_PULL_ATOM"/>
   <uses-permission android:name="android.permission.CACHE_CONTENT"/>
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+  <!-- Demander un réseau (ConnectivityManager.requestNetwork, ConnectivityProbe). -->
+  <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
   <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
   <uses-permission android:name="android.permission.WAKE_LOCK"/>
   <!-- Signaler qu'un réseau ne mène pas à Internet (ConnectivityManager, DeviceAnswersProbe). -->

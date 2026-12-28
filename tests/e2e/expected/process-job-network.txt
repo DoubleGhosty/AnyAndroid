@@ -1,0 +1,27 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.jobs (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+tâche 1 : onStartJob, rien à faire
+tâche 2 : délai de 500 ms respecté true
+tâche 3 retenue par une contrainte false
+tâche 3 : échéance dépassée false
+travail : premier, livraison 1
+travail : second, livraison 1
+tâche 4 : file vide
+tâche 5 : démarrée, annulée
+tâche 5 arrêtée, raison 1
+tâches en attente : 0
+fin des tâches
+sans réseau, en attente, raison 6
+tâche 5 : démarrée, annulée
+réseau revenu, raison -1
+tâche 9 arrêtée, raison 7
+tâches en attente : 1
+fin des tâches
+réseau perdu, raison -2
+boucle principale quittée

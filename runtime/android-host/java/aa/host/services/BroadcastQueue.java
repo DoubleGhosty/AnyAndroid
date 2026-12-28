@@ -402,6 +402,14 @@ final class BroadcastQueue {
   int broadcastIntent(String callerPackage, Intent intent, String resolvedType, IIntentReceiver resultTo,
       int resultCode, String resultData, Bundle resultExtras, String[] requiredPermissions, boolean ordered,
       boolean sticky, int callingUid, int userId, Caller callerApp) {
+    return broadcastIntent(callerPackage, intent, resolvedType, resultTo, resultCode, resultData, resultExtras,
+        requiredPermissions, ordered, sticky, callingUid, userId, callerApp, Integer.MAX_VALUE);
+  }
+
+  /** `maxManifestApi`: BroadcastOptions' maximum target SDK of the manifest receivers. */
+  int broadcastIntent(String callerPackage, Intent intent, String resolvedType, IIntentReceiver resultTo,
+      int resultCode, String resultData, Bundle resultExtras, String[] requiredPermissions, boolean ordered,
+      boolean sticky, int callingUid, int userId, Caller callerApp, int maxManifestApi) {
     if (intent == null) throw new IllegalArgumentException("Intent must not be null");
     if (intent.hasFileDescriptors()) throw new IllegalArgumentException("File descriptors passed in Intent");
     intent = new Intent(intent);
@@ -437,9 +445,10 @@ final class BroadcastQueue {
     }
     // Manifest receivers (collectReceiverComponents), unless registered receivers only.
     List<ResolveInfo> receivers = new ArrayList<>();
-    if ((intent.getFlags() & FLAG_RECEIVER_REGISTERED_ONLY) == 0) {
+    if ((intent.getFlags() & FLAG_RECEIVER_REGISTERED_ONLY) == 0 && maxManifestApi > 0) {
       for (Object o : packages.queryIntentReceivers(intent, resolvedType, 0x400, 0).getList()) {
-        receivers.add((ResolveInfo) o);
+        ResolveInfo r = (ResolveInfo) o;
+        if (r.activityInfo.applicationInfo.targetSdkVersion <= maxManifestApi) receivers.add(r);
       }
     }
     List<BroadcastFilter> registeredReceivers = new ArrayList<>();

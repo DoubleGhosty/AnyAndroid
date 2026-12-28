@@ -466,7 +466,7 @@ public final class PlatformProbe {
         + ", internet " + call(caps, "hasCapability", new Class<?>[] {int.class}, 12)
         + ", validé " + call(caps, "hasCapability", new Class<?>[] {int.class}, 16)
         + ", facturé " + call(cm, "isActiveNetworkMetered")
-        + ", interface " + call(lp, "getInterfaceName");
+        + ", " + lp;
   }
 
   /**

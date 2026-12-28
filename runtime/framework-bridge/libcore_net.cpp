@@ -3733,6 +3733,13 @@ std::vector<uint8_t> linux_sockaddr(const sockaddr_storage& ss) {
 
 }  // namespace
 
+std::string native_interface_name(uint32_t windows_index) {
+  for (const Interface& itf : interfaces()) {
+    if (itf.win_index == windows_index) return itf.name;
+  }
+  return {};
+}
+
 std::vector<bionic::NetInterface> native_interfaces() {
   std::vector<bionic::NetInterface> out;
   for (const Interface& itf : interfaces()) {

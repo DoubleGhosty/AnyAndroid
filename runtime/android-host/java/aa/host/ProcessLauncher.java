@@ -127,10 +127,44 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     });
   }
 
-  /** The first process's end of the run, for a probe of another process (endFromProbe). */
+  /**
+   * The PC's network as system_server sees it, from a probe of any process: `state` (null: none)
+   * while `simulated`, Windows' otherwise (ConnectivityService.simulate).
+   */
+  public static void networkFromProbe(boolean simulated, String[] state) {
+    if (firstProcess) {
+      aa.host.services.ConnectivityService.simulate(simulated, state);
+      return;
+    }
+    android.os.Parcel data = android.os.Parcel.obtain();
+    android.os.Parcel reply = android.os.Parcel.obtain();
+    try {
+      data.writeInt(simulated ? 1 : 0);
+      data.writeInt(state == null ? -1 : state.length);
+      if (state != null) {
+        for (String line : state) data.writeString(line);
+      }
+      android.os.ServiceManager.getService("aa.launcher").transact(2, data, reply, 0);
+    } catch (android.os.RemoteException e) {
+      throw new IllegalStateException(e);
+    } finally {
+      data.recycle();
+      reply.recycle();
+    }
+  }
+
+  /** What the first process does for a probe of another one: endFromProbe, networkFromProbe. */
   private static final class EndService extends android.os.Binder {
     @Override
     protected boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply, int flags) {
+      if (code == 2) {
+        boolean simulated = data.readInt() != 0;
+        int n = data.readInt();
+        String[] state = n < 0 ? null : new String[n];
+        for (int i = 0; i < n; i++) state[i] = data.readString();
+        networkFromProbe(simulated, state);
+        return true;
+      }
       if (code != 1) return false;
       endFromProbe();
       return true;

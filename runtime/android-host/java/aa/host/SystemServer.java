@@ -105,7 +105,8 @@ public final class SystemServer {
     ServiceManager.addService("appops", appOps);
     ActivityService.setAppOps(appOps);
     ServiceManager.addService("usagestats", new aa.host.services.UsageStatsService(packages, appOps));
-    ServiceManager.addService("connectivity", new aa.host.services.ConnectivityService(packages));
+    aa.host.services.ConnectivityService connectivity = new aa.host.services.ConnectivityService(packages, activity);
+    ServiceManager.addService("connectivity", connectivity);
     ServiceManager.addService("wifi", new aa.host.services.WifiService(packages));
     ServiceManager.addService("netstats", new aa.host.services.NetworkStatsService(packages, appOps));
     ServiceManager.addService("netpolicy", new aa.host.services.NetworkPolicyService(packages));
@@ -122,7 +123,9 @@ public final class SystemServer {
     ServiceManager.addService("media_router", new aa.host.services.MediaRouterService(packages, audio));
     ServiceManager.addService("advanced_protection", new aa.host.services.AdvancedProtectionService(packages));
     ServiceManager.addService("domain_verification", new aa.host.services.DomainVerificationService(packages));
-    ServiceManager.addService("jobscheduler", new aa.host.services.JobSchedulerService(packages, activity));
+    aa.host.services.JobSchedulerService jobs = new aa.host.services.JobSchedulerService(packages, activity);
+    ServiceManager.addService("jobscheduler", jobs);
+    aa.host.services.ConnectivityService.start(connectivity, aa.host.services.JobSchedulerService.networkListener(jobs));
     ServiceManager.addService("location", new aa.host.services.LocationService(packages));
     ServiceManager.addService("deviceidle", new aa.host.services.DeviceIdleService(packages));
     ServiceManager.addService("legacy_permission", new aa.host.services.LegacyPermissionService(packages));

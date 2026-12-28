@@ -1,0 +1,26 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+inscription : disponible 101, capacités, liens [/192.168.50.1, /2001:db8::53], bloqué false
+liens : {InterfaceName: eth0 LinkAddresses: [ 192.168.50.10/24,fe80::1234/64 ] DnsAddresses: [ /192.168.50.1,/2001:db8::53 ] Domains: maison.test MTU: 1500 Routes: [ 192.168.50.0/24 -> 0.0.0.0 eth0 mtu 0,fe80::/64 -> :: eth0 mtu 0,0.0.0.0/0 -> 192.168.50.1 eth0 mtu 0 ]}
+en ligne : actif 101, info CONNECTED, Ethernet CONNECTED, réseaux 1, facturé false ; diffusion : ETHERNET CONNECTED, type 9, sans connexion false, Internet 100
+écoute d'un réseau non facturé : disponible 101, capacités, liens [/192.168.50.1, /2001:db8::53], bloqué false
+autre serveur DNS : liens [/9.9.9.9, /2001:db8::53] ; liens [/9.9.9.9, /2001:db8::53]
+connexion limitée : capacités facturé ; perdu 101 ; actif 101, info CONNECTED, Ethernet CONNECTED, réseaux 1, facturé true
+page de connexion : capacités sans Internet portail ; disponible 101, capacités sans Internet portail, liens [/9.9.9.9, /2001:db8::53], bloqué false
+Windows doute, puis Internet répond : capacités sans Internet, capacités ; capacités sans Internet, capacités
+Windows doute, une redirection répond : capacités sans Internet portail ; capacités sans Internet portail
+PC débranché : perdu 101 ; perdu 101 ; actif null, info null, Ethernet DISCONNECTED, réseaux 0, facturé true
+diffusion : ETHERNET DISCONNECTED, type 9, sans connexion true, Internet 0
+demande de 300 ms sans réseau : indisponible
+PC rebranché : disponible 102, capacités, liens [/192.168.50.1, /2001:db8::53], bloqué false ; demande en attente : disponible 102, capacités, liens [/192.168.50.1, /2001:db8::53], bloqué false
+intention : réseau 102, demande true ; diffusion : ETHERNET CONNECTED, type 9, sans connexion false, Internet 100
+demande de Wi-Fi : indisponible
+processus lié : true, 102, délié true
+après désinscription : perdu 102, l'autre []
+boucle principale quittée

@@ -24,7 +24,7 @@ composants d'un paquet : .MainActivity .SyncService .LectureService ; service d�
 résolution d'un service : com.anyandroid.samples.platform.SyncService, action inconnue null
 configuration de l'appareil : toucher 3, clavier 1, navigation 1, entrées 0, OpenGL ES 0.0
 EGL : affichage et initialisation cohérents true (un affichage avec un pilote OpenGL, EGL_NO_DISPLAY et EGL_BAD_DISPLAY sans)
-réseau : actif 100, ETHERNET connecté true, Ethernet true, internet true, validé true, facturé false, interface eth0
+réseau : actif 100, ETHERNET connecté true, Ethernet true, internet true, validé true, facturé false, {InterfaceName: eth0 LinkAddresses: [ 10.0.2.15/24 ] DnsAddresses: [ /10.0.2.3 ] Domains: null MTU: 1500 Routes: [ 10.0.2.0/24 -> 0.0.0.0 eth0 mtu 0,0.0.0.0/0 -> 10.0.2.2 eth0 mtu 0 ]}
 Wi-Fi : état 1, activé false, connexion <unknown ssid>, résultats [], réseaux [], 2,4 GHz true, 5 GHz false, verrou true puis false ; SecurityException (WifiService: Neither user 10000 nor current process has android.permission.CHANGE_WIFI_STATE.)
 rappel du réseau par défaut : disponible 100, capacités, liens, bloqué false
 économiseur de données : statut 1 ; SecurityException (Access denied, requires: android.permission.MANAGE_NETWORK_POLICY) ; SecurityException (NetworkPolicy: Neither user 10000 nor current process has android.permission.MANAGE_NETWORK_POLICY.) ; SecurityException (Access denied, requires: android.permission.MANAGE_NETWORK_POLICY) ; SecurityException (NetworkPolicy: Neither user 10000 nor current process has android.permission.OBSERVE_NETWORK_POLICY.)

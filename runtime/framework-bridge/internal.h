@@ -459,6 +459,14 @@ std::string device_locale();
 // The network interfaces of the libcore's NetworkInterface (libcore_net.cpp), for the bionic shims'
 // getifaddrs and if_nametoindex.
 std::vector<aa::bionic::NetInterface> native_interfaces();
+// The name NetworkInterface gives the interface of a Windows index, "" for none (libcore_net.cpp).
+std::string native_interface_name(uint32_t windows_index);
+// The PC's network as aa.host.services.ConnectivityService reads it, line by line; none without a default
+// route (host_network.cpp).
+std::optional<std::vector<std::string>> host_network_state();
+// How many changes of its network Windows announced since the first call, which asks it for them.
+int64_t host_network_changes();
+void register_host_network(rt::NativeRegistry& r);
 // File system of the emulated process (/dev only when none is configured).
 vfs::Vfs& libcore_vfs();
 // Runtime.nativeLoad of an application's .so (native_libraries.cpp, G4-J6): loads `path` (a VFS

@@ -512,6 +512,12 @@ public final class ActivityService extends IActivityManager.Stub {
     broadcasts.broadcastIntent("android", intent, null, null, 0, null, null, null, false, true, SYSTEM_UID, 0);
   }
 
+  /** The same, with BroadcastOptions.setMaxManifestReceiverApiLevel: 0 reaches registered receivers only. */
+  void sendStickySystemBroadcast(Intent intent, int maxManifestReceiverApiLevel) {
+    broadcasts.broadcastIntent("android", intent, null, null, 0, null, null, null, false, true, SYSTEM_UID, 0, null,
+        maxManifestReceiverApiLevel);
+  }
+
   @Override
   public void finishReceiver(IBinder caller, int resultCode, String resultData, Bundle resultExtras,
       boolean resultAbort, int flags) {

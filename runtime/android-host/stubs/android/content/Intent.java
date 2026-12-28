@@ -26,6 +26,10 @@ public class Intent {
     throw new RuntimeException("stub");
   }
 
+  public Intent putExtras(android.os.Bundle extras) {
+    throw new RuntimeException("stub");
+  }
+
   public Intent addFlags(int flags) {
     throw new RuntimeException("stub");
   }

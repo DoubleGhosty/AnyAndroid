@@ -113,6 +113,7 @@ add_library(aa_bridge STATIC
   libcore_math.cpp
   libcore_natives.cpp
   libcore_net.cpp
+  host_network.cpp
   libcore_nio.cpp
   libcore_regex.cpp
   libcore_zip.cpp

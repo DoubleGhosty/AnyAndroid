@@ -34,6 +34,7 @@ add_executable(aa_unit_tests
   unit/test_media_retriever.cpp
   unit/test_media_muxer.cpp
   unit/test_tone_generator.cpp
+  unit/test_host_network.cpp
   unit/test_image_animation.cpp
   unit/test_mediandk.cpp
   unit/test_native_audio.cpp
@@ -546,6 +547,21 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-platform CODE 0 GOLDEN host-platform.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.PlatformProbe)
+      # The PC's network, made up so that the tests do not depend on it (host_network.cpp).
+      set(aa_test_network "AA_HOST_NETWORK=interface eth0 1500 1|hint 3 1 0|address 10.0.2.15/24|gateway4 10.0.2.2|dns 10.0.2.3")
+      set_tests_properties(e2e-host-platform PROPERTIES ENVIRONMENT "${aa_test_network}")
+      # The PC's network changes (ConnectivityProbe): another DNS server, a metered connection, a sign-in page, a
+      # doubt of Windows', the cable unplugged then back. The application hears ConnectivityManager's callbacks and
+      # the CONNECTIVITY_ACTION broadcast; its requests wait, give up or are satisfied.
+      aa_e2e(process-connectivity CODE 0 GOLDEN process-connectivity.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.ConnectivityProbe)
+      set_tests_properties(e2e-process-connectivity PROPERTIES ENVIRONMENT "${aa_test_network}")
+      # A job that needs a network waits for one, and stops when it goes (JobNetworkProbe).
+      aa_e2e(process-job-network CODE 0 GOLDEN process-job-network.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/jobs-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.jobs --probe aa.host.JobNetworkProbe)
+      set_tests_properties(e2e-process-job-network PROPERTIES ENVIRONMENT "${aa_test_network}")
       # The device's language and time zone (RegionProbe): none set, as on a device never configured
       # (en-US, GMT); then French in Paris: Locale, TimeZone, resources, dates and numbers of the
       # real framework, and what RuntimeInit.commonInit gives each process.
@@ -762,6 +778,11 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-tone-generator CODE 0 GOLDEN host-tone-generator.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --audio-summary ${S}/hello-dex.apk aa.host.ToneProbe)
+      # MediaMuxer (MediaMuxerProbe): the MP4 above copied sample by sample, turned and given a place; its sound alone;
+      # a cut; and what is refused. The files written are read back by MediaExtractor.
+      aa_e2e(host-media-muxer CODE 0 GOLDEN host-media-muxer.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${media_push} ${S}/hello-dex.apk aa.host.MediaMuxerProbe)
       # ImageReader (ImageReaderProbe): pictures drawn by a Canvas, read back plane by plane in five formats; those that
       # wait, the limit on those acquired, an image detached, a closed image and a closed reader.
       aa_e2e(host-image-reader CODE 0 GOLDEN host-image-reader.txt
@@ -778,11 +799,6 @@ if(AA_LIBCORE_DIR)
       # Media Foundation). The numbers are those of tests/unit/test_media_retriever.cpp.
       set(retriever_push)
       foreach(f numbered-tags.mp4 cyrillic-tags.mp3 testsrc2-sine440.mp4)
-      # MediaMuxer (MediaMuxerProbe): the MP4 above copied sample by sample, turned and given a place; its sound alone;
-      # a cut; and what is refused. The files written are read back by MediaExtractor.
-      aa_e2e(host-media-muxer CODE 0 GOLDEN host-media-muxer.txt
-        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-             ${media_push} ${S}/hello-dex.apk aa.host.MediaMuxerProbe)
         list(APPEND retriever_push --push ${E}/data/media/${f}=/data/local/tmp/${f})
       endforeach()
       aa_e2e(process-media-retriever CODE 0 GOLDEN process-media-retriever.txt
