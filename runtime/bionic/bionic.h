@@ -220,7 +220,8 @@ struct Process {
   // Default: the message on stderr, then std::abort().
   std::function<void(const std::string& message)> fatal;
   // Runs `work` (a VFS access) under the lock that guards the VFS for the rest of the process
-  // (in a runtime: the GIL, which native code runs without; rt::NativeAccess). Default: none.
+  // (in a runtime: the GIL, which native code runs without; rt::NativeAccess). Default: a lock of the shims' own,
+  // which the threads of the native code take in turn.
   std::function<void(const std::function<void()>& work)> locked;
   // android.permission.INTERNET: without it socket(AF_INET, AF_INET6) fails with EPERM
   // (netdClientSocket) and getaddrinfo with EAI_NODATA, as on Android.

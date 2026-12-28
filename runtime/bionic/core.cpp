@@ -96,6 +96,7 @@ std::string_view basename(std::string_view name) {
 Process& process() { return state(); }
 
 namespace {
+std::recursive_mutex g_process_lock;  // of a process that brings none
 std::mutex g_abort_lock;
 std::string g_abort_message;  // android_set_abort_message's
 }  // namespace
@@ -105,8 +106,17 @@ void set_abort_message(const char* message) {
   if (g_abort_message.empty() && message) g_abort_message = message;
 }
 
+void with_process_lock(const std::function<void()>& work) {
+  if (state().locked) return state().locked(work);
+  std::lock_guard<std::recursive_mutex> lock(g_process_lock);
+  work();
+}
+
 void attach(Process p) {
-  state() = std::move(p);
+  {
+    std::lock_guard<std::recursive_mutex> lock(g_process_lock);  // a thread of the last one may still close a descriptor
+    state() = std::move(p);
+  }
   {
     std::lock_guard<std::mutex> lock(g_abort_lock);
     g_abort_message.clear();

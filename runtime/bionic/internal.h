@@ -37,13 +37,14 @@ Process& process();
 
 inline void set_errno(int e) { error_number() = e; }
 
-// Runs `f` under the process's lock (Process::locked), returning its result.
+// Runs `work` under the process's lock: Process::locked, else the shims' own (core.cpp).
+void with_process_lock(const std::function<void()>& work);
+// Runs `f` under the process's lock, returning its result.
 template <typename F>
 auto under_lock(F f) -> decltype(f()) {
   SignalsDeferred deferred;
-  if (!process().locked) return f();
   decltype(f()) result{};
-  process().locked([&] { result = f(); });
+  with_process_lock([&] { result = f(); });
   return result;
 }
 // Returns -1 with errno set: the usual failure of a POSIX call.
@@ -270,16 +271,13 @@ struct Sysv<F> {
 // errno is set after the lock is released: it is the calling thread's.
 template <typename R, typename F>
 R on_vfs(R failure, F f) {
-  vfs::Vfs* v = process().vfs;
-  if (!v) {
-    set_errno(kENOENT);
-    return failure;
-  }
   R result = failure;
   int err = kEIO;  // until `work` finishes
   SignalsDeferred deferred;
-  auto work = [&] {
-    err = 0;
+  with_process_lock([&] {
+    vfs::Vfs* const v = process().vfs;
+    err = v ? 0 : kENOENT;
+    if (!v) return;
     try {
       result = f(*v);
     } catch (const vfs::VfsError& e) {
@@ -290,12 +288,7 @@ R on_vfs(R failure, F f) {
       err = kEIO;
       throw;
     }
-  };
-  if (process().locked) {
-    process().locked(work);
-  } else {
-    work();
-  }
+  });
   if (err) {
     set_errno(err);
     return failure;

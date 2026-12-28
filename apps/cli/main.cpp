@@ -2015,12 +2015,6 @@ int cmd_elf_exec(const Args& a) {
     for (;;) {
     }
   };
-  // The program's threads share the VFS: one at a time (an application's process uses the GIL).
-  p.locked = [](const std::function<void()>& work) {
-    static std::recursive_mutex lock;
-    std::lock_guard<std::recursive_mutex> guard(lock);
-    work();
-  };
   bionic::attach(std::move(p));
   bionic::set_main_arguments(argv);
   struct Start {
