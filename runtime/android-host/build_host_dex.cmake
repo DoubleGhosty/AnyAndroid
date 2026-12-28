@@ -25,6 +25,9 @@ endif()
 file(WRITE "${WORK}/classpath.args" "-cp\n\"${WORK}/stubs${sep}${WORK}/gen\"\n")
 run("${JAVAC}" ${javac_flags} "@${WORK}/classpath.args" -d "${WORK}/classes" "@${SOURCES_ARGS}")
 file(GLOB_RECURSE classes "${WORK}/classes/*.class" "${WORK}/gen/*.class")
+# D8's own argument file, one argument a line: a Windows command line holds 32,767 characters.
+list(JOIN classes "\n" classes)
+file(WRITE "${WORK}/classes.args" "${classes}\n")
 run("${JAVA}" -cp "${R8}" com.android.tools.r8.D8 --release --min-api 33 --classpath "${WORK}/stubs"
-    --output "${WORK}/dex" ${classes})
+    --output "${WORK}/dex" "@${WORK}/classes.args")
 file(COPY_FILE "${WORK}/dex/classes.dex" "${OUT}")
