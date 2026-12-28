@@ -103,10 +103,12 @@ add_library(aa_bridge STATIC
   libcore_nio.cpp
   libcore_regex.cpp
   libcore_zip.cpp
+  native_families.cpp
   native_fonts.cpp
   native_image_decoder.cpp
   native_libraries.cpp
   native_memory.cpp
+  native_services.cpp
   process_ipc.cpp
   skia_bridge.cpp
   text_services.cpp)

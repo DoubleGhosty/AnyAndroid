@@ -1,6 +1,7 @@
 #pragma once
 
-// Parts of libandroid.so for native code, by name (platform_symbol): the fonts of the system.
+// Parts of libandroid.so for native code, by name (platform_symbol): the fonts of the system and the small families
+// over its services.
 
 #include <cstdint>
 #include <cstdlib>
@@ -23,6 +24,11 @@ namespace aa::bridge {
 
 // AFont, AFontMatcher, ASystemFontIterator (native_fonts.cpp); null for any other name.
 void* font_symbol(std::string_view name);
+// ADisplayLuts, ANativeService, ANpuManager, ANpuBuffer, AObbScanner, AObbInfo (native_families.cpp).
+void* family_symbol(std::string_view name);
+// AActivityManager, ADynamicInstrumentationManager, APermissionManager, ASharedMemory_dupFromJava,
+// AStorageManager (native_services.cpp).
+void* service_symbol(std::string_view name);
 
 // `work` under the lock of the runtime whose native code this is, from any thread (native_libraries.cpp). False without
 // a runtime, where these functions answer as when the framework or its service is not there, and when it ended with an
@@ -51,6 +57,13 @@ struct FontQuery {
   std::u16string_view text;
 };
 std::optional<NativeFont> match_native_font(rt::Runtime& rt, const FontQuery& query, uint32_t& run_end);
+
+// ObbFile (native_families.cpp): the footer of an OBB, null with the reason in the log.
+struct ObbFile {
+  std::string package;
+  int32_t version = -1, flags = 0;
+};
+std::optional<ObbFile> read_obb(const char* path);
 
 using NativeSymbols = std::unordered_map<std::string_view, void*>;
 template <typename Fn>

@@ -1,5 +1,5 @@
-// libnativesystem.so of the native-system sample: the system's fonts (android/system_fonts.h, font_matcher.h),
-// built by clang and lld without the NDK. The fonts of the iterator are
+// libnativesystem.so of the native-system sample: the system's fonts (android/system_fonts.h, font_matcher.h) and the
+// services that libandroid gives native code, built by clang and lld without the NDK. The fonts of the iterator are
 // compared with those of SystemFonts.getAvailableFonts(), which Java hands over, and each file is opened. What is found
 // is logged.
 #include <stddef.h>
@@ -11,10 +11,14 @@ typedef struct AFont AFont;
 
 extern int __android_log_print(int, const char*, const char*, ...);
 extern int snprintf(char*, size_t, const char*, ...), strcmp(const char*, const char*);
+extern void *memset(void*, int, size_t), *memcpy(void*, const void*, size_t);
 extern size_t strlen(const char*);
 extern char* strrchr(const char*, int);
-extern int open(const char*, int, ...), close(int);
-extern long read(int, void*, size_t);
+extern int open(const char*, int, ...), close(int), unlink(const char*), usleep(unsigned), getpid(void), gettid(void);
+extern unsigned getuid(void);
+extern long read(int, void*, size_t), write(int, const void*, size_t);
+extern void* mmap(void*, size_t, int, int, int, long);
+extern int munmap(void*, size_t);
 
 extern void *ASystemFontIterator_open(void), ASystemFontIterator_close(void*);
 extern AFont* ASystemFontIterator_next(void*);
@@ -28,8 +32,28 @@ extern float AFont_getAxisValue(const AFont*, uint32_t);
 extern void *AFontMatcher_create(void), AFontMatcher_destroy(void*), AFontMatcher_setStyle(void*, uint16_t, _Bool);
 extern void AFontMatcher_setLocales(void*, const char*);
 extern AFont* AFontMatcher_match(const void*, const char*, const uint16_t*, uint32_t, uint32_t*);
+extern int32_t APermissionManager_checkPermission(const char*, int32_t, uint32_t, int32_t*);
+extern int32_t AActivityManager_getRunningAppProcesses(void**), AActivityManager_getUidImportance(uint32_t);
+extern _Bool AActivityManager_isUidActive(uint32_t);
+extern void AActivityManager_RunningAppProcessInfoList_destroy(const void*);
+extern size_t AActivityManager_RunningAppProcessInfoList_getSize(const void*);
+extern const void* AActivityManager_RunningAppProcessInfoList_get(const void*, size_t);
+extern int32_t ARunningAppProcessInfo_getPid(const void*), ARunningAppProcessInfo_getImportance(const void*);
+extern uint32_t ARunningAppProcessInfo_getUid(const void*);
+extern const char* ARunningAppProcessInfo_getProcessName(const void*);
+extern const char* const* ARunningAppProcessInfo_getPackageList(const void*, size_t*);
+extern int ASharedMemory_dupFromJava(JNIEnv*, jobject);
+extern size_t ASharedMemory_getSize(int);
+extern void *AStorageManager_new(void), AStorageManager_delete(void*);
+extern void AStorageManager_mountObb(void*, const char*, const char*, void (*)(const char*, int32_t, void*), void*);
+extern int AStorageManager_isObbMounted(void*, const char*);
+extern const char* AStorageManager_getMountedObbPath(void*, const char*);
+extern void *AObbScanner_getObbInfo(const char*), AObbInfo_delete(void*);
+extern const char* AObbInfo_getPackageName(void*);
+extern int32_t AObbInfo_getVersion(void*);
 
 #define LOG(...) __android_log_print(4, "native-system", __VA_ARGS__)
+#define PACKAGE "com.anyandroid.samples.nativesystem"
 
 // The functions of jni.h used here, by their place in the table.
 #define FN(type, at) ((type)(*env)[at])
@@ -134,6 +158,33 @@ static void match(const char* family, int weight, _Bool italic, const char* loca
   AFontMatcher_destroy(m);
 }
 
+static int storage_thread, storage_state;
+static void obb_state(const char* path, int32_t state, void* data) {
+  storage_thread = gettid();
+  __atomic_store_n(&storage_state, data == &storage_state ? state : -1, __ATOMIC_RELEASE);
+}
+static void storage(const char* folder) {
+  char path[512];
+  snprintf(path, sizeof path, "%s/main.7." PACKAGE ".obb", folder);
+  uint8_t file[128];
+  const uint32_t name = sizeof PACKAGE - 1;
+  const uint32_t head[] = {1, 7, 0, 0, 0, name}, tail[] = {24 + name, 0x01059983};  // ObbFile's footer
+  memcpy(file, head, 24), memcpy(file + 24, PACKAGE, name), memcpy(file + 24 + name, tail, 8);
+  const int fd = open(path, 01 | 0100 | 01000, 0600);
+  const _Bool written = write(fd, file, 32 + name) == (long)(32 + name);
+  close(fd);
+  void* info = AObbScanner_getObbInfo(path);
+  LOG("OBB : écrit %d, version %d, paquet %s", written, AObbInfo_getVersion(info), AObbInfo_getPackageName(info));
+  AObbInfo_delete(info);
+  void* m = AStorageManager_new();
+  AStorageManager_mountObb(m, path, 0, obb_state, &storage_state);
+  for (int i = 0; i < 3000 && !__atomic_load_n(&storage_state, __ATOMIC_ACQUIRE); ++i) usleep(10000);
+  LOG("OBB : monté %d, état %d, autre fil %d, chemin « %s »", AStorageManager_isObbMounted(m, path), storage_state,
+      storage_thread != gettid(), AStorageManager_getMountedObbPath(m, path));
+  AStorageManager_delete(m);
+  unlink(path);
+}
+
 uint8_t Java_com_anyandroid_samples_nativesystem_MainActivity_check(JNIEnv* env, jobject type, jobject set, jobject memory, jobject obbs) {
   const _Bool good = fonts(env, set);
   static const uint16_t latin[] = {'A', 'b', 0x3042}, kana[] = {0x3042, 0x4E9C}, emoji[] = {0xD83D, 0xDE00}, arabic[] = {0x0628};
@@ -146,5 +197,41 @@ uint8_t Java_com_anyandroid_samples_nativesystem_MainActivity_check(JNIEnv* env,
   match("sans-serif", 400, 0, "ko-KR,ja-JP", kana + 1, 1);
   match("sans-serif", 400, 0, 0, emoji, 2);
   match("sans-serif", 400, 0, 0, arabic, 1);
+
+  int32_t internet = 5, camera = 5;
+  const int32_t first = APermissionManager_checkPermission("android.permission.INTERNET", getpid(), getuid(), &internet);
+  const int32_t second = APermissionManager_checkPermission("android.permission.CAMERA", getpid(), getuid(), &camera);
+  LOG("permissions : INTERNET %d %d, CAMERA %d %d", first, internet, second, camera);
+
+  void* list = 0;
+  const int32_t status = AActivityManager_getRunningAppProcesses(&list);
+  const size_t processes = AActivityManager_RunningAppProcessInfoList_getSize(list);
+  for (size_t i = 0; i < processes; ++i) {
+    const void* p = AActivityManager_RunningAppProcessInfoList_get(list, i);
+    if (strcmp(ARunningAppProcessInfo_getProcessName(p), PACKAGE)) continue;
+    size_t packages = 0;
+    const char* const* names = ARunningAppProcessInfo_getPackageList(p, &packages);
+    LOG("processus : %d, pid %d, %s, le même uid %d, importance %d, %d paquet, %s", status, ARunningAppProcessInfo_getPid(p) > 0, ARunningAppProcessInfo_getProcessName(p),
+        ARunningAppProcessInfo_getUid(p) == getuid(), ARunningAppProcessInfo_getImportance(p), (int)packages, packages ? names[0] : "");
+  }
+  LOG("processus : au-delà %d", AActivityManager_RunningAppProcessInfoList_get(list, processes) != 0);
+  AActivityManager_RunningAppProcessInfoList_destroy(list);
+  LOG("uid : actif %d, importance %d", AActivityManager_isUidActive(getuid()), AActivityManager_getUidImportance(getuid()));
+
+  const int fd = ASharedMemory_dupFromJava(env, memory);
+  uint8_t* shared = mmap(0, 5000, 3, 1 /* MAP_SHARED */, fd, 0);
+  jobject buffer = OBJECT(memory, "mapReadOnly", "()Ljava/nio/ByteBuffer;");
+  const _Bool mapped = (intptr_t)shared != -1;
+  const int from_java = mapped ? shared[0] : -1;
+  if (mapped) shared[0] = 43;
+  const int in_java = FN(CallInt, 40 /* CallByteMethod */)(env, buffer, method(env, buffer, "get", "()B")) & 255;
+  LOG("mémoire : taille %d, octet de Java %d, vu de Java %d ; autre objet %d", (int)ASharedMemory_getSize(fd), from_java, in_java,
+      ASharedMemory_dupFromJava(env, obbs));
+  if (mapped) munmap(shared, 5000);
+  close(fd);
+
+  const char* folder = FN(GetChars, 169)(env, obbs, 0);
+  storage(folder);
+  FN(ReleaseChars, 170)(env, obbs, folder);
   return good;
 }

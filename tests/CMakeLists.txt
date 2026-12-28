@@ -1087,15 +1087,16 @@ if(AA_LIBCORE_DIR)
                --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativeimages)
       endforeach()
-      # The fonts of libandroid (samples/native-system): those of ASystemFontIterator are those of
-      # SystemFonts.getAvailableFonts(), and each opens; the one of a text, by AFontMatcher. Green: all of them agree.
+      # The fonts and the services of libandroid (samples/native-system): the fonts of ASystemFontIterator are those of
+      # SystemFonts.getAvailableFonts(), and each opens; the one of a text, by AFontMatcher; permissions, processes, the
+      # memory of a SharedMemory, and the storage manager's answer. Green: all the fonts agree.
       set(native_system_apks native-system)
       if(AA_ARM64)
         list(APPEND native_system_apks native-system-arm64)
       endif()
       foreach(apk ${native_system_apks})
         aa_e2e(process-${apk} CODE 0 MATCH "activité au premier plan"
-          ERROR_MATCH "I/native-system: polices : les mêmes que Java 1, toutes ouvertes 1, plus de 100 1.*I/native-system: sans-serif 400 0, U.0041 : Roboto-Regular.ttf no 0, 400 0 wdth=100000, 2 sur 3.*I/native-system: sans-serif 700 1, U.0041 : Roboto-Regular.ttf no 0, 400 0 wdth=100000, 2 sur 2.*I/native-system: serif 700 1, U.0041 : NotoSerif-BoldItalic.ttf no 0, 700 1, 2 sur 2.*I/native-system: monospace 400 0, U.0041 : DroidSansMono.ttf no 0, 400 0, 2 sur 2.*I/native-system: inconnue 400 0, U.0041 : Roboto-Regular.ttf no 0, 400 0 wdth=100000, 2 sur 2.*I/native-system: sans-serif 400 0, U.3042 : NotoSansCJK-Regular.ttc no 0, 400 0, 2 sur 2.*I/native-system: sans-serif 400 0, U.4E9C : NotoSansCJK-Regular.ttc no 1, 400 0, 1 sur 1.*I/native-system: sans-serif 400 0, U.D83D : NotoColorEmoji.ttf no 0, 400 0, 2 sur 2.*I/native-system: sans-serif 400 0, U.0628 : NotoNaskhArabicUI-Regular.ttf no 0, 400 0, 1 sur 1"
+          ERROR_MATCH "I/native-system: polices : les mêmes que Java 1, toutes ouvertes 1, plus de 100 1.*I/native-system: sans-serif 400 0, U.0041 : Roboto-Regular.ttf no 0, 400 0 wdth=100000, 2 sur 3.*I/native-system: sans-serif 700 1, U.0041 : Roboto-Regular.ttf no 0, 400 0 wdth=100000, 2 sur 2.*I/native-system: serif 700 1, U.0041 : NotoSerif-BoldItalic.ttf no 0, 700 1, 2 sur 2.*I/native-system: monospace 400 0, U.0041 : DroidSansMono.ttf no 0, 400 0, 2 sur 2.*I/native-system: inconnue 400 0, U.0041 : Roboto-Regular.ttf no 0, 400 0 wdth=100000, 2 sur 2.*I/native-system: sans-serif 400 0, U.3042 : NotoSansCJK-Regular.ttc no 0, 400 0, 2 sur 2.*I/native-system: sans-serif 400 0, U.4E9C : NotoSansCJK-Regular.ttc no 1, 400 0, 1 sur 1.*I/native-system: sans-serif 400 0, U.D83D : NotoColorEmoji.ttf no 0, 400 0, 2 sur 2.*I/native-system: sans-serif 400 0, U.0628 : NotoNaskhArabicUI-Regular.ttf no 0, 400 0, 1 sur 1.*I/native-system: permissions : INTERNET 0 0, CAMERA 0 -1.*I/native-system: processus : 0, pid 1, com.anyandroid.samples.nativesystem, le même uid 1, importance 100, 1 paquet, com.anyandroid.samples.nativesystem.*I/native-system: processus : au-delà 0.*I/native-system: uid : actif 0, importance 100.*I/native-system: mémoire : taille 5000, octet de Java 42, vu de Java 43 . autre objet -1.*I/native-system: OBB : écrit 1, version 7, paquet com.anyandroid.samples.nativesystem.*I/native-system: OBB : monté 0, état 21, autre fil 1, chemin «  »"
           FRAME 1080x1920 "500,900,#00FF00"
           ARGS exec --input "wait-pixel 500 900 #00FF00 60000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
                --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

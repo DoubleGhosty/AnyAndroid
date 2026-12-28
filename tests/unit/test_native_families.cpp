@@ -1,4 +1,5 @@
-// The fonts of libandroid (framework-bridge/native_fonts.cpp), used by code compiled for Android: ndk_families.c, for x86_64 and, through the translator, for
+// The fonts and the small families of libandroid (framework-bridge/native_fonts.cpp, native_families.cpp,
+// native_services.cpp), used by code compiled for Android: ndk_families.c, for x86_64 and, through the translator, for
 // arm64. No framework runs here: with it, they are the e2e process-native-system's.
 #include <windows.h>
 
@@ -126,4 +127,16 @@ TEST(native_families_fonts_of_the_files) {
     n.file("product/etc/fonts_customization.xml", kProduct);
     CHECK_EQ(n.run("fonts_of_the_files"), std::string("fonts_of_the_files 0"));
   });
+}
+TEST(native_families_obb_files) {
+  on_each([](Native& n) { CHECK_EQ(n.run("obb_files", "/data/main.obb"), std::string("obb_files 0")); });
+}
+TEST(native_families_display_luts) {
+  on_each([](Native& n) { CHECK_EQ(n.run("display_luts"), std::string("display_luts 0")); });
+}
+TEST(native_families_npu) {
+  on_each([](Native& n) { CHECK_EQ(n.run("npu", "/data/weights"), std::string("npu 0")); });
+}
+TEST(native_families_without_services) {
+  on_each([](Native& n) { CHECK_EQ(n.run("no_services"), std::string("no_services 0")); });
 }
