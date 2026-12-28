@@ -328,7 +328,8 @@ test automatique.
 ### 8.2 État exact des tests
 
 - `main` compte **260 suites** en configuration complète (252 e2e) et **524 tests unitaires**. La CI
-  Windows en voit **31** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
+  Windows en voit **34** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
+  Quand un test y plante, son étape « Crash » (`tools/ci-crash.sh`) nomme les fonctions de la pile.
 - **Dernière campagne** (`ctest -j6`) : 260 sur 260 le 28 décembre, 1286,21 s. Celles d'avant, le même jour : 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
   références : `host-services`, `host-platform` s'il y est sondé, et `host-probe`, qui les liste tous.
 - `net-gmscore-fcm` (vrai serveur de Google) échoue parfois : 2 fois sur 17 le 28 décembre, « No service » au lieu de
