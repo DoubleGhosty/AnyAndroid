@@ -19,6 +19,10 @@
 # their order, but anywhere among the others: those of another process, whose moment is its own.
 
 string(REPLACE "|" ";" command "${CMD}")
+# No test opens the host's microphone: a device without one, unless the test makes one up (audio_capture.h).
+if(NOT DEFINED ENV{AA_HOST_MICROPHONE})
+  set(ENV{AA_HOST_MICROPHONE} none)
+endif()
 # Programs on AOSP's real libcore (FRESH_DIR set) load the framework from the
 # system image: allow them more time, especially under a parallel ctest.
 if(DEFINED FRESH_DIR)

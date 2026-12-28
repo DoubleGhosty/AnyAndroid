@@ -56,6 +56,8 @@ add_library(aa_bridge STATIC
   framework_sound_pool.cpp
   framework_tone_generator.cpp
   audio_flinger.cpp
+  audio_capture.cpp
+  audio_capture_wasapi.cpp
   media_decoder.cpp
   framework_media_codec.cpp
   media_codec_mf.cpp

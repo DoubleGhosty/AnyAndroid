@@ -37,6 +37,7 @@ add_executable(aa_unit_tests
   unit/test_host_network.cpp
   unit/test_image_animation.cpp
   unit/test_mediandk.cpp
+  unit/test_audio_capture.cpp
   unit/test_native_audio.cpp
   unit/test_native_buffers.cpp
   unit/test_native_images.cpp
@@ -55,6 +56,8 @@ if(AA_ARM64)
   target_link_libraries(aa_unit_tests PRIVATE aa_arm64)
 endif()
 add_test(NAME unit COMMAND aa_unit_tests)
+# No test opens the host's microphone (audio_capture.h); run_check.cmake says the same to the others.
+set_tests_properties(unit PROPERTIES ENVIRONMENT "AA_HOST_MICROPHONE=none")
 # Every HandleTable has its own kind tag (framework-bridge/handles.h).
 add_test(NAME handle-kinds COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
   -P ${CMAKE_CURRENT_SOURCE_DIR}/check_handle_kinds.cmake)
