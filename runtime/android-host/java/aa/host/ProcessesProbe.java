@@ -12,6 +12,7 @@ import android.os.ServiceManager;
  * through its AIDL interface, and a service that calls it back while it waits (a nested
  * transaction on the waiting thread); both processes write one SQLite database at once (WAL
  * mode), and a write of the child waits for the parent's exclusive transaction; then ends it.
+ * Then, between two children: one ends while it answers the other, which must be told.
  */
 public final class ProcessesProbe {
   private ProcessesProbe() {}
@@ -232,6 +233,65 @@ public final class ProcessesProbe {
       while (!childDied && System.currentTimeMillis() < until) died.wait(1000);
     }
     System.out.println("processus : mort de l'enfant notifiée (linkToDeath) " + childDied);
+    synchronized (done) {
+      finished = false;
+    }
+    Processes.start(ownPackage() + ":mourant", Dying.class.getName());
+    long until = System.currentTimeMillis() + 60_000;
+    while (ServiceManager.checkService(DYING) == null && System.currentTimeMillis() < until) Thread.sleep(20);
+    int asking = Processes.start(ownPackage() + ":appelant", Asking.class.getName());
+    synchronized (done) {
+      until = System.currentTimeMillis() + 60_000;
+      while (!finished && System.currentTimeMillis() < until) done.wait(1000);
+    }
+    System.out.println("processus : l'appelant a fini " + finished + ", code " + Processes.stop(asking));
+  }
+
+  private static final String DYING = "aa.test.mourant";
+
+  /** A child whose service kills its own process instead of answering. */
+  public static final class Dying {
+    public static void child() {
+      ServiceManager.addService(DYING, new Binder() {
+        @Override
+        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+          if (code != 1) return super.onTransact(code, data, reply, flags);
+          android.os.Process.killProcess(android.os.Process.myPid());
+          return true;
+        }
+      });
+    }
+  }
+
+  /** The child that calls it, by way of the first process. */
+  public static final class Asking {
+    private interface Call {
+      void run() throws RemoteException;
+    }
+
+    private static String outcome(Call call) {
+      try {
+        call.run();
+        return "aucune erreur";
+      } catch (RemoteException | RuntimeException e) {
+        return e.getClass().getSimpleName();
+      }
+    }
+
+    public static void child() throws Exception {
+      IBinder dying = ServiceManager.getService(DYING);
+      java.util.concurrent.CountDownLatch told = new java.util.concurrent.CountDownLatch(1);
+      dying.linkToDeath(told::countDown, 0);
+      System.out.println("entre enfants : service de l'autre vivant " + dying.isBinderAlive());
+      System.out.println("entre enfants : l'autre meurt avant de répondre : "
+          + outcome(() -> dying.transact(1, Parcel.obtain(), Parcel.obtain(), 0)));
+      System.out.println("entre enfants : mort notifiée " + told.await(30, java.util.concurrent.TimeUnit.SECONDS)
+          + ", vivant " + dying.isBinderAlive() + ", répond " + dying.pingBinder());
+      System.out.println("entre enfants : ensuite, appel " + outcome(() -> dying.transact(1, Parcel.obtain(), Parcel.obtain(), 0))
+          + ", appel oneway " + outcome(() -> dying.transact(1, Parcel.obtain(), null, 1 /* IBinder.FLAG_ONEWAY */))
+          + ", linkToDeath " + outcome(() -> dying.linkToDeath(() -> {}, 0)));
+      ServiceManager.getService("aa.test.echo").transact(3, Parcel.obtain(), Parcel.obtain(), 0);
+    }
   }
 
   /** The package of this process's uid, from the package manager. */

@@ -16,7 +16,8 @@
 // (IPCThreadState::waitForResponse), so a callback finds the locks its caller holds. Oneway
 // transactions to one node run in order, one at a time (the node's async queue). The end of a
 // link is the death of the process at its other end: its proxies' death recipients are called
-// (BinderProxy.sendDeathNotice), the calls waiting for it fail (DeadObjectException).
+// (BinderProxy.sendDeathNotice), the calls waiting for it fail (DeadObjectException). The parent
+// alone sees a child end: it tells the others (kPeer), whose calls and proxies it relays.
 #include <windows.h>
 
 #include <atomic>
@@ -51,7 +52,7 @@ using rt::kNull;
 using rt::NativeArgs;
 using rt::Runtime;
 
-enum FrameType : uint8_t { kHello = 1, kIdentity = 2, kExit = 4, kTransaction = 5, kReply = 6, kSurface = 7, kInput = 8 };
+enum FrameType : uint8_t { kHello = 1, kIdentity = 2, kExit = 4, kTransaction = 5, kReply = 6, kSurface = 7, kInput = 8, kPeer = 9 };
 enum Status : int32_t { kOk = 0, kUnknownTransaction = 1, kDeadObject = 2, kFailed = 3 };
 constexpr uint32_t kFlagOneway = 1;                    // IBinder.FLAG_ONEWAY
 constexpr uint32_t kPingTransaction = 0x5f504e47;      // '_PNG'
@@ -214,7 +215,8 @@ struct Link {
 // A thread of this process waiting for the reply to a transaction it sent.
 struct Waiter {
   uint64_t txn = 0;
-  DWORD peer = 0;
+  DWORD peer = 0;      // the other end of the link it left by
+  uint32_t owner = 0;  // the process it is for (behind the parent, between two children)
   uint32_t tid = 0;
   bool done = false;
   Message reply;
@@ -241,6 +243,7 @@ struct State {
   std::condition_variable cv;
   std::map<DWORD, std::shared_ptr<Link>> links;  // by the pid at their other end
   DWORD parent = 0;                              // in a child: the parent's pid
+  std::set<uint32_t> gone;                       // in a child: the others that ended (kPeer)
   HANDLE parent_pipe = INVALID_HANDLE_VALUE;     // in a prepared process: already open (await_identity)
   std::atomic<uint64_t> next_txn{1};
   std::map<uint64_t, Waiter*> pending;
@@ -354,6 +357,49 @@ void dispatch(Message m) {
   s.cv.notify_all();
 }
 
+// kPeer, to every child but `pid`: that process ended, or (a pid Windows gives again) is a new one.
+void tell_children(DWORD pid, bool alive) {
+  State& s = state();
+  std::vector<std::shared_ptr<Link>> children;
+  {
+    std::lock_guard<std::mutex> guard(s.lock);
+    for (const auto& [peer, link] : s.links) {
+      if (peer != pid && link->process && !link->dead) children.push_back(link);
+    }
+  }
+  std::string payload(5, char(alive));
+  const uint32_t id = pid;
+  std::memcpy(payload.data(), &id, 4);
+  for (const std::shared_ptr<Link>& child : children) {
+    std::lock_guard<std::mutex> guard(child->write);
+    write_frame(child->pipe, kPeer, payload);
+  }
+}
+
+// In a child: what the parent says of another one. The replies of that process came before, by the same link.
+void peer_changed(const std::string& payload) {
+  if (payload.size() != 5) return;
+  uint32_t pid;
+  std::memcpy(&pid, payload.data(), 4);
+  State& s = state();
+  std::lock_guard<std::mutex> guard(s.lock);
+  if (payload[4]) {
+    s.gone.erase(pid);
+    return;
+  }
+  s.gone.insert(pid);
+  for (auto& [txn, w] : s.pending) {
+    if (!w->done && w->owner == pid) {
+      w->done = true;
+      w->reply.status = kDeadObject;
+    }
+  }
+  for (auto& [nd, p] : s.proxies) {
+    if (p.owner == pid && !p.recipients.empty()) s.pool.push_back(Work{Message{}, nd});
+  }
+  s.cv.notify_all();
+}
+
 void on_link_death(const std::shared_ptr<Link>& l) {
   State& s = state();
   std::lock_guard<std::mutex> guard(s.lock);
@@ -396,6 +442,10 @@ void reader(std::shared_ptr<Link> l) {
       input_message(uint32_t(l->peer), payload);
       continue;
     }
+    if (type == kPeer) {
+      peer_changed(payload);
+      continue;
+    }
     Message m;
     if ((type != kTransaction && type != kReply) || !decode(payload, m)) continue;
     if (m.target_pid != self_pid()) {  // the parent relays between children
@@ -427,13 +477,18 @@ void reader(std::shared_ptr<Link> l) {
   surface_child_died(uint32_t(l->peer));
   input_peer_died(uint32_t(l->peer));
   on_link_death(l);
+  tell_children(l->peer, false);
 }
 
 void add_link(const std::shared_ptr<Link>& l) {
+  bool again;
   {
     std::lock_guard<std::mutex> guard(state().lock);
-    state().links[l->peer] = l;
+    std::shared_ptr<Link>& known = state().links[l->peer];
+    again = known != nullptr;
+    known = l;
   }
+  if (again) tell_children(l->peer, true);
   std::thread(reader, l).detach();
 }
 
@@ -757,17 +812,23 @@ Message transact(Runtime& rt, uint32_t owner, uint32_t id, uint32_t code, const 
   Message failed;
   failed.status = kDeadObject;
   if (flags & kFlagOneway) {
+    {
+      std::lock_guard<std::mutex> guard(s.lock);
+      if (s.gone.count(owner)) return failed;
+    }
     if (!send(owner, kTransaction, t)) return failed;
     Message ok;
     return ok;
   }
   Waiter w;
   w.txn = t.txn;
+  w.owner = owner;
   w.tid = GetCurrentThreadId();
   {
     std::shared_ptr<Link> l = link_to(owner);
     w.peer = l ? l->peer : 0;
     std::lock_guard<std::mutex> guard(s.lock);
+    if (s.gone.count(owner)) return failed;
     s.pending[w.txn] = &w;
     s.waiting[w.tid].push_back(&w);
   }
@@ -818,9 +879,12 @@ ProxyData proxy_data(Runtime& rt, Handle self) {
   return ProxyData{it->second.owner, it->second.id, nullptr, {}};
 }
 
-bool proxy_alive(const ProxyData& p) {
-  std::shared_ptr<Link> l = link_to(p.owner);
-  return l && !l->dead;
+// With the state's lock held.
+bool process_alive(const State& s, uint32_t pid) {
+  if (s.gone.count(pid)) return false;
+  auto it = s.links.find(pid);
+  if (it == s.links.end() && s.parent != 0) it = s.links.find(s.parent);
+  return it != s.links.end() && !it->second->dead;
 }
 
 // --- Starting a child ---------------------------------------------------------------------------
@@ -1225,7 +1289,9 @@ void register_process_natives(rt::NativeRegistry& r) {
     return rt::ret_bool(transact(rt, p.owner, p.id, kPingTransaction, Message{}, 0).status == kOk);
   });
   r.bind(bp, "isBinderAlive", "()Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    return rt::ret_bool(proxy_alive(proxy_data(rt, a.h(0))));
+    ProxyData p = proxy_data(rt, a.h(0));
+    std::lock_guard<std::mutex> guard(state().lock);
+    return rt::ret_bool(process_alive(state(), p.owner));
   });
   r.bind(bp, "getInterfaceDescriptor", "()Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     ProxyData p = proxy_data(rt, a.h(0));
@@ -1244,14 +1310,20 @@ void register_process_natives(rt::NativeRegistry& r) {
   r.bind(bp, "linkToDeathNative", "(Landroid/os/IBinder$DeathRecipient;I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (a.h(1) == kNull) rt.throw_npe("recipient");
     ProxyData p = proxy_data(rt, a.h(0));
-    if (!proxy_alive(p)) throw_dead(rt);
     int64_t nd = long_field(rt, a.h(0), "mNativeData");
     auto self = std::make_unique<rt::GlobalRef>(rt, a.h(0));
     auto recipient = std::make_unique<rt::GlobalRef>(rt, a.h(1));
-    std::lock_guard<std::mutex> guard(state().lock);
-    ProxyData& d = state().proxies[nd];
-    if (!d.self) d.self = std::move(self);
-    d.recipients.push_back(std::move(recipient));
+    {
+      // One look for both: a process that ends in between would never be told of.
+      std::lock_guard<std::mutex> guard(state().lock);
+      if (process_alive(state(), p.owner)) {
+        ProxyData& d = state().proxies[nd];
+        if (!d.self) d.self = std::move(self);
+        d.recipients.push_back(std::move(recipient));
+        return 0;
+      }
+    }
+    throw_dead(rt);
     return 0;
   });
   r.bind(bp, "unlinkToDeathNative", "(Landroid/os/IBinder$DeathRecipient;I)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {

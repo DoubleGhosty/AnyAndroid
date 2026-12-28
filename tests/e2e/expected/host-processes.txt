@@ -9,3 +9,8 @@ enfant : SharedMemory de 4096 octets, lu « écrit par le parent », le parent l
 enfant : blobs de 100000 et 1000 octets, identiques true, descripteur dans la réponse true
 processus : enfant terminé true, code 0
 processus : mort de l'enfant notifiée (linkToDeath) true
+entre enfants : service de l'autre vivant true
+entre enfants : l'autre meurt avant de répondre : DeadObjectException
+entre enfants : mort notifiée true, vivant false, répond false
+entre enfants : ensuite, appel DeadObjectException, appel oneway DeadObjectException, linkToDeath DeadObjectException
+processus : l'appelant a fini true, code 0
