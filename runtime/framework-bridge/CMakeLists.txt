@@ -131,6 +131,8 @@ add_library(aa_bridge STATIC
   libcore_math.cpp
   libcore_natives.cpp
   libcore_net.cpp
+  host_camera.cpp
+  host_camera_windows.cpp
   host_location.cpp
   host_location_windows.cpp
   host_network.cpp

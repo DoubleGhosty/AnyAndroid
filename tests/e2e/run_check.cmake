@@ -27,6 +27,10 @@ endif()
 if(NOT DEFINED ENV{AA_HOST_LOCATION})
   set(ENV{AA_HOST_LOCATION} none)
 endif()
+# Nor does any open or look for the webcam: no camera, unless the test makes one up (host_camera.h).
+if(NOT DEFINED ENV{AA_HOST_CAMERA})
+  set(ENV{AA_HOST_CAMERA} none)
+endif()
 # Programs on AOSP's real libcore (FRESH_DIR set) load the framework from the
 # system image: allow them more time, especially under a parallel ctest.
 if(DEFINED FRESH_DIR)
