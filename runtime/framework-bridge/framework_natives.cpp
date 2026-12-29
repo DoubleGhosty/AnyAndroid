@@ -1281,6 +1281,7 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_network_utils(r);
   register_host_power(r);
   register_host_network(r);
+  register_host_location(r);
   register_performance_hints(r);
   register_display_rotation(r);
   register_parcel_natives(r);

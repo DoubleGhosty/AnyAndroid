@@ -467,6 +467,8 @@ std::optional<std::vector<std::string>> host_network_state();
 // How many changes of its network Windows announced since the first call, which asks it for them.
 int64_t host_network_changes();
 void register_host_network(rt::NativeRegistry& r);
+// The PC's position (host_location.h).
+void register_host_location(rt::NativeRegistry& r);
 // File system of the emulated process (/dev only when none is configured).
 vfs::Vfs& libcore_vfs();
 // Runtime.nativeLoad of an application's .so (native_libraries.cpp, G4-J6): loads `path` (a VFS

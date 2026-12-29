@@ -126,6 +126,8 @@ add_library(aa_bridge STATIC
   libcore_math.cpp
   libcore_natives.cpp
   libcore_net.cpp
+  host_location.cpp
+  host_location_windows.cpp
   host_network.cpp
   libcore_nio.cpp
   libcore_regex.cpp
@@ -141,7 +143,7 @@ add_library(aa_bridge STATIC
   text_services.cpp)
 target_link_libraries(aa_bridge PRIVATE aa_expat aa_miniz aa_regex aa_skia aa_sqlite aa_tremolo aa_mp3dec aa_opus aa_vpx aa_dav1d aa_hevc aa_m4vh263 aa_conscrypt)
 if(WIN32)
-  target_link_libraries(aa_bridge PRIVATE ws2_32 iphlpapi winmm windowscodecs ole32 shell32 opengl32 gdi32)  # winmm: waveOut (audio_flinger.cpp)  # sockets and interfaces of libcore (libcore_net.cpp)
+  target_link_libraries(aa_bridge PRIVATE ws2_32 iphlpapi winmm windowscodecs ole32 runtimeobject shell32 opengl32 gdi32)  # runtimeobject: host_location_windows.cpp; winmm: waveOut (audio_flinger.cpp)  # sockets and interfaces of libcore (libcore_net.cpp)
   # Media Foundation's GUIDs (media_codec_mf.cpp); mfplat.dll itself is loaded at run time.
   target_link_libraries(aa_bridge PRIVATE mfuuid)
 endif()

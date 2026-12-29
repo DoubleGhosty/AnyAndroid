@@ -23,6 +23,10 @@ string(REPLACE "|" ";" command "${CMD}")
 if(NOT DEFINED ENV{AA_HOST_MICROPHONE})
   set(ENV{AA_HOST_MICROPHONE} none)
 endif()
+# Nor does any read the PC's position: no location service, unless the test makes one up (host_location.h).
+if(NOT DEFINED ENV{AA_HOST_LOCATION})
+  set(ENV{AA_HOST_LOCATION} none)
+endif()
 # Programs on AOSP's real libcore (FRESH_DIR set) load the framework from the
 # system image: allow them more time, especially under a parallel ctest.
 if(DEFINED FRESH_DIR)
