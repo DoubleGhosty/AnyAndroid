@@ -34,6 +34,9 @@ final class CameraPictures {
   static native byte[] nativeJpeg(long feed, int[] crop, int[] how, double[] place, long placeSeconds, String placeMethod,
       String date, int milliseconds, float focalLength, float aperture);
 
+  /** The last picture as NV21, or YV12, in `into`, long enough; false when there is none. */
+  static native boolean nativeFrame(long feed, int[] crop, int width, int height, boolean yv12, byte[] into);
+
   static native boolean nativeQueueJpeg(long output, byte[] jpeg, int width, int height, long timestamp);
 
   /** {format, width, height, 1 for a window, 1 for the input of an encoder}; null when the surface is gone. */

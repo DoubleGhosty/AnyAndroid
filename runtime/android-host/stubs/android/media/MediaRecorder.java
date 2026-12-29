@@ -1,6 +1,7 @@
 package android.media;
 
 import android.content.Context;
+import android.hardware.Camera;
 import android.view.Surface;
 import java.io.File;
 import java.io.IOException;
@@ -8,6 +9,20 @@ import java.io.IOException;
 // Declaration of the framework class for javac only (see ../../../README.md).
 public class MediaRecorder {
   public MediaRecorder(Context context) {
+    throw new RuntimeException("stub");
+  }
+
+  public native void setCamera(Camera c);
+
+  public void setPreviewDisplay(Surface sv) {
+    throw new RuntimeException("stub");
+  }
+
+  public void setProfile(CamcorderProfile profile) {
+    throw new RuntimeException("stub");
+  }
+
+  public void setCaptureRate(double fps) {
     throw new RuntimeException("stub");
   }
 

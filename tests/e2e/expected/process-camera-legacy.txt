@@ -1,0 +1,27 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+caméra : ancienne : 1 caméra, face 0, orientation 90, une autre : RuntimeException (Unknown camera ID)
+caméra : sans permission : RuntimeException (Fail to connect to camera service)
+caméra : paramètres : aperçu 1280x720 parmi 9, photo 1280x720, cadence 15000-30000, mises au point [fixed], lampe null, zoom 99
+caméra : paramètres rendus tels quels : accepté
+caméra : paramètres refusés : taille RuntimeException (setParameters failed), lampe RuntimeException (setParameters failed), rotation RuntimeException (setParameters failed), zoom RuntimeException (setParameters failed), qualité RuntimeException (setParameters failed), ni taille : RuntimeException (setParameters failed)
+caméra : photo avant l'aperçu : RuntimeException (takePicture failed)
+caméra : images NV21 : 460800 octets vert jaune / rouge bleu, milieu blanc
+caméra : taille pendant l'aperçu : RuntimeException (setParameters failed)
+caméra : tampons : trop petit 0, les miens true, rien de plus true, YV12 39168 octets vert jaune / rouge bleu, milieu blanc
+caméra : tampon rendu : le même true
+caméra : photo : nette true, obturateur, brute false, photo, aperçu repris
+caméra : photo : 1280x720 vert jaune / rouge bleu, milieu blanc, orientation 6, lieu 48.8584 2.2945
+caméra : orientation de 45 degrés : RuntimeException (set display orientation failed)
+caméra : déverrouillée : RuntimeException (startPreview failed), RuntimeException (getParameters failed (empty parameters))
+caméra : reverrouillée : accepté
+caméra : mise au point sans aperçu : RuntimeException (autoFocus failed)
+caméra : libérée : RuntimeException (Camera is being used after Camera.release() was called)
+caméra : rouverte : 1280x720, erreurs []
+boucle principale quittée

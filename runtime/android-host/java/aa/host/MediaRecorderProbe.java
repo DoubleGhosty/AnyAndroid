@@ -40,7 +40,7 @@ public final class MediaRecorderProbe {
   private static final int MAX_DURATION = 800, MAX_FILESIZE = 801, APPROACHING = 802, NEXT_FILE = 803;
   private static final long PATIENCE_MS = 60000;
 
-  private static Context context;
+  static Context context;
 
   public static Object run(Object app) {
     context = (Context) app;

@@ -42,6 +42,12 @@ public final class CameraTags {
     write(m, name, b);
   }
 
+  static void doubles(CameraMetadataNative m, String name, double... values) {
+    ByteBuffer b = room(8 * values.length);
+    for (double v : values) b.putDouble(v);
+    write(m, name, b);
+  }
+
   /** Copied as they are; the target loses what the source has not. */
   static void copy(CameraMetadataNative from, CameraMetadataNative to, String name) {
     int tag = CameraMetadataNative.getTag(name);
@@ -80,6 +86,12 @@ public final class CameraTags {
     int[] out = new int[count];
     for (int i = 0; i < count; i++) out[i] = b.getInt();
     return out;
+  }
+
+  /** All of them. */
+  static int[] getInts(CameraMetadataNative m, String name) {
+    byte[] values = m.readValues(CameraMetadataNative.getTag(name));
+    return getInts(m, name, values == null ? 0 : values.length / 4);
   }
 
   static double[] getDoubles(CameraMetadataNative m, String name, int count) {

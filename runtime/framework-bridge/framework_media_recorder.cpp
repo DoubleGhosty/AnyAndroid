@@ -5,8 +5,9 @@
 // - The sound comes from the microphone of audio_capture.h, by the way of AudioRecord: the application's permission is
 //   asked for with the source, and the audio policy of the system (audio_input.h) opens the input, follows the operation
 //   RECORD_AUDIO and silences it; it lets go of the input when the process dies.
-// - VideoSource.SURFACE only: getSurface gives the encoder's input surface, or a persistent one is taken. A device
-//   without a camera takes VideoSource.CAMERA, with the permission, and fails to start; so does this one.
+// - VideoSource.SURFACE: getSurface gives the encoder's input surface, or a persistent one is taken. VideoSource.CAMERA: that
+//   surface is given to the camera (aa.host.LegacyCamera, as CameraSource.cpp), the application's or one of the recorder's
+//   own, when the recording starts; without a camera, or without a preview, it does not start.
 // - As on Android, reset, release and the finalizer finish the file of a recording in progress.
 //
 // Limits: the recorder is in the application's process, not in a media server: a process killed while it records leaves
@@ -60,7 +61,7 @@ constexpr int32_t kOk = media::kRecorderOk, kBadValue = media::kRecorderBadValue
                   kNoInit = media::kRecorderNoInit;
 
 // MediaRecorder.VideoSource and AudioSource; audio_source_t's privileged ones.
-constexpr int32_t kVideoSurface = 2, kVideoSourceEnd = 3;
+constexpr int32_t kNoVideoSource = -1, kVideoSurface = 2, kVideoSourceEnd = 3;
 constexpr int32_t kMic = 1, kVoiceUplink = 2, kVoiceCall = 4, kCamcorder = 5, kVoiceCommunication = 7, kRemoteSubmix = 8,
                   kAudioSourceEnd = 11, kFmTuner = 1998;
 constexpr int32_t kFlagCapturePrivate = 0x2000;  // AUDIO_FLAG_CAPTURE_PRIVATE
@@ -80,7 +81,7 @@ struct Entry {
 
   // StagefrightRecorder.cpp
   media::RecorderSettings settings;
-  int32_t audio_source = -1, video_source = -1;
+  int32_t audio_source = -1, video_source = kNoVideoSource;
   int32_t privacy = -1;  // -1: by the source
   std::unique_ptr<media::MuxerSink> output;
   std::shared_ptr<VideoInput> persistent;
@@ -90,6 +91,9 @@ struct Entry {
   bool recorded_sound = false;  // there is, or was since the last reset, a microphone (mAudioSourceNode)
   InputClient client;
   bool has_client = false, client_started = false;
+  rt::GlobalRef camera;   // VideoSource.CAMERA: an aa.host.LegacyCamera
+  rt::GlobalRef preview;  // MediaRecorder.setPreviewDisplay
+  bool camera_started = false;
 
   int64_t resumed_at = 0, paused_at = 0;  // nanoseconds, 0: not so now
   int64_t recorded_nanos = 0, paused_nanos = 0;
@@ -207,10 +211,49 @@ Recording::Notify listener(Runtime& rt, const std::shared_ptr<Entry>& e) {
 
 // --- StagefrightRecorder ---
 
+constexpr const char* kLegacyCamera = "Laa/host/LegacyCamera;";
+
+rt::Handle java_surface(Runtime& rt, int64_t surface) {
+  retain_native_surface(surface);
+  return construct(rt, "Landroid/view/Surface;", "(J)V", {uint32_t(uint64_t(surface)), uint32_t(uint64_t(surface) >> 32)});
+}
+
+// The camera no longer films; the one the recorder opened is closed.
+void stop_camera(Runtime& rt, Entry& e) {
+  if (!std::exchange(e.camera_started, false)) return;
+  try {
+    rt.call_virtual(e.camera.get(), "stopRecording", "()V");
+  } catch (const rt::JavaThrow&) {
+    log::error(kTag, "the camera did not stop");
+  }
+  e.camera = {};
+}
+
+// setupCameraSource, then CameraSource::start: once the encoder is there to take the pictures.
+bool start_camera(Runtime& rt, Entry& e) {
+  try {
+    if (e.camera.get() == kNull) {
+      e.camera = rt::GlobalRef(
+          rt, Handle(rt.call_static(kLegacyCamera, "openForRecorder", "(Landroid/os/Parcel;)Laa/host/LegacyCamera;", {e.attribution.get()})));
+      if (e.camera.get() == kNull) return false;
+    }
+    const media::RecorderSettings& s = e.settings;
+    const int64_t interval = s.capture_fps_enabled && s.capture_fps < s.frame_rate ? int64_t(1e9 / s.capture_fps) : 0;
+    e.camera_started = true;
+    rt::GlobalRef film(rt, java_surface(rt, e.surface));
+    return rt.call_virtual(e.camera.get(), "startRecording", "(Landroid/view/Surface;Landroid/view/Surface;IIIJ)Z",
+                           {film.get(), e.preview.get(), uint32_t(s.width), uint32_t(s.height), uint32_t(s.frame_rate),
+                            uint32_t(uint64_t(interval)), uint32_t(uint64_t(interval) >> 32)}) != 0;
+  } catch (const rt::JavaThrow&) {
+    return false;
+  }
+}
+
 // StagefrightRecorder::stop: the file is finished, and the microphone, the surface and the descriptor let go. True when
 // the file is good.
 bool finish(Runtime& rt, Entry& e) {
   bool good = true;
+  stop_camera(rt, e);
   if (e.recording) {
     const bool recorded = e.state == State::kRecording;
     auto recording = std::move(e.recording);
@@ -238,14 +281,16 @@ bool finish(Runtime& rt, Entry& e) {
 // prepareInternal: the encoders, and the microphone's input.
 int32_t prepare_recording(Runtime& rt, Entry& e) {
   if (!e.output) return kInvalidOperation;
-  if (e.video_source >= 0 && e.video_source != kVideoSurface) {
-    log::error(kTag, "VideoSource.CAMERA : l'appareil n'a pas de caméra");
-    return kUnknownError;
-  }
   if (e.video_source < 0 && e.audio_source < 0) return kInvalidOperation;
   std::shared_ptr<VideoInput> input;
-  if (e.video_source == kVideoSurface) {
-    input = e.persistent;
+  if (e.video_source >= 0) {
+    if (e.video_source != kVideoSurface && e.settings.frame_rate < 0) {
+      try {
+        e.settings.frame_rate = int32_t(rt.call_static(kLegacyCamera, "frameRate", "()I", {}));
+      } catch (const rt::JavaThrow&) {  // no camera: it is told when it starts
+      }
+    }
+    if (e.video_source == kVideoSurface) input = e.persistent;
     if (!input) {
       e.input = input = VideoInput::create();
       e.surface = consumer_surface(input);
@@ -297,6 +342,10 @@ int32_t start_recording(Runtime& rt, const std::shared_ptr<Entry>& shared) {
     if (input_start(rt, e.client) != kInputOk) return kUnknownError;
     e.client_started = true;
   }
+  if (e.video_source >= 0 && e.video_source != kVideoSurface && !start_camera(rt, e)) {
+    log::error(kTag, "the camera does not record");
+    return kUnknownError;
+  }
   const std::string release = system_property("ro.build.version.release").value_or(std::string());
   bool started = false;
   auto notify = listener(rt, shared);
@@ -323,7 +372,10 @@ void reset(Runtime& rt, Entry& e) {
   clean_up(e);
   finish(rt, e);
   e.settings = {};
-  e.audio_source = e.video_source = e.privacy = -1;
+  e.audio_source = e.privacy = -1;
+  e.video_source = kNoVideoSource;
+  e.camera = {};
+  e.preview = {};
   e.recorded_sound = false;
   e.recorded_nanos = e.paused_nanos = 0;
   e.pauses = 0;
@@ -407,6 +459,8 @@ uint64_t release(Runtime& rt, NativeArgs& a) {
     if (e->attribution.get() != kNull) rt.call_virtual(e->attribution.get(), "recycle", "()V");
     e->attribution = {};
     e->weak_this = {};
+    e->camera = {};
+    e->preview = {};
   }
   recorders().remove(handle);
   return 0;
@@ -482,7 +536,11 @@ uint64_t set_next_output_file(Runtime& rt, NativeArgs& a) {
 
 uint64_t prepare(Runtime& rt, NativeArgs& a) {
   Call e(rt, a.h(0));
-  // setPreviewSurface is the camera's: with another source, it changes nothing.
+  {
+    // setPreviewSurface is the camera's: with another source, it changes nothing.
+    rt::Object& o = rt.nonnull(a.h(0), "MediaRecorder");
+    e->preview = rt::GlobalRef(rt, Handle(o.fields.at(find_field(o.klass, "mSurface", "Landroid/view/Surface;")->slot)));
+  }
   const auto run = [&]() -> int32_t {
     if (e->state != State::kConfigured || e->audio_source_set != e->audio_encoder_set || e->video_source_set != e->video_encoder_set) {
       return kInvalidOperation;
@@ -560,8 +618,10 @@ void register_framework_media_recorder(rt::NativeRegistry& r) {
 
   r.bind(c, "setCamera", "(Landroid/hardware/Camera;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (a.h(1) == kNull) rt.throw_new("Ljava/lang/NullPointerException;", "camera object is a NULL pointer");
+    rt::GlobalRef camera(rt, Handle(rt.call_static(kLegacyCamera, "of", "(Landroid/hardware/Camera;)Laa/host/LegacyCamera;", {a.h(1)})));
     Call e(rt, a.h(0));
-    rt.throw_new(kRuntimeException, "setCamera failed.");
+    if (e->state != State::kIdle) check(rt, kInvalidOperation, kRuntimeException, "");
+    e->camera = std::move(camera);
     return 0;
   });
   r.bind(c, "setVideoSource", "(I)V", set_video_source);
@@ -655,9 +715,7 @@ void register_framework_media_recorder(rt::NativeRegistry& r) {
   r.bind(c, "getSurface", "()Landroid/view/Surface;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     Call e(rt, a.h(0));
     if (!e->surface || !e->recording) rt.throw_new(kIllegalState, "failed to get surface");
-    retain_native_surface(e->surface);
-    const auto native = uint64_t(e->surface);
-    return rt::ret_obj(construct(rt, "Landroid/view/Surface;", "(J)V", {uint32_t(native), uint32_t(native >> 32)}));
+    return rt::ret_obj(java_surface(rt, e->surface));
   });
   r.bind(c, "start", "()V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     Call e(rt, a.h(0));

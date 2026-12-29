@@ -36,7 +36,7 @@ final class AudioInput {
     return IAudioService.Stub.asInterface(ServiceManager.getService("audio"));
   }
 
-  private static AttributionSourceState attribution(Parcel parcel) {
+  static AttributionSourceState attribution(Parcel parcel) {
     AttributionSourceState source;
     if (parcel != null) {
       parcel.setDataPosition(0);

@@ -29,6 +29,7 @@
 #include "framework-bridge/image_planes.h"
 #include "framework-bridge/image_queue.h"
 #include "framework-bridge/internal.h"
+#include "framework-bridge/video_input.h"
 #include "framework-bridge/video_output.h"
 
 namespace aa::bridge {
@@ -224,6 +225,27 @@ uint64_t jpeg(Runtime& rt, NativeArgs& a) {
   return rt::ret_obj(array);
 }
 
+// nativeFrame(feed, crop, width, height, yv12, into).
+uint64_t frame(Runtime& rt, NativeArgs& a) {
+  const auto f = feed_of(rt, a.i64(0));
+  const CropRect crop = crop_of(rt, a.h(2));
+  const int32_t width = a.i32(3), height = a.i32(4);
+  const bool yv12 = a.z(5);
+  check_size(rt, width, height);
+  if (width % 2 != 0 || height % 2 != 0) rt.throw_new("Ljava/lang/IllegalArgumentException;", "odd size");
+  std::vector<uint8_t> bytes;
+  rt.run_blocking([&] {
+    const auto picture = stream_picture(*f, crop, width, height);
+    if (!picture) return;
+    bytes.resize(camera::preview_frame(picture->data.data(), width, height, yv12, nullptr, 0));
+    camera::preview_frame(picture->data.data(), width, height, yv12, bytes.data(), bytes.size());
+  });
+  auto& into = rt.array(a.h(6), "byte[]");
+  if (bytes.empty() || size_t(into.length) < bytes.size()) return 0;
+  std::memcpy(into.data.data(), bytes.data(), bytes.size());
+  return 1;
+}
+
 // nativeQueueJpeg(output, bytes, width, height, timestamp).
 uint64_t queue_jpeg(Runtime& rt, NativeArgs& a) {
   const auto o = output_of(rt, a.i64(0));
@@ -268,6 +290,31 @@ void crop_picture(const uint32_t* in, int32_t width, int32_t height, CropRect cr
   fit_picture(part.data(), w, h, 0, true, out, to_width, to_height);
 }
 
+size_t preview_frame(const uint32_t* rgba, int32_t width, int32_t height, bool yv12, uint8_t* out, size_t room) {
+  const size_t w = size_t(width), h = size_t(height);
+  const size_t stride = yv12 ? (w + 15) & ~size_t(15) : w, chroma = yv12 ? (stride / 2 + 15) & ~size_t(15) : w;
+  const size_t bytes = stride * h + (yv12 ? 2 * chroma * (h / 2) : chroma * (h / 2));
+  if (room < bytes) return bytes;
+  std::vector<uint8_t> nv12(w * h * 3 / 2);
+  rgba_to_nv12(rgba, width, height, VideoColors{4, 1, 3}, nv12.data());  // BT.601, full range
+  const uint8_t* uv = nv12.data() + w * h;
+  for (size_t y = 0; y < h; ++y) std::memcpy(out + y * stride, nv12.data() + y * w, w);
+  uint8_t* v_plane = out + stride * h;
+  for (size_t y = 0; y < h / 2; ++y) {
+    for (size_t x = 0; x < w / 2; ++x) {
+      const uint8_t u = uv[y * w + 2 * x], v = uv[y * w + 2 * x + 1];
+      if (yv12) {
+        v_plane[y * chroma + x] = v;
+        v_plane[(h / 2 + y) * chroma + x] = u;
+      } else {
+        v_plane[y * w + 2 * x] = v;
+        v_plane[y * w + 2 * x + 1] = u;
+      }
+    }
+  }
+  return bytes;
+}
+
 void mirror_picture(uint32_t* pixels, int32_t width, int32_t height) {
   for (int32_t y = 0; y < height; ++y) std::reverse(pixels + size_t(y) * size_t(width), pixels + size_t(y + 1) * size_t(width));
 }
@@ -300,6 +347,7 @@ void register_framework_camera(rt::NativeRegistry& r) {
          [](Runtime& rt, NativeArgs& a) -> uint64_t { return rt::ret_long(feed_of(rt, a.i64(0))->when); });
   r.bind(kPictures, "nativeShow", "(JJ[IIIIIZ)Z", show);
   r.bind(kPictures, "nativeJpeg", "(J[I[I[DJLjava/lang/String;Ljava/lang/String;IFF)[B", jpeg);
+  r.bind(kPictures, "nativeFrame", "(J[IIIZ[B)Z", frame);
   r.bind(kPictures, "nativeQueueJpeg", "(J[BIIJ)Z", queue_jpeg);
   // {format, width, height, 1 for a window, 1 for the input of an encoder}; null when the surface
   // is gone.

@@ -1,0 +1,17 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+caméra : film sans l'avoir déverrouillée : RuntimeException (start failed.)
+caméra : photo pendant le film : 1280x720 vert jaune / rouge bleu, milieu blanc
+caméra : film : profil 720x480 à 30 ; video/avc 720x480 tourné de 90 + audio/mp4a-latm ; vert jaune / rouge bleu, milieu blanc ; durée tenue true, assez d'images true ; 48000 Hz, 2 voie, son de 1000 Hz à mi-échelle
+caméra : après le film : l'aperçu continue, 1382400 octets
+caméra : sans aperçu : RuntimeException (start failed.)
+caméra : caméra de l'enregistreur : video/avc 640x480 tourné de 90 ; vert jaune / rouge bleu, milieu blanc ; rendue accepté
+caméra : accélérée : vert jaune / rouge bleu, milieu blanc ; plusieurs images true, trente par seconde oui
+caméra : Camera2 : video/avc 640x480 tourné de 90 ; vert jaune / rouge bleu, milieu blanc
+boucle principale quittée

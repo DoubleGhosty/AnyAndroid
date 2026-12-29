@@ -1137,6 +1137,39 @@ if(AA_LIBCORE_DIR)
              --input "after-frames 1\nwait-pixel 200 992 #4C5E8B 60000\nsettle 1000\ntap 540 992\nwait-pixel 270 900 #0000FF 60000\ntap 540 590\nsleep 1000\ntap 540 590\nsleep 1000\ntap 540 590\nwait-pixel 270 1800 #FE0000 60000\nquit"
              ${S}/camera-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.camera)
       set_tests_properties(e2e-process-camera-demo PROPERTIES ENVIRONMENT "AA_HOST_CAMERA=pattern back 1280x720")
+      # The old Camera on the same pattern (LegacyCameraProbe): its parameters and those it refuses, the pictures of
+      # PreviewCallback, a photograph, what is refused out of turn; unplugged; its preview in a window.
+      aa_e2e(process-camera-legacy CODE 0 GOLDEN process-camera-legacy.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.LegacyCameraProbe)
+      set_tests_properties(e2e-process-camera-legacy PROPERTIES ENVIRONMENT "AA_HOST_CAMERA=pattern back 1280x720")
+      aa_e2e(process-camera-legacy-unplugged CODE 0
+        MATCH "caméra : débranchée : erreur 2, photo : RuntimeException \\(takePicture failed\\)\ncaméra : après : 0 caméra, RuntimeException \\(Fail to connect to camera service\\)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe "aa.host.LegacyCameraProbe$Loss")
+      set_tests_properties(e2e-process-camera-legacy-unplugged PROPERTIES ENVIRONMENT "AA_HOST_CAMERA=pattern unplug=1500")
+      foreach(side back front)
+        set(corners "270,500,#FE0000" "810,500,#00FF01" "270,1500,#0000FF" "810,1500,#FFFF00")
+        set(first "#FE0000")
+        if(side STREQUAL front)
+          set(corners "270,500,#00FF01" "810,500,#FE0000" "270,1500,#FFFF00" "810,1500,#0000FF")
+          set(first "#00FF01")
+        endif()
+        aa_e2e(process-camera-legacy-window-${side} CODE 0 MATCH "caméra : ancienne : aperçu dans la fenêtre"
+          FRAME 1080x1920 "540,28,#1A1B20" ${corners} "540,1000,#FFFFFF"
+          ARGS exec --input "after-frames 1\nwait-pixel 270 500 ${first} 120000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+               --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe "aa.host.LegacyCameraProbe$Window")
+        set_tests_properties(e2e-process-camera-legacy-window-${side} PROPERTIES
+          ENVIRONMENT "AA_HOST_CAMERA=pattern ${side} 1280x720")
+      endforeach()
+      # ... filmed by MediaRecorder (CameraFilmProbe), with a sine: the application's camera and a CamcorderProfile, the
+      # recorder's own, fast motion, Camera2; each film read back.
+      aa_e2e(process-camera-film CODE 0 GOLDEN process-camera-film.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.CameraFilmProbe)
+      set_tests_properties(e2e-process-camera-film PROPERTIES ENVIRONMENT
+        "AA_HOST_CAMERA=pattern back 1280x720;AA_HOST_MICROPHONE=tone 1000")
       # The routes and the players of the sound (MediaRouterProbe): MediaRouter and MediaRouter2 find the
       # speaker, the one route of the device ("media_router", as MediaRouterService.SystemProvider gives it);
       # AudioManager names it for a media stream and for a call, and tells a listener of the player that

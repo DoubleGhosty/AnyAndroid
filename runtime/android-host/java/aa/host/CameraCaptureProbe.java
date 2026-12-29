@@ -176,22 +176,22 @@ public final class CameraCaptureProbe {
     return NAMES[(r > 127 ? 1 : 0) + (g > 127 ? 2 : 0) + (b > 127 ? 4 : 0)];
   }
 
-  private interface Pixels {
+  interface Pixels {
     String at(int x, int y);
   }
 
   /** The four corners, row by row, and the middle. */
-  private static String corners(int width, int height, Pixels p) {
+  static String corners(int width, int height, Pixels p) {
     int x = width / 8, y = height / 8;
     return p.at(x, y) + " " + p.at(width - 1 - x, y) + " / " + p.at(x, height - 1 - y) + " "
         + p.at(width - 1 - x, height - 1 - y) + ", milieu " + p.at(width / 2, height / 2);
   }
 
-  private static int clamp(double v) {
+  static int clamp(double v) {
     return Math.max(0, Math.min(255, (int) Math.round(v)));
   }
 
-  private static String yuv(Image image) {
+  static String yuv(Image image) {
     Image.Plane[] planes = image.getPlanes();
     return corners(image.getWidth(), image.getHeight(), (x, y) -> {
       int[] v = new int[3];
@@ -204,7 +204,7 @@ public final class CameraCaptureProbe {
     });
   }
 
-  private static String bitmap(Bitmap b) {
+  static String bitmap(Bitmap b) {
     return b.getWidth() + "x" + b.getHeight() + " " + corners(b.getWidth(), b.getHeight(), (x, y) -> {
       int c = b.getPixel(x, y);
       return name(c >> 16 & 0xFF, c >> 8 & 0xFF, c & 0xFF);

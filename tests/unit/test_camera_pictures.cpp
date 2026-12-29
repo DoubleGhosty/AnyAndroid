@@ -138,3 +138,25 @@ TEST(camera_crop_and_mirror) {
     for (uint32_t c : any) CHECK_EQ(c >> 24, 0xFFu);
   }
 }
+
+// Camera.PreviewCallback: Cr before Cb in both formats; YV12 has rows of 16 bytes; nothing past what it says.
+TEST(camera_preview_frames) {
+  // 20x4: left half red, right half blue.
+  std::vector<uint32_t> rgba(20 * 4);
+  for (size_t i = 0; i < rgba.size(); ++i) rgba[i] = i % 20 < 10 ? 0xFF0000FFu : 0xFFFF0000u;
+  std::vector<uint8_t> out(1000, 0xAA);
+  const size_t nv21 = camera::preview_frame(rgba.data(), 20, 4, false, out.data(), out.size());
+  CHECK_EQ(nv21, size_t(20 * 4 * 3 / 2));
+  CHECK(out[nv21] == 0xAA);
+  CHECK(out[0] >= 75 && out[0] <= 77 && out[19] >= 28 && out[19] <= 30);
+  CHECK(out[80] >= 254 && out[81] >= 83 && out[81] <= 86);    // red: Cr, Cb
+  CHECK(out[98] >= 106 && out[98] <= 108 && out[99] >= 254);  // blue
+  CHECK_EQ(camera::preview_frame(rgba.data(), 20, 4, true, nullptr, 0), size_t(32 * 4 + 2 * 16 * 2));
+  std::vector<uint8_t> planes(192, 0xAA);
+  CHECK_EQ(camera::preview_frame(rgba.data(), 20, 4, true, planes.data(), planes.size() - 1), size_t(192));
+  CHECK(planes[0] == 0xAA);  // too small: untouched
+  camera::preview_frame(rgba.data(), 20, 4, true, planes.data(), planes.size());
+  CHECK(planes[32] == planes[0] && planes[20] == 0xAA);
+  CHECK(planes[128] >= 254 && planes[128 + 9] <= 108);              // Cr first
+  CHECK(planes[160] <= 86 && planes[160 + 9] >= 254 && planes[191] == 0xAA);  // then Cb
+}

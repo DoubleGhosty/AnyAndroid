@@ -61,6 +61,10 @@ final class CameraDevice extends CameraUser {
     final List<Long> outputs = new ArrayList<>();
     int format, width, height;
     boolean encoder;
+    /** {transform, degrees clockwise, 1 to mirror}: how the old Camera wants it shown, in place of the rules of Camera2. */
+    volatile int[] shown;
+    /** A film in fast motion takes a picture each so many nanoseconds; when it took the last one. */
+    long interval, taken;
 
     Stream(int id, int mirror) {
       this.id = id;
@@ -83,9 +87,15 @@ final class CameraDevice extends CameraUser {
     int requestId, burst;
     boolean repeating;
     final List<Target> targets = new ArrayList<>();
+    Taker taker;
   }
 
-  private interface Call {
+  /** Who has the pictures otherwise than by a stream ({@link LegacyCamera}); on the camera's thread. */
+  interface Taker {
+    void taken(long feed, int[] crop, long when);
+  }
+
+  interface Call {
     void run() throws RemoteException;
   }
 
@@ -161,7 +171,8 @@ final class CameraDevice extends CameraUser {
     thread.start();
   }
 
-  private void tell(Call call) {
+  /** Said after what was said before, on the thread of the callbacks. */
+  void tell(Call call) {
     synchronized (callbackThread) {
       if (callbackThread.isShutdown()) return;
       callbackThread.execute(() -> {
@@ -672,6 +683,93 @@ final class CameraDevice extends CameraUser {
     }
   }
 
+  // --- for the old Camera: streams of the size it wants, whatever the surface is, and requests without CaptureRequest ---
+
+  /** Its size and the way it is shown are those of the next {@link #submit}. */
+  int createStream(Surface surface) {
+    synchronized (lock) {
+      checkOpen();
+      int[] info = CameraPictures.nativeDescribe(surface);
+      long output = info == null ? 0 : CameraPictures.nativeOutput(surface);
+      if (output == 0) throw error(ILLEGAL_ARGUMENT, "Camera 0: Surface is NULL");
+      Stream s = new Stream(nextStream, MIRROR_AUTO);
+      s.format = CameraFacts.IMPLEMENTATION_DEFINED;
+      s.encoder = info[4] != 0;
+      s.surfaces.add(surface);
+      s.outputs.add(output);
+      streams.put(nextStream, s);
+      return nextStream++;
+    }
+  }
+
+  /** While no request has it. */
+  void setSize(int streamId, int width, int height) {
+    synchronized (lock) {
+      checkOpen();
+      Stream s = streams.get(streamId);
+      s.width = width;
+      s.height = height;
+    }
+  }
+
+  void setShown(int streamId, int transform, int turn, boolean mirror) {
+    synchronized (lock) {
+      checkOpen();
+      streams.get(streamId).shown = new int[] {transform, turn, mirror ? 1 : 0};
+    }
+  }
+
+  void setInterval(int streamId, long nanos) {
+    synchronized (lock) {
+      checkOpen();
+      streams.get(streamId).interval = nanos;
+    }
+  }
+
+  /** The number of the request, as its callbacks have it. */
+  int submit(CameraMetadataNative settings, int[] streamIds, Taker taker, boolean streaming) {
+    synchronized (lock) {
+      checkOpen();
+      Shot s = new Shot();
+      s.settings = settings;
+      s.requestId = nextRequest++;
+      s.repeating = streaming;
+      s.taker = taker;
+      for (int id : streamIds) s.targets.add(new Target(streams.get(id), 0));
+      if (streaming) {
+        repeatingLast = NO_FRAMES;
+        repeating = new ArrayList<>(List.of(s));
+        streamingRequest = s.requestId;
+      } else {
+        pending.add(s);
+      }
+      lock.notifyAll();
+      return s.requestId;
+    }
+  }
+
+  /** No more pictures of the repeating request; the others still have theirs. */
+  void pause() {
+    synchronized (lock) {
+      checkOpen();
+      stopRepeating();
+    }
+  }
+
+  /** ... and none on its way when it returns; not to be called on the camera's thread. */
+  void drain() {
+    synchronized (lock) {
+      checkOpen();
+      stopRepeating();
+      flushing = true;
+      try {
+        awaitShots();
+      } finally {
+        flushing = false;
+      }
+    }
+  }
+
   // --- the camera's thread ---
 
   /** waitForNextRequestLocked; with the lock. */
@@ -861,6 +959,10 @@ final class CameraDevice extends CameraUser {
     float zoom = zoom(shot.settings);
     int[] crop = crop(shot.settings, zoom);
     for (Target t : shot.targets) {
+      if (t.stream.interval > 0) {
+        if (t.stream.taken != 0 && when - t.stream.taken < t.stream.interval) continue;
+        t.stream.taken = when;
+      }
       if (give(t, shot, crop, when)) continue;
       synchronized (lock) {
         if (closed) return;
@@ -868,6 +970,7 @@ final class CameraDevice extends CameraUser {
       tell(() -> callbacks.onDeviceError(CAMERA_BUFFER, extras(shot, frame, 0, t.stream.id, completed)));
       abandoned(t);
     }
+    if (shot.taker != null) shot.taker.taken(feed, crop, when);
     CameraMetadataNative result = result(shot, frame, when, zoom);
     tell(() -> callbacks.onResultReceived(CameraMetadataInfo.metadata(result), extras(shot, frame, 1, -1, completed),
         new PhysicalCaptureResultInfo[0]));
@@ -903,6 +1006,10 @@ final class CameraDevice extends CameraUser {
     if (s.format == CameraFacts.BLOB) {
       byte[] jpeg = jpeg(feed, shot.settings, crop, s.width, s.height);
       return jpeg != null && CameraPictures.nativeQueueJpeg(output, jpeg, s.width, s.height, when);
+    }
+    int[] shown = s.shown;
+    if (shown != null) {
+      return CameraPictures.nativeShow(feed, output, crop, s.width, s.height, shown[0], shown[1], shown[2] != 0);
     }
     // getRotationTransform, for the consumer that turns the pictures itself: flips first, then turns.
     int flip = s.mirror == MIRROR_H || s.mirror == MIRROR_AUTO && sensor.front ? FLIP_H : s.mirror == MIRROR_V ? FLIP_V : 0;
