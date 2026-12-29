@@ -36,8 +36,8 @@ public final class MediaRecorderProbe {
   private MediaRecorderProbe() {}
 
   /** MediaRecorder's AudioSource, VideoSource, OutputFormat, AudioEncoder, VideoEncoder. */
-  private static final int MIC = 1, CAMERA = 1, SURFACE = 2, THREE_GPP = 1, MPEG_4 = 2, ADTS = 6, WEBM = 9, AMR_NB = 1, AAC = 3, H264 = 2;
-  private static final int MAX_DURATION = 800, MAX_FILESIZE = 801, APPROACHING = 802, NEXT_FILE = 803;
+  static final int MIC = 1, CAMERA = 1, SURFACE = 2, THREE_GPP = 1, MPEG_4 = 2, ADTS = 6, WEBM = 9, AMR_NB = 1, AMR_WB = 2, AAC = 3, H264 = 2;
+  static final int MAX_DURATION = 800, MAX_FILESIZE = 801, APPROACHING = 802, NEXT_FILE = 803;
   private static final long PATIENCE_MS = 60000;
 
   static Context context;
@@ -56,7 +56,7 @@ public final class MediaRecorderProbe {
     return Boolean.FALSE;
   }
 
-  private static void say(String line) {
+  static void say(String line) {
     System.out.println("enregistreur : " + line);
   }
 
@@ -65,7 +65,7 @@ public final class MediaRecorderProbe {
   }
 
   /** The exception of a call, as an application sees it. */
-  private static String attempt(Action a) {
+  static String attempt(Action a) {
     try {
       a.run();
       return "accepté";
@@ -74,7 +74,7 @@ public final class MediaRecorderProbe {
     }
   }
 
-  private static void await(String what, BooleanSupplier condition) throws Exception {
+  static void await(String what, BooleanSupplier condition) throws Exception {
     long until = System.nanoTime() + PATIENCE_MS * 1000000;
     while (!condition.getAsBoolean()) {
       if (System.nanoTime() > until) throw new IllegalStateException("n'arrive pas : " + what);
@@ -148,6 +148,11 @@ public final class MediaRecorderProbe {
 
   /** The sound of a file's track: its frequency and level after the first half second, its length. */
   static String heard(String file, int track, long[] lastUs) throws Exception {
+    return heard(file, track, lastUs, 400);
+  }
+
+  /** The same, for a codec that keeps the level less exactly. */
+  static String heard(String file, int track, long[] lastUs, int tolerance) throws Exception {
     int[] rate = {0}, channels = {0}, seen = {0}, counted = {0}, crossings = {0}, previous = {0};
     double[] energy = {0};
     MediaEncoderProbe.decode(file, track, (c, index, info) -> {
@@ -169,7 +174,7 @@ public final class MediaRecorderProbe {
     if (counted[0] == 0) return "rien d'entendu";
     double hertz = crossings[0] * (double) rate[0] / counted[0], level = Math.sqrt(energy[0] / counted[0]);
     return rate[0] + " Hz, " + channels[0] + " voie, son " + (Math.abs(hertz - 1000) < 10 ? "de 1000 Hz" : "de " + hertz + " Hz") + " "
-        + (Math.abs(level - 16384 / Math.sqrt(2)) < 400 ? "à mi-échelle" : "de niveau " + level);
+        + (Math.abs(level - 16384 / Math.sqrt(2)) < tolerance ? "à mi-échelle" : "de niveau " + level);
   }
 
   static String tracks(String file) throws Exception {
@@ -257,7 +262,7 @@ public final class MediaRecorderProbe {
     MediaRecorder r = recorder(new Infos());
     r.setAudioSource(MIC);
     r.setOutputFormat(THREE_GPP);
-    r.setAudioEncoder(AMR_NB);
+    r.setAudioEncoder(AMR_WB);
     r.setOutputFile(path("voix.3gp"));
     r.prepare();
     String amr = attempt(r::start) + ", ensuite getMaxAmplitude " + attempt(r::getMaxAmplitude);
@@ -267,7 +272,7 @@ public final class MediaRecorderProbe {
     r.setAudioEncoder(7);
     r.setOutputFile(path("voix.webm"));
     r.prepare();
-    say("AMR (pas d'encodeur) : start " + amr + " ; Opus en WebM : start " + attempt(r::start));
+    say("AMR WB (pas d'encodeur) : start " + amr + " ; Opus en WebM : start " + attempt(r::start));
     r.reset();
     ProcessLauncher.permissionFromProbe(pkg, "android.permission.CAMERA", true);
     r.setVideoSource(CAMERA);

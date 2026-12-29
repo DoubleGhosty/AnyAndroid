@@ -28,6 +28,7 @@ namespace {
 
 constexpr const char* kTag = "MediaRecorder";
 constexpr const char* kAac = "audio/mp4a-latm";
+constexpr const char* kAmrNb = "audio/3gpp";
 
 // AudioSource
 constexpr size_t kMaxBufferSize = 2048;
@@ -74,7 +75,7 @@ std::optional<double> decimal(std::string_view s) {
 const char* audio_type(int32_t encoder) {
   switch (encoder) {
     case 0:
-    case 1: return "audio/3gpp";
+    case 1: return kAmrNb;
     case 2: return "audio/amr-wb";
     case 3:
     case 4:
@@ -150,6 +151,43 @@ class AdtsWriter final : public Muxer {
   uint8_t rate_index_ = 0, channels_ = 0;
   uint64_t at_ = 0;
   bool failed_ = false;
+};
+
+// AMRWriter: "#!AMR\n", then the frames as they come.
+class AmrWriter final : public Muxer {
+ public:
+  explicit AmrWriter(std::unique_ptr<MuxerSink> sink) : sink_(std::move(sink)) {}
+
+  int64_t add_track(const Format& format) override {
+    const FormatValue *mime = format.find("mime"), *rate = format.find("sample-rate"), *channels = format.find("channel-count");
+    if (track_ || !mime || mime->text != kAmrNb || !rate || rate->number != 8000 || !channels || channels->number != 1) return -1;
+    static constexpr uint8_t kHeader[] = {'#', '!', 'A', 'M', 'R', '\n'};
+    if (!sink_->write_at(0, kHeader)) return -1;
+    at_ = sizeof kHeader;
+    track_ = format;
+    return 0;
+  }
+  bool set_orientation(int32_t) override { return true; }
+  bool set_location(int32_t, int32_t) override { return true; }
+  bool start() override { return track_.has_value(); }
+
+  bool write_sample(size_t, std::span<const uint8_t> data, int64_t, uint32_t flags) override {
+    if (failed_) return false;
+    if ((flags & kCodecConfig) || data.empty()) return true;
+    failed_ = !sink_->write_at(at_, data);
+    at_ += data.size();
+    written_ = true;
+    return !failed_;
+  }
+  bool stop() override { return written_ && !failed_; }
+  int64_t track_count() const override { return track_ ? 1 : 0; }
+  const Format* track_format(size_t) const override { return track_ ? &*track_ : nullptr; }
+
+ private:
+  std::unique_ptr<MuxerSink> sink_;
+  std::optional<Format> track_;
+  uint64_t at_ = 0;
+  bool written_ = false, failed_ = false;
 };
 
 struct Track {
@@ -307,6 +345,9 @@ class Core : public std::enable_shared_from_this<Core> {
   }
 
   bool adts() const { return settings.output_format == kRecordAacAdts; }
+  bool amr() const { return settings.output_format == kRecordAmrNbFile; }
+  // Of the frames alone (AACWriter, AMRWriter): it says less than MPEG4Writer, and no file follows it.
+  bool raw() const { return adts() || amr(); }
 
   // --- the sound, on its thread ---
 
@@ -467,13 +508,15 @@ class Core : public std::enable_shared_from_this<Core> {
     guard.lock();
   }
   void complete(std::unique_lock<std::mutex>& guard, const Track& t, int32_t status) {
-    if (!adts()) tell(guard, kRecorderTrackInfo, int32_t((t.index + 1) << 28 | kTrackInfoCompletion), status);
+    if (!raw()) tell(guard, kRecorderTrackInfo, int32_t((t.index + 1) << 28 | kTrackInfoCompletion), status);
   }
 
   // A file of these tracks. With the lock, or before anything runs.
   bool open(std::unique_ptr<MuxerSink> sink) {
     if (adts()) {
       file_ = std::make_unique<AdtsWriter>(std::move(sink));
+    } else if (amr()) {
+      file_ = std::make_unique<AmrWriter>(std::move(sink));
     } else {
       file_ = Muxer::create(settings.output_format == kRecordThreeGpp ? Muxer::kThreeGpp : Muxer::kMpeg4, std::move(sink), release_);
     }
@@ -532,7 +575,7 @@ class Core : public std::enable_shared_from_this<Core> {
     return true;
   }
 
-  // MPEG4Writer::Track::threadEntry and AACWriter::threadFunc: one sample.
+  // MPEG4Writer::Track::threadEntry, AACWriter::threadFunc and AMRWriter::threadFunc: one sample.
   void write(Track& t, const DecodedBuffer& b) {
     std::unique_lock<std::mutex> guard(lock_);
     if (t.done || !file_) return;
@@ -552,12 +595,12 @@ class Core : public std::enable_shared_from_this<Core> {
     ++t.samples;
     if (settings.max_file_size > 0) {
       const int64_t limit = settings.max_file_size;
-      const int64_t size = adts() ? t.bytes : estimated_size();
-      if (size >= (streamable() && !adts() ? limit / 100 * 95 : limit)) {
-        if (adts() || !switch_file(guard)) end(kInfoMaxFileSize);
+      const int64_t size = raw() ? t.bytes : estimated_size();
+      if (size >= (streamable() && !raw() ? limit / 100 * 95 : limit)) {
+        if (raw() || !switch_file(guard)) end(kInfoMaxFileSize);
         return;
       }
-      if (!adts() && !told_approaching_ && size >= limit / 100 * 90) {
+      if (!raw() && !told_approaching_ && size >= limit / 100 * 90) {
         told_approaching_ = true;
         tell(guard, kRecorderEventInfo, kInfoFileSizeApproaching, 0);
         if (t.done || !file_) return;
@@ -570,7 +613,8 @@ class Core : public std::enable_shared_from_this<Core> {
     if (settings.max_duration_us > 0) {
       const auto over = [&](const Track* other) { return other->duration_us >= settings.max_duration_us; };
       const auto all = tracks();
-      if (std::any_of(all.begin(), all.end(), over)) return end(kInfoMaxDuration);
+      // AMRWriter looks at the time of the sample it is about to write.
+      if (std::any_of(all.begin(), all.end(), over) || (amr() && time_us >= settings.max_duration_us)) return end(kInfoMaxDuration);
     }
     if (!file_->write_sample(t.index, b.data, time_us, key || !t.video ? uint32_t(Muxer::kSyncFrame) : 0u)) {
       t.done = failed_ = true;
@@ -580,7 +624,7 @@ class Core : public std::enable_shared_from_this<Core> {
     t.last_us = time_us;
     if (t.start_us < 0) t.start_us = time_us;
     t.duration_us = time_us - std::min(start_us_, t.start_us);
-    if (settings.track_status_us > 0 && !adts() && t.duration_us - t.told_us >= settings.track_status_us) {
+    if (settings.track_status_us > 0 && !raw() && t.duration_us - t.told_us >= settings.track_status_us) {
       const int64_t told = t.duration_us - t.told_us;
       t.told_us = t.duration_us;
       tell(guard, kRecorderTrackInfo, int32_t((t.index + 1) << 28 | kTrackInfoProgress), int32_t(told / 1000));
@@ -765,11 +809,12 @@ std::unique_ptr<Recording> Recording::create(const RecorderSettings& settings, b
   auto core = std::make_shared<Core>();
   core->settings = settings;
   RecorderSettings& s = core->settings;
-  const bool adts = s.output_format == kRecordAacAdts;
-  if (!adts && s.output_format != kRecordThreeGpp && s.output_format != kRecordMpeg4) {
-    return refused("format de fichier " + std::to_string(s.output_format) + " : seuls MP4, 3GPP et ADTS s'écrivent ici");
+  const bool adts = s.output_format == kRecordAacAdts, amr = s.output_format == kRecordAmrNbFile;
+  if (!adts && !amr && s.output_format != kRecordThreeGpp && s.output_format != kRecordMpeg4) {
+    return refused("format de fichier " + std::to_string(s.output_format) + " : seuls MP4, 3GPP, ADTS et AMR à bande étroite s'écrivent ici");
   }
   if (adts && (pictures || s.audio_encoder < kRecordAac || s.audio_encoder > 5)) return refused("un fichier ADTS n'a que de l'AAC");
+  if (amr && (pictures || (s.audio_encoder != 0 && s.audio_encoder != kRecordAmrNb))) return refused("un fichier AMR n'a que de l'AMR");
   core->has_pictures = pictures != nullptr;
 
   if (pictures) {
@@ -803,15 +848,16 @@ std::unique_ptr<Recording> Recording::create(const RecorderSettings& settings, b
   core->has_sound = sound && s.records_sound();
   if (core->has_sound) {
     const std::string type = audio_type(s.audio_encoder);
-    if (type == kAac && encoder_available(type)) {
+    if ((type == kAac || type == kAmrNb) && encoder_available(type)) {
       const EncoderLimits& limits = encoder_limits(type);
-      // clipAudioSampleRate, clipAudioBitRate.
+      // clipAudioSampleRate, clipNumberOfAudioChannels, clipAudioBitRate.
       const auto rate = std::lower_bound(limits.sample_rates.begin(), limits.sample_rates.end(), s.sample_rate);
       const int32_t taken = rate == limits.sample_rates.end() ? limits.sample_rates.back() : *rate;
       if (taken != s.sample_rate) {
         log::warn(kTag, "Intended audio sample rate (" + std::to_string(s.sample_rate) + ") will be set to (" + std::to_string(taken) + ")");
         s.sample_rate = taken;
       }
+      s.channels = std::clamp(s.channels, limits.channel_counts.front(), limits.channel_counts.back());
       s.audio_bitrate = std::clamp(s.audio_bitrate, limits.min_bitrate, limits.max_bitrate);
     }
     core->source_rate = s.sample_rate;
@@ -822,8 +868,8 @@ std::unique_ptr<Recording> Recording::create(const RecorderSettings& settings, b
       core->source_rate = int32_t(wanted);
     }
     EncoderRequest r;
-    r.numbers = {{"sample-rate", s.sample_rate}, {"channel-count", s.channels}, {"bitrate", s.audio_bitrate},
-                 {"aac-profile", s.audio_encoder == 4 ? 5 : s.audio_encoder == 5 ? 39 : 2}};
+    r.numbers = {{"sample-rate", s.sample_rate}, {"channel-count", s.channels}, {"bitrate", s.audio_bitrate}};
+    if (type == kAac) r.numbers["aac-profile"] = s.audio_encoder == 4 ? 5 : s.audio_encoder == 5 ? 39 : 2;
     EncoderConfig config;
     core->sound.encoder = encoder_for(type, r, config, error);
     if (!core->sound.encoder) return nullptr;

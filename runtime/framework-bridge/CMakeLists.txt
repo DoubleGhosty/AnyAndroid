@@ -100,6 +100,7 @@ add_library(aa_bridge STATIC
   media_hevc_decoder.cpp
   media_mpeg4_decoder.cpp
   media_amr_decoder.cpp
+  media_amr_encoder.cpp
   media_amr_extractor.cpp
   media_vorbis.cpp
   media_vorbis_decoder.cpp
@@ -158,12 +159,12 @@ add_library(aa_bridge STATIC
   skia_bridge.cpp
   text_services.cpp)
 target_link_libraries(aa_bridge PRIVATE aa_expat aa_miniz aa_regex aa_skia aa_sqlite aa_tremolo aa_mp3dec aa_opus aa_vpx aa_dav1d aa_hevc aa_m4vh263 aa_opencore_amr aa_conscrypt)
-# The headers of opencore-amr have names of every day (add.h, copy.h, mode.h): only for the file that calls it.
+# The headers of opencore-amr have names of every day (add.h, copy.h, mode.h): only for the files that call it.
 set(aa_amr_options)
 foreach(dir IN LISTS AA_OPENCORE_AMR_INCLUDES)
   list(APPEND aa_amr_options -isystem ${dir})
 endforeach()
-set_source_files_properties(media_amr_decoder.cpp PROPERTIES COMPILE_OPTIONS "${aa_amr_options}")
+set_source_files_properties(media_amr_decoder.cpp media_amr_encoder.cpp PROPERTIES COMPILE_OPTIONS "${aa_amr_options}")
 if(WIN32)
   target_link_libraries(aa_bridge PRIVATE ws2_32 iphlpapi winmm windowscodecs ole32 runtimeobject shell32 opengl32 gdi32)  # runtimeobject: host_location_windows.cpp; winmm: waveOut (audio_flinger.cpp)  # sockets and interfaces of libcore (libcore_net.cpp)
   # Media Foundation's GUIDs (media_codec_mf.cpp); mfplat.dll itself is loaded at run time.

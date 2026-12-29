@@ -18,3 +18,14 @@ sine440-amrwb.3gp → MediaCodec : [channel-count=1, mime=audio/raw, pcm-encodin
 amrnb-dtx.amr → MediaCodec : [channel-count=1, mime=audio/raw, pcm-encoding=2, sample-rate=8000], 52 tampons, pts 0, 20000…, fin true, 8160 échantillons par canal, tonalité 440 Hz
 sine440-amrnb.amr → OMX.google.amrnb.decoder, dès 250 ms : [channel-count=1, mime=audio/raw, pcm-encoding=2, sample-rate=8000], 14 tampons, pts 260000, 280000…, fin true, 2080 échantillons par canal, tonalité 440 Hz
 sine440-amrwb.awb → OMX.google.amrwb.decoder, dès 250 ms : [channel-count=1, mime=audio/raw, pcm-encoding=2, sample-rate=16000], 13 tampons, pts 260000, 280000…, fin true, 3840 échantillons par canal, tonalité 440 Hz
+encodeur AMR NB : cadences [8000], voies 1, débit [4750, 12200], CBR true, VBR false
+findEncoderForFormat : AMR NB c2.android.amrnb.encoder, à 16000 Hz null, AMR WB null
+createEncoderByType audio/amr-wb : java.lang.IllegalArgumentException: Failed to initialize audio/amr-wb, error 0xfffffffe (NAME_NOT_FOUND)
+encodé à 4750 bit/s, écrit en 3GPP, relu : audio/3gpp 8000 Hz, 25 unités, 50 trames de type 0, 650 octets, temps réguliers true ; audio/3gpp, 8000 Hz, 1 voie, son de 1000 Hz à mi-échelle
+encodé à 5150 bit/s, écrit en 3GPP, relu : audio/3gpp 8000 Hz, 25 unités, 50 trames de type 1, 700 octets, temps réguliers true ; audio/3gpp, 8000 Hz, 1 voie, son de 1000 Hz à mi-échelle
+encodé à 5900 bit/s, écrit en 3GPP, relu : audio/3gpp 8000 Hz, 25 unités, 50 trames de type 2, 800 octets, temps réguliers true ; audio/3gpp, 8000 Hz, 1 voie, son de 1000 Hz à mi-échelle
+encodé à 6700 bit/s, écrit en 3GPP, relu : audio/3gpp 8000 Hz, 25 unités, 50 trames de type 3, 900 octets, temps réguliers true ; audio/3gpp, 8000 Hz, 1 voie, son de 1000 Hz à mi-échelle
+encodé à 7400 bit/s, écrit en 3GPP, relu : audio/3gpp 8000 Hz, 25 unités, 50 trames de type 4, 1000 octets, temps réguliers true ; audio/3gpp, 8000 Hz, 1 voie, son de 1000 Hz à mi-échelle
+encodé à 7950 bit/s, écrit en 3GPP, relu : audio/3gpp 8000 Hz, 25 unités, 50 trames de type 5, 1050 octets, temps réguliers true ; audio/3gpp, 8000 Hz, 1 voie, son de 1000 Hz à mi-échelle
+encodé à 10200 bit/s, écrit en 3GPP, relu : audio/3gpp 8000 Hz, 25 unités, 50 trames de type 6, 1350 octets, temps réguliers true ; audio/3gpp, 8000 Hz, 1 voie, son de 1000 Hz à mi-échelle
+encodé à 12200 bit/s, écrit en 3GPP, relu : audio/3gpp 8000 Hz, 25 unités, 50 trames de type 7, 1600 octets, temps réguliers true ; audio/3gpp, 8000 Hz, 1 voie, son de 1000 Hz à mi-échelle

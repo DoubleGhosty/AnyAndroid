@@ -1,9 +1,9 @@
 #pragma once
-// The encoders behind android.media.MediaCodec: AAC LC, H.264 and HEVC, on the encoders Windows ships
-// with Media Foundation (synchronous MFTs: the Microsoft AAC and H.264 encoders, and the one of the HEVC
-// extension where it is installed). They take and give what AOSP's software components do (C2SoftAacEnc,
-// C2SoftAvcEnc, C2SoftHevcEnc), whose names and conduct they have; an encoder this PC does not have, or
-// that does not work here, is not offered.
+// The encoders behind android.media.MediaCodec: AMR narrow band, on AOSP's own library (media_amr.h), there on any
+// PC; AAC LC, H.264 and HEVC, on the encoders Windows ships with Media Foundation (synchronous MFTs: the
+// Microsoft AAC and H.264 encoders, and the one of the HEVC extension where it is installed). They take and
+// give what AOSP's software components do (C2SoftAmrNbEnc, C2SoftAacEnc, C2SoftAvcEnc, C2SoftHevcEnc), whose
+// names and conduct they have; an encoder this PC does not have, or that does not work here, is not offered.
 //
 // - AAC (audio/mp4a-latm): interleaved 16-bit PCM of any length in; raw access units of 1024 samples
 //   out, after the AudioSpecificConfig. Their times are C2SoftAacEnc's: the first input's, then by the
@@ -19,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -95,8 +96,11 @@ constexpr bool semi_planar(int32_t color_format) {
   return color_format == kColorYUV420SemiPlanar || color_format == kColorYUV420PackedSemiPlanar;
 }
 
-// The size of the encoder's input buffers: C2SoftAacEnc's 1024 samples, or one picture.
+// The size of the encoder's input buffers: C2SoftAacEnc's 1024 samples, C2SoftAmrNbEnc's 8 KiB, or one picture.
 int32_t encoder_input_size(const EncoderConfig& config);
+
+// The application's samples, as 16-bit ones (AudioConverter; memcpy_to_i16_from_float), after those of `pcm`.
+void append_pcm16(std::vector<uint8_t>& pcm, std::span<const uint8_t> data, int32_t pcm_encoding);
 
 class Encoder : public Decoder {
  public:

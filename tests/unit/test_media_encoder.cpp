@@ -290,7 +290,7 @@ void check_rate(const char* mime, int noise) {
 }  // namespace
 
 TEST(media_encoder_list) {
-  CHECK_EQ(bridge::media::encoder_descriptions().size(), size_t(3));
+  CHECK_EQ(bridge::media::encoder_descriptions().size(), size_t(4));
   std::string error;
   EncoderConfig config;
   config.mime = "video/x-vnd.on2.vp8";

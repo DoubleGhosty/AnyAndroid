@@ -2,7 +2,8 @@
 // uses it. A thread opens the MP4 of the application's assets (a range of the APK's descriptor),
 // decodes its pictures with the synchronous calls of AMediaCodec, its sound with the callbacks of
 // AMediaCodec_setAsyncNotifyCallback, reads it again through an AMediaDataSource, tries what a
-// device without the codec answers, then decodes the pictures of a VP8, a VP9, an AV1, an HEVC, an MPEG-4 and an H.263 file. What it finds is logged; the activity then finishes. For x86_64
+// device without the codec answers, then decodes the pictures of a VP8, a VP9, an AV1, an HEVC, an MPEG-4 and an H.263 file,
+// and passes a tone through the AMR encoder and decoder. What it finds is logged; the activity then finishes. For x86_64
 // and arm64-v8a, built by clang and lld without the NDK; the declarations are those of its headers.
 #include <stddef.h>
 #include <stdint.h>
@@ -59,6 +60,7 @@ extern _Bool AMediaFormat_getInt32(AMediaFormat*, const char*, int32_t*);
 extern _Bool AMediaFormat_getInt64(AMediaFormat*, const char*, int64_t*);
 extern _Bool AMediaFormat_getString(AMediaFormat*, const char*, const char**);
 extern _Bool AMediaFormat_getBuffer(AMediaFormat*, const char*, void**, size_t*);
+extern void AMediaFormat_setInt32(AMediaFormat*, const char*, int32_t);
 extern void AMediaFormat_setFloat(AMediaFormat*, const char*, float);
 extern void AMediaFormat_setString(AMediaFormat*, const char*, const char*);
 
@@ -353,6 +355,89 @@ static void others(AAssetManager* assets) {
       AMediaCodec_createDecoderByType("video/x-inconnu") != NULL, AMediaMuxer_new(-1, 0) != NULL);
 }
 
+// The codec's next output, into `out` from `*used` on; whether the end has come. Its presentation time tells the
+// frames before it, of `frame` bytes and 20 ms.
+static int amr_drain(AMediaCodec* codec, uint8_t* out, size_t capacity, size_t* used, size_t frame, int* steady) {
+  AMediaCodecBufferInfo info;
+  long index = AMediaCodec_dequeueOutputBuffer(codec, &info, 2000);
+  if (index < 0) return index != TRY_AGAIN_LATER && index != OUTPUT_FORMAT_CHANGED;
+  size_t size = 0;
+  const uint8_t* data = AMediaCodec_getOutputBuffer(codec, (size_t)index, &size);
+  if (info.size > 0 && *used + (size_t)info.size <= capacity) {
+    if (info.presentationTimeUs != (int64_t)(*used / frame) * 20000) *steady = 0;
+    memcpy(out + *used, data + info.offset, (size_t)info.size);
+    *used += (size_t)info.size;
+  }
+  AMediaCodec_releaseOutputBuffer(codec, (size_t)index, 0);
+  return (info.flags & FLAG_END_OF_STREAM) != 0;
+}
+
+// `in`, a chunk at a time, through a codec of AMR NB; `status` tells what configure, start and stop answer.
+static size_t amr_pass(AMediaCodec* codec, uint32_t flags, const uint8_t* in, size_t length, size_t chunk, size_t frame_in, uint8_t* out,
+                       size_t capacity, size_t frame_out, int* status, int* steady) {
+  AMediaFormat* format = AMediaFormat_new();
+  AMediaFormat_setString(format, AMEDIAFORMAT_KEY_MIME, "audio/3gpp");
+  AMediaFormat_setInt32(format, "sample-rate", 8000);
+  AMediaFormat_setInt32(format, "channel-count", 1);
+  AMediaFormat_setInt32(format, "bitrate", 12200);
+  status[0] = AMediaCodec_configure(codec, format, NULL, NULL, flags);
+  status[1] = AMediaCodec_start(codec);
+  AMediaFormat_delete(format);
+  size_t used = 0, fed = 0;
+  int ended = 0;
+  if (status[0] == 0 && status[1] == 0) {
+    while (!amr_drain(codec, out, capacity, &used, frame_out, steady)) {
+      if (ended) continue;
+      long index = AMediaCodec_dequeueInputBuffer(codec, 0);
+      if (index < 0) continue;
+      size_t room = 0;
+      uint8_t* buffer = AMediaCodec_getInputBuffer(codec, (size_t)index, &room);
+      size_t size = length - fed < chunk ? length - fed : chunk;
+      memcpy(buffer, in + fed, size);
+      ended = size == 0;
+      AMediaCodec_queueInputBuffer(codec, (size_t)index, 0, size, fed / frame_in * 20000, ended ? FLAG_END_OF_STREAM : 0);
+      fed += size;
+    }
+  }
+  status[2] = AMediaCodec_stop(codec);
+  return used;
+}
+
+static void amr(void) {
+  static int16_t tone[8000], back[8000 + 160];
+  static uint8_t coded[4096];
+  // A sine of 440 Hz by the recurrence of its samples: 2 cos(2 pi 440 / 8000).
+  double before = 0, now = 8192 * 0.33873792024529137;
+  for (int i = 0; i < 8000; ++i) {
+    tone[i] = (int16_t)before;
+    double next = 1.8817615379084509 * now - before;
+    before = now;
+    now = next;
+  }
+  AMediaCodec* encoder = AMediaCodec_createEncoderByType("audio/3gpp");
+  AMediaCodec* decoder = AMediaCodec_createDecoderByType("audio/3gpp");
+  if (!encoder || !decoder) {
+    LOG("AMR : encodeur %d, décodeur %d", encoder != NULL, decoder != NULL);
+    return;
+  }
+  char *encoder_name = NULL, *decoder_name = NULL;
+  AMediaCodec_getName(encoder, &encoder_name);
+  AMediaCodec_getName(decoder, &decoder_name);
+  int in[3], out[3], steady = 1;
+  size_t bytes = amr_pass(encoder, 1 /* CONFIGURE_FLAG_ENCODE */, (const uint8_t*)tone, sizeof tone, 640, 320, coded, sizeof coded, 32, in, &steady);
+  size_t pcm = amr_pass(decoder, 0, coded, bytes, 32, 32, (uint8_t*)back, sizeof back, 320, out, &steady) / 2;
+  int crossings = 0;
+  for (size_t i = 1024; i < 1024 + 6144 && i < pcm; ++i) crossings += (back[i - 1] < 0) != (back[i] < 0);
+  LOG("AMR : %s, états %d %d %d, %d trames, %d octets, type %d, temps réguliers %d ; %s, états %d %d %d, %d échantillons, %d passages par zéro en 6144 ; "
+      "encodeur AMR WB %d",
+      encoder_name, in[0], in[1], in[2], (int)(bytes / 32), (int)bytes, coded[0] >> 3 & 15, steady, decoder_name, out[0], out[1], out[2], (int)pcm,
+      crossings, AMediaCodec_createEncoderByType("audio/amr-wb") != NULL);
+  AMediaCodec_releaseName(encoder, encoder_name);
+  AMediaCodec_releaseName(decoder, decoder_name);
+  AMediaCodec_delete(encoder);
+  AMediaCodec_delete(decoder);
+}
+
 static void* run(void* data) {
   ANativeActivity* activity = data;
   pictures(activity->assetManager, "clip.mp4");
@@ -364,6 +449,7 @@ static void* run(void* data) {
   pictures(activity->assetManager, "hevc.mp4");
   pictures(activity->assetManager, "mpeg4.mp4");
   pictures(activity->assetManager, "h263.3gp");
+  amr();
   LOG("fin");
   ANativeActivity_finish(activity);
   return NULL;

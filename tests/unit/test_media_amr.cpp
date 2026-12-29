@@ -1,5 +1,5 @@
 // AMR for MediaExtractor and MediaCodec (framework-bridge/media_amr.h): AMRExtractor, the samr and sawb tracks of
-// MP4 and 3GPP, C2SoftAmrDec, and the same by libmediandk. Nothing here needs Media Foundation.
+// MP4 and 3GPP, C2SoftAmrDec, C2SoftAmrNbEnc, and the same by libmediandk. Nothing here needs Media Foundation.
 //
 // Samples (tests/e2e/data/media), made once with FFmpeg 9.0.2, libopencore-amrnb and libvo-amrwbenc: half a second of
 // a 440 Hz sine of amplitude 4096/32768 ($S is sine=frequency=440:duration=0.5:sample_rate=), and one that ends in
@@ -18,14 +18,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <iterator>
 #include <memory>
 #include <random>
 #include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "framework-bridge/media_amr.h"
+#include "framework-bridge/media_encoder.h"
 #include "media_test.h"
 
 using namespace media_test;
@@ -413,4 +416,314 @@ TEST(media_amr_ndk) {
     CHECK_EQ(d.channels, 1);
     CHECK_EQ(fnv(d.bytes), wide ? kWideSound : kNarrowSound);
   }
+}
+
+// --- the encoder ------------------------------------------------------------------------------------
+
+namespace {
+
+using bridge::media::Encoder;
+using bridge::media::EncoderConfig;
+
+struct Rate {
+  int32_t bitrate;
+  size_t size;       // of a frame, with its header
+  double snr;        // of a voice there and back, in dB: 1 under what is measured (the decoder's filters count as noise)
+};
+constexpr Rate kRates[] = {{4750, 13, 6.2}, {5150, 14, 6.4}, {5900, 16, 6.7},  {6700, 18, 6.8},
+                           {7400, 20, 6.7}, {7950, 21, 6.5}, {10200, 27, 7.2}, {12200, 32, 7.5}};
+
+EncoderConfig encoding(int32_t bitrate) {
+  EncoderConfig c;
+  c.mime = "audio/3gpp";
+  c.bitrate = bitrate;
+  c.sample_rate = 8000;
+  c.channels = 1;
+  return c;
+}
+
+std::unique_ptr<Encoder> encoder(const EncoderConfig& config) {
+  std::string error;
+  auto e = Encoder::create(config, &error);
+  if (!e) throw test::Failure("encodeur refusé : " + error);
+  return e;
+}
+
+Bytes bytes_of(const std::vector<int16_t>& pcm) {
+  Bytes b;
+  for (const int16_t v : pcm) b.push_back(uint8_t(v)), b.push_back(uint8_t(uint16_t(v) >> 8));
+  return b;
+}
+
+// Something like a vowel: a pitch that moves, its harmonics under two formants, and syllables.
+std::vector<int16_t> voice(size_t samples) {
+  std::vector<int16_t> pcm(samples);
+  double phase = 0;
+  for (size_t i = 0; i < samples; ++i) {
+    const double t = double(i) / 8000, pitch = 130 + 20 * std::sin(6.2832 * 1.5 * t);
+    phase += 6.283185307 * pitch / 8000;
+    double v = 0;
+    for (int h = 1; h * pitch < 3400; ++h) {
+      const double f = h * pitch, a = std::exp(-std::pow((f - 550) / 250, 2)) + 0.4 * std::exp(-std::pow((f - 1500) / 300, 2)) + 0.02;
+      v += a * std::sin(h * phase);
+    }
+    pcm[i] = int16_t(std::lround(5000 * v * (0.55 + 0.45 * std::sin(6.2832 * 3 * t))));
+  }
+  return pcm;
+}
+
+Bytes encoded(const std::deque<DecodedBuffer>& out) {
+  Bytes b;
+  for (const DecodedBuffer& d : out) b.insert(b.end(), d.data.begin(), d.data.end());
+  return b;
+}
+
+// The best signal to noise ratio over the delays a codec can have.
+double snr_of(const std::vector<int16_t>& original, const std::vector<int16_t>& heard) {
+  double best = -99;
+  for (size_t late = 0; late <= 80; ++late) {
+    double signal = 0, noise = 0;
+    for (size_t i = 800; i < original.size() && i + late < heard.size(); ++i) {
+      const double s = original[i], d = double(heard[i + late]) - s;
+      signal += s * s, noise += d * d;
+    }
+    best = std::max(best, 10 * std::log10(signal / std::max(noise, 1.0)));
+  }
+  return best;
+}
+
+}  // namespace
+
+// Every bitrate, there and back.
+TEST(media_amr_encoder_rates) {
+  const std::vector<int16_t> original = voice(16000);
+  std::vector<int16_t> sine(16000);
+  for (size_t i = 0; i < sine.size(); ++i) sine[i] = int16_t(std::lround(8000 * std::sin(6.283185307 * 440 * double(i) / 8000)));
+  for (size_t mode = 0; mode < std::size(kRates); ++mode) {
+    const Rate& rate = kRates[mode];
+    std::string error;
+    double snr = 0, amplitude = 0;
+    for (const std::vector<int16_t>* pcm : {&original, static_cast<const std::vector<int16_t>*>(&sine)}) {
+      std::deque<DecodedBuffer> out;
+      auto e = encoder(encoding(rate.bitrate));
+      CHECK(e->queue(bytes_of(*pcm), 0, kFlagEndOfStream, out, &error));
+      const Bytes stream = encoded(out);
+      CHECK_EQ(stream.size(), 100 * rate.size);
+      for (size_t at = 0; at < stream.size(); at += rate.size) CHECK_EQ(int(stream[at]), int(mode << 3 | 4));
+      // As a file too.
+      const Decoded d = play_file(kNarrowMagic + stream);
+      CHECK(d.ok);
+      CHECK_EQ(d.pcm.size(), pcm->size());
+      if (pcm == &original) snr = snr_of(original, d.pcm);
+      else amplitude = fit_sine(d.pcm, 8000, 1, 0, 1600, 14400).amplitude;
+    }
+    std::printf("  %d bit/s : voix %.1f dB, sinus %.0f sur 8000\n", rate.bitrate, snr, amplitude);
+    CHECK(snr > rate.snr);
+    CHECK(std::fabs(amplitude - 8000) < 1200);
+  }
+}
+
+// FFmpeg's libopencore_amrnb gives the same frames for the same sound (sine440-s16.wav: its first quarter of a second).
+TEST(media_amr_encoder_same_as_ffmpeg) {
+  const Bytes wav = read_file("sine440-s16.wav"), amr = read_file("sine440-amrnb.amr");
+  const size_t data = find_box(wav, "data") + 12;
+  std::deque<DecodedBuffer> out;
+  CHECK(encoder(encoding(12200))->queue(std::span(wav).subspan(data, 12 * 320), 0, 0, out, nullptr));
+  const Bytes ours = encoded(out);
+  CHECK_EQ(ours.size(), size_t(12 * 32));
+  CHECK(std::equal(ours.begin(), ours.end(), amr.begin() + 6));
+}
+
+TEST(media_amr_encoder_buffers) {
+  std::string error;
+  const Bytes pcm = bytes_of(voice(4000));
+  std::deque<DecodedBuffer> whole;
+  CHECK(encoder(encoding(7950))->queue(pcm, 5000, kFlagEndOfStream, whole, &error));
+  CHECK_EQ(whole.size(), size_t(2));
+  CHECK(whole[0].format_change);
+  const auto& f = whole[0].format;
+  CHECK_EQ(f.encoded_mime, std::string("audio/3gpp"));
+  CHECK_EQ(f.sample_rate, 8000);
+  CHECK_EQ(f.channels, 1);
+  CHECK_EQ(f.bitrate, 7950);
+  const Format format = bridge::media::encoded_format(f);
+  for (const char* key : {"profile", "bitrate-mode", "csd-0"}) CHECK(format.find(key) == nullptr);
+  CHECK_EQ(whole[1].pts_us, int64_t(5000));
+  CHECK(whole[1].eos);
+  CHECK_EQ(whole[1].data.size(), size_t(25 * 21));
+
+  // The same bytes whatever the pieces; a buffer for each input that completes a frame, at the time of its first sample,
+  // counted from the first input that gave one.
+  auto e = encoder(encoding(7950));
+  for (int turn = 0; turn < 2; ++turn) {
+    std::deque<DecodedBuffer> out;
+    size_t at = 0;
+    CHECK(e->queue(std::span(pcm).first(100), 777, 0, out, &error));
+    CHECK(out.empty());
+    at = 100;
+    int64_t samples = 0;
+    for (int64_t time = 40000; at < pcm.size(); time += 999) {
+      const size_t n = std::min<size_t>(2048, pcm.size() - at), before = out.size();
+      CHECK(e->queue(std::span(pcm).subspan(at, n), time, 0, out, &error));
+      at += n;
+      const auto done = int64_t(at / 320 * 160);
+      if (done > samples) {
+        CHECK_EQ(out.size(), before + (before == 0 && turn == 0 ? 2 : 1));  // the format is told once
+        CHECK_EQ(out.back().pts_us, 40000 + samples * 125);
+        CHECK_EQ(out.back().data.size(), size_t((done - samples) / 160 * 21));
+        CHECK(!out.back().eos);
+      } else {
+        CHECK_EQ(out.size(), before);
+      }
+      samples = done;
+    }
+    CHECK(e->queue({}, 123456, kFlagEndOfStream, out, &error));
+    CHECK(out.back().eos);
+    CHECK(out.back().data.empty());
+    CHECK_EQ(out.back().pts_us, int64_t(123456));
+    CHECK(encoded(out) == whole[1].data);
+    // Nothing after the end, until a flush: everything starts again.
+    const size_t before = out.size();
+    CHECK(e->queue(pcm, 0, 0, out, &error));
+    CHECK_EQ(out.size(), before);
+    e->flush();
+  }
+
+  // A last frame that is cut is filled with silence; an end without a sound is an empty buffer.
+  std::deque<DecodedBuffer> out;
+  CHECK(e->queue(std::span(pcm).first(322), 9000, kFlagEndOfStream, out, &error));
+  CHECK_EQ(out.size(), size_t(1));
+  CHECK_EQ(out[0].data.size(), size_t(42));
+  CHECK_EQ(out[0].pts_us, int64_t(9000));
+  e->flush();
+  out.clear();
+  CHECK(e->queue({}, 42, kFlagEndOfStream, out, &error));
+  CHECK_EQ(out.size(), size_t(1));
+  CHECK(out[0].eos && out[0].data.empty());
+
+  // Float samples: the same sound.
+  EncoderConfig c = encoding(7950);
+  c.pcm_encoding = 4;
+  CHECK_EQ(bridge::media::encoder_input_size(c), 16384);
+  Bytes floats;
+  for (size_t i = 0; i < pcm.size(); i += 2) {
+    const float v = float(int16_t(pcm[i] | pcm[i + 1] << 8)) / 32768;
+    const auto* b = reinterpret_cast<const uint8_t*>(&v);
+    floats.insert(floats.end(), b, b + 4);
+  }
+  out.clear();
+  CHECK(encoder(c)->queue(floats, 0, kFlagEndOfStream, out, &error));
+  CHECK(encoded(out) == whole[1].data);
+}
+
+TEST(media_amr_encoder_config) {
+  using bridge::media::encoder_available;
+  std::string error;
+  CHECK(encoder_available("audio/3gpp"));  // with or without Media Foundation
+  CHECK(!encoder_available("audio/amr-wb", &error));
+  CHECK(!error.empty());
+  CHECK(Encoder::create([] { auto c = encoding(12650); c.mime = "audio/amr-wb"; c.sample_rate = 16000; return c; }(), &error) == nullptr);
+  const bridge::media::EncoderLimits limits = bridge::media::encoder_limits("audio/3gpp");
+  CHECK_EQ(limits.sample_rates, std::vector<int32_t>{8000});
+  CHECK_EQ(limits.channel_counts, std::vector<int32_t>{1});
+  CHECK_EQ(limits.min_bitrate, 4750);
+  CHECK_EQ(limits.max_bitrate, 12200);
+  CHECK_EQ(bridge::media::encoder_input_size(encoding(4750)), 8192);
+  for (const auto& [rate, channels] : {std::pair{16000, 1}, {8000, 2}, {44100, 1}, {0, 0}}) {
+    EncoderConfig c = encoding(12200);
+    c.sample_rate = rate, c.channels = channels;
+    error.clear();
+    CHECK(Encoder::create(c, &error) == nullptr);
+    CHECK(!error.empty());
+  }
+  // A bitrate out of the range is brought back into it; one between two of the eight gives 7950, whatever it is.
+  for (const auto& [asked, told, size] : {std::tuple{1, 4750, 13}, {64000, 12200, 32}, {12000, 12000, 21}, {5000, 5000, 21}}) {
+    auto e = encoder(encoding(asked));
+    CHECK_EQ(e->initial_format().bitrate, told);
+    std::deque<DecodedBuffer> out;
+    CHECK(e->queue(Bytes(320), 0, 0, out, nullptr));
+    CHECK_EQ(encoded(out).size(), size_t(size));
+  }
+  // An AAC profile says nothing to it.
+  bridge::media::EncoderRequest r;
+  r.numbers = {{"sample-rate", 8000}, {"channel-count", 1}, {"bitrate", 12200}, {"aac-profile", 5}};
+  CHECK(bridge::media::encoder_config("audio/3gpp", r, nullptr).has_value());
+  r.numbers.erase("bitrate");
+  CHECK(!bridge::media::encoder_config("audio/3gpp", r, &error).has_value());
+}
+
+// Noise at full scale, square waves, single samples: whole frames, that the decoder takes.
+TEST(media_amr_encoder_hostile) {
+  std::mt19937 random(475);
+  for (const Rate& rate : kRates) {
+    auto e = encoder(encoding(rate.bitrate));
+    auto d = decoder(false);
+    std::deque<DecodedBuffer> out, heard;
+    for (int round = 0; round < 40; ++round) {
+      Bytes pcm(random() % 5000);
+      const int kind = round % 4;
+      for (size_t i = 0; i + 1 < pcm.size(); i += 2) {
+        const int v = kind == 0 ? int(random()) : kind == 1 ? (i / 40 % 2 ? 32767 : -32768) : kind == 2 ? -32768 : i % 320 == 0 ? 32767 : 0;
+        pcm[i] = uint8_t(v), pcm[i + 1] = uint8_t(v >> 8);
+      }
+      if (pcm.size() % 2) pcm.pop_back();
+      CHECK(e->queue(pcm, round, 0, out, nullptr));
+    }
+    const Bytes stream = encoded(out);
+    CHECK(stream.size() % rate.size == 0);
+    CHECK(d->queue(stream, 0, 0, heard, nullptr));
+  }
+}
+
+TEST(media_amr_encoder_ndk) {
+  NdkProcess process;
+  void* const none = nullptr;
+  CHECK(ndk<void*>("AMediaCodec_createEncoderByType", "audio/amr-wb") == nullptr);
+  void* codec = ndk<void*>("AMediaCodec_createEncoderByType", "audio/3gpp");
+  CHECK(codec != nullptr);
+  void* format = ndk<void*>("AMediaFormat_new");
+  ndk<void>("AMediaFormat_setString", format, "mime", "audio/3gpp");
+  ndk<void>("AMediaFormat_setInt32", format, "sample-rate", int32_t(8000));
+  ndk<void>("AMediaFormat_setInt32", format, "channel-count", int32_t(1));
+  ndk<void>("AMediaFormat_setInt32", format, "bitrate", int32_t(12200));
+  CHECK_EQ(ndk<int32_t>("AMediaCodec_configure", codec, format, none, none, uint32_t(1)), 0);
+  CHECK_EQ(ndk<int32_t>("AMediaCodec_start", codec), 0);
+  const std::vector<int16_t> original = voice(8000);
+  const Bytes pcm = bytes_of(original);
+  Bytes stream;
+  size_t at = 0;
+  bool fed = false, ended = false;
+  int32_t told = 0;
+  for (int round = 0; round < 10000 && !ended; ++round) {
+    const int64_t in = fed ? -1 : ndk<int64_t>("AMediaCodec_dequeueInputBuffer", codec, int64_t(0));
+    if (in >= 0) {
+      size_t capacity = 0;
+      uint8_t* to = ndk<uint8_t*>("AMediaCodec_getInputBuffer", codec, size_t(in), &capacity);
+      CHECK_EQ(capacity, size_t(8192));
+      const size_t n = std::min<size_t>(3000, pcm.size() - at);
+      std::copy_n(pcm.begin() + long(at), n, to);
+      fed = n == 0;
+      CHECK_EQ(ndk<int32_t>("AMediaCodec_queueInputBuffer", codec, size_t(in), int64_t(0), n, uint64_t(at / 16 * 1000), uint32_t(fed ? kFlagEndOfStream : 0)), 0);
+      at += n;
+    }
+    NdkBufferInfo info{};
+    const int64_t index = ndk<int64_t>("AMediaCodec_dequeueOutputBuffer", codec, &info, int64_t(0));
+    if (index == -2) {
+      void* f = ndk<void*>("AMediaCodec_getOutputFormat", codec);
+      told = ndk_int(f, "bitrate");
+      ndk<int32_t>("AMediaFormat_delete", f);
+    } else if (index >= 0) {
+      const uint8_t* data = ndk<uint8_t*>("AMediaCodec_getOutputBuffer", codec, size_t(index), static_cast<size_t*>(nullptr));
+      stream.insert(stream.end(), data + info.offset, data + info.offset + info.size);
+      ended = info.flags & kFlagEndOfStream;
+      CHECK_EQ(ndk<int32_t>("AMediaCodec_releaseOutputBuffer", codec, size_t(index), false), 0);
+    }
+  }
+  CHECK(ended);
+  CHECK_EQ(told, 12200);
+  CHECK_EQ(stream.size(), size_t(50 * 32));
+  ndk<int32_t>("AMediaCodec_delete", codec);
+  ndk<int32_t>("AMediaFormat_delete", format);
+  process.write("voix.amr", kNarrowMagic + stream);
+  CHECK(snr_of(original, ndk_play("voix.amr").pcm) > 7);
 }

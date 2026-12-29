@@ -24,7 +24,7 @@
 //
 // - getOutputImage: the picture of an output buffer, its three planes in the buffer itself (MediaImage2).
 //
-// - The encoders of media_encoder.h (AAC, H.264, HEVC), under the same conduct: configure's demands and
+// - The encoders of media_encoder.h (AMR NB, AAC, H.264, HEVC), under the same conduct: configure's demands and
 //   refusals are CCodec's, getInputImage gives the planes of an input buffer, setParameters takes the bitrate
 //   and the demand of a key frame. An encoder's input surface (video_input.h: createInputSurface,
 //   createPersistentInputSurface, setInputSurface, signalEndOfInputStream) feeds it from a thread of its own.
@@ -832,6 +832,7 @@ void put_encoder_details(Runtime& rt, Handle details, const media::CodecDescript
     while (std::find(limits.channel_counts.begin(), limits.channel_counts.end(), channels + 1) != limits.channel_counts.end()) ++channels;
     put_string(rt, details, "max-channel-count", std::to_string(channels));
     put_string(rt, details, "sample-rate-ranges", rates);
+    if (mime == "audio/3gpp") put_string(rt, details, "feature-bitrate-modes", "CBR");
     return;
   }
   const bool hevc = mime == "video/hevc";
@@ -858,7 +859,9 @@ Handle capabilities(Runtime& rt, const media::CodecDescription& d) {
   const VideoLimits* video = audio ? nullptr : &video_limits(d.mime);
   const bool encoder = media::is_encoder(d);
   std::vector<ProfileLevel> levels;
-  if (encoder && audio) levels = {{2, 0}};  // AACObjectLC
+  if (encoder && audio) {
+    if (!amr_nb) levels = {{2, 0}};  // AACObjectLC
+  }
   // Main, HEVCMainTierLevel51; C2SoftAvcEnc's profiles, AVCLevel41.
   else if (encoder && std::strcmp(d.mime, "video/hevc") == 0) levels = {{1, 0x10000}};
   else if (encoder) levels = {{0x10000, 0x1000}, {1, 0x1000}, {2, 0x1000}};
@@ -956,7 +959,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     int64_t old = swap_context(rt, a.h(0), codecs().add(std::move(c)));
     if (old != 0) codecs().remove(old);
     return 0;
-  }, rt::ApiStatus::kPartial, "décodeurs AMR, FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1, HEVC, MPEG-4 et H.263, et AAC et H.264 sur Media Foundation ; encodeurs AAC LC, H.264 et HEVC de Media Foundation");
+  }, rt::ApiStatus::kPartial, "décodeurs AMR, FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1, HEVC, MPEG-4 et H.263, et AAC et H.264 sur Media Foundation ; encodeurs AMR NB, et AAC LC, H.264 et HEVC de Media Foundation");
   r.bind(mc, "native_release", "()V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     release(rt, a.h(0));
     return 0;
@@ -1373,7 +1376,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
   r.bind(list, "native_init", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(list, "native_getCodecCount", "()I", [](Runtime&, NativeArgs&) -> uint64_t {
     return rt::ret_int(int32_t(available_codecs().size()));
-  }, rt::ApiStatus::kPartial, "décodeurs AMR, FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1, HEVC, MPEG-4 et H.263, et AAC et H.264 quand Media Foundation les a ; encodeurs AAC, H.264 et HEVC quand elle les a");
+  }, rt::ApiStatus::kPartial, "décodeurs AMR, FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1, HEVC, MPEG-4 et H.263, et AAC et H.264 quand Media Foundation les a ; encodeurs AMR NB, et AAC, H.264 et HEVC quand elle les a");
   r.bind(list, "getCodecName", "(I)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     return rt::ret_obj(rt.new_string_utf8(codec_at(rt, a.i32(0)).name));
   });

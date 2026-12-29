@@ -1,13 +1,14 @@
 #pragma once
 // The recorder behind android.media.MediaRecorder: StagefrightRecorder, AudioSource, MediaCodecSource and the limits of
-// MPEG4Writer and AACWriter at android-17.0.0_r1, on the encoders of media_encoder.h, the writer of media_muxer.h, the
-// microphone of audio_capture.h and the input surface of video_input.h. Without the runtime: the natives are in
-// framework_media_recorder.cpp.
+// MPEG4Writer, AACWriter and AMRWriter at android-17.0.0_r1, on the encoders of media_encoder.h, the writer of
+// media_muxer.h, the microphone of audio_capture.h and the input surface of video_input.h. Without the runtime: the
+// natives are in framework_media_recorder.cpp.
 //
-// - A file: MP4 or 3GPP (AAC, H.264, HEVC), or ADTS (AAC alone). AMR, HE-AAC, AAC ELD, Opus, WebM, Ogg and MPEG-2 TS have
-//   no encoder or writer here: the recording is refused when it is prepared, as on a device without them.
+// - A file: MP4 or 3GPP (AMR NB, AAC, H.264, HEVC), ADTS (AAC alone) or AMR (AMR NB alone). The defaults of
+//   MediaRecorder are AMR NB at 12200 bits/s in 3GPP. AMR WB, HE-AAC, AAC ELD, Opus, WebM, Ogg and MPEG-2 TS have no
+//   encoder or writer here: the recording is refused when it is prepared, as on a device without them.
 // - The sound: its first 300 ms fade in; its times go by the samples received. A sampling rate the encoder does not have
-//   becomes the next one it has. What the microphone lost becomes silence.
+//   becomes the next one it has, or its last. What the microphone lost becomes silence.
 // - The pictures: those of the input surface, from 100 ms after the start on.
 // - A pause takes its time away from both, less 30 ms.
 #include <cstdint>
@@ -31,7 +32,7 @@ constexpr int32_t kRecorderOk = 0, kRecorderUnknownError = INT32_MIN, kRecorderP
                   kRecorderBadValue = -22, kRecorderInvalidOperation = -38;
 
 // MediaRecorder.OutputFormat, AudioEncoder and VideoEncoder.
-constexpr int32_t kRecordThreeGpp = 1, kRecordMpeg4 = 2, kRecordAacAdts = 6, kRecordFormatEnd = 12;
+constexpr int32_t kRecordThreeGpp = 1, kRecordMpeg4 = 2, kRecordAmrNbFile = 3, kRecordAacAdts = 6, kRecordFormatEnd = 12;
 constexpr int32_t kRecordAmrNb = 1, kRecordAac = 3, kRecordAudioEncoderEnd = 8;
 constexpr int32_t kRecordH264 = 2, kRecordHevc = 5, kRecordVideoEncoderEnd = 10;
 

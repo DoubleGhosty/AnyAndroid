@@ -1,5 +1,7 @@
-// MediaCodec's encoders on Media Foundation (media_encoder.h).
+// The list of the encoders behind MediaCodec, and those of Media Foundation (media_encoder.h).
 #include "framework-bridge/media_encoder.h"
+
+#include "framework-bridge/media_amr.h"
 
 #include <algorithm>
 #include <array>
@@ -32,6 +34,7 @@ const std::vector<CodecDescription>& encoder_descriptions() {
   // The names and aliases of media_codecs_google_c2_audio.xml and media_codecs_google_c2_video.xml.
   static const std::vector<CodecDescription> list = {
       {"c2.android.aac.encoder", "OMX.google.aac.encoder", "audio/mp4a-latm"},
+      {"c2.android.amrnb.encoder", "OMX.google.amrnb.encoder", "audio/3gpp"},
       {"c2.android.avc.encoder", "OMX.google.h264.encoder", "video/avc"},
       {"c2.android.hevc.encoder", nullptr, "video/hevc"},
   };
@@ -49,7 +52,7 @@ Format encoded_format(const OutputFormat& f) {
   if (f.audio) {
     out.set_int32("sample-rate", f.sample_rate);
     out.set_int32("channel-count", f.channels);
-    out.set_int32("profile", 2);  // AACObjectLC
+    if (f.encoded_mime == "audio/mp4a-latm") out.set_int32("profile", 2);  // AACObjectLC
   } else {
     out.set_int32("width", f.width);
     out.set_int32("height", f.height);
@@ -62,7 +65,7 @@ Format encoded_format(const OutputFormat& f) {
   }
   out.set_int32("bitrate", f.bitrate);
   out.set_int32("max-bitrate", f.bitrate);
-  out.set_int32("bitrate-mode", f.bitrate_mode);
+  if (f.encoded_mime != "audio/3gpp") out.set_int32("bitrate-mode", f.bitrate_mode);  // C2SoftAmrNbEnc has none
   if (!f.csd0.empty()) out.set_buffer("csd-0", f.csd0);
   if (!f.csd1.empty()) out.set_buffer("csd-1", f.csd1);
   return out;
@@ -111,6 +114,7 @@ std::optional<EncoderConfig> encoder_config(const std::string& mime, const Encod
     c.channels = request.int32("channel-count");
     if (request.has("pcm-encoding")) c.pcm_encoding = request.int32("pcm-encoding");
     if (c.pcm_encoding < 2 || c.pcm_encoding > 4) return refused("échantillons PCM de codage " + std::to_string(c.pcm_encoding));
+    if (mime != "audio/mp4a-latm") return c;
     // AACObjectLC (2) or none: C2SoftAacEnc has the others, this encoder does not.
     const int32_t profile = request.has("aac-profile") ? request.int32("aac-profile") : request.has("profile") ? request.int32("profile") : 0;
     if (profile != 0 && profile != 2) return refused("profil AAC " + std::to_string(profile) + " : l'encodeur n'a qu'AAC LC");
@@ -145,10 +149,32 @@ std::optional<EncoderConfig> encoder_config(const std::string& mime, const Encod
 int32_t encoder_input_size(const EncoderConfig& config) {
   if (config.mime.rfind("audio/", 0) == 0) {
     // CCodecBufferChannel converts the samples: its buffers are as much larger.
+    if (config.mime == "audio/3gpp") return 8192 * (config.pcm_encoding == 4 ? 2 : 1);
     return 1024 * (config.pcm_encoding == 4 ? 4 : 2) * std::clamp(config.channels, 1, 8);
   }
   const int64_t w = std::clamp(config.width, 0, 8192), h = std::clamp(config.height, 0, 8192);
   return int32_t(w * h + (w + 1) / 2 * ((h + 1) / 2) * 2);
+}
+
+void append_pcm16(std::vector<uint8_t>& pcm, std::span<const uint8_t> data, int32_t pcm_encoding) {
+  if (pcm_encoding == 2) {
+    pcm.insert(pcm.end(), data.begin(), data.end());
+    return;
+  }
+  const size_t size = pcm_encoding == 4 ? 4 : 1;
+  for (size_t i = 0; i + size <= data.size(); i += size) {
+    int32_t v = 0;
+    if (size == 1) {
+      v = (int32_t(data[i]) - 128) * 256;
+    } else {
+      float f;
+      std::memcpy(&f, &data[i], 4);
+      v = std::isnan(f) ? 0 : int32_t(std::lround(std::clamp(f, -1.0f, 1.0f) * 32768.0f));
+      v = std::min(v, 32767);
+    }
+    pcm.push_back(uint8_t(v & 0xFF));
+    pcm.push_back(uint8_t((v >> 8) & 0xFF));
+  }
 }
 
 #ifdef _WIN32
@@ -405,7 +431,7 @@ class AacEncoder final : public Encoder {
       last_end_us_ = pts_us + int64_t(data.size() / sample_size()) * 1000000 / config_.channels / config_.sample_rate;
     }
     fed_ = fed_ || !data.empty();
-    append(data);
+    append_pcm16(pcm_, data, config_.pcm_encoding);
     const size_t frame = size_t(kAacFrame) * 2 * size_t(config_.channels);
     std::vector<Session::Unit> units;
     size_t at = 0;
@@ -458,28 +484,6 @@ class AacEncoder final : public Encoder {
 
  private:
   size_t sample_size() const { return config_.pcm_encoding == 4 ? 4 : config_.pcm_encoding == 3 ? 1 : 2; }
-
-  // The application's samples, as 16-bit ones (AudioConverter; memcpy_to_i16_from_float).
-  void append(std::span<const uint8_t> data) {
-    if (config_.pcm_encoding == 2) {
-      pcm_.insert(pcm_.end(), data.begin(), data.end());
-      return;
-    }
-    const size_t size = sample_size();
-    for (size_t i = 0; i + size <= data.size(); i += size) {
-      int32_t v = 0;
-      if (size == 1) {
-        v = (int32_t(data[i]) - 128) * 256;
-      } else {
-        float f;
-        std::memcpy(&f, &data[i], 4);
-        v = std::isnan(f) ? 0 : int32_t(std::lround(std::clamp(f, -1.0f, 1.0f) * 32768.0f));
-        v = std::min(v, 32767);
-      }
-      pcm_.push_back(uint8_t(v & 0xFF));
-      pcm_.push_back(uint8_t((v >> 8) & 0xFF));
-    }
-  }
 
   bool open(std::string* error) {
     const GiveBackMmx give_back;
@@ -1003,6 +1007,7 @@ bool try_encoder(const std::string& mime, std::string* error) {
 
 const EncoderLimits& encoder_limits(const std::string& mime) {
   static const EncoderLimits none;
+  if (mime == "audio/3gpp") return amr_encoder_limits();
   if (mime == "audio/mp4a-latm") {
     static const EncoderLimits aac = read_aac_limits();
     return aac;
@@ -1014,6 +1019,7 @@ const EncoderLimits& encoder_limits(const std::string& mime) {
 }
 
 bool encoder_available(const std::string& mime, std::string* why) {
+  if (mime == "audio/3gpp") return true;
   static std::mutex lock;
   static std::map<std::string, std::pair<bool, std::string>> cache;
   std::lock_guard<std::mutex> guard(lock);
@@ -1028,6 +1034,7 @@ bool encoder_available(const std::string& mime, std::string* why) {
 }
 
 std::unique_ptr<Encoder> Encoder::create(const EncoderConfig& config, std::string* error) {
+  if (config.mime == "audio/3gpp") return create_amr_encoder(config, error);
   if (config.mime == "audio/mp4a-latm") {
     auto encoder = std::make_unique<AacEncoder>(config);
     if (encoder->init(error)) return encoder;
@@ -1043,17 +1050,19 @@ std::unique_ptr<Encoder> Encoder::create(const EncoderConfig& config, std::strin
 
 #else  // !_WIN32
 
-const EncoderLimits& encoder_limits(const std::string&) {
+const EncoderLimits& encoder_limits(const std::string& mime) {
   static const EncoderLimits none;
-  return none;
+  return mime == "audio/3gpp" ? amr_encoder_limits() : none;
 }
 
-bool encoder_available(const std::string&, std::string* why) {
+bool encoder_available(const std::string& mime, std::string* why) {
+  if (mime == "audio/3gpp") return true;
   if (why) *why = "pas de Media Foundation hors de Windows";
   return false;
 }
 
-std::unique_ptr<Encoder> Encoder::create(const EncoderConfig&, std::string* error) {
+std::unique_ptr<Encoder> Encoder::create(const EncoderConfig& config, std::string* error) {
+  if (config.mime == "audio/3gpp") return create_amr_encoder(config, error);
   if (error) *error = "pas de Media Foundation hors de Windows";
   return nullptr;
 }

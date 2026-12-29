@@ -14,7 +14,7 @@ enregistreur : format donné : encore IllegalStateException, taille d'image sans
 enregistreur : prepare sans encodeur IllegalStateException, encore IllegalStateException
 enregistreur : prêt : stop IllegalStateException, setMaxDuration IllegalStateException, getMaxAmplitude 0
 enregistreur : rendu : start IllegalStateException, getMaxAmplitude IllegalStateException
-enregistreur : AMR (pas d'encodeur) : start RuntimeException (start failed.), ensuite getMaxAmplitude IllegalStateException ; Opus en WebM : start RuntimeException (start failed.)
+enregistreur : AMR WB (pas d'encodeur) : start RuntimeException (start failed.), ensuite getMaxAmplitude IllegalStateException ; Opus en WebM : start RuntimeException (start failed.)
 enregistreur : caméra (aucune), avec la permission : start RuntimeException (start failed.), micros écoutés 0
 enregistreur : en cours : première amplitude 0, puis à mi-échelle, micros écoutés 1, opération true, micro 15, start IllegalStateException
 processus attaché : com.android.providers.media.module (un autre processus Windows : true)

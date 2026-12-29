@@ -120,13 +120,10 @@ Pcm sound_of(const Bytes& file) {
   if (!x) return pcm;
   for (size_t t = 0; t < x->track_count(); ++t) {
     const Format& f = x->container().tracks[t].format;
-    if (media_test::text(f, "mime") != kAac) continue;
+    if (media_test::text(f, "mime").rfind("audio/", 0) != 0) continue;
     x->select_track(t);
-    CodecConfig config;
-    config.mime = kAac;
-    config.sample_rate = pcm.rate = int32_t(number(f, "sample-rate"));
-    config.channels = pcm.channels = int32_t(number(f, "channel-count"));
-    config.csd0 = buffer(f, "csd-0");
+    const CodecConfig config = config_of(f);
+    pcm.rate = config.sample_rate, pcm.channels = config.channels;
     std::string error;
     auto decoder = Decoder::create(config, &error);
     CHECK(decoder != nullptr);
@@ -234,12 +231,12 @@ TEST(media_recorder_refusals) {
     CHECK(!r);
     CHECK(!error.empty());
   };
-  for (int32_t encoder : {1, 2, 4, 5, 6, 7}) {  // AMR NB, AMR WB, HE-AAC, AAC ELD, Vorbis, Opus
+  for (int32_t encoder : {2, 4, 5, 6, 7}) {  // AMR WB, HE-AAC, AAC ELD, Vorbis, Opus
     RecorderSettings s = sound_settings();
     s.audio_encoder = encoder;
     refused(s);
   }
-  for (int32_t format : {3, 4, 5, 7, 8, 9, 10, 11}) {  // AMR, ADIF, RTP, MPEG-2 TS, WebM, HEIF, Ogg
+  for (int32_t format : {3, 4, 5, 7, 8, 9, 10, 11}) {  // AMR (of AAC), ADIF, RTP, MPEG-2 TS, WebM, HEIF, Ogg
     RecorderSettings s = sound_settings();
     s.output_format = format;
     refused(s);
@@ -252,6 +249,101 @@ TEST(media_recorder_refusals) {
   RecorderSettings s = picture_settings();
   s.output_format = bridge::media::kRecordAacAdts;
   refused(s, true);
+  // An AMR file: narrow band and nothing else; the wide band has no encoder.
+  s.output_format = bridge::media::kRecordAmrNbFile;
+  s.audio_encoder = bridge::media::kRecordAmrNb;
+  refused(s, true);
+  for (int32_t encoder : {1, 2}) {
+    RecorderSettings wide;
+    wide.output_format = 4;
+    wide.audio_encoder = encoder;
+    refused(wide);
+  }
+}
+
+// MediaRecorder as it comes: AMR narrow band in 3GPP.
+TEST(media_recorder_defaults) {
+  microphone("tone 1000 44100 1");
+  auto r = recording(RecorderSettings{});
+  if (!r) return;
+  CHECK_EQ(r->sound_params().sample_rate, 8000u);
+  CHECK_EQ(r->sound_params().channels, 1u);
+  auto file = std::make_shared<File>();
+  Events events;
+  const int64_t start = clock::monotonic_nanos();
+  CHECK(r->start(std::make_unique<Sink>(file), "17", events.function()));
+  CHECK_EQ(r->max_amplitude(), 0);
+  sleep_ms(1000);
+  const int32_t loud = r->max_amplitude();
+  r->pause();
+  const int64_t paused = clock::monotonic_nanos();
+  sleep_ms(900);
+  r->resume();
+  const int64_t resumed = clock::monotonic_nanos();
+  sleep_ms(500);
+  CHECK(r->stop());
+  const double expected = double(clock::monotonic_nanos() - start - (resumed - paused)) / 1e9;
+  CHECK_EQ(events.count(101, 1 << 28 | 1000), 1);
+
+  auto x = media_test::open(file->bytes);
+  CHECK(x && x->track_count() == 1);
+  if (!x) return;
+  CHECK_EQ(media_test::text(x->container().tracks[0].format, "mime"), std::string("audio/3gpp"));
+  CHECK(find_box(file->bytes, "damr") > 0);
+  x->select_track(0);
+  const auto samples = drain(*x);
+  CHECK(!samples.empty() && samples[0].time_us == 0);
+  // 12.2 kbit/s; the samples hold the frames of 2048 bytes of sound, and follow one another by their length.
+  int64_t frames = 0;
+  for (const Got& g : samples) {
+    CHECK(!g.bytes.empty() && g.bytes.size() % 32 == 0 && g.bytes.size() <= 7 * 32 && g.bytes[0] == 0x3c);
+    CHECK(std::abs(g.time_us - frames * 20000) <= 1000);
+    frames += int64_t(g.bytes.size() / 32);
+  }
+  const Pcm pcm = sound_of(file->bytes);
+  CHECK_EQ(pcm.rate, 8000);
+  if (std::abs(pcm.seconds() - expected) > 0.6) std::printf("  durée %.3f s, attendue %.3f s\n", pcm.seconds(), expected);
+  CHECK(std::abs(pcm.seconds() - expected) <= 0.6);
+  const double full = level_of(pcm, 1000, 0.5, 0.9);
+  CHECK(full > 0.05);
+  CHECK(std::abs(double(loud) / 32767 - full) < 0.15 * full + 0.01);
+  CHECK(level_of(pcm, 1730, 0.5, 0.9) < 0.05 * full);
+}
+
+TEST(media_recorder_amr_file) {
+  microphone("tone 1000 44100 1");
+  // The settings of a better recorder, brought back to what the encoder takes; then the limits.
+  RecorderSettings s = sound_settings("audio-param-number-of-channels=2;max-duration=1000");
+  s.output_format = bridge::media::kRecordAmrNbFile;
+  s.audio_encoder = bridge::media::kRecordAmrNb;
+  for (const bool by_size : {false, true}) {
+    if (by_size) {
+      CHECK_EQ(s.set_parameters("max-duration=0;max-filesize=1500;audio-param-encoding-bitrate=1000"), 0);
+    }
+    auto r = recording(s);
+    if (!r) return;
+    CHECK_EQ(r->sound_params().sample_rate, 8000u);
+    CHECK_EQ(r->sound_params().channels, 1u);
+    auto file = std::make_shared<File>();
+    Events events;
+    CHECK(r->start(std::make_unique<Sink>(file), "17", events.function()));
+    CHECK(events.wait(2, by_size ? 801 : 800));
+    CHECK(r->stop());
+    CHECK_EQ(events.list.size(), size_t(1));  // nothing about its track, and no file after it
+    auto x = media_test::open(file->bytes);
+    CHECK(x != nullptr);
+    if (!x) return;
+    CHECK_EQ(x->container().extractor, std::string("AMRExtractor"));
+    const Pcm pcm = sound_of(file->bytes);
+    std::printf("  %zu octets, %.2f s\n", file->bytes.size(), pcm.seconds());
+    if (by_size) {
+      CHECK(file->bytes.size() < 1506 && file->bytes.size() > 1300);  // less than the limit, but for the head
+      CHECK_EQ((file->bytes.size() - 6) % 13, size_t(0));
+    } else {
+      CHECK(pcm.seconds() > 0.8 && pcm.seconds() < 1.2);  // what starts at the limit is not written; the microphone is late
+      CHECK(level_of(pcm, 1000, 0.5, 0.9) > 0.05);
+    }
+  }
 }
 
 TEST(media_recorder_sound) {

@@ -1,0 +1,15 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+processus attaché : com.android.providers.media.module (un autre processus Windows : true)
+application : com.android.providers.media.MediaApplication
+enregistreur : réglages par défaut : première amplitude 0, puis à mi-échelle ; audio/3gpp, 8000 Hz, 1 voie, son de 1000 Hz à mi-échelle, durée tenue ; rejoué jusqu'au bout oui
+enregistreur : fichier .amr, une seconde au plus : tête true, trames de type [7], entières true ; audio/3gpp, 8000 Hz, 1 voie, son de 1000 Hz à mi-échelle, durée tenue ; rejoué jusqu'au bout oui
+enregistreur : fichier .amr à 4750 bit/s, 1100 octets au plus : tenue, tête true, trames de type [0], entières true ; audio/3gpp, 8000 Hz, 1 voie, son de 1000 Hz à mi-échelle, durée tenue ; rejoué jusqu'au bout oui
+enregistreur : fichier AMR WB : start RuntimeException (start failed.)
+boucle principale quittée
