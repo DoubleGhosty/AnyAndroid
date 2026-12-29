@@ -46,6 +46,10 @@ public final class NativeRecordProbe {
   private static void check(Context context) throws Throwable {
     Object audio = Reflect.call(context, "getSystemService", "audio");
     say("avant la permission : " + (active(audio) == null ? "aucun enregistrement" : "un enregistrement"));
+    // The application has tried without it, by both ways.
+    java.io.File refused = new java.io.File((java.io.File) Reflect.call(context, "getFilesDir"), "refus");
+    long patience = android.os.SystemClock.elapsedRealtime() + 60000;
+    while (!refused.exists() && android.os.SystemClock.elapsedRealtime() < patience) Thread.sleep(10);
     ProcessLauncher.permissionFromProbe((String) Reflect.call(context, "getPackageName"), "android.permission.RECORD_AUDIO", true);
     String last = "";
     long end = android.os.SystemClock.elapsedRealtime() + 30000;

@@ -10,9 +10,15 @@ extern int __android_log_print(int prio, const char* tag, const char* fmt, ...);
 extern int pthread_create(long* thread, const void* attr, void* (*fn)(void*), void* arg);
 extern long pthread_self(void);
 extern int usleep(unsigned microseconds);
+extern int creat(const char* path, unsigned mode);
+extern int close(int fd);
+extern int snprintf(char* to, size_t size, const char* fmt, ...);
 #define LOG(...) __android_log_print(4 /* INFO */, "native-record", __VA_ARGS__)
 
-typedef struct ANativeActivity ANativeActivity;
+typedef struct ANativeActivity {
+  void *callbacks, *vm, *env, *clazz;
+  const char* internalDataPath;
+} ANativeActivity;
 
 // What is heard of one channel: its frequency by the zeros it crosses, its peak out of 32768.
 struct heard {
@@ -232,11 +238,14 @@ static uint32_t opensl(int say) {
   return r;
 }
 
+static char refused[512];  // made once both were refused: the permission may come
+
 static void* run(void* unused) {
   AAudioStream* stream;
   AAudioStreamBuilder* builder = input();
   int32_t result = AAudioStreamBuilder_openStream(builder, &stream);
   LOG("sans la permission : AAudio %s, OpenSL ES %u", AAudio_convertResultToText(result), opensl(0));
+  close(creat(refused, 0600));
   for (int i = 0; i < 400 && result != 0; i++) {
     usleep(50000);
     result = AAudioStreamBuilder_openStream(builder, &stream);
@@ -253,6 +262,7 @@ static void* run(void* unused) {
 }
 
 __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActivity* activity, void* state, size_t size) {
+  snprintf(refused, sizeof refused, "%s/refus", activity->internalDataPath);
   long thread;
   pthread_create(&thread, NULL, run, NULL);
 }
