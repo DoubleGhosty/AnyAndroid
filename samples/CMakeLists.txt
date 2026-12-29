@@ -71,6 +71,7 @@ aa_sample(resources-demo)
 aa_sample(net-demo)
 aa_sample(permission-demo)
 aa_sample(location-demo)
+aa_sample(camera-demo)
 aa_sample(webkit-demo)
 # A native library of a sample, <name>.so for lib/<abi>, built by clang and lld for
 # <arch>-linux-android26 without the NDK, against empty stand-ins of the platform libraries it names

@@ -1,0 +1,22 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+caméra : ouverte 0, image true, opération en cours true
+cycle : MainActivity.onPause
+cycle : MainActivity.onStop
+tâche passée en arrière-plan
+caméra : derrière l'écran d'accueil : erreur 3
+caméra : sur l'appareil perdu : CameraAccessException 3 (CAMERA_ERROR (3): The camera device has encountered a serious error)
+caméra : puis : fermée, opération en cours false
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+caméra : de retour : ouverte 0, image true
+caméra : permission retirée : erreur 3
+caméra : puis : fermée
+boucle principale quittée

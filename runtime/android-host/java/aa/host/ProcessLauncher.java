@@ -345,6 +345,8 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
   static void identified() {
     // The application's WebView over WebView2, when it is there (ADR-010).
     aa.host.webkit.WebViewHost.install();
+    // The cameras it opens live in this process, where its surfaces are.
+    CameraClient.install();
   }
 
   @Override

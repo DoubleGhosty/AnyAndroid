@@ -1,0 +1,29 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+caméra : ouverte 0
+caméra : aperçu : prête
+caméra : aperçu : active
+caméra : aperçu : 640x480 vert jaune / rouge bleu, milieu blanc
+caméra : aperçu : dix images, chacune avec son résultat true, dans l'ordre true, suite finie, prête
+caméra : aperçu : session fermée
+caméra : photo : format 256, 1280x720 vert jaune / rouge bleu, milieu blanc
+caméra : photo : Exif : orientation 6, 1280x720, lieu 48.8584 2.2945, datée true, vignette 320x180 vert jaune / rouge bleu, milieu blanc
+caméra : photo : résultat : orientation 90, exposition 2, suite finie
+caméra : rafale : zoom 1.0 : 1280x720 vert jaune / rouge bleu, milieu blanc
+caméra : rafale : zoom 2.0 : 1280x720 vert jaune / rouge bleu, milieu blanc
+caméra : rafale : zoom 4.0 : 1280x720 blanc blanc / blanc blanc, milieu blanc
+caméra : rafale : suite finie, dans l'ordre true
+caméra : taille inconnue : refusée, format RAW : refusé
+caméra : sans surface : IllegalArgumentException (Each request must have at least one Surface target)
+caméra : surface d'une autre session : IllegalArgumentException (CaptureRequest contains unconfigured Input/Output Surface!)
+caméra : modèle manuel : IllegalArgumentException (Camera 0: Template ID 6 is invalid or not supported: Invalid argument (-22))
+caméra : session fermée : IllegalStateException (Session has been closed; further changes are illegal.)
+caméra : lecteur fermé pendant l'aperçu : suite finie
+caméra : fin : fermée
+boucle principale quittée

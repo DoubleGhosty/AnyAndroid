@@ -32,7 +32,9 @@ add_library(aa_bridge STATIC
   framework_region.cpp
   framework_surface.cpp
   framework_surface_texture.cpp
+  camera_exif.cpp
   camera_metadata.cpp
+  framework_camera.cpp
   hardware_buffer.cpp
   egl_image.cpp
   native_image_reader.cpp

@@ -52,6 +52,8 @@ std::optional<Plane> plane_of(const HardwareBuffer& b, int32_t index, uint32_t c
                    p.pixel_stride, p.row_stride};
     case kBufferY8: case kBufferY16: case kBufferRaw16: case kBufferRgba8888: case kBufferRgbx8888: case kBufferRgba1010102:
     case kBufferRgb565: case kBufferRgb888: return index == 0 ? std::optional(whole()) : std::nullopt;
+    // A JPEG: its bytes, one buffer long.
+    case kBufferBlob: return index == 0 && h == 1 ? std::optional(Plane{p.offset, w, 0, 0}) : std::nullopt;
     default: return std::nullopt;
   }
 }

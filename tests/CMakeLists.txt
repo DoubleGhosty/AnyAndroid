@@ -39,6 +39,7 @@ add_executable(aa_unit_tests
   unit/test_media_muxer.cpp
   unit/test_tone_generator.cpp
   unit/test_camera_metadata.cpp
+  unit/test_camera_pictures.cpp
   unit/test_host_camera.cpp
   unit/test_host_location.cpp
   unit/test_host_network.cpp
@@ -1070,6 +1071,72 @@ if(AA_LIBCORE_DIR)
       aa_e2e(process-camera-none CODE 0 GOLDEN process-camera-none.txt UNORDERED "(cycle : |activité au|tâche passée)"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.CameraProbe)
+      # ... with one: what it says of itself, its missing lamp; refused without the permission and behind another screen.
+      aa_e2e(process-camera-service CODE 0 GOLDEN process-camera-service.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.CameraProbe)
+      # Camera2 on a pattern of four colours (CameraCaptureProbe): a preview to a YUV reader and a texture, each image with its
+      # result; a photograph, its Exif and thumbnail read back; a burst and the zoom; what is refused; a reader closed.
+      aa_e2e(process-camera-capture CODE 0 GOLDEN process-camera-capture.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.CameraCaptureProbe)
+      set_tests_properties(e2e-process-camera-service e2e-process-camera-capture PROPERTIES
+        ENVIRONMENT "AA_HOST_CAMERA=pattern back 1280x720")
+      # ... a SurfaceView over the activity: the pattern upright, though the sensor is on its side; mirrored for a front camera.
+      foreach(side back front)
+        set(corners "270,500,#FE0000" "810,500,#00FF01" "270,1500,#0000FF" "810,1500,#FFFF00")
+        set(first "#FE0000")
+        if(side STREQUAL front)
+          set(corners "270,500,#00FF01" "810,500,#FE0000" "270,1500,#FFFF00" "810,1500,#0000FF")
+          set(first "#00FF01")
+        endif()
+        aa_e2e(process-camera-window-${side} CODE 0 MATCH "caméra : aperçu dans la fenêtre"
+          FRAME 1080x1920 "540,28,#1A1B20" ${corners} "540,1000,#FFFFFF" "320,1000,#FFFFFF" "760,1000,#FFFFFF"
+          ARGS exec --input "after-frames 1\nwait-pixel 270 500 ${first} 120000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+               --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.CameraWindowProbe)
+        set_tests_properties(e2e-process-camera-window-${side} PROPERTIES ENVIRONMENT "AA_HOST_CAMERA=pattern ${side} 1280x720")
+      endforeach()
+      aa_e2e(process-camera-window-landscape CODE 0 MATCH "caméra : aperçu dans la fenêtre"
+        FRAME 1920x1080 "480,300,#FE0000" "1440,300,#00FF01" "480,1000,#0000FF" "1440,1000,#FFFF00" "960,600,#FFFFFF"
+        ARGS exec --input "after-frames 1\nwait-pixel 480 300 #FE0000 120000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+             --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe "aa.host.CameraWindowProbe$Landscape")
+      set_tests_properties(e2e-process-camera-window-landscape PROPERTIES ENVIRONMENT "AA_HOST_CAMERA=pattern back 1280x720")
+      # ... a camera lost while it is open (CameraLossProbe): unplugged, taken by another program, refused by Windows; the
+      # application that leaves the screen, whose permission is taken back.
+      foreach(how unplugged busy denied access)
+        set(probe aa.host.CameraLossProbe)
+        set(is_unplugged "unplug=1500")
+        set(is_busy "busy=1")
+        set(is_denied "deny")
+        set(is_access "")
+        if(how STREQUAL access)
+          set(probe "aa.host.CameraLossProbe$Access")
+        endif()
+        aa_e2e(process-camera-${how} CODE 0 GOLDEN process-camera-${how}.txt UNORDERED "(cycle : |activité au|tâche passée)"
+          ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe ${probe})
+        set_tests_properties(e2e-process-camera-${how} PROPERTIES ENVIRONMENT "AA_HOST_CAMERA=pattern ${is_${how}}")
+      endforeach()
+      # ... two applications (CameraPairProbe): camera-demo, installed and started by the first one, takes the camera from it,
+      # keeps it from behind, and gives it back by the death of its process.
+      aa_e2e(process-camera-two-apps CODE 0
+        MATCH "caméra : la première : ouverte 0, image true\n(.*\n)*caméra : la seconde vient devant : déconnectée\n(.*\n)*caméra : la première : fermée\n(.*\n)*caméra : la caméra : prise\n(.*\n)*caméra : de derrière : refusée, erreur\n(.*\n)*caméra : la seconde est tuée, la caméra : disponible\n(.*\n)*caméra : la première, revenue : ouverte 0, image true"
+        ARGS exec --push ${S}/camera-demo.apk=/sdcard/install-me.apk
+             --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/installer-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.installer --probe aa.host.CameraPairProbe)
+      set_tests_properties(e2e-process-camera-two-apps PROPERTIES ENVIRONMENT "AA_HOST_CAMERA=pattern")
+      # ... an application as any other (camera-demo): the dialog of the permission, the preview in the upper half, a tap for a
+      # photograph in the lower one, on its side (its JPEG as the sensor sees it, 640x480 in a view of 1080x887). Three taps:
+      # the window of the dialog, no longer seen but not yet removed, may still take the first one.
+      aa_e2e(process-camera-demo CODE 0 MATCH "appareil photo : aperçu\n(.*\n)*appareil photo : photo"
+        FRAME 1080x1920 "540,28,#1A1B20" "270,300,#FE0000" "810,300,#00FF01" "270,900,#0000FF" "810,900,#FFFF00"
+          "270,1150,#00FF01" "810,1150,#FFFF00" "270,1800,#FE0000" "810,1800,#0000FE"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nwait-pixel 200 992 #4C5E8B 60000\nsettle 1000\ntap 540 992\nwait-pixel 270 900 #0000FF 60000\ntap 540 590\nsleep 1000\ntap 540 590\nsleep 1000\ntap 540 590\nwait-pixel 270 1800 #FE0000 60000\nquit"
+             ${S}/camera-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.camera)
+      set_tests_properties(e2e-process-camera-demo PROPERTIES ENVIRONMENT "AA_HOST_CAMERA=pattern back 1280x720")
       # The routes and the players of the sound (MediaRouterProbe): MediaRouter and MediaRouter2 find the
       # speaker, the one route of the device ("media_router", as MediaRouterService.SystemProvider gives it);
       # AudioManager names it for a media stream and for a call, and tells a listener of the player that

@@ -1,0 +1,28 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+caméra : liste [0], android.hardware.camera true, .any true, .front false, .flash false
+caméra : caractéristiques de la caméra 7 : IllegalArgumentException (Unable to retrieve camera characteristics for unknown device 7: No such file or directory (-2))
+caméra : niveau 0, face 1, capteur tourné de 90°, lampe false
+caméra : capteur Rect(0, 0 - 1280, 720), pixels 1280x720, zoom 4.0, version AnyAndroid
+caméra : capacités [0], exposition [1], mise au point [0], flux [0, 3, 1]
+caméra : cadences [[15, 30], [30, 30]]
+caméra : formats [34, 35, 256], JPEG 9 tailles de 1280x720 à 176x144, YUV 9 tailles de 1280x720 à 176x144, texture 9 tailles de 1280x720 à 176x144
+caméra : 14 combinaisons garanties ; clés : 59 de la caméra, 37 d'une demande, 49 d'un résultat
+caméra : lampe : IllegalArgumentException (Camera "0" does not have a flash unit)
+caméra : au départ : disponible 0
+caméra : sans la permission : SecurityException (Caller "com.anyandroid.samples.platform" (PID n, UID n) cannot open camera "0" without camera permission)
+caméra : avec la permission : accepté
+caméra : prévenue : ouverte 0, prise 0
+caméra : fermeture : disponible 0, fermée
+cycle : MainActivity.onPause
+cycle : MainActivity.onStop
+tâche passée en arrière-plan
+caméra : derrière l'écran d'accueil : CameraAccessException 1 (CAMERA_DISABLED (1): Caller "com.anyandroid.samples.platform" (PID n, UID n) cannot open camera "0" from background (calling UID n))
+caméra : prévenue : erreur 3
+boucle principale quittée

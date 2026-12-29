@@ -24,6 +24,7 @@
 #include "common/text.h"
 #include "elf/elf_loader.h"  // AA_SYSV
 #include "framework-bridge/camera_metadata.h"
+#include "framework-bridge/camera_pictures.h"
 #include "framework-bridge/internal.h"
 #include "framework-bridge/handles.h"
 #include "framework-bridge/media_bridge.h"
@@ -1303,6 +1304,7 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_framework_media_muxer(r);
   register_framework_media_recorder(r);
   register_framework_image_reader(r);
+  register_framework_camera(r);
   register_framework_camera_info(r);
   register_framework_camera_metadata(r);
   register_framework_image_writer(r);
