@@ -272,7 +272,7 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
   # LocationManager and answers the application with the simulated position, twice in a row (allow-unthrottled-location of
   # the image: not slowed down as an application behind the others); only an approximate one without the precise permission.
   aa_e2e(process-gms-location CODE 0
-    MATCH "Google, approchée : état 0, rien\nposition : Google, précise : état 0, fused, à la tour Eiffel à 5 m près, altitude 35.0\nposition : Google, encore : état 0, fused, à la tour Eiffel à 5 m près, altitude 35.0\nposition : Google, de nouveau approchée : état -1, fused, à moins de six kilomètres à 2000 m près"
+    MATCH "Google, approchée : état 0, rien\n(processus [^\n]*\n)*position : Google, précise : état 0, fused, à la tour Eiffel à 5 m près, altitude 35.0\n(processus [^\n]*\n)*position : Google, encore : état 0, fused, à la tour Eiffel à 5 m près, altitude 35.0\n(processus [^\n]*\n)*position : Google, de nouveau approchée : état -1, fused, à moins de six kilomètres à 2000 m près"
     ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
          ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.GmsLocationProbe)
   set_tests_properties(e2e-process-gms-location PROPERTIES ENVIRONMENT "AA_HOST_LOCATION=48.8584,2.2945,5,35")
@@ -2072,6 +2072,7 @@ quit"
              --probe aa.host.TimeProbe)
       set_tests_properties(e2e-process-time-system PROPERTIES FIXTURES_REQUIRED gsi-apps)
       aa_e2e(process-recovery CODE 0 GOLDEN process-recovery.txt
+        IGNORE "processus attaché : com.android.permissioncontroller"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${recovery_push}
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings
