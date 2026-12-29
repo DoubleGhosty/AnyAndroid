@@ -261,6 +261,7 @@ les [sons du téléphone](runtime/third_party/tone-tables/README.md) d'AOSP (Apa
 [libopus](runtime/third_party/libopus/README.md) (BSD), [libvpx](runtime/third_party/libvpx/README.md) (BSD),
 [dav1d](runtime/third_party/libdav1d/README.md) (BSD), [libhevc](runtime/third_party/libhevc/README.md) (Apache 2.0),
 [m4v_h263](runtime/third_party/libm4vh263/README.md) (Apache 2.0),
+[opencore-amr](runtime/third_party/opencore-amr/README.md) (Apache 2.0),
 [BoringSSL](runtime/third_party/boringssl/README.md) (Apache 2.0, OpenSSL, ISC) et
 [conscrypt](runtime/third_party/conscrypt/README.md) (Apache 2.0), et pour l'option `AA_ARM64`
 [dynarmic](runtime/third_party/dynarmic/README.aa.md) (0BSD, avec fmt, mcl, tsl-robin-map, xbyak,
