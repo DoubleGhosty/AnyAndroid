@@ -8,9 +8,11 @@ import android.content.pm.ProviderInfo;
 import android.net.Uri;
 import android.os.PatternMatcher;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
@@ -29,8 +31,11 @@ import java.util.Set;
  * before any lock of the callers is taken, as ActivityStarter does; {@link #grant} then only
  * records.
  *
- * <p>Not here: the persisted permissions (takePersistableUriPermission belongs to the "uri_grants"
- * service, which is not published), other users, the package visibility filter.
+ * <p>One given with FLAG_GRANT_PERSISTABLE_URI_PERMISSION may be kept by its target
+ * (takePersistableUriPermission, {@link UriGrantsService}): it then outlives its owners and the
+ * device's restarts ({@link UriGrantsFile}).
+ *
+ * <p>Not here: other users, the package visibility filter.
  */
 final class UriGrants {
   private static final int READ = 0x1;  // Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -42,6 +47,10 @@ final class UriGrants {
 
   /** UriPermission.STRENGTH_*. */
   private static final int STRENGTH_NONE = 0, STRENGTH_OWNED = 1, STRENGTH_GLOBAL = 2, STRENGTH_PERSISTABLE = 3;
+
+  private static final int MAX_PERSISTED_URI_GRANTS = 512;
+  /** UriPermission.INVALID_TIME. */
+  static final long INVALID_TIME = Long.MIN_VALUE;
 
   private static final int ROOT_UID = 0, SYSTEM_UID = 1000;
   /** ActivityManagerService.STOCK_PM_FLAGS | PackageManager.GET_URI_PERMISSION_PATTERNS. */
@@ -56,6 +65,10 @@ final class UriGrants {
   private final ProviderCheck providerCheck;
   /** mGrantedUriPermissions: by target uid, then by URI. Its monitor is mLock. */
   private final Map<Integer, Map<GrantUri, Permission>> granted = new HashMap<>();
+  private final UriGrantsFile file = new UriGrantsFile();
+  /** Those of the file whose provider or target is not on the device this time: they stay in it. */
+  private final List<UriGrantsFile.Entry> absent = new ArrayList<>();
+  private boolean loaded;
 
   UriGrants(PackageService packages, ProviderCheck providerCheck) {
     this.packages = packages;
@@ -140,16 +153,20 @@ final class UriGrants {
   }
 
   /** UriPermission: what a package may do with a URI, and by whom it holds it. */
-  private static final class Permission {
+  static final class Permission {
+    final String sourcePkg;
     final String targetPkg;
     final int targetUid;
     final GrantUri uri;
     int globalModeFlags;
     int persistableModeFlags;
+    int persistedModeFlags;
+    long persistedCreateTime = INVALID_TIME;
     final Set<Owner> readOwners = new HashSet<>();
     final Set<Owner> writeOwners = new HashSet<>();
 
-    Permission(String targetPkg, int targetUid, GrantUri uri) {
+    Permission(String sourcePkg, String targetPkg, int targetUid, GrantUri uri) {
+      this.sourcePkg = sourcePkg;
       this.targetPkg = targetPkg;
       this.targetUid = targetUid;
       this.uri = uri;
@@ -178,12 +195,33 @@ final class UriGrants {
       if ((mode & WRITE) != 0 && writeOwners.add(owner)) owner.write.add(this);
     }
 
-    /** revokeModes, always with FLAG_GRANT_PERSISTABLE_URI_PERMISSION as its callers pass it. */
-    void revokeModes(int modeFlags, boolean includingOwners) {
+    /** takePersistableModes: whether what is persisted changed. */
+    boolean takePersistable(int modeFlags) {
+      int mode = modeFlags & (READ | WRITE), before = persistedModeFlags;
+      if ((mode & persistableModeFlags) != mode) return false;
+      persistedModeFlags |= mode;
+      if (persistedModeFlags != 0) persistedCreateTime = System.currentTimeMillis();
+      return persistedModeFlags != before;
+    }
+
+    /** releasePersistableModes: whether what is persisted changed. */
+    boolean releasePersistable(int modeFlags) {
+      int before = persistedModeFlags;
+      persistedModeFlags &= ~(modeFlags & (READ | WRITE));
+      if (persistedModeFlags == 0) persistedCreateTime = INVALID_TIME;
+      return persistedModeFlags != before;
+    }
+
+    /**
+     * revokeModes, always with FLAG_GRANT_PERSISTABLE_URI_PERMISSION as its callers pass it: whether
+     * what is persisted changed.
+     */
+    boolean revokeModes(int modeFlags, boolean includingOwners) {
       int mode = modeFlags & (READ | WRITE);
       persistableModeFlags &= ~mode;
       globalModeFlags &= ~mode;
-      if (!includingOwners) return;
+      boolean changed = releasePersistable(mode);
+      if (!includingOwners) return changed;
       if ((mode & READ) != 0) {
         for (Owner o : readOwners) o.read.remove(this);
         readOwners.clear();
@@ -192,11 +230,12 @@ final class UriGrants {
         for (Owner o : writeOwners) o.write.remove(this);
         writeOwners.clear();
       }
+      return changed;
     }
 
-    /** modeFlags == 0: neither global nor owned (nothing is persisted here). */
+    /** modeFlags == 0. */
     boolean unused() {
-      return (globalModeFlags | ownedModeFlags()) == 0;
+      return (globalModeFlags | ownedModeFlags() | persistedModeFlags) == 0;
     }
   }
 
@@ -220,6 +259,7 @@ final class UriGrants {
     if (uid == ROOT_UID) return true;
     int minStrength = (modeFlags & PERSISTABLE) != 0 ? STRENGTH_PERSISTABLE : STRENGTH_OWNED;
     synchronized (granted) {
+      load();
       Map<GrantUri, Permission> perms = granted.get(uid);
       if (perms == null) return false;
       Permission exact = perms.get(grantUri);
@@ -399,11 +439,22 @@ final class UriGrants {
   void grant(Needed needed, Owner owner) {
     if (needed == null || !Intent.isAccessUriMode(needed.flags)) return;
     synchronized (granted) {
-      Map<GrantUri, Permission> perms = granted.computeIfAbsent(needed.targetUid, k -> new HashMap<>());
+      load();
       for (GrantUri uri : needed.uris) {
-        perms.computeIfAbsent(uri, k -> new Permission(needed.targetPkg, needed.targetUid, k)).grantModes(needed.flags, owner);
+        ProviderInfo pi = provider(uri);
+        if (pi == null) {
+          warn("No content provider found for grant: " + uri.toSafeString());
+          continue;
+        }
+        permission(pi.packageName, needed.targetPkg, needed.targetUid, uri).grantModes(needed.flags, owner);
       }
     }
+  }
+
+  /** findOrCreateUriPermissionLocked. */
+  private Permission permission(String sourcePkg, String targetPkg, int targetUid, GrantUri uri) {
+    return granted.computeIfAbsent(targetUid, k -> new HashMap<>())
+        .computeIfAbsent(uri, k -> new Permission(sourcePkg, targetPkg, targetUid, k));
   }
 
   /**
@@ -419,6 +470,8 @@ final class UriGrants {
     }
     boolean callerHolds = checkHoldingPermissions(pi, grantUri, callingUid, modeFlags);
     synchronized (granted) {
+      load();
+      boolean persistChanged = false;
       for (Integer uid : new ArrayList<>(granted.keySet())) {
         if (!callerHolds && uid != callingUid) continue;
         Map<GrantUri, Permission> perms = granted.get(uid);
@@ -426,12 +479,142 @@ final class UriGrants {
           Permission p = it.next();
           if (targetPackage != null && !targetPackage.equals(p.targetPkg)) continue;
           if (p.uri.sourceUserId != grantUri.sourceUserId || !p.uri.uri.isPathPrefixMatch(grantUri.uri)) continue;
-          p.revokeModes(modeFlags, callerHolds && targetPackage == null);
+          persistChanged |= p.revokeModes(modeFlags, callerHolds && targetPackage == null);
           if (p.unused()) it.remove();
         }
         if (perms.isEmpty()) granted.remove(uid);
       }
+      if (persistChanged) write();
     }
+  }
+
+  // --- What is persisted -------------------------------------------------------------------------
+
+  /** takePersistableUriPermission, for the target's uid. */
+  void takePersistable(int uid, int userId, Uri uri, int modeFlags) {
+    synchronized (granted) {
+      load();
+      Permission exact = find(uid, new GrantUri(userId, uri, 0)), prefix = find(uid, new GrantUri(userId, uri, PREFIX));
+      boolean exactValid = exact != null && (modeFlags & exact.persistableModeFlags) == modeFlags;
+      boolean prefixValid = prefix != null && (modeFlags & prefix.persistableModeFlags) == modeFlags;
+      if (!exactValid && !prefixValid) {
+        throw new SecurityException("No persistable permission grants found for UID " + uid + " and Uri " + uri.toSafeString());
+      }
+      boolean changed = false;
+      if (exactValid) changed |= exact.takePersistable(modeFlags);
+      if (prefixValid) changed |= prefix.takePersistable(modeFlags);
+      changed |= prune(uid);
+      if (changed) write();
+    }
+  }
+
+  /** releasePersistableUriPermission; `required`: one that was never granted is an error. */
+  void releasePersistable(int uid, int userId, Uri uri, int modeFlags, boolean required) {
+    synchronized (granted) {
+      load();
+      Permission exact = find(uid, new GrantUri(userId, uri, 0)), prefix = find(uid, new GrantUri(userId, uri, PREFIX));
+      if (exact == null && prefix == null && required) {
+        throw new SecurityException("No permission grants found for UID " + uid + " and Uri " + uri.toSafeString());
+      }
+      boolean changed = false;
+      for (Permission p : new Permission[] {exact, prefix}) {
+        if (p == null) continue;
+        changed |= p.releasePersistable(modeFlags);
+        forgetIfUnused(p);
+      }
+      if (changed) write();
+    }
+  }
+
+  private Permission find(int uid, GrantUri uri) {
+    Map<GrantUri, Permission> perms = granted.get(uid);
+    return perms == null ? null : perms.get(uri);
+  }
+
+  /** maybePrunePersistedUriGrantsLocked: the oldest go beyond MAX_PERSISTED_URI_GRANTS for a uid. */
+  private boolean prune(int uid) {
+    Map<GrantUri, Permission> perms = granted.get(uid);
+    if (perms == null || perms.size() < MAX_PERSISTED_URI_GRANTS) return false;
+    List<Permission> persisted = new ArrayList<>();
+    for (Permission p : perms.values()) if (p.persistedModeFlags != 0) persisted.add(p);
+    int excess = persisted.size() - MAX_PERSISTED_URI_GRANTS;
+    if (excess <= 0) return false;
+    persisted.sort(Comparator.comparingLong(p -> p.persistedCreateTime));
+    for (Permission p : persisted.subList(0, excess)) {
+      p.releasePersistable(READ | WRITE);
+      forgetIfUnused(p);
+    }
+    return true;
+  }
+
+  /** removeUriPermissionsForPackageLocked with `persistable` and `targetOnly`: nothing is left to the package. */
+  void clear(String packageName) {
+    synchronized (granted) {
+      load();
+      boolean changed = absent.removeIf(e -> e.targetPkg.equals(packageName));
+      for (Integer uid : new ArrayList<>(granted.keySet())) {
+        for (Permission p : new ArrayList<>(granted.get(uid).values())) {
+          if (!p.targetPkg.equals(packageName)) continue;
+          changed |= p.revokeModes(READ | WRITE, true);
+          forgetIfUnused(p);
+        }
+      }
+      if (changed) write();
+    }
+  }
+
+  /** The permissions `which` keeps. */
+  List<Permission> permissions(java.util.function.Predicate<Permission> which) {
+    List<Permission> out = new ArrayList<>();
+    synchronized (granted) {
+      load();
+      for (Map<GrantUri, Permission> perms : granted.values()) {
+        for (Permission p : perms.values()) if (which.test(p)) out.add(p);
+      }
+    }
+    return out;
+  }
+
+  /** checkGrantUriPermissionUnlocked, for UriGrantsService. */
+  int checkGrant(int callingUid, String targetPkg, Uri uri, int modeFlags, int userId) {
+    int targetUid = packages.getPackageUid(targetPkg, 0, userId);
+    return checkGrant(callingUid, targetPkg, new GrantUri(userId, uri, modeFlags), modeFlags, targetUid);
+  }
+
+  /** readGrantedUriPermissionsLocked, before the first use. */
+  private void load() {
+    if (loaded) return;
+    loaded = true;
+    for (UriGrantsFile.Entry e : file.read()) {
+      GrantUri uri = new GrantUri(e.sourceUserId, e.uri, e.prefix ? PREFIX : 0);
+      ProviderInfo pi = provider(uri);
+      int targetUid = packages.getPackageUid(e.targetPkg, 0, 0);
+      // An application is only installed here while it is the one launched: one that is not there may come back.
+      if (pi == null || targetUid < 0) {
+        absent.add(e);
+        continue;
+      }
+      if (!e.sourcePkg.equals(pi.packageName)) {
+        warn("Persisted grant for " + e.uri.toSafeString() + " had source " + e.sourcePkg + " but instead found " + pi.packageName);
+        continue;
+      }
+      Permission p = permission(e.sourcePkg, e.targetPkg, targetUid, uri);
+      p.persistableModeFlags = p.persistedModeFlags = e.modeFlags & (READ | WRITE);  // initPersistedModes
+      p.persistedCreateTime = e.createdTime;
+    }
+  }
+
+  /** writeGrantedUriPermissions, at once (AOSP waits up to ten seconds). */
+  private void write() {
+    List<UriGrantsFile.Entry> entries = new ArrayList<>(absent);
+    for (Map<GrantUri, Permission> perms : granted.values()) {
+      for (Permission p : perms.values()) {
+        if (p.persistedModeFlags == 0) continue;
+        entries.add(new UriGrantsFile.Entry(p.uri.sourceUserId, p.sourcePkg, p.targetPkg, p.uri.uri, p.uri.prefix,
+            p.persistedModeFlags, p.persistedCreateTime));
+      }
+    }
+    file.write(entries);
   }
 
   private static void warn(String message) {

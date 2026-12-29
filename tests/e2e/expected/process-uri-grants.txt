@@ -1,0 +1,23 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.basic (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+processus attaché : com.android.contacts (un autre processus Windows : true)
+application : com.android.contacts.ContactsApplication
+adresses : sans octroi : SecurityException (No persistable permission grants found for UID N and Uri content://com.android.contacts.files/...)
+adresses : au-delà de l'octroi : SecurityException (No persistable permission grants found for UID N and Uri content://com.android.contacts.files/...)
+adresses : octroi à ne pas garder : SecurityException (No persistable permission grants found for UID N and Uri content://com.android.contacts.files/...)
+adresses : autre drapeau : IllegalArgumentException (Requested flags 0x81, but only 0x3 are allowed)
+adresses : rien de gardé : []
+adresses : garder carte : fait
+adresses : garder reprise : fait
+adresses : garder dossier : fait
+adresses : gardées : [carte r-, dossier r-, reprise r-]
+adresses : données : []
+adresses : le système seul : SecurityException (Permission Denial: getGrantedUriPermissions from pid=N, uid=N requires android.permission.GET_APP_GRANTED_URI_PERMISSIONS)
+adresses : l'une reprise : [carte r-, dossier r-]
+boucle principale quittée

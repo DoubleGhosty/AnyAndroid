@@ -1556,6 +1556,18 @@ if(AA_LIBCORE_DIR)
         ARGS exec --system-server --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE}
              --host-dex ${AA_HOST_DEX} ${S}/bind-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.bind
              --probe aa.host.ProvidersProbe --action com.anyandroid.samples.bind.PING_OTHER)
+      # The URI permissions an application keeps ("uri_grants", UriGrantsProbe): taken, listed, taken back; then the same
+      # device started again: still there, read, let go.
+      aa_e2e(process-uri-grants CODE 0 GOLDEN process-uri-grants.txt
+        UNORDERED "(processus attaché|application) : "
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --probe aa.host.UriGrantsProbe)
+      aa_e2e(process-uri-grants-restart CODE 0 GOLDEN process-uri-grants-restart.txt DATA_OF process-uri-grants
+        UNORDERED "(processus attaché|application) : "
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --probe aa.host.UriGrantsProbe)
+      set_tests_properties(e2e-process-uri-grants PROPERTIES FIXTURES_SETUP uri-grants)
+      set_tests_properties(e2e-process-uri-grants-restart PROPERTIES FIXTURES_REQUIRED uri-grants)
       aa_e2e(process-providers-refused CODE 0
         MATCH "observateur : SecurityException : Permission Denial: registerUidObserver from pid=N, uid=N requires android\\.permission\\.PACKAGE_USAGE_STATS"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
@@ -2011,15 +2023,17 @@ quit"
       # DocumentsUI: LauncherActivity (getAppTasks) then FilesActivity on the providers of
       # DownloadProvider and MediaProvider (an APEX's package) run in the process, with the
       # "overlay" and "mount" services, FileObserver on the emulated inotify and no DRM engine.
-      # Probes: the icons of the Images, Audio, Videos and Documents filters, the white list. The
-      # root shown (Downloads or Recent) depends on MediaProvider, whose Kotlin and androidx
-      # classes collide with DocumentsUI's in the one class table of the process: not probed.
-      aa_e2e(process-documentsui CODE 0 MATCH "activité au premier plan"
+      # No crash of the provider of DownloadProvider, whose MtpDocumentsProvider lists the URI
+      # permissions it gave ("uri_grants"). Probes: the icons of the Images, Audio, Videos and
+      # Documents filters, the white list, on "Recent". At a first start the application chooses
+      # its root twice, Recent and Downloads, and the last loaded stays: always Recent on an idle
+      # PC, sometimes Downloads (filters lower) on a busy one. Hence alone (RUN_SERIAL).
+      aa_e2e(process-documentsui CODE 0 MATCH "activité au premier plan" REJECT "plantage : "
         FRAME 1080x1920 "116,175,#DB4437" "393,190,#DB4437" "645,190,#DB4437" "913,190,#737373" "540,260,#FFFFFF"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nsettle 6000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/DocumentsUI.apk aa.host.ProcessLauncher com.android.documentsui)
-      set_tests_properties(e2e-process-documentsui PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      set_tests_properties(e2e-process-documentsui PROPERTIES FIXTURES_REQUIRED gsi-apps RUN_SERIAL TRUE)
       add_test(NAME e2e-gsi-Settings COMMAND ${CLI} image cat ${AA_SYSTEM_IMAGE}
                /system/system_ext/priv-app/Settings/Settings.apk --output ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk)
       set_tests_properties(e2e-gsi-Settings PROPERTIES FIXTURES_SETUP gsi-apps)

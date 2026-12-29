@@ -1,0 +1,16 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.basic (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+processus attaché : com.android.contacts (un autre processus Windows : true)
+application : com.android.contacts.ContactsApplication
+adresses : après le redémarrage : [carte r-, dossier r-]
+adresses : carte : « contenu de carte », dossier/note : « contenu de dossier/note », simple : SecurityException (Permission Denial: reading androidx.core.content.FileProvider uri content://com.android.contacts.files/my_cache/simple from pid=N, uid=N requires the provider be exported, or grantUriPermission())
+adresses : données par Contacts : [carte r-, dossier r-]
+adresses : lâchée : fait, [dossier r-], SecurityException (Permission Denial: reading androidx.core.content.FileProvider uri content://com.android.contacts.files/my_cache/carte from pid=N, uid=N requires the provider be exported, or grantUriPermission())
+adresses : une seconde fois : SecurityException (No permission grants found for UID N and Uri content://com.android.contacts.files/...)
+boucle principale quittée
