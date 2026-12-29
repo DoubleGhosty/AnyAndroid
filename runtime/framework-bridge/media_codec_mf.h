@@ -3,8 +3,9 @@
 // AOSP's codec list (media_codecs_google_c2_audio.xml and _video.xml). c2.android.aac.decoder
 // and c2.android.avc.decoder run here on the decoders Windows ships with Media Foundation
 // (synchronous MFTs found by MFTEnumEx: the Microsoft AAC and H.264 decoders);
-// c2.android.mp3.decoder, c2.android.opus.decoder, c2.android.raw.decoder and c2.android.vorbis.decoder
-// are AOSP's own (media_mp3.h, media_opus.h, media_wav.h, media_vorbis.h), and c2.android.flac.decoder is written here
+// c2.android.amrnb.decoder, c2.android.amrwb.decoder, c2.android.mp3.decoder, c2.android.opus.decoder,
+// c2.android.raw.decoder and c2.android.vorbis.decoder are AOSP's own (media_amr.h, media_mp3.h, media_opus.h,
+// media_wav.h, media_vorbis.h), and c2.android.flac.decoder is written here
 // (media_flac.h): they are there on any Windows.
 // So are the video decoders, on AOSP's libraries: c2.android.vp8.decoder and c2.android.vp9.decoder
 // (media_vpx.h), c2.android.av1-dav1d.decoder (media_dav1d.h), c2.android.hevc.decoder (media_hevc.h),

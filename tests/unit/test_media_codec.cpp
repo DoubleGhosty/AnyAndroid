@@ -190,7 +190,9 @@ TEST(media_audio_specific_config) {
 
 TEST(media_codec_list) {
   const auto& list = bridge::media::codec_descriptions();
-  const char* const kNames[][2] = {{"c2.android.aac.decoder", "OMX.google.aac.decoder"},   {"c2.android.av1-dav1d.decoder", nullptr},
+  const char* const kNames[][2] = {{"c2.android.aac.decoder", "OMX.google.aac.decoder"},
+                                   {"c2.android.amrnb.decoder", "OMX.google.amrnb.decoder"},
+                                   {"c2.android.amrwb.decoder", "OMX.google.amrwb.decoder"}, {"c2.android.av1-dav1d.decoder", nullptr},
                                    {"c2.android.avc.decoder", "OMX.google.h264.decoder"},  {"c2.android.flac.decoder", "OMX.google.flac.decoder"},
                                    {"c2.android.h263.decoder", "OMX.google.h263.decoder"},
                                    {"c2.android.hevc.decoder", "OMX.google.hevc.decoder"}, {"c2.android.mp3.decoder", "OMX.google.mp3.decoder"},
@@ -212,7 +214,8 @@ TEST(media_codec_list) {
   CHECK(bridge::media::decoder_available("audio/raw", &why));
   CHECK(bridge::media::decoder_available("audio/vorbis", &why));
   for (const char* mime : {"video/av01", "video/hevc", "video/x-vnd.on2.vp8", "video/x-vnd.on2.vp9", "video/mp4v-es", "video/3gpp"}) CHECK(bridge::media::decoder_available(mime, &why));
-  CHECK(!bridge::media::decoder_available("audio/3gpp", &why));
+  for (const char* mime : {"audio/3gpp", "audio/amr-wb"}) CHECK(bridge::media::decoder_available(mime, &why));
+  CHECK(!bridge::media::decoder_available("audio/ac3", &why));
   CHECK(!why.empty());
 }
 

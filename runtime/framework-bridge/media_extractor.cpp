@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "framework-bridge/media_amr.h"
 #include "framework-bridge/media_csd.h"
 #include "framework-bridge/media_flac.h"
 #include "framework-bridge/media_fragments.h"
@@ -693,6 +694,8 @@ bool Mp4Parser::parse_box(uint32_t type, std::span<const uint8_t> b, int depth, 
     case fourcc("h263"):
     case fourcc("H263"):
     case fourcc("mp4a"):
+    case fourcc("samr"):
+    case fourcc("sawb"):
       return parse_sample_entry(type, b, depth, path);
     case fourcc("avcC"):
       if (!trak_) return false;
@@ -842,11 +845,17 @@ bool Mp4Parser::parse_sample_entry(uint32_t type, std::span<const uint8_t> b, in
   if (!trak_) return false;
   if (quicktime_ && path.size() >= 2 && path[path.size() - 2] == fourcc("wave")) return true;  // embedded in wave
   trak_->entry = type;
-  if (type == fourcc("mp4a")) {
+  if (type == fourcc("mp4a") || type == fourcc("samr") || type == fourcc("sawb")) {
     if (b.size() < 28) return false;  // basic AudioSampleEntry
     trak_->mime = "audio/mp4a-latm";
     trak_->channels = be16(&b[16]);
     trak_->sample_rate = int32_t(be32(&b[24]) >> 16);
+    if (type != fourcc("mp4a")) {  // AdjustChannelsAndRate: whatever the file says
+      const bool wide = type == fourcc("sawb");
+      trak_->mime = wide ? "audio/amr-wb" : "audio/3gpp";
+      trak_->channels = 1;
+      trak_->sample_rate = wide ? 16000 : 8000;
+    }
     size_t at = 28;
     // QuickTime's sound sample description versions 1 and 2 (their fields are not used).
     uint16_t version = be16(&b[8]);
@@ -1373,6 +1382,10 @@ bool open_container(ByteSource& source, Container& out, std::string* error) {
     out.extractor = "WAVExtractor";
     return open_wav(source, out, error);
   }
+  if (n >= 9 && is_amr(std::span<const uint8_t, 9>(head, 9))) {
+    out.extractor = "AMRExtractor";
+    return open_amr(source, out, error);
+  }
   // SniffFLAC and AACExtractor's Sniff: ID3v2 tags skipped, then "fLaC" or an ADTS syncword.
   uint64_t pos = 0;
   for (;;) {
@@ -1552,6 +1565,7 @@ bool Extractor::select_track(size_t index) {
   Selected s;
   s.track = index;
   if (const auto& mp3 = container_.tracks[index].mp3) s.cursor = mp3->start();
+  if (const auto& amr = container_.tracks[index].amr) s.amr = amr->start();
   if (const auto& fragments = container_.tracks[index].fragments; fragments && !fragments->start(*source_, s.fragment)) return false;
   if (const auto& matroska = container_.tracks[index].matroska; matroska && !matroska->start(*source_, s.matroska)) return false;
   selected_.push_back(std::move(s));
@@ -1591,6 +1605,13 @@ void Extractor::fetch(Selected& s, bool seek, int64_t time_us, SeekMode mode) {
     const WavStream::Status status = t.wav->read(*source_, s.wav_position, seek ? time_us : -1, s.frame);
     s.has_head = status == WavStream::Status::kOk;
     s.final = s.has_head ? Status::kOk : status == WavStream::Status::kError ? Status::kError : Status::kEndOfStream;
+    return;
+  }
+  if (t.amr) {
+    if (!seek && (s.final != Status::kOk || s.has_head)) return;
+    const AmrStream::Status status = t.amr->read(*source_, s.amr, seek ? time_us : -1, mode, s.frame);
+    s.has_head = status == AmrStream::Status::kOk;
+    s.final = s.has_head ? Status::kOk : status == AmrStream::Status::kError ? Status::kError : Status::kEndOfStream;
     return;
   }
   if (t.flac) {
@@ -1709,7 +1730,7 @@ bool Extractor::seek_to_frame(int64_t target, bool by_index, int64_t* wanted_us)
 
 const Sample& Extractor::head(const Selected& s) const {
   const Track& t = container_.tracks[s.track];
-  return t.mp3 || t.ogg || t.wav || t.fragments || t.flac || t.matroska ? s.frame : t.samples[s.head];
+  return t.mp3 || t.ogg || t.wav || t.amr || t.fragments || t.flac || t.matroska ? s.frame : t.samples[s.head];
 }
 
 int64_t Extractor::fetch_all(bool seek, int64_t time_us, SeekMode mode, Status* status) {

@@ -1,6 +1,7 @@
 // The list of the decoders behind MediaCodec, and those of Media Foundation (media_codec_mf.h).
 #include "framework-bridge/media_codec_mf.h"
 
+#include "framework-bridge/media_amr.h"
 #include "framework-bridge/media_dav1d.h"
 #include "framework-bridge/media_flac.h"
 #include "framework-bridge/media_gapless.h"
@@ -36,6 +37,8 @@ const std::vector<CodecDescription>& codec_descriptions() {
   // The names and aliases of media_codecs_google_c2_audio.xml and media_codecs_google_c2_video.xml.
   static const std::vector<CodecDescription> list = {
       {"c2.android.aac.decoder", "OMX.google.aac.decoder", "audio/mp4a-latm"},
+      {"c2.android.amrnb.decoder", "OMX.google.amrnb.decoder", "audio/3gpp"},
+      {"c2.android.amrwb.decoder", "OMX.google.amrwb.decoder", "audio/amr-wb"},
       {"c2.android.av1-dav1d.decoder", nullptr, "video/av01"},
       {"c2.android.avc.decoder", "OMX.google.h264.decoder", "video/avc"},
       {"c2.android.flac.decoder", "OMX.google.flac.decoder", "audio/flac"},
@@ -57,7 +60,7 @@ bool named(const CodecDescription& codec, std::string_view name) {
 }
 
 int32_t input_buffer_size(const CodecConfig& config, int32_t asked) {
-  size_t size = 8192;  // C2SoftAacDec, C2SoftMp3Dec
+  size_t size = 8192;  // C2SoftAacDec, C2SoftAmrDec, C2SoftMp3Dec
   if (config.mime == "audio/vorbis") size = 8192 * 2 * 2;
   if (config.mime == "audio/flac") size = 32 * 1024;
   if (config.mime == "audio/opus") size = 960 * 6;
@@ -115,6 +118,7 @@ namespace {
 // The decoders that are AOSP's own, or null.
 using CreateDecoder = std::unique_ptr<Decoder> (*)(const CodecConfig&);
 CreateDecoder own_decoder(const std::string& mime) {
+  if (mime == "audio/3gpp" || mime == "audio/amr-wb") return &create_amr_decoder;
   if (mime == "audio/flac") return &create_flac_decoder;
   if (mime == "audio/mpeg") return &create_mp3_decoder;
   if (mime == "audio/opus") return &create_opus_decoder;

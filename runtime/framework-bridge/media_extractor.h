@@ -1,8 +1,8 @@
 #pragma once
 // The containers behind android.media.MediaExtractor (framework_media_extractor.cpp) and the AAC
 // files of MediaPlayer: what libstagefright's MPEG4Extractor (MP4, M4A, 3GP, MOV), AACExtractor
-// (ADTS), MP3Extractor, OggExtractor, WAVExtractor, FLACExtractor and MatroskaExtractor give
-// NuMediaExtractor at android-17.0.0_r1, and NuMediaExtractor's choice of the next sample among the selected tracks.
+// (ADTS), MP3Extractor, AMRExtractor, OggExtractor, WAVExtractor, FLACExtractor and MatroskaExtractor
+// give NuMediaExtractor at android-17.0.0_r1, and NuMediaExtractor's choice of the next sample among the selected tracks.
 //
 // - MP4: the moov's tracks (tkhd, edts/elst, mdhd, stsd, stts, ctts, stsc, stsz/stz2, stco/co64,
 //   stss), in file order, with MPEG4Extractor's format keys as convertMetaDataToMessage turns
@@ -10,21 +10,21 @@
 //   a start code; profile and level), hvc1/hev1 (csd-0 from the hvcC; profile and level),
 //   av01, vp09 and mp4v (csd-0 from the av1C, the vpcC or the esds), s263 (profile and level from the d263), mp4a
 //   (AAC: the esds's AudioSpecificConfig as csd-0, its sample rate and channels; MP3 by its
-//   object type), durations in µs, the elst's start shift and initial empty edit, and for audio
+//   object type), samr and sawb (AMR, always mono at 8000 and 16000 Hz), durations in µs, the elst's start shift and initial empty edit, and for audio
 //   encoder-delay and encoder-padding (iTunes' iTunSMPB comment gives them too). H.264 and HEVC
 //   samples come out in Annex B (each length-prefixed NAL unit after 00 00 00 01), the others as
 //   stored; sync flags from stss.
 //   Seeking follows SampleTable::findSampleAtTime and findSyncSampleNear. Fragmented files (moof,
 //   sidx): see media_fragments.h.
 // - ADTS: the frames without their header, 1024 samples each, as AACExtractor reads them.
-// - MP3: see media_mp3.h. Ogg (Vorbis, Opus): see media_ogg.h. WAV: see media_wav.h. FLAC: see
+// - MP3: see media_mp3.h. AMR: see media_amr.h. Ogg (Vorbis, Opus): see media_ogg.h. WAV: see media_wav.h. FLAC: see
 //   media_flac.h. Matroska and WebM: see media_matroska.h.
 //
 // Not done: encrypted tracks (encv, enca, CENC), Vorbis in MP4,
 // the program_config_element of an AudioSpecificConfig without channel configuration, timed
 // text and metadata tracks' own keys, sample entries other than avc1, hvc1, hev1, av01, vp09, mp4v,
-// s263 and mp4a (mime application/octet-stream, samples as stored, where MPEG4Extractor also knows samr,
-// sawb, Opus, fLaC, apv1, vvc1...), what MPEG-2's first picture says of its profile, HEVC's HDR
+// s263, mp4a, samr and sawb (mime application/octet-stream, samples as stored, where MPEG4Extractor also knows
+// Opus, fLaC, apv1, vvc1...), what MPEG-2's first picture says of its profile, HEVC's HDR
 // keys and its range extensions profiles, and the other extractors (MPEG-2 TS). The file's own tags: see
 // media_mp4_tags.h, media_id3.h and media_vorbis.h.
 #include <array>
@@ -97,9 +97,16 @@ struct Sample {
 class Mp3Stream;  // media_mp3.h
 class OggStream;  // media_ogg.h
 class WavStream;  // media_wav.h
+class AmrStream;  // media_amr.h
 class FragmentStream;  // media_fragments.h
 class FlacStream;  // media_flac.h
 class MatroskaStream;  // media_matroska.h
+
+// Where the reading of an AMR file stands (AMRSource's members): the next frame, and its time.
+struct AmrCursor {
+  uint64_t offset = 0;
+  int64_t time_us = 0;
+};
 
 // Where the reading of an MP3 track stands (MP3Source).
 struct Mp3Cursor {
@@ -209,7 +216,7 @@ struct Track {
   std::string mime;
   Format format;                 // getTrackFormat
   bool format_valid = true;      // false: convertMetaDataToMessage fails (getTrackFormat throws)
-  std::vector<Sample> samples;   // in decoding order; none for MP3, Ogg, WAV, FLAC, Matroska and fragments
+  std::vector<Sample> samples;   // in decoding order; none for MP3, Ogg, WAV, AMR files, FLAC, Matroska and fragments
   uint32_t nal_length_size = 0;  // H.264, HEVC: length-prefixed NAL units to convert; 0: as stored
   // Seeking. MP4: the samples by composition time (SampleTable's mSampleTimeEntries), in the
   // media timescale, and the sync samples (none: every sample is one); the elst's shifts.
@@ -230,6 +237,7 @@ struct Track {
   std::shared_ptr<const Mp3Stream> mp3;  // MP3: finds the samples
   std::shared_ptr<const OggStream> ogg;  // Ogg: likewise
   std::shared_ptr<const WavStream> wav;  // WAV: likewise
+  std::shared_ptr<const AmrStream> amr;  // AMR files: likewise
   std::shared_ptr<const FragmentStream> fragments;  // fragmented MP4: likewise
   std::shared_ptr<const FlacStream> flac;  // FLAC: likewise
   std::shared_ptr<const MatroskaStream> matroska;  // Matroska: likewise
@@ -237,6 +245,7 @@ struct Track {
 
 struct Container {
   Format format;  // getFileFormat: its mime (video/mp4, audio/mp4, audio/aac-adts, audio/mpeg, audio/ogg, audio/x-wav, audio/flac,
+                  // audio/amr, audio/amr-wb,
                   // video/x-matroska, video/webm)
   // The rest of the file's metadata, Ogg's comments (title, artist, albumart, loop...), MP4's duration:
   // NuMediaExtractor::getFileFormat leaves it out, and so does MediaExtractor.
@@ -251,7 +260,7 @@ struct Container {
 // goes through them all). An MP4's table is cut there, and MediaPlayer's decoding ends there.
 constexpr uint32_t kMaxEmptySamples = 1 << 20;
 
-// Parses an MP4, ADTS, MP3, Ogg, WAV, FLAC or Matroska source. False with the reason (French) when no extractor takes it or
+// Parses an MP4, ADTS, MP3, AMR, Ogg, WAV, FLAC or Matroska source. False with the reason (French) when no extractor takes it or
 // it is broken (MediaExtractorFactory finds none: "Failed to instantiate extractor.").
 bool open_container(ByteSource& source, Container& out, std::string* error);
 
@@ -305,6 +314,7 @@ class Extractor {
     size_t head = 0;
     Mp3Cursor cursor;      // MP3: instead of the position
     int64_t wav_position = 0;  // WAV: likewise
+    AmrCursor amr;         // AMR files: likewise
     FragmentCursor fragment;   // fragmented MP4: likewise
     FlacCursor flac;       // FLAC: likewise
     MatroskaCursor matroska;   // Matroska: likewise

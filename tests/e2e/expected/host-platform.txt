@@ -34,7 +34,7 @@ type d'un contenu : autorité absente null sans attendre, réglage « vnd.androi
 FileObserver : [création note.txt, écriture note.txt, suppression note.txt]
 identité Binder : appelant 10000, après effacement 10000, jetons identiques true, jeton de l'uid 10000, rétabli 10000
 collations SQLite : été = ete 1, Abc = abc 1, b < C 1, é = e (PHONEBOOK) 1, été = ete (binaire) 0, b < C (binaire) 0
-MediaCodec : décodeur audio/3gpp : java.lang.IllegalArgumentException
+MediaCodec : décodeur audio/ac3 : java.lang.IllegalArgumentException
 verrou de veille : tenu true, pour un autre SecurityException, repris, tenu false
 AudioManager : sorties 1 (type 2 sortie true fréquences [48000] canaux [2] formats [2]), entrées 0, annoncées à l'écouteur 1
 XML lu jusqu'au bout : TextView puis nom null, texte null, espace de noms «  », suite 1, getLineNumber  NullPointerException (Null document), getStyleAttribute  NullPointerException (Null document)

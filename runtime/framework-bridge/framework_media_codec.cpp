@@ -4,8 +4,7 @@
 // what libstagefright's MediaCodec does with a software codec in ByteBuffer mode.
 //
 // - MediaCodecList lists c2.android.aac.decoder and c2.android.avc.decoder when Media Foundation
-//   has their decoders, c2.android.mp3.decoder, c2.android.raw.decoder and c2.android.vorbis.decoder
-//   always, with the limits of media_codecs_google_c2_*.xml (CodecCapsLegacyImpl built from them,
+//   has their decoders, the others of codec_descriptions always, with the limits of media_codecs_google_c2_*.xml (CodecCapsLegacyImpl built from them,
 //   as the JNI's getCodecCapabilities does): findDecoderForFormat finds them.
 // - MediaCodec: native_setup by type or by name (or the OMX alias), configure, start, stop, flush,
 //   reset, release; input and output buffers in native memory (direct ByteBuffers: getBuffer,
@@ -852,9 +851,10 @@ void put_encoder_details(Runtime& rt, Handle details, const media::CodecDescript
 Handle capabilities(Runtime& rt, const media::CodecDescription& d) {
   bool audio = std::strncmp(d.mime, "audio/", 6) == 0, mp3 = std::strcmp(d.mime, "audio/mpeg") == 0,
        raw = std::strcmp(d.mime, "audio/raw") == 0, vorbis = std::strcmp(d.mime, "audio/vorbis") == 0,
-       flac = std::strcmp(d.mime, "audio/flac") == 0, opus = std::strcmp(d.mime, "audio/opus") == 0;
+       flac = std::strcmp(d.mime, "audio/flac") == 0, opus = std::strcmp(d.mime, "audio/opus") == 0,
+       amr_nb = std::strcmp(d.mime, "audio/3gpp") == 0, amr_wb = std::strcmp(d.mime, "audio/amr-wb") == 0;
   // AACObjectLC, AACObjectHE, AACObjectHE_PS (what the Media Foundation decoder decodes).
-  // FLAC, MP3, Opus, raw and Vorbis have none. The other video decoders: video_limits.
+  // AMR, FLAC, MP3, Opus, raw and Vorbis have none. The other video decoders: video_limits.
   const VideoLimits* video = audio ? nullptr : &video_limits(d.mime);
   const bool encoder = media::is_encoder(d);
   std::vector<ProfileLevel> levels;
@@ -890,6 +890,10 @@ Handle capabilities(Runtime& rt, const media::CodecDescription& d) {
   put_string(rt, details, "mime", d.mime);
   if (encoder) {
     put_encoder_details(rt, details, d);
+  } else if (amr_nb || amr_wb) {
+    put_string(rt, details, "max-channel-count", "1");
+    put_string(rt, details, "sample-rate-ranges", amr_wb ? "16000" : "8000");
+    put_string(rt, details, "bitrate-range", amr_wb ? "6600-23850" : "4750-12200");
   } else if (flac) {
     put_string(rt, details, "max-channel-count", "8");
     put_string(rt, details, "sample-rate-ranges", "1-655350");
@@ -952,7 +956,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     int64_t old = swap_context(rt, a.h(0), codecs().add(std::move(c)));
     if (old != 0) codecs().remove(old);
     return 0;
-  }, rt::ApiStatus::kPartial, "décodeurs FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1, HEVC, MPEG-4 et H.263, et AAC et H.264 sur Media Foundation ; encodeurs AAC LC, H.264 et HEVC de Media Foundation");
+  }, rt::ApiStatus::kPartial, "décodeurs AMR, FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1, HEVC, MPEG-4 et H.263, et AAC et H.264 sur Media Foundation ; encodeurs AAC LC, H.264 et HEVC de Media Foundation");
   r.bind(mc, "native_release", "()V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     release(rt, a.h(0));
     return 0;
@@ -1369,7 +1373,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
   r.bind(list, "native_init", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(list, "native_getCodecCount", "()I", [](Runtime&, NativeArgs&) -> uint64_t {
     return rt::ret_int(int32_t(available_codecs().size()));
-  }, rt::ApiStatus::kPartial, "décodeurs FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1, HEVC, MPEG-4 et H.263, et AAC et H.264 quand Media Foundation les a ; encodeurs AAC, H.264 et HEVC quand elle les a");
+  }, rt::ApiStatus::kPartial, "décodeurs AMR, FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1, HEVC, MPEG-4 et H.263, et AAC et H.264 quand Media Foundation les a ; encodeurs AAC, H.264 et HEVC quand elle les a");
   r.bind(list, "getCodecName", "(I)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     return rt::ret_obj(rt.new_string_utf8(codec_at(rt, a.i32(0)).name));
   });

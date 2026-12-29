@@ -19,7 +19,8 @@ import java.util.zip.CRC32;
 /**
  * Self-test of MediaCodec decoding (e2e host-media-codec): the real MediaCodec, MediaCodecList and
  * MediaCodecInfo of Android 17 over the bridge's codecs (Media Foundation's AAC and H.264
- * decoders; the MP3 one is Mp3Probe's, the Vorbis and raw ones OggWavProbe's), fed as an application fed by MediaExtractor would feed them. The samples are the
+ * decoders; the MP3 one is Mp3Probe's, the AMR ones AmrProbe's, the Vorbis and raw ones OggWavProbe's), fed as an application fed
+ * by MediaExtractor would feed them. The samples are the
  * bytes of tests/e2e/data/media (made by FFmpeg, see tests/unit/test_media_codec.cpp): an ADTS
  * stream (AAC LC, mono, 44.1 kHz, a 440 Hz tone, ten frames) and an Annex B H.264 stream (80x60,
  * five pictures, one access unit delimiter each). Without Media Foundation, says so on one line
@@ -473,7 +474,7 @@ public final class MediaCodecProbe {
         codec.release();
       }
     });
-    check("createDecoderByType(audio/3gpp)", () -> MediaCodec.createDecoderByType("audio/3gpp"));
+    check("createDecoderByType(audio/ac3)", () -> MediaCodec.createDecoderByType("audio/ac3"));
     check("dequeueInputBuffer avant start", () -> {
       MediaCodec codec = MediaCodec.createDecoderByType("audio/mp4a-latm");
       try {

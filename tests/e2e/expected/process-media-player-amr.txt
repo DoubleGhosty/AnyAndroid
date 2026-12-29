@@ -1,0 +1,21 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+processus attaché : com.android.providers.media.module (un autre processus Windows : true)
+application : com.android.providers.media.MediaApplication
+MediaPlayer sine440-amrnb.amr : durée 520 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-amrnb.amr, position : 0 ms puis 520 ms sur 520
+MediaPlayer sine440-amrwb.awb : durée 500 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-amrwb.awb, position : 0 ms puis 500 ms sur 500
+MediaPlayer sine440-amrnb.3gp : durée 500 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-amrnb.3gp, position : 0 ms puis 520 ms sur 500
+MediaPlayer sine440-amrwb.3gp : durée 495 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer sine440-amrwb.3gp, position : 0 ms puis 500 ms sur 495
+MediaPlayer amrnb-dtx.amr : durée 1020 ms, pistes 2 und, en lecture après start true, lue jusqu'au bout true
+MediaPlayer amrnb-dtx.amr, position : 0 ms puis 1020 ms sur 1020
+boucle principale quittée

@@ -32,6 +32,7 @@ add_executable(aa_unit_tests
   unit/test_media_fragments.cpp
   unit/test_media_flac.cpp
   unit/test_media_mp3.cpp
+  unit/test_media_amr.cpp
   unit/test_media_ogg_wav.cpp
   unit/test_media_opus.cpp
   unit/test_media_mkv.cpp
@@ -575,7 +576,7 @@ if(AA_LIBCORE_DIR)
       # sync adapters and settings, the content cache, StatsManager, SubscriptionManager,
       # OverlayManager (the image's overlays, disabled), StorageManager, SensorManager (none),
       # DrmManagerClient (no engine), Debug.getMemInfo, ContentResolver.getType, FileObserver,
-      # the Binder identity, SQLite's LOCALIZED and PHONEBOOK collations, MediaCodec (no AMR codec)
+      # the Binder identity, SQLite's LOCALIZED and PHONEBOOK collations, MediaCodec (no AC-3 codec)
       # and ActivityManager.getAppTasks, whose task ends the process.
       aa_e2e(host-platform CODE 0 GOLDEN host-platform.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
@@ -925,6 +926,22 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR}
              --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX} ${mp3_push}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.Mp3Probe)
+      # AMR (AmrProbe): MediaExtractor on narrow and wide band, alone and in 3GPP, and on frames of changing sizes
+      # (formats, samples, seekTo in its three modes), broken files, then c2.android.amrnb.decoder and
+      # c2.android.amrwb.decoder: 160 and 320 samples a frame, the 440 Hz sine; then MediaPlayer on the same files.
+      # Media Foundation is not involved: never skipped.
+      set(amr_push)
+      foreach(f sine440-amrnb.amr sine440-amrwb.awb sine440-amrnb.3gp sine440-amrwb.3gp amrnb-dtx.amr)
+        list(APPEND amr_push --push ${E}/data/media/${f}=/data/local/tmp/${f})
+      endforeach()
+      aa_e2e(host-media-amr CODE 0 GOLDEN host-media-amr.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${amr_push} ${S}/hello-dex.apk aa.host.AmrProbe)
+      aa_e2e(process-media-player-amr CODE 0 GOLDEN process-media-player-amr.txt
+        UNORDERED "com[.]android[.]providers[.]media"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR}
+             --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX} ${amr_push}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.AmrProbe)
       # Ogg and WAV (OggWavProbe): MediaExtractor on Vorbis and Opus files and on two sounds of the system
       # image (formats, samples, seekTo in its three modes), broken ones, then MediaCodec's
       # c2.android.vorbis.decoder: 22050 samples of the 440 Hz sine, 4512 and 11053 of the image's
