@@ -207,7 +207,9 @@ public final class RecordProbe {
     n = (Integer) Reflect.call(p, "read", direct, direct.capacity());
     left = new short[n / 3];
     for (int i = 0; i < left.length; i++) left[i] = (short) (direct.get(3 * i + 1) & 0xff | direct.get(3 * i + 2) << 8);
-    say("24 bits, 44100 Hz, tampon direct : lu " + n + " : " + sound(left, left.length, 44100));
+    // The sound may begin after an instant of silence, which its resampler answers by going over the top: past it.
+    say("24 bits, 44100 Hz, tampon direct : lu " + n + " : "
+        + sound(java.util.Arrays.copyOfRange(left, left.length / 2, left.length), left.length - left.length / 2, 44100));
     Reflect.call(p, "release");
     Reflect.call(audio, "unregisterAudioRecordingCallback", callback);
 
