@@ -648,6 +648,7 @@ void drop_document(View& v, int64_t document) {
   if (it == v.documents.end()) return;
   if (it->second) it->second->Release();
   v.documents.erase(it);
+  push_event(v.id, EventKind::kDocumentGone, document);
 }
 
 void new_document(View& v, int64_t& current, ICoreWebView2Frame2* frame) {
@@ -823,6 +824,17 @@ void setup_view(View& v) {
       handler<ICoreWebView2WebMessageReceivedEventHandler, ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs*>(
           [id](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
             if (View* view = find_view(id)) push_message(id, view->main_document, true, args);
+            return S_OK;
+          }),
+      &token);
+  // The position is the application's to ask for (WebGeolocation replaces the page's Geolocation): WebView2, which would
+  // read the one of the PC with its own prompt, never gives it, in any frame.
+  v.web->add_PermissionRequested(
+      handler<ICoreWebView2PermissionRequestedEventHandler, ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs*>(
+          [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args) -> HRESULT {
+            COREWEBVIEW2_PERMISSION_KIND kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+            args->get_PermissionKind(&kind);
+            if (kind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION) args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
             return S_OK;
           }),
       &token);

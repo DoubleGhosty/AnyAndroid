@@ -19,7 +19,7 @@ import android.webkit.WebViewProvider;
  */
 public final class HostFactoryProvider implements WebViewFactoryProvider, WebViewFactoryProvider.Statics {
   static final HostWebData.Database database = new HostWebData.Database();
-  private final HostWebData.Geolocation geolocation = new HostWebData.Geolocation();
+  static final HostWebData.Geolocation geolocation = new HostWebData.Geolocation();
   private final HostWebData.ServiceWorkers serviceWorkers = new HostWebData.ServiceWorkers();
   private final HostWebData.Tracing tracing = new HostWebData.Tracing();
   private final HostWebData.Icons icons = new HostWebData.Icons();

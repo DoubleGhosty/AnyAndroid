@@ -64,6 +64,7 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
   private long nextEvaluation = 1;
   private final List<Runnable> awaitingFrame = new ArrayList<>();
   private SupportLibrary.Page supportLibrary;
+  private final WebGeolocation geolocation = new WebGeolocation(this);
   private Bitmap bitmap;
   private boolean frameReady;
   private int background = 0xFFFFFFFF;
@@ -93,6 +94,7 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
     WebViewHost.register(this);
     settings = new HostWebSettings(this);
     settings.setJavaScriptEnabled(false);
+    geolocation.start();
     webView.setWillNotDraw(false);
     webView.setFocusable(true);
     webView.setFocusableInTouchMode(true);
@@ -283,6 +285,7 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
   public void destroy() {
     if (destroyed) return;
     destroyed = true;
+    geolocation.destroy();
     WebViewHost.unregister(id);
     WebViewHost.nativeDestroy(id);
   }
@@ -303,9 +306,14 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
 
   public void clearSslPreferences() {}
 
-  public void onPause() {}
+  /** "Such as animations and geolocation": the page's drawing goes on here. */
+  public void onPause() {
+    geolocation.pause(true);
+  }
 
-  public void onResume() {}
+  public void onResume() {
+    geolocation.pause(false);
+  }
 
   public boolean isPaused() {
     return false;
@@ -396,7 +404,11 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
         if (downloads != null) downloads.onDownloadStart(a, settings.getUserAgentString(), b, c, arg);
         break;
       case WebViewHost.WEB_MESSAGE:
+        if (geolocation.onMessage(arg, a, c)) break;
         if (supportLibrary != null) supportLibrary.onMessage(arg, a, b.equals("main"), c);
+        break;
+      case WebViewHost.DOCUMENT_GONE:
+        geolocation.gone(arg);
         break;
       case WebViewHost.PROGRESS:
         progress = (int) arg;

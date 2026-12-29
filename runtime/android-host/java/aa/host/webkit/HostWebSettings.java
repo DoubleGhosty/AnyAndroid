@@ -225,6 +225,10 @@ final class HostWebSettings extends WebSettings {
     geolocation = flag;
   }
 
+  synchronized boolean geolocationEnabled() {
+    return geolocation;
+  }
+
   public synchronized void setGeolocationDatabasePath(String databasePath) {}
 
   public synchronized void setDatabasePath(String databasePath) {}

@@ -46,6 +46,14 @@ public class Location {
     throw new RuntimeException("stub");
   }
 
+  public boolean hasAccuracy() {
+    throw new RuntimeException("stub");
+  }
+
+  public long getTime() {
+    throw new RuntimeException("stub");
+  }
+
   public void setTime(long timeMs) {
     throw new RuntimeException("stub");
   }

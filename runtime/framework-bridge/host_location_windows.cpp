@@ -8,7 +8,7 @@
 // AppCapability (Windows 10 1903) tells the user's answer without a question; without it, the state of a Geolocator.
 // Neither gives a position.
 //
-// NOT VERIFIED: no automatic test may read the PC's position.
+// NOT VERIFIED: no automatic test may read the PC's position (by hand: tools/dev/try-location.sh).
 #include <algorithm>
 #include <cmath>
 #include <cstdint>

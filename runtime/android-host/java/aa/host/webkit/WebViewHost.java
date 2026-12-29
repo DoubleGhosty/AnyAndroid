@@ -31,6 +31,7 @@ public final class WebViewHost {
   static final int FAILED = 13;
   static final int DOWNLOAD = 14;
   static final int WEB_MESSAGE = 15;
+  static final int DOCUMENT_GONE = 16;
 
   private static final Map<Integer, HostWebView> views = new HashMap<>();
   private static boolean checked;

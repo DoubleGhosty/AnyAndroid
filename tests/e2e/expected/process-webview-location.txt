@@ -1,0 +1,31 @@
+WebView : WebView2 159.0.4402.78
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+WebView : WebView2 159.0.4402.78
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+page : sans WebChromeClient : "erreur 1 (User denied Geolocation) true", demandes 0
+page : refusée par l'application : "erreur 1 (User denied Geolocation) true", demandes 1
+page : origine demandée : https://exemple.test/
+page : application sans permission : "erreur 2 (application does not have sufficient geolocation permissions.) false", demandes 1
+page : approchée : "à moins de six kilomètres à 2000 m près, altitude null, null null null, heure true, types true", demandes 1
+page : précise : "à la tour Eiffel à 5 m près, altitude 35, null null 0, heure true, types true", demandes 1
+page : délai de 0 ms : "erreur 3 (Timeout expired) false", demandes 1
+page : réponse gardée : "à la tour Eiffel à 5 m près, altitude 35, null null 0, heure true, types true", demandes 1
+page : ensuite : "à la tour Eiffel à 5 m près, altitude 35, null null 0, heure true, types true", demandes 0
+page : après : aucun client
+page : suivie : true, un client
+page : suivi arrêté : aucun client
+page : suivie encore : true, un client
+page : vue en pause : aucun client
+page : vue reprise : un client
+page : page remplacée : aucun client
+page : autre origine : demandes 1, cachées 0
+page : partie sans réponse : cachées 1
+page : éteinte dans les réglages : "erreur 1 (User denied Geolocation) true", demandes 0
+page : page non sûre : "erreur 1 (Only secure origins are allowed (see: https://goo.gl/Y0ZkNV).) true", demandes 0
+boucle principale quittée

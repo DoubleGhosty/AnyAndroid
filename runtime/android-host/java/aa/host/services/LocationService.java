@@ -66,6 +66,8 @@ public final class LocationService extends android.location.ILocationManager.Stu
   private static final int LOCATION_MODE_OFF = 0, LOCATION_MODE_ON = 3;
   /** Settings.Global.LOCATION_BACKGROUND_THROTTLE_INTERVAL_MS and its default. */
   private static final String BACKGROUND_INTERVAL = "location_background_throttle_interval_ms";
+  /** Settings.Global.LOCATION_BACKGROUND_THROTTLE_PACKAGE_WHITELIST: more packages than the image's. */
+  private static final String BACKGROUND_EXEMPTED = "location_background_throttle_package_whitelist";
   private static final int DEFAULT_BACKGROUND_INTERVAL_MS = 30 * 60 * 1000;
   /** LocationManager.BLOCK_PENDING_INTENT_SYSTEM_API_USAGE; LocationRequest.LOW_POWER_EXCEPTIONS. */
   private static final long BLOCK_PENDING_INTENT_SYSTEM_API_USAGE = 169887240L, LOW_POWER_EXCEPTIONS = 168936375L;
@@ -305,6 +307,20 @@ public final class LocationService extends android.location.ILocationManager.Stu
     if (s == null) return false;
     s.providers();
     return s.on;
+  }
+
+  /** Registration.isThrottlingExempt: Google Play services, which answers for its own clients, is in the image's list. */
+  boolean isThrottlingExempt(LocationProviderManager.Identity identity) {
+    if (isProvider(identity)) return true;
+    Object idle = android.os.ServiceManager.getService("deviceidle");
+    if (idle instanceof DeviceIdleService && ((DeviceIdleService) idle).isLocationUnthrottled(identity.packageName)) return true;
+    long token = Binder.clearCallingIdentity();
+    try {
+      String more = Settings.Global.getString(resolver(), BACKGROUND_EXEMPTED);
+      return more != null && java.util.Arrays.asList(more.split(",")).contains(identity.packageName);
+    } finally {
+      Binder.restoreCallingIdentity(token);
+    }
   }
 
   long backgroundIntervalMs() {

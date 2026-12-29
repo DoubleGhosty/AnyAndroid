@@ -268,6 +268,14 @@ if(AA_GMS_CORE AND AA_GMS_SYSTEM_IMAGE)
     MATCH "module cronet_dynamite : version [0-9]+, chargeur DynamiteLoader.apk\nchargeur : com.google.android.gms.dynamiteloader.DynamiteLoaderV2\nCronet : com.google.android.gms.chimera.DynamiteModuleInitializer\nécriture refusée true, données privées visibles false"
     ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
          ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --probe aa.host.GmsModulesProbe)
+  # The position by Google Play services (FusedLocationProviderClient, whose binder calls the probe makes): GmsCore asks
+  # LocationManager and answers the application with the simulated position, twice in a row (allow-unthrottled-location of
+  # the image: not slowed down as an application behind the others); only an approximate one without the precise permission.
+  aa_e2e(process-gms-location CODE 0
+    MATCH "Google, approchée : état 0, rien\nposition : Google, précise : état 0, fused, à la tour Eiffel à 5 m près, altitude 35.0\nposition : Google, encore : état 0, fused, à la tour Eiffel à 5 m près, altitude 35.0\nposition : Google, de nouveau approchée : état -1, fused, à moins de six kilomètres à 2000 m près"
+    ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_GMS_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+         ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.GmsLocationProbe)
+  set_tests_properties(e2e-process-gms-location PROPERTIES ENVIRONMENT "AA_HOST_LOCATION=48.8584,2.2945,5,35")
   # On the real network (AA_NETWORK_TESTS, off by default: it needs the Internet and Google's
   # servers): the same native engine asks https://www.google.com/generate_204 four times; HTTPS over
   # TCP and TLS, then, learnt from alt-svc, HTTP/3 over QUIC (UDP, IP_MTU_DISCOVER and IP_RECVTOS
@@ -1811,6 +1819,27 @@ quit"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --trace-input --input "after-frames 1\nsleep 30000\nsettle 3000\ntap 540 1286\nsettle 5000\nquit"
              ${S}/permission-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.permission)
+      # The location, asked by an application in its window (location-demo, the simulated source): the dialog of the
+      # permission controller with its "Precise" and "Approximate" pictures. "While using the app" gives the position as
+      # measured (green window), "Approximate" first a position made approximate to 2 km (orange), "Don't allow" none
+      # (red). The position itself is only shown in the window.
+      aa_e2e(process-location-window CODE 0 MATCH "\nposition précise reçue"
+        FRAME 1080x1920 "540,28,#1A1B20" "540,1000,#00A000" "300,1420,#00A000" "20,1800,#00A000"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nwait-pixel 200 1220 #4C5E8B 60000\nsettle 1000\ntap 540 1220\nwait-pixel 540 1000 #00A000 60000\nwait-pixel 20 1800 #00A000 5000\nquit"
+             ${S}/location-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.location)
+      aa_e2e(process-location-window-approximate CODE 0 MATCH "\nposition approchée reçue"
+        FRAME 1080x1920 "540,28,#1A1B20" "540,1000,#E08000" "300,1420,#E08000" "20,1800,#E08000"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nwait-pixel 200 1220 #4C5E8B 60000\nsettle 1000\ntap 700 760\nwait-pixel 700 1075 #B9CBFF 60000\nsettle 1000\ntap 540 1220\nwait-pixel 540 1000 #E08000 60000\nwait-pixel 20 1800 #E08000 5000\nquit"
+             ${S}/location-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.location)
+      aa_e2e(process-location-window-refused CODE 0 MATCH "\nposition refusée"
+        FRAME 1080x1920 "540,28,#1A1B20" "540,1000,#C00000" "300,1420,#C00000" "20,1800,#C00000"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nwait-pixel 200 1220 #4C5E8B 60000\nsettle 1000\ntap 540 1513\nwait-pixel 540 1000 #C00000 60000\nwait-pixel 20 1800 #C00000 5000\nquit"
+             ${S}/location-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.location)
+      set_tests_properties(e2e-process-location-window e2e-process-location-window-approximate
+        e2e-process-location-window-refused PROPERTIES ENVIRONMENT "AA_HOST_LOCATION=48.8584,2.2945,5,35")
       # ... and goes away after LENGTH_SHORT (2 s, 333 ms more for a text toast): its window and
       # layer are removed, the display shows the activity alone again.
       aa_e2e(process-toast-end CODE 0 GOLDEN process-toast-end.txt
@@ -1933,7 +1962,7 @@ quit"
         # What a page keeps on the device: WebStorage's usage and quota, an origin cleared, then all of them (the cookie
         # stays); postVisualStateCallback; a download told to the DownloadListener; the provider's other objects.
         aa_e2e(process-webview-storage CODE 0
-          MATCH "page : origine : \"https://exemple.test\"\npage : rempli : 1, localStorage 1, cookie \"c=1\"\npage : prête à dessiner : 7\npage : espace pris : true\npage : espace permis : true\npage : origines : {}\npage : autre origine effacée : localStorage 1, true\npage : tout effacé : localStorage 0, bases 0, espace rendu true, cookie \"c=1\"\npage : téléchargement : data:application/octet-stream.base64,AAECAw==, application/octet-stream, agent de la page true\npage : identifiants : \\[nom, secret\\] true, puis null, formulaires false\npage : position : \\[https://exemple.test\\], false\npage : service workers : -1 true false, trace false"
+          MATCH "page : origine : \"https://exemple.test\"\npage : rempli : 1, localStorage 1, cookie \"c=1\"\npage : prête à dessiner : 7\npage : espace pris : true\npage : espace permis : true\npage : origines : {}\npage : autre origine effacée : localStorage 1, true\npage : tout effacé : localStorage 0, bases 0, espace rendu true, cookie \"c=1\"\npage : téléchargement : data:application/octet-stream.base64,AAECAw==, application/octet-stream, agent de la page true\npage : identifiants : \\[nom, secret\\] true, puis null, formulaires false\npage : position : \\[https://exemple.test/\\], false\npage : service workers : -1 true false, trace false"
           ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --probe aa.host.WebStorageProbe)
         # androidx.webkit (SupportLibrary), reached as WebViewCompat does by an application that carries its interfaces:
@@ -1943,6 +1972,12 @@ quit"
           MATCH "page : fonctions : \\[WEB_MESSAGE_LISTENER, DOCUMENT_START_SCRIPT:1\\]\npage : refus : jsObjectName canal was already added. . allowedOriginRules exemple.test is invalid . allowedOriginRules https://\\* is invalid . allowedOriginRules https://a.\\*.test is invalid . jsObjectName shouldn't be null or empty string\npage : au début : \"1 object undefined undefined undefined\"\npage : message : « un « texte »\n2 » de http://127.0.0.1:PORT, principale true, vue true, ports 0\npage : réponse : \"réponse .\"1.\"[|]réponse .\"1.\"\"\npage : second : « encore » de http://127.0.0.1:PORT, principale true, vue true, ports 0\npage : même page : true\npage : autre type : \"TypeError\"\npage : origine refusée : true\npage : cadre : « 1 undefined 1 » de http://localhost:PORT, principale false, vue true, ports 0\npage : réponse du cadre : « reçu au cadre » de http://localhost:PORT, principale false, vue true, ports 0\npage : page principale : \"réponse .\"1.\"[|]undefined\"\npage : page suivante : \" object undefined undefined undefined\"\npage : message de b : « page b » de http://127.0.0.1:PORT, principale true, vue true, ports 0\npage : réponses : \"à b\""
           ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/webkit-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.webkit --probe aa.host.WebSupportProbe)
+        # navigator.geolocation: the application answers for the origin, LocationManager gives the position (WebGeolocation).
+        aa_e2e(process-webview-location CODE 0 GOLDEN process-webview-location.txt IGNORE "WebView : WebView2" UNORDERED "(cycle : |activité au|tâche passée)"
+          ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.WebGeolocationProbe)
+        set_tests_properties(e2e-process-webview-location PROPERTIES
+          ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER};AA_HOST_LOCATION=48.8584,2.2945,5,35")
         set_tests_properties(e2e-process-webview-setup e2e-process-webview-storage e2e-process-webview-support
           PROPERTIES ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
         set_tests_properties(e2e-process-webview-page e2e-process-webview-input PROPERTIES
@@ -2000,6 +2035,16 @@ quit"
              --input "after-frames 1\nsettle 6000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings)
       set_tests_properties(e2e-process-settings PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # Its Location screen, and the location switched off there: the knob of "Use location" goes left and grey, and the list
+      # of recent accesses goes away ("App location permissions" takes its place, "Location is off").
+      aa_e2e(process-settings-location CODE 0 MATCH "cycle : Settings.LocationSettingsActivity.onResume"
+        FRAME 1080x1920 "60,285,#B9CBFF" "860,285,#787A84" "700,590,#FAF8FE" "540,1000,#EDEDF6" "540,1800,#EDEDF6"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nwait-pixel 860 285 #4C5E8B 60000\nsettle 3000\ntap 540 285\nwait-pixel 860 285 #787A84 60000\nsettle 2000\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings
+             --action android.settings.LOCATION_SOURCE_SETTINGS)
+      set_tests_properties(e2e-process-settings-location PROPERTIES FIXTURES_REQUIRED gsi-apps
+        ENVIRONMENT "AA_HOST_LOCATION=48.8584,2.2945,5,35")
       aa_e2e(process-package-facts-system CODE 0
         MATCH "chargeur d'une session : null\nchargeur demandé : type 1, lieu"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

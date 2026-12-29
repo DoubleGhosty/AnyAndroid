@@ -31,6 +31,7 @@ enum class EventKind : int32_t {
   kFailed = 13,           // the instance could not be created; a: reason
   kDownload = 14,         // a download the page asked for, refused here; id: its size or -1; a: url; b: Content-Disposition; c: MIME type
   kWebMessage = 15,       // chrome.webview.postMessage; id: the document (post_message); a: its URL; b: "main" or ""; c: JSON
+  kDocumentGone = 16,     // id: a document that was replaced or removed
 };
 
 struct Event {

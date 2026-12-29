@@ -21,8 +21,8 @@ import java.util.concurrent.Executor;
 /**
  * The other objects a WebViewFactoryProvider gives (WebViewDatabase, GeolocationPermissions, ServiceWorkerController,
  * TracingController, WebIconDatabase): what the application writes there, it reads back. They last as long as the
- * process, where Chromium keeps the first two on the disk, and WebView2 is not told of them: a page that wants the
- * position is not given it, and ServiceWorkerClient hears of no request.
+ * process, where Chromium keeps the first two on the disk. WebGeolocation reads the answers for the position; WebView2 is
+ * told of nothing here: ServiceWorkerClient hears of no request.
  */
 final class HostWebData {
   private HostWebData() {}
@@ -66,27 +66,41 @@ final class HostWebData {
   }
 
   static final class Geolocation extends GeolocationPermissions {
-    private final Set<String> allowed = new HashSet<>();
+    private final Map<String, Boolean> kept = new HashMap<>();
 
-    public synchronized void allow(String origin) {
-      if (origin != null) allowed.add(origin);
+    /** AwGeolocationPermissions keeps an origin as GURL writes it: "https://example.com/". */
+    static String key(String origin) {
+      return OriginRule.Origin.of(origin) + "/";
+    }
+
+    /** The answer kept for an origin, null without one. */
+    synchronized Boolean answer(String origin) {
+      return kept.get(key(origin));
+    }
+
+    synchronized void keep(String origin, boolean allow) {
+      if (origin != null) kept.put(key(origin), allow);
+    }
+
+    public void allow(String origin) {
+      keep(origin, true);
     }
 
     public synchronized void clear(String origin) {
-      allowed.remove(origin);
+      kept.remove(key(origin));
     }
 
     public synchronized void clearAll() {
-      allowed.clear();
+      kept.clear();
     }
 
     public synchronized void getAllowed(String origin, ValueCallback<Boolean> callback) {
-      boolean answer = allowed.contains(origin);
+      boolean answer = Boolean.TRUE.equals(answer(origin));
       WebViewHost.onMain(() -> callback.onReceiveValue(answer));
     }
 
     public synchronized void getOrigins(ValueCallback<Set<String>> callback) {
-      Set<String> answer = new HashSet<>(allowed);
+      Set<String> answer = new HashSet<>(kept.keySet());
       WebViewHost.onMain(() -> callback.onReceiveValue(answer));
     }
   }

@@ -9,6 +9,7 @@ les place hors du dépôt, dans le dossier noté ici `$AA_INPUTS`).
 | `jarapi.py` | API réelle d'un jar ou d'un DEX : classes, méthodes (drapeaux, descripteurs), natives, champs avec leurs constantes, vidage complet. Sert à vérifier une signature native ou une déclaration de `runtime/android-host/stubs/` avant de l'écrire. |
 | `dis.sh` | Désassemble une classe (`anyandroid inspect --disasm`), avec un cache par classe ; filtre par nom de méthode. |
 | `launch.sh` | Recompile puis lance le lanceur J4 (`aa.host.Launcher`) avec `--trace-services` ; affiche la fin de la sortie et la chaîne d'exceptions. |
+| `try-location.sh` | Essai **manuel** de la vraie position du PC, par son propriétaire (`AA_INPUTS=C:/aosp tools/dev/try-location.sh`) : ouvre `location-demo` dans une fenêtre, qui montre la position sans l'écrire nulle part. Aucun test ne le lance. |
 | `sample.cpp`, `sample_report.py` | Profileur par échantillonnage pour Windows : `sample.exe` lance une commande et relève toutes les ~1 ms la pile de chaque thread du processus et de ses descendants ; `sample_report.py` les symbolise (`addr2line`) et donne le temps propre et inclusif par fonction, attentes exclues. |
 | `Bench.java` | Banc de l'interpréteur (boucles, appels d'interface et virtuels, tableau, collections), chronométré de l'intérieur. |
 

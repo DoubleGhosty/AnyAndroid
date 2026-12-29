@@ -421,7 +421,7 @@ final class LocationProviderManager {
     }
 
     private LocationRequest compute() {
-      return served(asked, level, foreground, service.isProvider(identity), service.backgroundIntervalMs());
+      return served(asked, level, foreground, foreground || service.isThrottlingExempt(identity), service.backgroundIntervalMs());
     }
 
     private void requestChanged() {

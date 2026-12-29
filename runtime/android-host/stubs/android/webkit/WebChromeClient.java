@@ -4,4 +4,6 @@ package android.webkit;
 public class WebChromeClient {
   public void onProgressChanged(WebView view, int newProgress) {}
   public void onReceivedTitle(WebView view, String title) {}
+  public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {}
+  public void onGeolocationPermissionsHidePrompt() {}
 }

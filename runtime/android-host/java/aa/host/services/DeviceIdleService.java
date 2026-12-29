@@ -16,7 +16,8 @@ import java.util.TreeSet;
  * kept for the packages installed (the running application only here), as onStart does. The
  * user's list starts empty and changes need DEVICE_POWER, which only the system holds. The PC
  * never goes idle: no doze state, no temporary allowances. The same files give
- * AppRestrictionController its &lt;bg-restriction-exemption&gt; packages.
+ * AppRestrictionController its &lt;bg-restriction-exemption&gt; packages, and the location service its
+ * &lt;allow-unthrottled-location&gt; ones.
  */
 public final class DeviceIdleService extends android.os.IDeviceIdleController.Stub {
   private static final int END_DOCUMENT = 1;
@@ -29,6 +30,7 @@ public final class DeviceIdleService extends android.os.IDeviceIdleController.St
   private TreeSet<String> powerSave;
   private TreeSet<String> powerSaveExceptIdle;
   private final TreeSet<String> bgRestrictionExempted = new TreeSet<>();
+  private final TreeSet<String> unthrottledLocation = new TreeSet<>();
   private final TreeSet<String> user = new TreeSet<>();
 
   public DeviceIdleService(PackageService packages) {
@@ -58,6 +60,7 @@ public final class DeviceIdleService extends android.os.IDeviceIdleController.St
             if ("allow-in-power-save".equals(parser.getName())) all.add(pkg);
             if ("allow-in-power-save-except-idle".equals(parser.getName())) exceptIdle.add(pkg);
             if ("bg-restriction-exemption".equals(parser.getName())) bgRestrictionExempted.add(pkg);
+            if ("allow-unthrottled-location".equals(parser.getName())) unthrottledLocation.add(pkg);
           }
         } catch (IOException | org.xmlpull.v1.XmlPullParserException e) {
           System.err.println("W/SystemConfig: Got exception parsing permissions. " + e);
@@ -89,6 +92,12 @@ public final class DeviceIdleService extends android.os.IDeviceIdleController.St
   synchronized boolean isBgRestrictionExempted(String pkg) {
     load();
     return bgRestrictionExempted.contains(pkg);
+  }
+
+  /** SystemConfig.getAllowUnthrottledLocation. */
+  synchronized boolean isLocationUnthrottled(String pkg) {
+    load();
+    return unthrottledLocation.contains(pkg);
   }
 
   private static boolean contains(int[] sortedAppIds, int uid) {

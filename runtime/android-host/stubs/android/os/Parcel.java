@@ -23,6 +23,24 @@ public final class Parcel {
   public IBinder readStrongBinder() {
     throw new RuntimeException("stub");
   }
+  public int dataPosition() {
+    throw new RuntimeException("stub");
+  }
+  public void enforceInterface(String interfaceName) {
+    throw new RuntimeException("stub");
+  }
+  public void writeInterfaceToken(String interfaceName) {
+    throw new RuntimeException("stub");
+  }
+  public void writeNoException() {
+    throw new RuntimeException("stub");
+  }
+  public void readException() {
+    throw new RuntimeException("stub");
+  }
+  public void writeBundle(Bundle val) {
+    throw new RuntimeException("stub");
+  }
   public void setDataPosition(int position) {
     throw new RuntimeException("stub");
   }
