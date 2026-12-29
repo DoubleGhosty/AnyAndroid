@@ -36,6 +36,9 @@ struct InputClient {
 constexpr int32_t kInputOk = 0, kInputError = -1, kInputBadValue = -2, kInputInvalidOperation = -3, kInputPermissionDenied = -4,
                   kInputDeadObject = -6;
 
+// Whether the application the attribution names (a Parcel, as above) holds the permission: what MediaRecorderClient asks
+// before a source. False without services.
+bool input_allowed(rt::Runtime& rt, rt::Handle attribution, const char* permission);
 // AudioPolicyManager::getInputForAttr: an error when nothing takes the request or the permission is missing.
 int32_t input_open(rt::Runtime& rt, const InputRequest& request, InputClient& client);
 // AudioSystem::startInput.

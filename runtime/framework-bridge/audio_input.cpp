@@ -60,6 +60,15 @@ int32_t input_open(rt::Runtime& rt, const InputRequest& request, InputClient& cl
   return kInputOk;
 }
 
+bool input_allowed(rt::Runtime& rt, rt::Handle attribution, const char* permission) {
+  try {
+    rt::GlobalRef name(rt, rt.new_string_utf8(permission));
+    return rt.call_static(kInput, "allowed", "(Landroid/os/Parcel;Ljava/lang/String;)Z", {attribution, name.get()}) != 0;
+  } catch (const rt::JavaThrow&) {
+    return false;
+  }
+}
+
 int32_t input_start(rt::Runtime& rt, const InputClient& client) {
   try {
     return int32_t(rt.call_static(kInput, "start", "(I)I", {uint32_t(client.port)}));

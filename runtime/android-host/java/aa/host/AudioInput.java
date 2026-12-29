@@ -96,6 +96,15 @@ final class AudioInput {
     }
   }
 
+  /** MediaRecorderClient's preflight checks (recordingAllowed, checkPermission): of the application the parcel names. */
+  static boolean allowed(Parcel attribution, String permission) throws Exception {
+    int uid = attribution(attribution).uid;
+    if (uid == 0 || uid % 100000 == 1000) return true;
+    android.content.pm.IPackageManager packages =
+        android.content.pm.IPackageManager.Stub.asInterface(ServiceManager.getService("package"));
+    return packages != null && packages.checkUidPermission(permission, uid) == 0;
+  }
+
   /** AudioFormat.CHANNEL_IN_* as an AudioChannelLayout: front left and right, front center for a single microphone. */
   private static int layout(int mask) {
     switch (mask) {

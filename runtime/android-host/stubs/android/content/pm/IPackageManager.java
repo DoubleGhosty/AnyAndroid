@@ -67,6 +67,10 @@ public interface IPackageManager extends IInterface {
   abstract class Stub extends Binder implements IPackageManager {
     public Stub(PermissionEnforcer enforcer) {}
 
+    public static IPackageManager asInterface(IBinder obj) {
+      throw new RuntimeException("stub");
+    }
+
     @Override
     public IBinder asBinder() {
       return this;

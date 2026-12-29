@@ -259,9 +259,13 @@ public final class MediaEncoderProbe {
   }
 
   static void decode(String path, Decoded sink) throws Exception {
+    decode(path, 0, sink);
+  }
+
+  static void decode(String path, int track, Decoded sink) throws Exception {
     MediaExtractor x = MediaExtractorProbe.open(path);
-    x.selectTrack(0);
-    MediaFormat format = x.getTrackFormat(0);
+    x.selectTrack(track);
+    MediaFormat format = x.getTrackFormat(track);
     MediaCodec codec = MediaCodec.createDecoderByType(format.getString("mime"));
     codec.configure(format, null, null, 0);
     codec.start();

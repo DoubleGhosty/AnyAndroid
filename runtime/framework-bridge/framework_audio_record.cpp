@@ -350,9 +350,6 @@ uint64_t metrics(Runtime& rt, NativeArgs& a) {
 
 void register_framework_audio_record(rt::NativeRegistry& r) {
   const char* c = "Landroid/media/AudioRecord;";
-  // AudioRecord reads the sources MediaRecorder knows, whose class initializer looks up its fields; the
-  // rest of MediaRecorder is not done.
-  r.bind("Landroid/media/MediaRecorder;", "native_init", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(c, "native_get_min_buff_size", "(III)I", [](Runtime&, NativeArgs& a) -> uint64_t {
     return rt::ret_int(min_buffer_size(a.i32(0), a.i32(1), a.i32(2)));
   });

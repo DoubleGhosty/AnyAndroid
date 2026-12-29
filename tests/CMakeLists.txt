@@ -23,6 +23,7 @@ add_executable(aa_unit_tests
   unit/test_media_codec.cpp
   unit/test_media_encoder.cpp
   unit/test_video_input.cpp
+  unit/test_media_recorder.cpp
   unit/test_media_video.cpp
   unit/test_gl.cpp
   unit/test_shared_frames.cpp
@@ -1015,6 +1016,23 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.RecordProbe)
       set_tests_properties(e2e-process-record PROPERTIES ENVIRONMENT "AA_HOST_MICROPHONE=tone 1000")
+      # MediaRecorder (MediaRecorderProbe), on the same sine: refused without the permission; its states and exceptions;
+      # encoders and a camera that are not there; a voice note with a pause; the limits of duration and size, the file that
+      # follows; films drawn on its surface, with sound and without, read back by MediaExtractor and MediaCodec.
+      aa_e2e(process-media-recorder CODE 0 GOLDEN process-media-recorder.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        IGNORE "com[.]android[.]providers[.]media"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.MediaRecorderProbe)
+      # ... a film recorded with its sound, then played by a VideoView in the application's window: its last picture (light
+      # blue, yellow / grey, purple) stays, over the colour that the end gives the window.
+      aa_e2e(process-media-recorder-window CODE 0
+        MATCH "enregistreur : fenêtre : video/avc 128x96 \\+ audio/mp4a-latm\n(.*\n)*enregistreur : fenêtre : film rejoué, 128x96"
+        FRAME 1080x1920 "270,350,#21C0C1" "810,350,#BFC020" "270,750,#808080" "810,750,#C01FC1" "540,1100,#800080"
+        ARGS exec --input "after-frames 1\nwait-pixel 540 1100 #800080 120000\nsettle 300\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+             --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe "aa.host.MediaRecorderProbe$Window")
+      set_tests_properties(e2e-process-media-recorder e2e-process-media-recorder-window PROPERTIES
+        ENVIRONMENT "AA_HOST_MICROPHONE=tone 1000" SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # G5: the location, on a device at the Eiffel Tower (AA_HOST_LOCATION, never the PC's own). The arithmetic first: the
       # approximate location, the intervals, the distances, what a client is served. Then LocationManager in an application:
       # without a permission, approximate, precise; the limits of the updates, a pending intent, a client that dies, the

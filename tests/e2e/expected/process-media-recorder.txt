@@ -1,0 +1,31 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+enregistreur : sans la permission : setAudioSource RuntimeException (setAudioSource failed.), ensuite setOutputFormat IllegalStateException, caméra RuntimeException (setVideoSource failed.), micros écoutés 0
+enregistreur : au repos : start IllegalStateException, stop IllegalStateException, pause IllegalStateException, resume IllegalStateException, prepare IOException (No valid output file), setOutputFormat IllegalStateException, setAudioEncoder IllegalStateException, getSurface IllegalStateException (failed to get surface), getMaxAmplitude 0
+enregistreur : arguments : source IllegalArgumentException (Invalid audio source), image IllegalArgumentException (Invalid video source), format IllegalArgumentException (Invalid output format), encodeurs IllegalArgumentException (Invalid audio encoder) et IllegalArgumentException (Invalid video encoder), durée RuntimeException (setMaxDuration failed.), taille RuntimeException (setMaxFileSize failed.), orientation IllegalArgumentException (Unsupported angle: 45), lieu IllegalArgumentException (Latitude: 91.0 out of range.)
+enregistreur : source donnée : encore IllegalStateException, confidentiel false, encodeur avant le format IllegalStateException
+enregistreur : format donné : encore IllegalStateException, taille d'image sans image IllegalStateException, prepare sans fichier IOException (No valid output file)
+enregistreur : prepare sans encodeur IllegalStateException, encore IllegalStateException
+enregistreur : prêt : stop IllegalStateException, setMaxDuration IllegalStateException, getMaxAmplitude 0
+enregistreur : rendu : start IllegalStateException, getMaxAmplitude IllegalStateException
+enregistreur : AMR (pas d'encodeur) : start RuntimeException (start failed.), ensuite getMaxAmplitude IllegalStateException ; Opus en WebM : start RuntimeException (start failed.)
+enregistreur : caméra (aucune), avec la permission : start RuntimeException (start failed.), micros écoutés 0
+enregistreur : en cours : première amplitude 0, puis à mi-échelle, micros écoutés 1, opération true, micro 15, start IllegalStateException
+processus attaché : com.android.providers.media.module (un autre processus Windows : true)
+enregistreur : note vocale : audio/mp4a-latm, 44100 Hz, 1 voie, son de 1000 Hz à mi-échelle, durée sans la pause tenue, lieu +48.8584+002.2945/ ; après : micros écoutés 0, opération false, stop IllegalStateException
+enregistreur : infos : [268436456]
+application : com.android.providers.media.MediaApplication
+enregistreur : durée maximale d'une seconde : 44100 Hz, 1 voie, son de 1000 Hz à mi-échelle, tenue
+enregistreur : taille maximale : suivant donné deux fois IllegalStateException, approche true, fichier suivant true, tailles true
+enregistreur : un : 44100 Hz, 1 voie, son de 1000 Hz à mi-échelle ; deux : 44100 Hz, 1 voie, son de 1000 Hz à mi-échelle
+enregistreur : film : format de son seul IllegalStateException
+enregistreur : film : getSurface avant prepare IllegalStateException (failed to get surface) ; video/avc 128x96 tourné de 90 + audio/mp4a-latm ; 20 images relues, couleurs tenues ; 44100 Hz, 1 voie, son de 1000 Hz à mi-échelle
+enregistreur : surface persistante, sans son ; video/avc 128x96, 8 images relues, couleurs tenues ; video/avc 128x96, 8 images relues, couleurs tenues
+enregistreur : sans image : stop RuntimeException (stop failed.), ensuite start IllegalStateException
+boucle principale quittée
