@@ -25,6 +25,11 @@ public final class SystemFeatures {
         "android.hardware.wifi",
         "android.software.app_widgets"));
     if (AudioPolicyService.hasMicrophone()) names.add("android.hardware.microphone");
+    if (HostLocation.exists()) {
+      names.add("android.hardware.location");
+      names.add("android.hardware.location.gps");
+      names.add("android.hardware.location.network");
+    }
     if (aa.host.webkit.WebViewHost.available()) names.add("android.software.webview");
     return Collections.unmodifiableList(names);
   }

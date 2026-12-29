@@ -64,13 +64,13 @@ public final class TimeZoneDetectorService extends android.app.timezonedetector.
 
   // --- ConfigurationInternal ---
 
-  /** asCapabilities; no policy forbids the user anything (UserService), and location is off (LocationService). */
+  /** asCapabilities; no policy forbids the user anything (UserService). */
   private TimeZoneCapabilities capabilities() {
     boolean automatic = telephony() || location();
     boolean enabled = DeviceTime.setting(AUTO, true);
     return new TimeZoneCapabilities.Builder(UserHandle.of(0))
         .setConfigureAutoDetectionEnabledCapability(automatic ? DeviceTime.POSSESSED : DeviceTime.NOT_SUPPORTED)
-        .setUseLocationEnabled(false)
+        .setUseLocationEnabled(LocationService.isOn())
         .setConfigureGeoDetectionEnabledCapability(
             telephony() && location() ? DeviceTime.NOT_APPLICABLE : DeviceTime.NOT_SUPPORTED)
         .setSetManualTimeZoneCapability(automatic && enabled ? DeviceTime.NOT_APPLICABLE : DeviceTime.POSSESSED)

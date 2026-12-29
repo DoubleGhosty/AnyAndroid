@@ -128,7 +128,7 @@ public final class SystemServer {
     aa.host.services.JobSchedulerService jobs = new aa.host.services.JobSchedulerService(packages, activity);
     ServiceManager.addService("jobscheduler", jobs);
     aa.host.services.ConnectivityService.start(connectivity, aa.host.services.JobSchedulerService.networkListener(jobs));
-    ServiceManager.addService("location", new aa.host.services.LocationService(packages));
+    ServiceManager.addService("location", new aa.host.services.LocationService(packages, appOps));
     ServiceManager.addService("deviceidle", new aa.host.services.DeviceIdleService(packages));
     ServiceManager.addService("legacy_permission", new aa.host.services.LegacyPermissionService(packages));
     ServiceManager.addService("role", new aa.host.services.RoleService(packages));

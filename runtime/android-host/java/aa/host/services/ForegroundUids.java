@@ -44,6 +44,18 @@ final class ForegroundUids {
     listeners.add(listener);
   }
 
+  private static final List<Runnable> importance = new CopyOnWriteArrayList<>();
+
+  /** Told on the background thread when `important` may have changed, for any uid. */
+  static void listenImportance(Runnable listener) {
+    importance.add(listener);
+  }
+
+  /** At most IMPORTANCE_FOREGROUND_SERVICE: an activity in front or a foreground service, at once. */
+  static boolean important(int uid) {
+    return top(uid) || (ActiveServices.foregroundCapabilities(uid) & FOREGROUND) != 0;
+  }
+
   /** Whether the uid has an activity in front, at once (PROCESS_STATE_TOP). */
   static boolean top(int uid) {
     return uid % 100000 < FIRST_APPLICATION_UID || ActivityTaskService.inFront(uid);
@@ -95,17 +107,21 @@ final class ForegroundUids {
         known = new ArrayList<>(states.keySet());
       }
       for (int uid : known) of(uid);
+      for (Runnable r : importance) r.run();
     });
   }
 
   /** The last process of the uid has ended: nothing to wait for. */
   static void gone(int uid) {
-    boolean had;
+    final boolean had;
     synchronized (states) {
       State s = states.remove(uid);
       had = s != null && s.granted != 0;
     }
-    if (had) SystemBackground.handler().post(() -> tell(uid));
+    SystemBackground.handler().post(() -> {
+      if (had) tell(uid);
+      for (Runnable r : importance) r.run();
+    });
   }
 
   private static void tell(int uid) {

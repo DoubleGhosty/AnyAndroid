@@ -574,6 +574,24 @@ public final class ActivityService extends IActivityManager.Stub {
   }
 
   @Override
+  public boolean isIntentSenderTargetedToPackage(IIntentSender sender) {
+    return PendingIntentController.isTargetedToPackage(sender);
+  }
+
+  /** PendingIntent.addCancelListener. */
+  @Override
+  public boolean registerIntentSenderCancelListenerEx(IIntentSender sender,
+      com.android.internal.os.IResultReceiver receiver) {
+    return intentSenders.registerCancelListener(sender, receiver);
+  }
+
+  @Override
+  public void unregisterIntentSenderCancelListener(IIntentSender sender,
+      com.android.internal.os.IResultReceiver receiver) {
+    intentSenders.unregisterCancelListener(sender, receiver);
+  }
+
+  @Override
   public ActivityManager.PendingIntentInfo getInfoForIntentSender(IIntentSender sender) {
     return intentSenders.getInfoForIntentSender(sender);
   }

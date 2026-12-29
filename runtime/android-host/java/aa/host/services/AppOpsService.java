@@ -346,6 +346,16 @@ public final class AppOpsService extends com.android.internal.app.IAppOpsService
     if (changed) tell(op, uid, packageName, false);
   }
 
+  /** The mode of a package's operation, as the shell sets it (ProcessLauncher.appOpFromProbe). */
+  public static void setFromProbe(AppOpsService ops, String packageName, int code, int mode) {
+    int uid = ops.packages.getPackageUid(packageName, 0, 0);
+    int op = opToSwitch(code);
+    synchronized (ops) {
+      set(ops.packageModes.computeIfAbsent(uid + " " + packageName, k -> new HashMap<>()), op, mode, mode == MODE_DEFAULT);
+    }
+    ops.tell(op, uid, packageName, false);
+  }
+
   /** setUidMode: the uid's mode of the operation's switch; its default removes it. That of a runtime permission is its own. */
   public void setUidMode(int code, int uid, int mode) {
     enforceManageAppOpsModes(Binder.getCallingUid());
@@ -359,8 +369,17 @@ public final class AppOpsService extends com.android.internal.app.IAppOpsService
     if (changed) tell(op, uid, null, false);
   }
 
+  private volatile Runnable permissionListener;
+
+  /** Told when a location permission changes: a precise one lost leaves the approximate operation as it is. */
+  void setPermissionListener(Runnable listener) {
+    permissionListener = listener;
+  }
+
   /** AppOpService.OnPermissionFlagsChangedListener: the operation of the permission, or those it is the background one of. */
   void permissionChanged(int uid, String permission) {
+    Runnable listener = permissionListener;
+    if (listener != null && permission.endsWith("_LOCATION")) listener.run();
     for (Map.Entry<Integer, Governing> e : governing().entrySet()) {
       Governing g = e.getValue();
       if (permission.equals(g.permission) || permission.equals(g.background)) tell(e.getKey(), uid, null, false);

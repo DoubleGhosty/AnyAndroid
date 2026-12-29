@@ -100,9 +100,10 @@ set(CLI ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:anyandroid>)
 # which must exist with that size; each probe then gives the colour of a pixel
 # of it, read back by `anyandroid image probe`.
 function(aa_e2e name)
+  # IGNORE <regex>: lines left out of the comparison, which the run may or may not have.
   # DATA_OF <test>: runs on the data directory that test left (kept, not emptied): a second run
   # of the device after a restart. That test must be its fixture (FIXTURES_SETUP, _REQUIRED).
-  cmake_parse_arguments(T "OWN_APEX_CACHE" "CODE;GOLDEN;UNORDERED;MATCH;REJECT;ERROR_MATCH;DATA_OF" "FRAME;ARGS" ${ARGN})
+  cmake_parse_arguments(T "OWN_APEX_CACHE" "CODE;GOLDEN;UNORDERED;IGNORE;MATCH;REJECT;ERROR_MATCH;DATA_OF" "FRAME;ARGS" ${ARGN})
   set(args ${T_ARGS})
   set(defs "")
   list(GET args 0 command)
@@ -142,6 +143,9 @@ function(aa_e2e name)
       message(FATAL_ERROR "${name} : UNORDERED ne peut pas commencer par ^")
     endif()
     list(APPEND defs "-DUNORDERED=${T_UNORDERED}")
+  endif()
+  if(T_IGNORE)
+    list(APPEND defs "-DIGNORE=${T_IGNORE}")
   endif()
   if(T_MATCH)
     list(APPEND defs "-DMATCH=${T_MATCH}")
@@ -988,6 +992,37 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.RecordProbe)
       set_tests_properties(e2e-process-record PROPERTIES ENVIRONMENT "AA_HOST_MICROPHONE=tone 1000")
+      # G5: the location, on a device at the Eiffel Tower (AA_HOST_LOCATION, never the PC's own). The arithmetic first: the
+      # approximate location, the intervals, the distances, what a client is served. Then LocationManager in an application:
+      # without a permission, approximate, precise; the limits of the updates, a pending intent, a client that dies, the
+      # user's switch, the permission taken back while it listens.
+      aa_e2e(host-location CODE 0 GOLDEN host-location.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.services.LocationRulesProbe)
+      aa_e2e(process-location CODE 0 GOLDEN process-location.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.LocationProbe)
+      set_tests_properties(e2e-process-location PROPERTIES ENVIRONMENT "AA_HOST_LOCATION=48.8584,2.2945,5,35")
+      # ... behind another screen: nothing after five seconds, unless a foreground service of type location or
+      # ACCESS_BACKGROUND_LOCATION; then every thirty minutes at most.
+      aa_e2e(process-location-background CODE 0 GOLDEN process-location-background.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.LocationBackgroundProbe)
+      set_tests_properties(e2e-process-location-background PROPERTIES ENVIRONMENT "AA_HOST_LOCATION=48.8584,2.2945,5,35")
+      # ... on a journey that Windows ends by a refusal, and refused from the start.
+      aa_e2e(process-location-access CODE 0 GOLDEN process-location-access.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.LocationAccessProbe)
+      set_tests_properties(e2e-process-location-access PROPERTIES ENVIRONMENT "AA_HOST_LOCATION=48.8584,2.2945,5,35 20:48.8606,2.3376,5 deny=18000")
+      aa_e2e(process-location-denied CODE 0 GOLDEN process-location-denied.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.LocationAccessProbe)
+      set_tests_properties(e2e-process-location-denied PROPERTIES ENVIRONMENT "AA_HOST_LOCATION=denied")
+      # ... the test providers, on a device without a source.
+      aa_e2e(process-location-mock CODE 0 GOLDEN process-location-mock.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.LocationMockProbe)
+      set_tests_properties(e2e-process-location-mock PROPERTIES ENVIRONMENT "AA_HOST_LOCATION=none")
       # The routes and the players of the sound (MediaRouterProbe): MediaRouter and MediaRouter2 find the
       # speaker, the one route of the device ("media_router", as MediaRouterService.SystemProvider gives it);
       # AudioManager names it for a media stream and for a call, and tells a listener of the player that
@@ -1983,7 +2018,9 @@ quit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings
              --probe aa.host.DeviceAnswersProbe)
       set_tests_properties(e2e-process-device-answers-system PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # (The location being on, its home page also asks the permission controller which applications have it.)
       aa_e2e(process-time-system CODE 0 GOLDEN process-time-system.txt
+        IGNORE "processus attaché : com.android.permissioncontroller"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --timezone Europe/Paris
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings

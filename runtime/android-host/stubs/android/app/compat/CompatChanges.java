@@ -4,4 +4,8 @@ public final class CompatChanges {
   public static boolean isChangeEnabled(long changeId) {
     throw new RuntimeException("stub");
   }
+
+  public static boolean isChangeEnabled(long changeId, int uid) {
+    throw new RuntimeException("stub");
+  }
 }

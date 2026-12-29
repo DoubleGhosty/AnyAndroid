@@ -197,7 +197,8 @@ public final class SettingsProvider extends ContentProvider {
       {"secure", "Secure", "SCREENSAVER_ACTIVATE_ON_SLEEP", "BOOLEAN", "android:config_dreamsActivatedOnSleepByDefault", "0"},
       {"secure", "Secure", "SCREENSAVER_DEFAULT_COMPONENT", "STRING", "android:config_dreamsDefaultComponent", "0"},
       // UpgradeController.onUpgradeLocked: the defaults its upgrade steps add (not the watches' ones,
-      // nor LOCATION_MODE, which it derives from LOCATION_PROVIDERS_ALLOWED).
+      // nor LOCATION_MODE from LOCATION_PROVIDERS_ALLOWED: a new device has no such value to carry over).
+      {"secure", "Secure", "LOCATION_MODE", "INTEGER", "def_location_mode", "0"},
       {"secure", "Secure", "DOUBLE_TAP_TO_WAKE", "BOOLEAN", "def_double_tap_to_wake", "0"},
       {"secure", "Secure", "NFC_PAYMENT_DEFAULT_COMPONENT", "STRING_NONEMPTY", "def_nfc_payment_component", "0"},
       {"global", "Global", "ADD_USERS_WHEN_LOCKED", "BOOLEAN", "def_add_users_from_lockscreen", "0"},
@@ -365,11 +366,11 @@ public final class SettingsProvider extends ContentProvider {
         case "PUT":
           table.put(arg, extras == null ? null : extras.getString("value"));
           save(method.substring(sep + 1));
-          return out;
+          break;
         case "DELETE":
           table.remove(arg);
           save(method.substring(sep + 1));
-          return out;
+          break;
         case "SET":
           // SET_ALL_config (setAllConfigSettings): the flags under the prefix become exactly those
           // given (the others removed), for a holder of WRITE_DEVICE_CONFIG or
@@ -402,6 +403,8 @@ public final class SettingsProvider extends ContentProvider {
           return null;
       }
     }
+    LocationService.settingChanged(method.substring(sep + 1), arg);
+    return out;
   }
 
   /** SettingsProvider.enforceDeviceConfigWritePermission. */

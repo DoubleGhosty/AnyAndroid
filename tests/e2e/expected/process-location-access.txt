@@ -1,0 +1,12 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+position : au départ : allumée true, fournisseurs [passive, network, fused, gps], actifs [passive, network, fused, gps]
+position : trajet : true, plus de 300 m entre deux true, vitesse et cap justes true
+position : refusée par Windows : [gps éteint], actifs [passive], dernière null, maintenant rien ; gps : 1 client, 0 actif, rien
+boucle principale quittée

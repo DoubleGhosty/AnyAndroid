@@ -32,6 +32,14 @@ public interface IActivityManager {
 
   void cancelIntentSender(android.content.IIntentSender sender);
 
+  boolean isIntentSenderTargetedToPackage(android.content.IIntentSender sender);
+
+  boolean registerIntentSenderCancelListenerEx(android.content.IIntentSender sender,
+      com.android.internal.os.IResultReceiver receiver);
+
+  void unregisterIntentSenderCancelListener(android.content.IIntentSender sender,
+      com.android.internal.os.IResultReceiver receiver);
+
   int sendIntentSender(IApplicationThread caller, android.content.IIntentSender target, android.os.IBinder allowlistToken,
       int code, android.content.Intent intent, String resolvedType, android.content.IIntentReceiver finishedReceiver,
       String requiredPermission, android.os.Bundle options);

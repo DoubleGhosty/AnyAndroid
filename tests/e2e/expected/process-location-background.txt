@@ -1,0 +1,25 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+position : devant : true, gps : 1 client, 1 actif, toutes les 1000 ms
+cycle : MainActivity.onPause
+cycle : MainActivity.onStop
+tâche passée en arrière-plan
+position : derrière : gps : 1 client, 1 actif, toutes les 1800000 ms puis gps : 1 client, 0 actif, rien après cinq secondes, dernière null, maintenant rien, silence true
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+position : revenue : true, gps : 1 client, 1 actif, toutes les 1000 ms
+cycle : MainActivity.onPause
+cycle : MainActivity.onStop
+tâche passée en arrière-plan
+position : service au premier plan, sept secondes après : true, gps : 1 client, 1 actif, toutes les 1000 ms
+position : service arrêté : gps : 1 client, 0 actif, rien
+position : permission d'arrière-plan : gps : 1 client, 1 actif, rien, dernière gps, à la tour Eiffel à 5 m près, altitude 35.0
+position : délai d'arrière-plan réduit : true, gps : 1 client, 1 actif, toutes les 1000 ms
+boucle principale quittée

@@ -1,0 +1,14 @@
+brouillée, sans écart : 48.86486, 2.30044 à 2000 m, altitude false, vitesse false, cap false
+la même : true, déjà brouillée true, l'originale intacte 48.85840, 2.29450 à 5 m, altitude true, vitesse true, cap true
+à 300 m : 48.86486, 2.30044 à 2000 m, altitude false, vitesse false, cap false
+écart de deux kilomètres : 48.88288, 2.32867 à 2000 m, altitude false, vitesse false, cap false
+avant une heure : 48.88288, 2.32867 à 2000 m, altitude false, vitesse false, cap false
+après une heure : 48.86486, 2.30090 à 2000 m, altitude false, vitesse false, cap false
+200 m au moins : 48.85766, 2.29497 à 200 m, altitude false, vitesse false, cap false
+au pôle : 89.99999, 104.35441 à 2000 m, altitude false, vitesse false, cap false
+déjà vague : 48.86486, 2.30090 à 9000 m, altitude false, vitesse false, cap false
+intervalle : 899/1000 false 900/1000 true 539999/600000 false 569999/600000 false 570000/600000 true 0/0 true
+distance : 100 m, pour 99 true, pour 101 false, la première true
+insensée : false false false
+précise devant : 1000/500 qualité 100 ; derrière 1800000/900000 qualité 100 ; exemptée 1000/500 qualité 100
+approchée devant : 600000/600000 qualité 104 ; derrière 1800000/600000 qualité 104 ; chaque heure 3600000/1800000 qualité 104

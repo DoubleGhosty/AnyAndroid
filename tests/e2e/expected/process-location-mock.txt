@@ -1,0 +1,18 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+position : sans source : [passive], déclaré false
+position : non choisie : SecurityException (com.anyandroid.samples.platform from uid 10000 not allowed to perform MOCK_LOCATION)
+position : passif : IllegalArgumentException (Cannot mock the passive provider)
+position : ajouté : [passive, gps], actif false, [gps éteint]
+position : allumé : [gps éteint, gps allumé], true gps, à la tour Eiffel à 3 m près, simulée, dernière gps, à la tour Eiffel à 3 m près, simulée, passif gps, à la tour Eiffel à 3 m près, simulée
+position : incomplète : IllegalArgumentException (incomplete location object, missing timestamp or accuracy?)
+position : retiré : [gps éteint, gps allumé], [passive, essai], dernière null ; aucun client
+position : position d'un absent : IllegalArgumentException (provider doesn't exist: gps)
+position : fin : [passive]
+boucle principale quittée

@@ -1,0 +1,44 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+position : appareil : [passive, network, fused, gps], déclaré true, allumée true, géocodeur false
+position : passive : actif true, ProviderProperties[powerUsage=Low, accuracy=Coarse]
+position : network : actif true, ProviderProperties[powerUsage=Low, accuracy=Coarse, requires=network]
+position : fused : actif true, ProviderProperties[powerUsage=Low, accuracy=Fine, supports=[bearing,speed,altitude]]
+position : gps : actif true, ProviderProperties[powerUsage=High, accuracy=Fine, requires=satellite, supports=[bearing,speed,altitude]]
+position : sans permission : visibles [], dernière SecurityException (uid 10000 does not have android.permission.ACCESS_COARSE_LOCATION or android.permission.ACCESS_FINE_LOCATION.)
+position : sans permission : écouter SecurityException (uid 10000 does not have android.permission.ACCESS_COARSE_LOCATION or android.permission.ACCESS_FINE_LOCATION.)
+position : sans permission : aucun client
+position : approchée : visibles [passive, network, fused, gps], dernière null
+position : approchée : maintenant gps, à moins de six kilomètres à 2000 m près
+position : approchée : dernière gps, à moins de six kilomètres à 2000 m près
+position : approchée : écouter chaque seconde : true gps, à moins de six kilomètres à 2000 m près ; gps : 1 client, 1 actif, rien
+position : précise : gps, à la tour Eiffel à 5 m près, altitude 35.0
+position : précise : network, à la tour Eiffel à 5 m près
+position : précise : fused, à la tour Eiffel à 5 m près, altitude 35.0
+position : sans client : aucun client
+position : inconnu : IllegalArgumentException (provider "lune" does not exist)
+position : trois au plus : true, aucun client, reçues 3
+position : dix mètres au moins : encore une sans bouger false, gps : 1 client, 1 actif, toutes les 200 ms
+position : vidage : [vidé 5]
+position : une seconde et demie : true, aucun client
+position : passif seul : passive : 1 client, 1 actif, toutes les 0 ms
+position : passif : true fused, à la tour Eiffel à 5 m près, altitude 35.0
+position : intention : true gps, à la tour Eiffel à 5 m près, altitude 35.0 ; gps : 1 client, 1 actif, toutes les 1000 ms
+position : intention annulée : aucun client
+position : intention annulée, de nouveau : sans effet, aucun client
+processus attaché : com.anyandroid.samples.platform:autre (un autre processus Windows : true)
+position : autre processus : gps : 1 client, 1 actif, toutes les 5000 ms
+position : autre processus mort : aucun client
+position : éteinte : [gps éteint], allumée false, visibles [], dernière null, maintenant rien ; gps : 1 client, 0 actif, rien
+position : rallumée : true [gps allumé], allumée true
+position : diffusé : [position false, network false, fused false, gps false, position true, network true, fused true, gps true]
+position : retirée : gps : 1 client, 0 actif, rien, silence true
+position : rendue : true, gps : 1 client, 1 actif, toutes les 1000 ms
+position : fin : aucun client
+boucle principale quittée

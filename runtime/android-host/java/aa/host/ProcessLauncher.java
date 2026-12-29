@@ -176,7 +176,41 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
     }
   }
 
-  /** What the first process does for a probe of another one: endFromProbe, networkFromProbe, permissionFromProbe. */
+  /** `adb shell appops set`, from a probe of any process: the mode of a package's operation. */
+  public static void appOpFromProbe(String packageName, int op, int mode) {
+    if (firstProcess) {
+      aa.host.services.AppOpsService.setFromProbe(
+          (aa.host.services.AppOpsService) android.os.ServiceManager.getService("appops"), packageName, op, mode);
+      return;
+    }
+    android.os.Parcel data = android.os.Parcel.obtain();
+    data.writeString(packageName);
+    data.writeInt(op);
+    data.writeInt(mode);
+    ask(4, data);
+  }
+
+  /** The clients of the providers and what is asked of the host (LocationService.stateFromProbe), without a position. */
+  public static String locationFromProbe() {
+    if (firstProcess) return aa.host.services.LocationService.stateFromProbe();
+    return ask(5, android.os.Parcel.obtain());
+  }
+
+  private static String ask(int code, android.os.Parcel data) {
+    android.os.Parcel reply = android.os.Parcel.obtain();
+    try {
+      android.os.ServiceManager.getService("aa.launcher").transact(code, data, reply, 0);
+      Reflect.call(reply, "readException");
+      return reply.readString();
+    } catch (android.os.RemoteException e) {
+      throw new IllegalStateException(e);
+    } finally {
+      data.recycle();
+      reply.recycle();
+    }
+  }
+
+  /** What the first process does for a probe of another one: the ...FromProbe methods. */
   private static final class EndService extends android.os.Binder {
     @Override
     protected boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply, int flags) {
@@ -191,6 +225,14 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
       if (code == 3) {
         permissionFromProbe(data.readString(), data.readString(), data.readInt() != 0);
         Reflect.call(reply, "writeNoException");
+        return true;
+      }
+      if (code == 4 || code == 5) {
+        String answer = null;
+        if (code == 4) appOpFromProbe(data.readString(), data.readInt(), data.readInt());
+        else answer = locationFromProbe();
+        Reflect.call(reply, "writeNoException");
+        reply.writeString(answer);
         return true;
       }
       if (code != 1) return false;

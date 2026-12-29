@@ -28,6 +28,11 @@
   <uses-permission android:name="android.permission.RECORD_AUDIO"/>
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+  <!-- La position, précise, approchée et en arrière-plan (LocationManager, LocationProbe). -->
+  <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+  <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+  <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
   <application android:label="Plateforme">
     <activity android:name=".MainActivity" android:exported="true">
       <intent-filter>
@@ -43,6 +48,10 @@
     </service>
     <!-- Au premier plan avec la notification reçue, pour le micro (RecordProbe). -->
     <service android:name=".MicService" android:exported="false" android:foregroundServiceType="microphone"/>
+    <!-- De même pour la position (LocationBackgroundProbe). -->
+    <service android:name=".TrackService" android:exported="false" android:foregroundServiceType="location"/>
+    <!-- Un client de la position dans un autre processus, qui s'arrête net (LocationProbe). -->
+    <service android:name=".OtherClientService" android:exported="false" android:process=":autre"/>
     <!-- Un service d'accessibilité, installé mais jamais activé (AccessibilityManager, WatchersProbe). -->
     <service android:name=".LectureService" android:exported="true"
         android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">

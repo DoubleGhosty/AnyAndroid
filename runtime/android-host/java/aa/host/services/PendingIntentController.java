@@ -7,6 +7,9 @@ import android.content.IIntentSender;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.RemoteCallbackList;
+import android.os.RemoteException;
+import com.android.internal.os.IResultReceiver;
 import java.lang.ref.WeakReference;
 import java.util.HashMap;
 import java.util.Objects;
@@ -37,7 +40,7 @@ import java.util.Objects;
  * activity result intent gives its result to the activity that made it (sendActivityResult).
  *
  * <p>Not done yet: the finished receiver of the sender, allowlist durations and
- * background-start privileges (the application is in front: its starts are allowed). Cancel listeners, ActivityOptions of the creator and per-uid
+ * background-start privileges (the application is in front: its starts are allowed). ActivityOptions of the creator and per-uid
  * statistics are not kept.
  */
 final class PendingIntentController {
@@ -150,6 +153,7 @@ final class PendingIntentController {
     final int uid;
     final WeakReference<Record> ref;
     boolean canceled;
+    RemoteCallbackList<IResultReceiver> cancelListeners;
 
     Record(Key key, int uid) {
       this.key = key;
@@ -388,9 +392,53 @@ final class PendingIntentController {
     return new ActivityManager.PendingIntentInfo(null, INVALID_UID, false, INTENT_SENDER_UNKNOWN);
   }
 
-  /** makeIntentSenderCanceled: canceled, and its alarms are removed (AlarmManagerInternal.remove). */
+  /** ActivityManagerService.isIntentSenderTargetedToPackage: false for an intent with a package and a component. */
+  static boolean isTargetedToPackage(IIntentSender sender) {
+    if (!(sender instanceof Record)) return false;
+    Intent[] intents = ((Record) sender).key.allIntents;
+    if (intents == null) return false;
+    for (Intent intent : intents) if (intent.getPackage() != null && intent.getComponent() != null) return false;
+    return true;
+  }
+
+  /** registerIntentSenderCancelListener: false when it is already canceled. */
+  boolean registerCancelListener(IIntentSender sender, IResultReceiver receiver) {
+    if (!(sender instanceof Record)) return true;  // unknown: not a success, but not canceled either
+    synchronized (records) {
+      Record rec = (Record) sender;
+      if (rec.canceled) return false;
+      if (rec.cancelListeners == null) rec.cancelListeners = new RemoteCallbackList<>();
+      rec.cancelListeners.register(receiver, null);
+      return true;
+    }
+  }
+
+  void unregisterCancelListener(IIntentSender sender, IResultReceiver receiver) {
+    if (!(sender instanceof Record)) return;
+    synchronized (records) {
+      Record rec = (Record) sender;
+      if (rec.cancelListeners != null) rec.cancelListeners.unregister(receiver);
+    }
+  }
+
+  /** handlePendingIntentCancelled. */
+  private static void tellCanceled(RemoteCallbackList<IResultReceiver> listeners) {
+    for (int i = listeners.beginBroadcast() - 1; i >= 0; i--) {
+      try {
+        listeners.getBroadcastItem(i).send(0 /* Activity.RESULT_CANCELED */, null);
+      } catch (RemoteException e) {
+        // Its process is gone: the list drops it.
+      }
+    }
+    listeners.finishBroadcast();
+  }
+
+  /** makeIntentSenderCanceled: canceled, its listeners told, and its alarms removed (AlarmManagerInternal.remove). */
   private void makeIntentSenderCanceled(Record rec) {
     rec.canceled = true;
+    RemoteCallbackList<IResultReceiver> listeners = rec.cancelListeners;
+    rec.cancelListeners = null;
+    if (listeners != null) SystemBackground.handler().post(() -> tellCanceled(listeners));
     alarms.removeForCanceledIntentSender(new PendingIntent(rec));
   }
 }
