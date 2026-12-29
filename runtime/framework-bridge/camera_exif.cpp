@@ -113,8 +113,8 @@ std::vector<uint8_t> tiff(const ExifInfo& info, bool thumbnail) {
   exif.bytes(0x9000, kUndefined, 4, {'0', '2', '3', '0'});
   exif.bytes(0x9101, kUndefined, 4, {1, 2, 3, 0});
   exif.bytes(0xA000, kUndefined, 4, {'0', '1', '0', '0'});
-  if (info.aperture > 0) exif.rationals(0x829D, {{uint32_t(std::lround(info.aperture * 100)), 100}});
-  if (info.focal_length > 0) exif.rationals(0x920A, {{uint32_t(std::lround(info.focal_length * 1000)), 1000}});
+  if (info.aperture > 0 && info.aperture < 1000) exif.rationals(0x829D, {{uint32_t(std::lround(info.aperture * 100)), 100}});
+  if (info.focal_length > 0 && info.focal_length < 10000) exif.rationals(0x920A, {{uint32_t(std::lround(info.focal_length * 1000)), 1000}});
   exif.word(0x9209, 0x20);  // no flash
   exif.word(0xA001, 1);     // sRGB
   exif.number(0xA002, uint32_t(info.width));

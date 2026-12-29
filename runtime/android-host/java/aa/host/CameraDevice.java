@@ -74,11 +74,14 @@ final class CameraDevice extends CameraUser {
 
   private static final class Target {
     final Stream stream;
-    final int surface;
+    final Surface surface;
+    final long output;
 
-    Target(Stream stream, int surface) {
+    /** The surface at this place of the stream now: another one may come before it later. */
+    Target(Stream stream, int place) {
       this.stream = stream;
-      this.surface = surface;
+      this.surface = stream.surfaces.get(place);
+      this.output = stream.outputs.get(place);
     }
   }
 
@@ -118,6 +121,8 @@ final class CameraDevice extends CameraUser {
   private long feed;
   private boolean closed, busy, idleTold = true, flushing;
   private Thread thread;
+  /** That of the camera's thread, while it is busy. */
+  private Shot current;
 
   /** The camera's thread only. */
   private long lastPicture, lastTaken, lastCompleted = NO_FRAMES;
@@ -351,12 +356,8 @@ final class CameraDevice extends CameraUser {
       if (s == null) {
         throw error(ILLEGAL_ARGUMENT, "Camera 0: Invalid stream ID (" + streamId + ") specified, no such stream created yet");
       }
-      for (Shot shot : repeating) {
-        for (Target t : shot.targets) {
-          if (t.stream == s) throw error(INVALID_OPERATION, "Camera 0: stream " + streamId + " is in use");
-        }
-      }
-      awaitShots();
+      if (uses(repeating, s)) throw error(INVALID_OPERATION, "Camera 0: stream " + streamId + " is in use");
+      await(s);
       streams.remove(streamId);
       release(s);
     }
@@ -364,8 +365,20 @@ final class CameraDevice extends CameraUser {
 
   /** The requests given are done; with the lock, which it lets go. */
   private void awaitShots() {
+    await(null);
+  }
+
+  private static boolean uses(Iterable<Shot> shots, Stream s) {
+    for (Shot shot : shots) {
+      for (Target t : shot.targets) if (t.stream == s) return true;
+    }
+    return false;
+  }
+
+  /** ... or those that have this stream only: a repeating request for other ones may go on. */
+  private void await(Stream only) {
     long until = SystemClock.elapsedRealtime() + IDLE_TIMEOUT_MS;
-    while (!closed && (busy || !pending.isEmpty())) {
+    while (!closed && (only == null ? busy || !pending.isEmpty() : busy && uses(List.of(current), only) || uses(pending, only))) {
       long left = until - SystemClock.elapsedRealtime();
       if (left <= 0) throw error(TIMED_OUT, "Camera 0: Error waiting to drain: Connection timed out (-110)");
       try {
@@ -439,10 +452,14 @@ final class CameraDevice extends CameraUser {
 
   @Override
   public boolean isSessionConfigurationSupported(SessionConfiguration sessionConfiguration) {
-    if (sessionConfiguration.getSessionType() != NORMAL_MODE || sessionConfiguration.getInputConfiguration() != null) return false;
+    return sessionConfiguration.getSessionType() == NORMAL_MODE && sessionConfiguration.getInputConfiguration() == null
+        && supports(sessionConfiguration.getOutputConfigurations());
+  }
+
+  boolean supports(List<OutputConfiguration> outputs) {
     List<Stream> all = new ArrayList<>();
     try {
-      for (OutputConfiguration c : sessionConfiguration.getOutputConfigurations()) all.add(make(-1, c));
+      for (OutputConfiguration c : outputs) all.add(make(-1, c));
       return fits(all);
     } catch (ServiceSpecificException e) {
       return false;
@@ -467,18 +484,23 @@ final class CameraDevice extends CameraUser {
       }
       List<Surface> wanted = outputConfiguration.getSurfaces();
       if (wanted.isEmpty()) throw error(ILLEGAL_ARGUMENT, "Camera 0: Surface is NULL");
+      if (!wanted.containsAll(s.surfaces)) {
+        if (uses(repeating, s)) throw error(ILLEGAL_ARGUMENT, "Camera 0: a surface of stream " + streamId + " is in use");
+        await(s);
+      }
       for (Surface surface : wanted) if (!s.surfaces.contains(surface)) addSurface(s, surface);
       for (int i = s.surfaces.size() - 1; i >= 0; i--) {
         if (wanted.contains(s.surfaces.get(i))) continue;
-        for (Shot shot : repeating) {
-          for (Target t : shot.targets) {
-            if (t.stream == s) throw error(ILLEGAL_ARGUMENT, "Camera 0: surface " + i + " of stream " + streamId + " is in use");
-          }
-        }
-        awaitShots();
         CameraPictures.nativeRelease(s.outputs.remove(i));
         s.surfaces.remove(i);
       }
+      // A request names a surface by its place in the configuration.
+      List<Long> ordered = new ArrayList<>();
+      for (Surface surface : wanted) ordered.add(s.outputs.get(s.surfaces.indexOf(surface)));
+      s.surfaces.clear();
+      s.surfaces.addAll(wanted);
+      s.outputs.clear();
+      s.outputs.addAll(ordered);
     }
   }
 
@@ -513,25 +535,32 @@ final class CameraDevice extends CameraUser {
 
   // --- the requests ---
 
-  private Shot shot(CaptureRequest request, int requestId, int burst, boolean streaming) {
+  /** A request whose surfaces are already known by their places. */
+  private Shot shot(CameraMetadataNative settings, int[] ids, int[] surfaces) {
+    Shot s = new Shot();
+    for (int i = 0; i < ids.length; i++) {
+      Stream stream = streams.get(ids[i]);
+      if (stream == null) {
+        throw error(ILLEGAL_ARGUMENT, "Request targets Surface that is not part of current capture session");
+      }
+      if (surfaces[i] < 0 || surfaces[i] >= stream.surfaces.size()) {
+        throw error(ILLEGAL_ARGUMENT, "Request targets Surface has invalid surface index");
+      }
+      s.targets.add(new Target(stream, surfaces[i]));
+    }
+    s.settings = settings;
+    return s;
+  }
+
+  private Shot shot(CaptureRequest request) {
     if (request == null) throw error(ILLEGAL_ARGUMENT, "Empty request list");
     if (request.isReprocess()) {
       throw error(ILLEGAL_ARGUMENT, "No input configured for camera 0 but request is for reprocessing");
     }
-    Shot s = new Shot();
     int[] ids = request.getStreamIds(), surfaces = request.getSurfaceIds();
-    if (ids != null && ids.length > 0) {
-      for (int i = 0; i < ids.length; i++) {
-        Stream stream = streams.get(ids[i]);
-        if (stream == null) {
-          throw error(ILLEGAL_ARGUMENT, "Request targets Surface that is not part of current capture session");
-        }
-        if (surfaces[i] < 0 || surfaces[i] >= stream.surfaces.size()) {
-          throw error(ILLEGAL_ARGUMENT, "Request targets Surface has invalid surface index");
-        }
-        s.targets.add(new Target(stream, surfaces[i]));
-      }
-    } else {
+    boolean known = ids != null && ids.length > 0;
+    Shot s = shot(request.getNativeCopy(), known ? ids : new int[0], surfaces);
+    if (!known) {
       for (Surface surface : request.getTargets()) {
         Target found = null;
         for (Stream stream : streams.values()) {
@@ -544,13 +573,32 @@ final class CameraDevice extends CameraUser {
         s.targets.add(found);
       }
     }
-    if (s.targets.isEmpty()) throw error(ILLEGAL_ARGUMENT, "Request has no output targets");
-    s.settings = request.getNativeCopy();
-    if (s.settings.isEmpty()) throw error(ILLEGAL_ARGUMENT, "Request settings are empty");
-    s.requestId = requestId;
-    s.burst = burst;
-    s.repeating = streaming;
     return s;
+  }
+
+  /** Those of one call, in the order they are taken; with the lock. */
+  private SubmitInfo enqueue(List<Shot> shots, boolean streaming) {
+    for (int i = 0; i < shots.size(); i++) {
+      Shot s = shots.get(i);
+      if (s.targets.isEmpty()) throw error(ILLEGAL_ARGUMENT, "Request has no output targets");
+      if (s.settings.isEmpty()) throw error(ILLEGAL_ARGUMENT, "Request settings are empty");
+      s.requestId = nextRequest;
+      s.burst = i;
+      s.repeating = streaming;
+    }
+    long last;
+    if (streaming) {
+      // setRepeatingRequests: the last frame of the one it replaces.
+      last = repeatingLast;
+      repeatingLast = NO_FRAMES;
+      repeating = shots;
+      streamingRequest = nextRequest;
+    } else {
+      pending.addAll(shots);
+      last = nextFrame + pending.size() - 1;
+    }
+    lock.notifyAll();
+    return new SubmitInfo(nextRequest++, last);
   }
 
   @Override
@@ -564,20 +612,18 @@ final class CameraDevice extends CameraUser {
       checkOpen();
       if (requestList == null || requestList.length == 0) throw error(ILLEGAL_ARGUMENT, "Empty request list");
       List<Shot> shots = new ArrayList<>();
-      for (int i = 0; i < requestList.length; i++) shots.add(shot(requestList[i], nextRequest, i, streaming));
-      long last;
-      if (streaming) {
-        // setRepeatingRequests: the last frame of the one it replaces.
-        last = repeatingLast;
-        repeatingLast = NO_FRAMES;
-        repeating = shots;
-        streamingRequest = nextRequest;
-      } else {
-        pending.addAll(shots);
-        last = nextFrame + pending.size() - 1;
-      }
-      lock.notifyAll();
-      return new SubmitInfo(nextRequest++, last);
+      for (CaptureRequest request : requestList) shots.add(shot(request));
+      return enqueue(shots, streaming);
+    }
+  }
+
+  /** The same without CaptureRequest ({@link NativeCamera}): of each, its streams and the places of its surfaces there. */
+  SubmitInfo submitAll(List<CameraMetadataNative> settings, List<int[]> streamIds, List<int[]> surfaceIds, boolean streaming) {
+    synchronized (lock) {
+      checkOpen();
+      List<Shot> shots = new ArrayList<>();
+      for (int i = 0; i < settings.size(); i++) shots.add(shot(settings.get(i), streamIds.get(i), surfaceIds.get(i)));
+      return enqueue(shots, streaming);
     }
   }
 
@@ -805,6 +851,7 @@ final class CameraDevice extends CameraUser {
           if (closed) break;
           if (shot != null) {
             busy = true;
+            current = shot;
             idleTold = false;
             frame = nextFrame++;
           }
@@ -979,7 +1026,7 @@ final class CameraDevice extends CameraUser {
 
   /** A surface nobody reads any more ends the repeating request that has it, once. */
   private void abandoned(Target t) {
-    if (CameraPictures.nativeDescribe(t.stream.surfaces.get(t.surface)) != null) return;
+    if (CameraPictures.nativeDescribe(t.surface) != null) return;
     synchronized (lock) {
       boolean used = false;
       for (Shot shot : repeating) {
@@ -996,7 +1043,7 @@ final class CameraDevice extends CameraUser {
   /** False when the surface did not take it. */
   private boolean give(Target t, Shot shot, int[] crop, long when) {
     Stream s = t.stream;
-    long output = s.outputs.get(t.surface);
+    long output = t.output;
     // As a HAL that has no buffer: until the application gives one back.
     while (!CameraPictures.nativeRoom(output, 50)) {
       synchronized (lock) {
