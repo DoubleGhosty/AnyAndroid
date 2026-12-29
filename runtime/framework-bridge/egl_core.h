@@ -16,7 +16,8 @@
 #include "dex-engine/runtime.h"
 
 namespace aa::bridge {
-struct PixelBuffer;  // internal.h
+class ImageConsumer;  // internal.h
+struct PixelBuffer;
 }
 
 namespace aa::bridge::egl {
@@ -112,6 +113,10 @@ struct Frame {
   int64_t timestamp = 0;  // of the image (eglPresentationTimeANDROID), 0: when it is posted
 };
 std::function<void(rt::Runtime&)> core_post(Frame frame);
+
+// Waits, without the runtime's lock, until the images that eglSwapBuffers has taken for this consumer are in
+// its queue: on Android they are when it returns.
+void core_finish_images(const ImageConsumer& consumer);
 
 int64_t core_create_sync(int32_t type, bool has_attributes);
 bool core_destroy_sync(int64_t sync);

@@ -441,6 +441,8 @@ bool core_presentation_time(int64_t surface, int64_t nanos) {
 
 std::function<void(Runtime&)> core_post(Frame frame) {
   if (auto consumer = native_surface_consumer(frame.native)) {
+    while (consumer->paces_producers() && !consumer->has_room(50'000'000)) {
+    }
     QueuedImage image;  // of any size: whoever takes it reads the image's own
     image.pixels = std::move(frame.pixels);
     image.width = frame.width, image.height = frame.height;
@@ -461,6 +463,14 @@ bool core_destroy_context(int64_t h) {
   if (!contexts().get(h)) return fail(kEglBadContext), false;
   contexts().remove(h);  // a context current somewhere lives on (shared_ptr) until released
   return true;
+}
+
+void core_finish_images(const ImageConsumer& consumer) {
+  std::vector<std::shared_ptr<gl::Surface>> drawn;
+  for (const auto& s : egl_surfaces().values()) {
+    if (s->window && native_surface_consumer(s->native_surface).get() == &consumer) drawn.push_back(s->surface);
+  }
+  for (const auto& s : drawn) gl::finish(*s);
 }
 
 bool core_destroy_surface(int64_t h) {

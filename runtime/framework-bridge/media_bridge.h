@@ -22,6 +22,9 @@ void close_data_source(rt::Runtime& rt, rt::Handle source);
 // The bytes of a ByteBuffer from its position to its limit (a csd-N value of a MediaFormat).
 std::vector<uint8_t> byte_buffer_bytes(rt::Runtime& rt, rt::Handle buffer);
 
+// A format as the Java classes take it: a HashMap of Integer, Long, String, and ByteBuffer.wrap of a copy.
+rt::Handle format_map(rt::Runtime& rt, const media::Format& format);
+
 // MediaPlayer with its player in this process (framework_media_player.cpp): WAV, Ogg Vorbis, MP3, AAC,
 // and MP4 with its pictures.
 void register_framework_media_player(rt::NativeRegistry& r);

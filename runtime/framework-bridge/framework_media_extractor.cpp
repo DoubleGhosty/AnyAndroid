@@ -218,6 +218,8 @@ void put(Runtime& rt, Handle map, const std::string& key, Handle value) {
                   {rt.new_string_utf8(key), value});
 }
 
+}  // namespace
+
 // ConvertMessageToMap: Integer, Long, String, and ByteBuffer.wrap of a copy for a buffer.
 Handle format_map(Runtime& rt, const media::Format& format) {
   Handle map = new_map(rt);
@@ -247,6 +249,8 @@ Handle format_map(Runtime& rt, const media::Format& format) {
   }
   return map;
 }
+
+namespace {
 
 // The next sample (fetchAllTrackSamples): -1 for the JNI at the end, IllegalArgumentException
 // on an error; its bytes read once.

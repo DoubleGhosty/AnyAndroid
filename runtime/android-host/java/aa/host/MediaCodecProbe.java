@@ -433,6 +433,7 @@ public final class MediaCodecProbe {
     check("liste des codecs", () -> {
       StringBuilder b = new StringBuilder();
       for (MediaCodecInfo info : infos) {
+        if (info.getName().equals("c2.android.hevc.encoder")) continue; // Windows' HEVC extension: not everywhere
         if (b.length() > 0) b.append(", ");
         b.append(info.getName()).append(" (").append(String.join(",", info.getSupportedTypes())).append(info.isEncoder() ? ", encodeur" : ", décodeur")
             .append(info.isSoftwareOnly() ? ", logiciel)" : ")");

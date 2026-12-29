@@ -286,6 +286,9 @@ class ImageConsumer {
   // Whether an image that must not be dropped can be queued now, after waiting at most `nanos`;
   // true too when nobody consumes any more. Without the runtime's lock.
   virtual bool has_room(int64_t nanos) = 0;
+  // Whether every producer waits for room (without the runtime's lock) before it queues an image: none is
+  // ever replaced. An encoder's input surface (video_input.h).
+  virtual bool paces_producers() { return false; }
 };
 // A Surface that draws into the consumer's queue (one reference), and the consumer of a Surface,
 // null for a window's.

@@ -13,12 +13,18 @@
 //   access unit out with the same time, no B pictures. The parameter sets come first, alone, in a
 //   buffer flagged BUFFER_FLAG_CODEC_CONFIG, and are taken out of the key frames. They do not say the
 //   picture's colours (these encoders do not write them): only the output format does.
+#include <algorithm>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "framework-bridge/media_codec_mf.h"
+#include "framework-bridge/media_extractor.h"
 
 namespace aa::bridge::media {
 
@@ -32,9 +38,10 @@ struct EncoderConfig {
   int32_t bitrate_mode = kBitrateModeVbr;
   int32_t sample_rate = 0;  // audio
   int32_t channels = 0;
+  int32_t pcm_encoding = 2;  // AudioFormat's: 16-bit, 8-bit (3) or float (4)
   int32_t width = 0;  // video
   int32_t height = 0;
-  int32_t color_format = 0;    // kColorYUV420SemiPlanar: NV12; any other: I420
+  int32_t color_format = 0;    // semi_planar: NV12; any other: I420
   float frame_rate = 0;
   float key_interval_s = 1;    // "i-frame-interval": negative, only the first; 0, every picture
   int32_t profile = 0;         // CodecProfileLevel's, 0 for the default
@@ -42,6 +49,20 @@ struct EncoderConfig {
   int32_t color_range = 0;
   int32_t color_transfer = 0;
 };
+
+// The keys of the MediaFormat given to MediaCodec.configure that are numbers, by their name.
+struct EncoderRequest {
+  std::map<std::string, double, std::less<>> numbers;
+  bool has(std::string_view key) const { return numbers.contains(key); }
+  double number(std::string_view key, double otherwise = 0) const {
+    const auto it = numbers.find(key);
+    return it == numbers.end() ? otherwise : it->second;
+  }
+  int32_t int32(std::string_view key) const { return int32_t(std::clamp(number(key), -2147483648.0, 2147483647.0)); }
+};
+// The configuration it asks for; nothing, and the reason (French) in *why, for a format without the keys CCodec
+// demands of an encoder or that asks what the encoder does not do (BAD_VALUE there).
+std::optional<EncoderConfig> encoder_config(const std::string& mime, const EncoderRequest& request, std::string* why);
 
 // What an encoder takes, for MediaCodecList and MediaCodec.configure.
 struct EncoderLimits {
@@ -59,6 +80,21 @@ bool encoder_available(const std::string& mime, std::string* why = nullptr);
 // The limits of an available encoder.
 const EncoderLimits& encoder_limits(const std::string& mime);
 
+// Whether a codec of either list is an encoder.
+bool is_encoder(const CodecDescription& codec);
+
+// An encoder's output format, with the keys CCodec reports (but "crop", which the two APIs write apart): also
+// what a track of media_muxer.h is made of.
+Format encoded_format(const OutputFormat& format);
+// The format of what the encoder takes (its raw input), likewise.
+Format raw_format(const EncoderConfig& config);
+
+// COLOR_FormatYUV420PackedPlanar, COLOR_FormatYUV420PackedSemiPlanar, COLOR_FormatSurface.
+constexpr int32_t kColorYUV420PackedPlanar = 20, kColorYUV420PackedSemiPlanar = 39, kColorSurface = 0x7F000789;
+constexpr bool semi_planar(int32_t color_format) {
+  return color_format == kColorYUV420SemiPlanar || color_format == kColorYUV420PackedSemiPlanar;
+}
+
 // The size of the encoder's input buffers: C2SoftAacEnc's 1024 samples, or one picture.
 int32_t encoder_input_size(const EncoderConfig& config);
 
@@ -70,6 +106,8 @@ class Encoder : public Decoder {
   virtual void request_key_frame() = 0;
   // "video-bitrate": from the next picture on.
   virtual void set_bitrate(int32_t bits_per_second) = 0;
+  // The pictures are NV12 from now on, whatever the format asked for: those of an input surface (video_input.h).
+  virtual void take_nv12() {}
 };
 
 }  // namespace aa::bridge::media

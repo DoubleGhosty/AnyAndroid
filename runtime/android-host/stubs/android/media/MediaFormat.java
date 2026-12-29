@@ -43,6 +43,14 @@ public final class MediaFormat {
     throw new RuntimeException("stub");
   }
 
+  public final void setLong(String name, long value) {
+    throw new RuntimeException("stub");
+  }
+
+  public final void setFloat(String name, float value) {
+    throw new RuntimeException("stub");
+  }
+
   public final void setByteBuffer(String name, ByteBuffer bytes) {
     throw new RuntimeException("stub");
   }

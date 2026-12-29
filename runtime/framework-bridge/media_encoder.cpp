@@ -15,6 +15,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -37,8 +38,115 @@ const std::vector<CodecDescription>& encoder_descriptions() {
   return list;
 }
 
+bool is_encoder(const CodecDescription& codec) {
+  const auto& list = encoder_descriptions();
+  return std::any_of(list.begin(), list.end(), [&](const CodecDescription& d) { return &d == &codec; });
+}
+
+Format encoded_format(const OutputFormat& f) {
+  Format out;
+  out.set_string("mime", f.encoded_mime);
+  if (f.audio) {
+    out.set_int32("sample-rate", f.sample_rate);
+    out.set_int32("channel-count", f.channels);
+    out.set_int32("profile", 2);  // AACObjectLC
+  } else {
+    out.set_int32("width", f.width);
+    out.set_int32("height", f.height);
+    out.set_int32("frame-rate", int32_t(f.frame_rate + 0.5f));
+    if (f.profile) out.set_int32("profile", f.profile);
+    if (f.level) out.set_int32("level", f.level);
+    if (f.color_standard) out.set_int32("color-standard", f.color_standard);
+    if (f.color_range) out.set_int32("color-range", f.color_range);
+    if (f.color_transfer) out.set_int32("color-transfer", f.color_transfer);
+  }
+  out.set_int32("bitrate", f.bitrate);
+  out.set_int32("max-bitrate", f.bitrate);
+  out.set_int32("bitrate-mode", f.bitrate_mode);
+  if (!f.csd0.empty()) out.set_buffer("csd-0", f.csd0);
+  if (!f.csd1.empty()) out.set_buffer("csd-1", f.csd1);
+  return out;
+}
+
+Format raw_format(const EncoderConfig& c) {
+  Format out;
+  if (c.mime.rfind("audio/", 0) == 0) {
+    out.set_string("mime", "audio/raw");
+    out.set_int32("sample-rate", c.sample_rate);
+    out.set_int32("channel-count", c.channels);
+    out.set_int32("pcm-encoding", c.pcm_encoding);
+    out.set_int32("max-input-size", encoder_input_size(c));
+    return out;
+  }
+  out.set_string("mime", "video/raw");
+  out.set_int32("width", c.width);
+  out.set_int32("height", c.height);
+  out.set_int32("stride", c.width);
+  out.set_int32("slice-height", c.height);
+  out.set_int32("color-format", c.color_format ? c.color_format : kColorYUV420Planar);
+  out.set_int32("frame-rate", int32_t(c.frame_rate + 0.5f));
+  if (c.color_standard) out.set_int32("color-standard", c.color_standard);
+  if (c.color_range) out.set_int32("color-range", c.color_range);
+  if (c.color_transfer) out.set_int32("color-transfer", c.color_transfer);
+  return out;
+}
+
+std::optional<EncoderConfig> encoder_config(const std::string& mime, const EncoderRequest& request, std::string* why) {
+  const auto missing = [&](std::string_view key) {
+    if (request.has(key)) return false;
+    if (why) *why = "« " + std::string(key) + " » manque, qu'un encodeur demande";
+    return true;
+  };
+  const auto refused = [&](const std::string& what) -> std::optional<EncoderConfig> {
+    if (why) *why = what;
+    return std::nullopt;
+  };
+  EncoderConfig c;
+  c.mime = mime;
+  c.bitrate = std::max(request.int32("bitrate"), 0);
+  if (request.has("bitrate-mode")) c.bitrate_mode = request.int32("bitrate-mode");
+  if (mime.rfind("audio/", 0) == 0) {
+    if (missing("sample-rate") || missing("channel-count") || missing("bitrate")) return std::nullopt;
+    c.sample_rate = request.int32("sample-rate");
+    c.channels = request.int32("channel-count");
+    if (request.has("pcm-encoding")) c.pcm_encoding = request.int32("pcm-encoding");
+    if (c.pcm_encoding < 2 || c.pcm_encoding > 4) return refused("échantillons PCM de codage " + std::to_string(c.pcm_encoding));
+    // AACObjectLC (2) or none: C2SoftAacEnc has the others, this encoder does not.
+    const int32_t profile = request.has("aac-profile") ? request.int32("aac-profile") : request.has("profile") ? request.int32("profile") : 0;
+    if (profile != 0 && profile != 2) return refused("profil AAC " + std::to_string(profile) + " : l'encodeur n'a qu'AAC LC");
+    return c;
+  }
+  if (missing("width") || missing("height")) return std::nullopt;
+  if (c.bitrate_mode == kBitrateModeCq) {
+    if (missing("quality")) return std::nullopt;
+    c.bitrate_mode = kBitrateModeVbr;  // a mode the component does not have changes nothing
+  } else if (missing("bitrate")) {
+    return std::nullopt;
+  }
+  if (missing("i-frame-interval") || missing("frame-rate")) return std::nullopt;
+  if (request.int32("prepend-sps-pps-to-idr-frames") != 0) return refused("en-têtes devant chaque image clé");
+  c.width = request.int32("width");
+  c.height = request.int32("height");
+  c.color_format = request.int32("color-format");
+  static constexpr int32_t kColors[] = {0, kColorYUV420Planar, kColorYUV420PackedPlanar, kColorYUV420SemiPlanar, kColorYUV420PackedSemiPlanar,
+                                        kColorYUV420Flexible, kColorSurface};
+  if (std::find(std::begin(kColors), std::end(kColors), c.color_format) == std::end(kColors)) {
+    return refused("format de couleur " + std::to_string(c.color_format));
+  }
+  c.frame_rate = float(request.number("frame-rate"));
+  c.key_interval_s = float(request.number("i-frame-interval"));
+  c.profile = request.int32("profile");
+  c.color_standard = request.int32("color-standard");
+  c.color_range = request.int32("color-range");
+  c.color_transfer = request.int32("color-transfer");
+  return c;
+}
+
 int32_t encoder_input_size(const EncoderConfig& config) {
-  if (config.mime.rfind("audio/", 0) == 0) return 1024 * 2 * std::clamp(config.channels, 1, 8);
+  if (config.mime.rfind("audio/", 0) == 0) {
+    // CCodecBufferChannel converts the samples: its buffers are as much larger.
+    return 1024 * (config.pcm_encoding == 4 ? 4 : 2) * std::clamp(config.channels, 1, 8);
+  }
   const int64_t w = std::clamp(config.width, 0, 8192), h = std::clamp(config.height, 0, 8192);
   return int32_t(w * h + (w + 1) / 2 * ((h + 1) / 2) * 2);
 }
@@ -293,10 +401,10 @@ class AacEncoder final : public Encoder {
         anchor_us_ = pts_us;
         first_ = false;
       }
-      last_end_us_ = pts_us + int64_t(data.size() / 2) * 1000000 / config_.channels / config_.sample_rate;
+      last_end_us_ = pts_us + int64_t(data.size() / sample_size()) * 1000000 / config_.channels / config_.sample_rate;
     }
     fed_ = fed_ || !data.empty();
-    pcm_.insert(pcm_.end(), data.begin(), data.end());
+    append(data);
     const size_t frame = size_t(kAacFrame) * 2 * size_t(config_.channels);
     std::vector<Session::Unit> units;
     size_t at = 0;
@@ -348,6 +456,30 @@ class AacEncoder final : public Encoder {
   void set_bitrate(int32_t) override {}  // "video-bitrate" is not an audio encoder's
 
  private:
+  size_t sample_size() const { return config_.pcm_encoding == 4 ? 4 : config_.pcm_encoding == 3 ? 1 : 2; }
+
+  // The application's samples, as 16-bit ones (AudioConverter; memcpy_to_i16_from_float).
+  void append(std::span<const uint8_t> data) {
+    if (config_.pcm_encoding == 2) {
+      pcm_.insert(pcm_.end(), data.begin(), data.end());
+      return;
+    }
+    const size_t size = sample_size();
+    for (size_t i = 0; i + size <= data.size(); i += size) {
+      int32_t v = 0;
+      if (size == 1) {
+        v = (int32_t(data[i]) - 128) * 256;
+      } else {
+        float f;
+        std::memcpy(&f, &data[i], 4);
+        v = std::isnan(f) ? 0 : int32_t(std::lround(std::clamp(f, -1.0f, 1.0f) * 32768.0f));
+        v = std::min(v, 32767);
+      }
+      pcm_.push_back(uint8_t(v & 0xFF));
+      pcm_.push_back(uint8_t((v >> 8) & 0xFF));
+    }
+  }
+
   bool open(std::string* error) {
     const GiveBackMmx give_back;
     if (!session_.open(config_.mime, error)) return false;
@@ -607,6 +739,7 @@ class VideoEncoder final : public Encoder {
   }
 
   void request_key_frame() override { key_wanted_ = true; }
+  void take_nv12() override { config_.color_format = kColorYUV420SemiPlanar; }
 
   void set_bitrate(int32_t bits_per_second) override {
     const GiveBackMmx give_back;
@@ -711,9 +844,10 @@ class VideoEncoder final : public Encoder {
   // The application's picture (I420 or NV12, rows packed) as the encoder's NV12.
   void copy_picture(std::span<const uint8_t> from, BYTE* to) const {
     const size_t luma = size_t(config_.width) * size_t(config_.height), size = luma * 3 / 2;
-    if (config_.color_format == kColorYUV420SemiPlanar || from.size() < size) {
+    const bool nv12 = semi_planar(config_.color_format);
+    if (nv12 || from.size() < size) {
       // A buffer that is not a whole picture: black for the rest.
-      const size_t have = std::min(from.size(), config_.color_format == kColorYUV420SemiPlanar ? size : luma);
+      const size_t have = std::min(from.size(), nv12 ? size : luma);
       std::memcpy(to, from.data(), have);
       if (have < luma) std::memset(to + have, 16, luma - have);
       if (have < size) std::memset(to + std::max(have, luma), 128, size - std::max(have, luma));

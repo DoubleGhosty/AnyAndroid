@@ -63,6 +63,15 @@ class HandleTable {
     return true;
   }
 
+  std::vector<std::shared_ptr<T>> values() const {
+    std::lock_guard<std::mutex> guard(lock_);
+    std::vector<std::shared_ptr<T>> all;
+    for (const Slot& s : slots_) {
+      if (s.value) all.push_back(s.value);
+    }
+    return all;
+  }
+
   size_t live() const {
     std::lock_guard<std::mutex> guard(lock_);
     return live_;

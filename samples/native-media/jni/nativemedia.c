@@ -2,7 +2,7 @@
 // uses it. A thread opens the MP4 of the application's assets (a range of the APK's descriptor),
 // decodes its pictures with the synchronous calls of AMediaCodec, its sound with the callbacks of
 // AMediaCodec_setAsyncNotifyCallback, reads it again through an AMediaDataSource, tries what a
-// device without encoder answers, then decodes the pictures of a VP8, a VP9, an AV1, an HEVC, an MPEG-4 and an H.263 file. What it finds is logged; the activity then finishes. For x86_64
+// device without the codec answers, then decodes the pictures of a VP8, a VP9, an AV1, an HEVC, an MPEG-4 and an H.263 file. What it finds is logged; the activity then finishes. For x86_64
 // and arm64-v8a, built by clang and lld without the NDK; the declarations are those of its headers.
 #include <stddef.h>
 #include <stdint.h>
@@ -349,7 +349,7 @@ static void others(AAssetManager* assets) {
   _Bool as_int = AMediaFormat_getInt32(f, "frame-rate", &rate);
   LOG("format : %s ; entier %d (%d)", AMediaFormat_toString(f), as_int, rate);
   AMediaFormat_delete(f);
-  LOG("encodeur %d, codec inconnu %d, multiplexeur %d", AMediaCodec_createEncoderByType("video/avc") != NULL,
+  LOG("encodeur %d, codec inconnu %d, multiplexeur %d", AMediaCodec_createEncoderByType("video/x-vnd.on2.vp9") != NULL,
       AMediaCodec_createDecoderByType("video/x-inconnu") != NULL, AMediaMuxer_new(-1, 0) != NULL);
 }
 

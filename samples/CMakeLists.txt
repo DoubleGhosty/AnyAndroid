@@ -144,6 +144,10 @@ foreach(f vp8.webm vp9.mp4 av1.mp4 hevc-b.mp4 mpeg4.mp4 h263.3gp)
 endforeach()
 aa_sample(native-media DEPENDS ${media_so} ${media_clips} EXTRA_ARGS
   --asset ${media_so}=lib/x86_64/libnativemedia.so ${media_assets})
+# native-encode: the encoders of libmediandk from native code.
+set(encode_native SOURCE native-encode/jni/nativeencode.c LIBS c log android mediandk)
+aa_native_library(libnativeencode OUT encode_so ABI x86_64 ${encode_native})
+aa_sample(native-encode DEPENDS ${encode_so} EXTRA_ARGS --asset ${encode_so}=lib/x86_64/libnativeencode.so)
 # native-sound: a tone by libOpenSLES and by libaaudio from native code.
 set(sound_native SOURCE native-sound/jni/nativesound.c LIBS c log android OpenSLES aaudio)
 aa_native_library(libnativesound OUT sound_so ABI x86_64 ${sound_native})
@@ -179,6 +183,9 @@ if(AA_ARM64)
   aa_native_library(libnativemedia OUT media_arm_so ABI arm64-v8a ${media_native})
   aa_sample(native-media-arm64 DIR native-media DEPENDS ${media_arm_so} ${media_clips} EXTRA_ARGS
     --asset ${media_arm_so}=lib/arm64-v8a/libnativemedia.so ${media_assets})
+  aa_native_library(libnativeencode OUT encode_arm_so ABI arm64-v8a ${encode_native})
+  aa_sample(native-encode-arm64 DIR native-encode DEPENDS ${encode_arm_so} EXTRA_ARGS
+    --asset ${encode_arm_so}=lib/arm64-v8a/libnativeencode.so)
   aa_native_library(libnativesound OUT sound_arm_so ABI arm64-v8a ${sound_native})
   aa_sample(native-sound-arm64 DIR native-sound DEPENDS ${sound_arm_so} EXTRA_ARGS
     --asset ${sound_arm_so}=lib/arm64-v8a/libnativesound.so)

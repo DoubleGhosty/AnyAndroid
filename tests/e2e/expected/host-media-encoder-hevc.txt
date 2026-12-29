@@ -1,0 +1,5 @@
+images I420 : video/hevc 128x96 débit 400000 cadence 10 csd-0 true csd-1 false, 1 format, 1 configuration ; 12 unités, clés 0,10 ; 12 images relues (ms 0,100,200,300,400,500,600,700,800,900,1000,1100), couleurs tenues
+images NV12 : video/hevc 128x96 débit 400000 cadence 10 csd-0 true csd-1 false, 1 format, 1 configuration ; 12 unités, clés 0,10 ; 12 images relues (ms 0,100,200,300,400,500,600,700,800,900,1000,1100), couleurs tenues
+images flexibles, par getInputImage : video/hevc 128x96 débit 400000 cadence 10 csd-0 true csd-1 false, 1 format, 1 configuration ; 12 unités, clés 0,10 ; 12 images relues (ms 0,100,200,300,400,500,600,700,800,900,1000,1100), couleurs tenues
+getInputImage en NV12 : video/hevc 128x96 débit 400000 cadence 10 csd-0 true csd-1 false, 1 format, 1 configuration ; 12 unités, clés 0,10 ; 12 images relues (ms 0,100,200,300,400,500,600,700,800,900,1000,1100), couleurs tenues
+fin

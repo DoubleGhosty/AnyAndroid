@@ -1369,6 +1369,12 @@ void register_buffer_queue(rt::NativeRegistry& r) {
       s->locked = false;
     }
     if (const auto consumer = s->queue->consumer) {
+      if (consumer->paces_producers()) {
+        rt.run_blocking([&] {
+          while (!consumer->has_room(50'000'000)) {
+          }
+        });
+      }
       QueuedImage image;
       {
         // A copy: the canvas goes on drawing over this image (Surface::lock's copy-back).

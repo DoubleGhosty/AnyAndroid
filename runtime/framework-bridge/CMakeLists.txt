@@ -64,6 +64,7 @@ add_library(aa_bridge STATIC
   media_codec_mf.cpp
   media_encoder.cpp
   media_foundation.cpp
+  video_input.cpp
   video_output.cpp
   framework_media_extractor.cpp
   framework_media_retriever.cpp

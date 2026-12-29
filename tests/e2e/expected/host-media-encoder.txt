@@ -1,0 +1,17 @@
+capacités de l'encodeur H.264 : encodeur true, profils 65536@4096 1@4096 2@4096, couleurs 7f420888 13 15 14 27 7f000789, largeur [34, 2048], hauteur [34, 2048], débit [1, 12000000], 16x16 false, 1920x1080 true, CQ VBR CBR false true true
+capacités de l'encodeur AAC : cadences [11025, 16000, 22050, 24000, 32000, 44100, 48000], voies 2, débit [8000, 510000], décodeur false
+findEncoderForFormat : H.264 c2.android.avc.encoder, trop grand null, AAC c2.android.aac.encoder, AAC 8000 Hz null, VP9 null
+son : entrée audio/raw 44100 Hz, 2 voies ; sortie audio/mp4a-latm débit 128000 profil 2 csd-0 12 10, 1 configuration ; temps réguliers true, premier 0 ; tout le son true, fréquence tenue, niveau tenu
+images I420 : video/avc 128x96 débit 400000 cadence 10 csd-0 true csd-1 true, 1 format, 1 configuration ; 12 unités, clés 0,10 ; 12 images relues (ms 0,100,200,300,400,500,600,700,800,900,1000,1100), couleurs tenues
+images NV12 : video/avc 128x96 débit 400000 cadence 10 csd-0 true csd-1 true, 1 format, 1 configuration ; 12 unités, clés 0,10 ; 12 images relues (ms 0,100,200,300,400,500,600,700,800,900,1000,1100), couleurs tenues
+images flexibles, par getInputImage : video/avc 128x96 débit 400000 cadence 10 csd-0 true csd-1 true, 1 format, 1 configuration ; 12 unités, clés 0,10 ; 12 images relues (ms 0,100,200,300,400,500,600,700,800,900,1000,1100), couleurs tenues
+getInputImage en NV12 : video/avc 128x96 débit 400000 cadence 10 csd-0 true csd-1 true, 1 format, 1 configuration ; 12 unités, clés 0,10 ; 12 images relues (ms 0,100,200,300,400,500,600,700,800,900,1000,1100), couleurs tenues
+asynchrone : video/avc 128x96 débit 400000 cadence 10 csd-0 true csd-1 true, 1 format, 1 configuration ; 12 unités, clés 0,10 ; 12 images relues (ms 0,100,200,300,400,500,600,700,800,900,1000,1100), couleurs tenues
+débit et image clé demandés : 120 unités, clés 0,25 ; débit de 800000 tenu, puis de 200000 tenu
+surface d'entrée, par Canvas : 12 unités, heures de l'horloge true ; 12 images relues, couleurs tenues ; après : IllegalArgumentException
+surface persistante, deux encodeurs de suite : valide true ; 12 unités, heures de l'horloge true ; 12 images relues, couleurs tenues ; 12 unités, heures de l'horloge true ; 12 images relues, couleurs tenues ; relâchée : IllegalArgumentException
+surface d'entrée, règles : avant configure IllegalStateException, après start IllegalStateException, dequeueInputBuffer IllegalStateException, seconde fin IllegalStateException, fin sans image 0, fin sans surface IllegalStateException
+relâché pendant que l'on dessine : le fil a fini true
+formats refusés : sans débit IllegalArgumentException, sans cadence IllegalArgumentException, sans intervalle de clés IllegalArgumentException, couleur inconnue IllegalArgumentException, 16x16 IllegalArgumentException, AAC 8000 Hz IllegalArgumentException, AAC sans débit IllegalArgumentException, HE-AAC IllegalArgumentException
+sens du codec : encodeur sans CONFIGURE_FLAG_ENCODE CodecException, décodeur avec CodecException, type sans encodeur IllegalArgumentException, par son nom true
+fin

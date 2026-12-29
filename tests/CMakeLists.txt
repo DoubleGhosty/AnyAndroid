@@ -22,6 +22,7 @@ add_executable(aa_unit_tests
   unit/test_text.cpp
   unit/test_media_codec.cpp
   unit/test_media_encoder.cpp
+  unit/test_video_input.cpp
   unit/test_media_video.cpp
   unit/test_gl.cpp
   unit/test_shared_frames.cpp
@@ -863,6 +864,18 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-media-muxer CODE 0 GOLDEN host-media-muxer.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${media_push} ${S}/hello-dex.apk aa.host.MediaMuxerProbe)
+      # MediaCodec's encoders (MediaEncoderProbe): a tone and pictures of four colours encoded by AAC LC and H.264 (HEVC,
+      # which is a Windows extension, apart), written by MediaMuxer, read back by MediaExtractor and decoded: frequency,
+      # level, colours, number, times and key frames; I420, NV12 and getInputImage; the asynchronous mode; a key frame
+      # and a bitrate asked for on the way; input surfaces drawn by a Canvas (one persistent, for two encoders) and by
+      # OpenGL with eglPresentationTimeANDROID; the capabilities and what is refused. Skipped without the encoder.
+      foreach(mode "" -hevc -gl)
+        string(REPLACE "-" "" what "${mode}")
+        aa_e2e(host-media-encoder${mode} CODE 0 GOLDEN host-media-encoder${mode}.txt
+          ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/hello-dex.apk aa.host.MediaEncoderProbe ${what})
+        set_tests_properties(e2e-host-media-encoder${mode} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      endforeach()
       # ImageReader (ImageReaderProbe): pictures drawn by a Canvas, read back plane by plane in five formats; those that
       # wait, the limit on those acquired, an image detached, a closed image and a closed reader.
       aa_e2e(host-image-reader CODE 0 GOLDEN host-image-reader.txt
@@ -1362,6 +1375,21 @@ if(AA_LIBCORE_DIR)
           ERROR_MATCH "I/native-media: piste 0 sur 2, plage de l'APK 1 : mime: string\\(video/avc\\), .*I/native-media: codec c2.android.avc.decoder, durée 500 ms, csd-0 de 28 octets, types respectés 1.*I/native-media: images : mime: string\\(video/raw\\), width: int32\\(80\\), height: int32\\(60\\), stride: int32\\(80\\), slice-height: int32\\(60\\), color-format: int32\\(19\\), crop: Rect\\(0, 0, 79, 59\\), rotation-degrees: int32\\(0\\)}.*I/native-media: 5 images, dernière à 400000 us, CRC-32 de la première 26f85dc8 . configure 0, start 0, stop 0.*I/native-media: piste 1 sur 2, plage de l'APK 1 : mime: string\\(audio/mp4a-latm\\), .*I/native-media: son : mime: string\\(audio/raw\\), sample-rate: int32\\(44100\\), channel-count: int32\\(1\\), pcm-encoding: int32\\(2\\), encoder-delay: int32\\(0\\), encoder-padding: int32\\(0\\)}.*I/native-media: 10 tampons, 10240 échantillons, 123 passages par zéro en 6144, erreurs 0, autre fil 1 . appel synchrone -10000, états 0 0 0 0.*I/native-media: source de l'application : 0, lue 1 . 5 images, 2230 octets . à la fin -1 et -1 . retour 0 : temps 0, clé 1.*I/native-media: encodeur 0, codec inconnu 0, multiplexeur 0.*I/native-media: codec c2.android.vp8.decoder, .*I/native-media: 12 images, dernière à 1100000 us, CRC-32 de la première a6db475d . configure 0, start 0, stop 0.*I/native-media: codec c2.android.vp9.decoder, .*I/native-media: 12 images, dernière à 1100000 us, CRC-32 de la première 6594ca37 . configure 0, start 0, stop 0.*I/native-media: codec c2.android.av1-dav1d.decoder, .*I/native-media: 12 images, dernière à 1100000 us, CRC-32 de la première 3c29433f . configure 0, start 0, stop 0.*I/native-media: codec c2.android.hevc.decoder, .*I/native-media: 14 images, dernière à 1300000 us, CRC-32 de la première 4e9e850d . configure 0, start 0, stop 0.*I/native-media: codec c2.android.mpeg4.decoder, .*I/native-media: 12 images, dernière à 1100000 us, CRC-32 de la première 4f96f738 . configure 0, start 0, stop 0.*I/native-media: codec c2.android.h263.decoder, .*I/native-media: 6 images, dernière à 500000 us, CRC-32 de la première f884d302 . configure 0, start 0, stop 0.*I/native-media: fin"
           ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativemedia)
+        set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      endforeach()
+      # The encoders of libmediandk (samples/native-encode): twelve pictures in buffers, twelve drawn by ANativeWindow_lock in
+      # an input surface, then in a persistent one for two encoders, and a tone by the callbacks; each is written by
+      # AMediaMuxer, read back by AMediaExtractor and decoded. Skipped without the encoders.
+      set(encode_abis native-encode)
+      if(AA_ARM64)
+        list(APPEND encode_abis native-encode-arm64)
+      endif()
+      set(window_right "configure 0, surface 0, dequeueInputBuffer -10000, fenêtre 128x96, 12 images dessinées, fin 0 . 12 unités, 12 images relues, teintes tenues 1")
+      foreach(apk ${encode_abis})
+        aa_e2e(process-${apk} CODE 0 MATCH "activité au premier plan.*pile d'activités vide"
+          ERROR_MATCH "I/native-encode: codec c2.android.avc.encoder.*I/native-encode: tampons : sans le drapeau -10000, configure 0, start 0 . 12 unités, 2 clés, 1 configuration, 1 format, csd-0 1, écriture 0 . 12 images relues, la dernière à 1100000 us, teintes tenues 1 . signalEndOfInputStream -10005.*I/native-encode: fenetre.mp4 : ${window_right}.*I/native-encode: surface persistante 0.*I/native-encode: persistante-1.mp4 : ${window_right}.*I/native-encode: persistante-2.mp4 : ${window_right}.*I/native-encode: son : configure 0, start 0, 1 configuration, csd-0 1, erreurs 0, écriture 0 . tout relu 1, 441 Hz 1.*I/native-encode: fin"
+          ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativeencode)
         set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       endforeach()
       # libOpenSLES and libaaudio (samples/native-sound): an application without Java code plays 250 ms of

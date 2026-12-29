@@ -401,7 +401,7 @@ TEST(mediandk_codec_synchronous) {
   Fixture fx;
   auto by_type = NDK(void*, "AMediaCodec_createDecoderByType", const char*);
   CHECK(by_type("video/x-inconnu") == nullptr);
-  CHECK(NDK(void*, "AMediaCodec_createEncoderByType", const char*)("video/avc") == nullptr);
+  CHECK(NDK(void*, "AMediaCodec_createEncoderByType", const char*)("video/x-vnd.on2.vp9") == nullptr);
   CHECK(NDK(void*, "AMediaMuxer_new", int, int32_t)(3, 0) == nullptr);
   if (skip_without("video/avc")) return;
   Clip clip(0);

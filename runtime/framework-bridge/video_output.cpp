@@ -395,7 +395,7 @@ struct VideoOutput::State {
     image.transform = how.rotation == 90 ? 4 : how.rotation == 180 ? 3 : how.rotation == 270 ? 7 : 0;
     image.data_space = colors.standard << 16 | colors.transfer << 22 | colors.range << 27;  // android_dataspace
     image.droppable = how.may_drop;
-    while (!how.may_drop && !consumer.has_room(50'000'000)) {
+    while ((!how.may_drop || consumer.paces_producers()) && !consumer.has_room(50'000'000)) {
       std::lock_guard<std::mutex> guard(lock);
       if (closed) break;
     }

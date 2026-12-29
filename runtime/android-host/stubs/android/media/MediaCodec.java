@@ -9,6 +9,14 @@ public final class MediaCodec {
     throw new RuntimeException("stub");
   }
 
+  public static MediaCodec createEncoderByType(String type) throws java.io.IOException {
+    throw new RuntimeException("stub");
+  }
+
+  public static Surface createPersistentInputSurface() {
+    throw new RuntimeException("stub");
+  }
+
   public static MediaCodec createByCodecName(String name) throws java.io.IOException {
     throw new RuntimeException("stub");
   }
@@ -90,6 +98,26 @@ public final class MediaCodec {
   }
 
   public void setOnFrameRenderedListener(OnFrameRenderedListener listener, Handler handler) {
+    throw new RuntimeException("stub");
+  }
+
+  public final Surface createInputSurface() {
+    throw new RuntimeException("stub");
+  }
+
+  public void setInputSurface(Surface surface) {
+    throw new RuntimeException("stub");
+  }
+
+  public final void signalEndOfInputStream() {
+    throw new RuntimeException("stub");
+  }
+
+  public final void setParameters(android.os.Bundle params) {
+    throw new RuntimeException("stub");
+  }
+
+  public final MediaFormat getInputFormat() {
     throw new RuntimeException("stub");
   }
 

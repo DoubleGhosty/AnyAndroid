@@ -1,5 +1,6 @@
 // android.media.MediaCodec and MediaCodecList natives (android_media_MediaCodec.cpp and
-// android_media_MediaCodecList.cpp of android-17.0.0_r1) over the decoders of media_codec_mf.h:
+// android_media_MediaCodecList.cpp of android-17.0.0_r1) over the decoders of media_codec_mf.h
+// and the encoders of media_encoder.h:
 // what libstagefright's MediaCodec does with a software codec in ByteBuffer mode.
 //
 // - MediaCodecList lists c2.android.aac.decoder and c2.android.avc.decoder when Media Foundation
@@ -24,12 +25,18 @@
 //
 // - getOutputImage: the picture of an output buffer, its three planes in the buffer itself (MediaImage2).
 //
-// Not done: encoders and their getInputImage, the block model (LinearBlock), MediaCrypto and
-// tunneling.
+// - The encoders of media_encoder.h (AAC, H.264, HEVC), under the same conduct: configure's demands and
+//   refusals are CCodec's, getInputImage gives the planes of an input buffer, setParameters takes the bitrate
+//   and the demand of a key frame. An encoder's input surface (video_input.h: createInputSurface,
+//   createPersistentInputSurface, setInputSurface, signalEndOfInputStream) feeds it from a thread of its own.
+//
+// Not done: the block model (LinearBlock), MediaCrypto and tunneling.
 //
 // Handle table: 0x113A (one entry per codec, in MediaCodec.mNativeContext).
 #include <algorithm>
+#include <bit>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -45,10 +52,13 @@
 
 #include "common/clock.h"
 #include "framework-bridge/handles.h"
+#include "framework-bridge/egl_core.h"
 #include "framework-bridge/internal.h"
 #include "framework-bridge/media_bridge.h"
 #include "framework-bridge/media_codec_mf.h"
+#include "framework-bridge/media_encoder.h"
 #include "framework-bridge/native_memory.h"
+#include "framework-bridge/video_input.h"
 #include "framework-bridge/video_output.h"
 
 namespace aa::bridge {
@@ -71,6 +81,8 @@ constexpr int32_t kScaleToFitWithCropping = 2;  // MediaCodec.VIDEO_SCALING_MODE
 // Buffers of a codec (CCodec's input and output arrays) and the decoded buffers waiting for an
 // output buffer beyond which no input buffer is handed out.
 constexpr size_t kInputBuffers = 4, kOutputBuffers = 4, kMaxPending = 4;
+// The encoded buffers nobody has taken beyond which the input surface waits.
+constexpr size_t kMaxSurfacePending = 8;
 
 enum class State { kInitialized, kConfigured, kStarted, kFlushed };
 
@@ -116,6 +128,12 @@ struct Codec {
   std::deque<media::DecodedBuffer> pending;
   media::OutputFormat output_format;
   std::string error;  // sticky decoding error
+  // An encoder: what it was configured with, and `decoder` as one.
+  media::EncoderConfig encoding;
+  media::EncoderRequest request;
+  media::Encoder* encoder = nullptr;
+  std::shared_ptr<VideoInput> input;  // its input surface
+  bool input_persists = false;        // one of createPersistentInputSurface: another codec may have it next
 };
 
 HandleTable<Codec>& codecs() {
@@ -151,6 +169,22 @@ void set_int_field(Runtime& rt, Handle obj, const char* name, int32_t v) {
   o.fields.at(field_or_throw(rt, o.klass, name, "I")->slot) = uint32_t(v);
 }
 
+// MediaCodec.PersistentSurface.mPersistentObject: a reference of the Surface's native object.
+int64_t persistent_surface(Runtime& rt, Handle surface) {
+  rt::Object& o = rt.nonnull(surface, "surface");
+  rt::Field* f = field_or_throw(rt, o.klass, "mPersistentObject", "J");
+  return int64_t(uint64_t(o.fields.at(f->slot)) | (uint64_t(o.fields.at(f->slot + 1)) << 32));
+}
+
+int64_t swap_persistent(Runtime& rt, Handle surface, int64_t v) {
+  const int64_t old = persistent_surface(rt, surface);
+  rt::Object& o = *rt.object(surface);
+  rt::Field* f = field_or_throw(rt, o.klass, "mPersistentObject", "J");
+  o.fields.at(f->slot) = uint32_t(uint64_t(v));
+  o.fields.at(f->slot + 1) = uint32_t(uint64_t(v) >> 32);
+  return old;
+}
+
 // getMediaCodec, then throwExceptionAsNecessary(INVALID_OPERATION) for a released codec.
 std::shared_ptr<Codec> codec_of(Runtime& rt, Handle thiz) {
   auto c = codecs().get(get_context(rt, thiz));
@@ -179,10 +213,23 @@ void put_string(Runtime& rt, Handle map, const char* key, const std::string& v) 
   put(rt, map, key, rt.new_string_utf8(v));
 }
 
+void put_crop(Runtime& rt, Handle map, int32_t width, int32_t height) {
+  put_int(rt, map, "crop-left", 0);
+  put_int(rt, map, "crop-top", 0);
+  put_int(rt, map, "crop-right", width - 1);
+  put_int(rt, map, "crop-bottom", height - 1);
+}
+
 // The keys CCodec reports for a decoder's output (KEY_MIME, sample rate and channels with
 // KEY_PCM_ENCODING; picture size, stride, slice height, color format, crop,
 // rotation, there whatever its value).
 Handle output_format_map(Runtime& rt, const media::OutputFormat& f) {
+  if (!f.encoded_mime.empty()) {
+    const Handle encoded = format_map(rt, media::encoded_format(f));
+    rt::GlobalRef keep(rt, encoded);
+    if (!f.audio) put_crop(rt, encoded, f.width, f.height);
+    return encoded;
+  }
   Handle map = new_map(rt);
   rt::GlobalRef keep(rt, map);
   if (f.audio) {
@@ -199,10 +246,7 @@ Handle output_format_map(Runtime& rt, const media::OutputFormat& f) {
     put_int(rt, map, "stride", f.stride);
     put_int(rt, map, "slice-height", f.slice_height);
     put_int(rt, map, "color-format", f.color_format);
-    put_int(rt, map, "crop-left", 0);
-    put_int(rt, map, "crop-top", 0);
-    put_int(rt, map, "crop-right", f.width - 1);
-    put_int(rt, map, "crop-bottom", f.height - 1);
+    put_crop(rt, map, f.width, f.height);
     if (f.color_standard) put_int(rt, map, "color-standard", f.color_standard);
     if (f.color_range) put_int(rt, map, "color-range", f.color_range);
     if (f.color_transfer) put_int(rt, map, "color-transfer", f.color_transfer);
@@ -273,11 +317,12 @@ Buffer dequeued(Runtime& rt, const Codec& c, bool input, int32_t index) {
   return list[size_t(index)];
 }
 
-// The MediaCodec.MediaImage of an output picture: its buffer, and where the planes lie (MediaImage2, VideoAPI.h).
-Handle media_image(Runtime& rt, const Buffer& b) {
+// The MediaCodec.MediaImage of an output picture, or of an encoder's input buffer, to be written: the buffer,
+// and where the planes lie (MediaImage2, VideoAPI.h).
+Handle media_image(Runtime& rt, const Buffer& b, bool input) {
   constexpr int32_t kTypeYuv = 1;
   const media::OutputFormat& f = b.format;
-  const bool semi_planar = f.color_format == media::kColorYUV420SemiPlanar;
+  const bool semi_planar = media::semi_planar(f.color_format);
   const int32_t luma = f.stride * f.slice_height, step = semi_planar ? 2 : 1, row = (f.stride + 1) / 2 * step;
   const int32_t info[] = {kTypeYuv, 3, f.width, f.height, 8, 8,
                           0, 1, f.stride, 1, 1,         // Y: offset, pixel and row strides, subsampling
@@ -292,14 +337,14 @@ Handle media_image(Runtime& rt, const Buffer& b) {
   rt::GlobalRef keep_info(rt, info_buffer);
   const Handle order = Handle(rt.call_static("Ljava/nio/ByteOrder;", "nativeOrder", "()Ljava/nio/ByteOrder;"));
   rt.call_virtual(info_buffer, "order", "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;", {order});
-  const Handle buffer = byte_buffer(rt, b.address, b.capacity, true, 0, b.size);
+  const Handle buffer = byte_buffer(rt, b.address, b.capacity, !input, 0, input ? int32_t(b.capacity) : b.size);
   rt::GlobalRef keep_buffer(rt, buffer);
   const Handle crop = construct(rt, "Landroid/graphics/Rect;", "(IIII)V", {0, 0, uint32_t(f.width), uint32_t(f.height)});
   rt::GlobalRef keep_crop(rt, crop);
   const uint64_t time = uint64_t(b.pts_us * 1000);
   return construct(rt, "Landroid/media/MediaCodec$MediaImage;",
                    "(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;ZJIILandroid/graphics/Rect;)V",
-                   {buffer, info_buffer, 1, uint32_t(time), uint32_t(time >> 32), 0, 0, crop});
+                   {buffer, info_buffer, input ? 0u : 1u, uint32_t(time), uint32_t(time >> 32), 0, 0, crop});
 }
 
 // --- Buffers ------------------------------------------------------------------------------------
@@ -358,9 +403,18 @@ void stop_codec(Runtime& rt, Codec& c) {
   wait_idle(rt, c);
   ++c.run;
   c.output.reset();
+  if (auto input = std::exchange(c.input, nullptr)) {
+    // A surface of createInputSurface goes with this run, a persistent one waits for its next codec.
+    if (c.input_persists) {
+      input->stop();
+    } else {
+      input->close();
+    }
+  }
   wake(c);
   free_buffers(rt, c.inputs);
   free_buffers(rt, c.outputs);
+  c.encoder = nullptr;
   c.decoder.reset();
   c.pending.clear();
   c.error.clear();
@@ -369,6 +423,7 @@ void stop_codec(Runtime& rt, Codec& c) {
 }
 
 media::OutputFormat reported(const Codec& c, const media::OutputFormat& f) {
+  if (c.encoder) return buffer_format(f, c.colors);  // the application's colours, or its input surface's
   media::OutputFormat out = c.output ? surface_format(f, c.color_format, c.colors) : buffer_format(f, c.colors);
   out.rotation = c.rotation;
   return out;
@@ -417,7 +472,7 @@ bool place_output(Runtime& rt, Codec& c, int32_t& index) {
     }
     b.owned = true;
     b.pts_us = next.pts_us;
-    b.flags = next.eos ? int32_t(media::kFlagEndOfStream) : 0;
+    b.flags = int32_t(next.flags | (next.eos ? media::kFlagEndOfStream : 0));
     b.format = c.output_format;
     c.pending.pop_front();
     index = int32_t(i);
@@ -449,6 +504,10 @@ void async_progress(Runtime& rt, Codec& c, std::vector<Event>& events) {
     const Buffer& b = c.outputs[size_t(index)];
     e.info.size = b.size, e.info.pts_us = b.pts_us, e.info.flags = b.flags;
     events.push_back(std::move(e));
+  }
+  if (c.input) {
+    wake(c);  // it waits for room
+    return;
   }
   for (size_t i = 0; i < c.inputs.size() && c.pending.size() < kMaxPending; ++i) {
     if (c.inputs[i].owned) continue;
@@ -494,6 +553,50 @@ void post(Runtime& rt, Handle thiz, const std::vector<Event>& events) {
   }
 }
 
+// As post, from a thread that is not Java's: to the codec's MediaCodec, if it is still there.
+void post_to_java(Runtime& rt, const Codec& c, const std::vector<Event>& events) {
+  if (events.empty() || !c.java) return;
+  rt::GlobalRef thiz(rt, Handle(rt.call_virtual(c.java->get(), "get", "()Ljava/lang/Object;")));
+  if (thiz.get() != kNull) post(rt, thiz.get(), events);
+}
+
+// An input buffer through the decoder or the encoder, without the GIL, and what comes of it.
+void feed(Runtime& rt, Codec& c, const std::vector<uint8_t>& bytes, int64_t pts_us, uint32_t flags, std::vector<Event>& events) {
+  std::string error;
+  std::deque<media::DecodedBuffer> decoded;
+  bool ok = false;
+  {
+    Decoding here(c);
+    rt.run_blocking([&] { ok = c.decoder->queue(bytes, pts_us, flags, decoded, &error); });
+  }
+  std::move(decoded.begin(), decoded.end(), std::back_inserter(c.pending));
+  if (!ok) {
+    c.error = error.empty() ? "erreur de décodage" : error;
+    if (c.async) {
+      Event e;
+      e.what = kCbError;
+      e.error = c.error;
+      events.push_back(std::move(e));
+    }
+  }
+  if (c.error.empty()) async_progress(rt, c, events);
+}
+
+// On the input surface's thread: a picture for the encoder, once it has room, or the end of the stream.
+void surface_picture(Runtime& rt, const std::weak_ptr<Codec>& codec, uint64_t run, const std::vector<uint8_t>& picture,
+                     int64_t time_us, bool end) {
+  Runtime::Scope scope(rt, "VideoInput");
+  auto c = codec.lock();
+  const auto gone = [&] { return !c || c->run != run || !c->error.empty(); };
+  while (!gone() && (c->decoding || c->state != State::kStarted || c->pending.size() >= kMaxSurfacePending)) {
+    wait_news(rt, *c, 1'000'000'000);
+  }
+  if (gone()) return;
+  std::vector<Event> events;
+  feed(rt, *c, picture, time_us, end ? media::kFlagEndOfStream : 0, events);
+  post_to_java(rt, *c, events);
+}
+
 // On the output's thread: a picture left the codec's hands, shown or not (-1).
 void picture_done(Runtime& rt, const std::weak_ptr<Codec>& codec, uint64_t run, int32_t index, int64_t pts_us,
                   int64_t shown_at) {
@@ -510,15 +613,13 @@ void picture_done(Runtime& rt, const std::weak_ptr<Codec>& codec, uint64_t run, 
     events.push_back(std::move(e));
   }
   async_progress(rt, *c, events);
-  if (events.empty() || !c->java) return;
-  rt::GlobalRef thiz(rt, Handle(rt.call_virtual(c->java->get(), "get", "()Ljava/lang/Object;")));
-  if (thiz.get() != kNull) post(rt, thiz.get(), events);
+  post_to_java(rt, *c, events);
 }
 
 // Waits until a buffer comes back from the Surface or from the decoder, at most until `timeout_us`
 // microseconds after `start` (negative: without limit); false when it is over or none will come.
 bool wait_output(Runtime& rt, Codec& c, int64_t start, int64_t timeout_us) {
-  if (!c.decoding && std::none_of(c.outputs.begin(), c.outputs.end(), [](const Buffer& b) { return b.showing; })) return false;
+  if (!c.decoding && !c.input && std::none_of(c.outputs.begin(), c.outputs.end(), [](const Buffer& b) { return b.showing; })) return false;
   constexpr int64_t kLongest = int64_t(3600) * 1000 * 1000;
   int64_t left = 1'000'000'000;  // without limit: looks again every second
   if (timeout_us >= 0) left = start + std::min(timeout_us, kLongest) * 1000 - clock::monotonic_nanos();
@@ -593,6 +694,46 @@ Configuration read_format(Runtime& rt, Handle keys, Handle values, const char* m
   return c;
 }
 
+// The numbers among a MediaFormat's or a Bundle's values.
+media::EncoderRequest read_numbers(Runtime& rt, Handle keys, Handle values) {
+  media::EncoderRequest out;
+  if (keys == kNull || values == kNull) return out;
+  const uint32_t n = std::min(rt.array(keys, "String[]").length, rt.array(values, "Object[]").length);
+  for (uint32_t i = 0; i < n; ++i) {
+    const Handle key = element(rt, keys, i), value = element(rt, values, i);
+    char type = 0;
+    uint64_t bits = 0;
+    if (key == kNull || value == kNull || !unbox(rt, value, type, bits)) continue;
+    double number = 0;
+    if (type == 'I') number = int32_t(bits);
+    else if (type == 'J') number = double(int64_t(bits));
+    else if (type == 'F') number = double(std::bit_cast<float>(uint32_t(bits)));
+    else if (type == 'D') number = std::bit_cast<double>(bits);
+    else continue;
+    if (std::isnan(number)) number = 0;
+    out.numbers[rt.string_utf8(key)] = number;
+  }
+  return out;
+}
+
+// CCodec::setupInputSurface: the encoder's size and colours to the surface it takes its pictures from.
+void attach_input(Codec& c, std::shared_ptr<VideoInput> input, bool persists) {
+  if (auto before = std::exchange(c.input, nullptr); before && before != input) before->close();
+  c.colors = with_default_colors(c.colors, c.encoding.width, c.encoding.height);
+  c.input = std::move(input);
+  c.input_persists = persists;
+  c.encoder->take_nv12();
+  c.input->configure(video_input_options(c.encoding, c.request));
+}
+
+// MediaCodec's setInputSurface and createInputSurface are for a configured encoder of pictures.
+void check_input_surface(Runtime& rt, const Codec& c) {
+  if (c.state != State::kConfigured) {
+    rt.throw_new("Ljava/lang/IllegalStateException;", "setInputSurface() is valid only at Configured state");
+  }
+  if (!c.encoder || c.encoding.width <= 0) rt.throw_new("Ljava/lang/IllegalStateException;", "le codec ne prend pas ses images d'une surface");
+}
+
 void release(Runtime& rt, Handle thiz) {
   int64_t old = swap_context(rt, thiz, 0);
   if (auto c = codecs().get(old)) {
@@ -602,21 +743,31 @@ void release(Runtime& rt, Handle thiz) {
 }
 
 const media::CodecDescription* find_codec(const std::string& name, bool name_is_type, bool encoder) {
-  if (encoder) return nullptr;  // decoders only
-  for (const auto& d : media::codec_descriptions()) {
-    bool match = name_is_type ? same_type(name, d.mime) : media::named(d, name);
-    if (match && media::decoder_available(d.mime)) return &d;
+  if (!name_is_type || !encoder) {
+    for (const auto& d : media::codec_descriptions()) {
+      bool match = name_is_type ? same_type(name, d.mime) : media::named(d, name);
+      if (match && media::decoder_available(d.mime)) return &d;
+    }
+  }
+  if (!name_is_type || encoder) {
+    for (const auto& d : media::encoder_descriptions()) {
+      bool match = name_is_type ? same_type(name, d.mime) : media::named(d, name);
+      if (match && media::encoder_available(d.mime)) return &d;
+    }
   }
   return nullptr;
 }
 
 // --- MediaCodecList -----------------------------------------------------------------------------
 
-// The codecs whose decoder works here, in the list's order.
+// The codecs that work here, in the list's order.
 std::vector<const media::CodecDescription*> available_codecs() {
   std::vector<const media::CodecDescription*> out;
   for (const auto& d : media::codec_descriptions()) {
     if (media::decoder_available(d.mime)) out.push_back(&d);
+  }
+  for (const auto& d : media::encoder_descriptions()) {
+    if (media::encoder_available(d.mime)) out.push_back(&d);
   }
   return out;
 }
@@ -667,6 +818,33 @@ const VideoLimits& video_limits(const char* mime) {
                                          : avc;
 }
 
+std::string range_text(int32_t low, int32_t high) { return std::to_string(low) + "-" + std::to_string(high); }
+
+// The details of an encoder: its XML entry's, within what the encoder of this PC takes.
+void put_encoder_details(Runtime& rt, Handle details, const media::CodecDescription& d) {
+  const std::string mime = d.mime;
+  const media::EncoderLimits& limits = media::encoder_limits(mime);
+  put_string(rt, details, "bitrate-range", range_text(limits.min_bitrate, limits.max_bitrate));
+  if (mime.rfind("audio/", 0) == 0) {
+    std::string rates;
+    for (int32_t rate : limits.sample_rates) rates += (rates.empty() ? "" : ",") + std::to_string(rate);
+    // AudioCapabilities knows a largest count, and takes every one below it for good.
+    int32_t channels = 0;
+    while (std::find(limits.channel_counts.begin(), limits.channel_counts.end(), channels + 1) != limits.channel_counts.end()) ++channels;
+    put_string(rt, details, "max-channel-count", std::to_string(channels));
+    put_string(rt, details, "sample-rate-ranges", rates);
+    return;
+  }
+  const bool hevc = mime == "video/hevc";
+  put_string(rt, details, "alignment", "2x2");
+  put_string(rt, details, "block-size", hevc ? "8x8" : "16x16");
+  put_string(rt, details, "size-range", std::to_string(limits.min_width) + "x" + std::to_string(limits.min_height) + "-" +
+                                            std::to_string(limits.max_width) + "x" + std::to_string(limits.max_height));
+  put_string(rt, details, "block-count-range", hevc ? "1-4096" : "1-8192");
+  put_string(rt, details, "blocks-per-second-range", hevc ? "1-122880" : "1-245760");
+  put_string(rt, details, "feature-bitrate-modes", "VBR,CBR");
+}
+
 // MediaCodecInfo.CodecCapabilities of a codec, as getCodecCapabilities builds it: its profiles
 // and levels, color formats, default format and the details of its XML entry
 // (media_codecs_google_c2_audio.xml, media_codecs_google_c2_video.xml), read by
@@ -678,7 +856,13 @@ Handle capabilities(Runtime& rt, const media::CodecDescription& d) {
   // AACObjectLC, AACObjectHE, AACObjectHE_PS (what the Media Foundation decoder decodes).
   // FLAC, MP3, Opus, raw and Vorbis have none. The other video decoders: video_limits.
   const VideoLimits* video = audio ? nullptr : &video_limits(d.mime);
+  const bool encoder = media::is_encoder(d);
   std::vector<ProfileLevel> levels;
+  if (encoder && audio) levels = {{2, 0}};  // AACObjectLC
+  // Main, HEVCMainTierLevel51; C2SoftAvcEnc's profiles, AVCLevel41.
+  else if (encoder && std::strcmp(d.mime, "video/hevc") == 0) levels = {{1, 0x10000}};
+  else if (encoder) levels = {{0x10000, 0x1000}, {1, 0x1000}, {2, 0x1000}};
+  else
   if (video) levels = video->levels;
   else if (std::strcmp(d.mime, "audio/mp4a-latm") == 0) levels = {{2, 0}, {5, 0}, {29, 0}};
   const char* level_class = "Landroid/media/MediaCodecInfo$CodecProfileLevel;";
@@ -692,6 +876,9 @@ Handle capabilities(Runtime& rt, const media::CodecDescription& d) {
   }
   std::vector<int32_t> colors;
   if (!audio) colors = {media::kColorYUV420Flexible, media::kColorYUV420Planar, media::kColorYUV420SemiPlanar};
+  if (!audio && encoder) {
+    colors.insert(colors.end(), {media::kColorYUV420PackedPlanar, media::kColorYUV420PackedSemiPlanar, media::kColorSurface});
+  }
   Handle color_array = rt.new_array("[I", int32_t(colors.size()));
   rt::GlobalRef keep_colors(rt, color_array);
   if (!colors.empty()) std::memcpy(rt.array(color_array, "int[]").data.data(), colors.data(), colors.size() * 4);
@@ -701,7 +888,9 @@ Handle capabilities(Runtime& rt, const media::CodecDescription& d) {
   Handle details = new_map(rt);
   rt::GlobalRef keep_details(rt, details);
   put_string(rt, details, "mime", d.mime);
-  if (flac) {
+  if (encoder) {
+    put_encoder_details(rt, details, d);
+  } else if (flac) {
     put_string(rt, details, "max-channel-count", "8");
     put_string(rt, details, "sample-rate-ranges", "1-655350");
     put_string(rt, details, "bitrate-range", "1-21000000");
@@ -735,7 +924,7 @@ Handle capabilities(Runtime& rt, const media::CodecDescription& d) {
   }
   Handle impl = construct(rt, "Landroid/media/MediaCodecInfo$CodecCapabilities$CodecCapsLegacyImpl;",
                           "([Landroid/media/MediaCodecInfo$CodecProfileLevel;[IZLjava/util/Map;Ljava/util/Map;)V",
-                          {level_array, color_array, 0u, defaults, details});
+                          {level_array, color_array, encoder ? 1u : 0u, defaults, details});
   rt::GlobalRef keep_impl(rt, impl);
   return construct(rt, "Landroid/media/MediaCodecInfo$CodecCapabilities;",
                    "(Landroid/media/MediaCodecInfo$CodecCapabilities$CodecCapsIntf;)V", {impl});
@@ -763,7 +952,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     int64_t old = swap_context(rt, a.h(0), codecs().add(std::move(c)));
     if (old != 0) codecs().remove(old);
     return 0;
-  }, rt::ApiStatus::kPartial, "décodeurs FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1, HEVC, MPEG-4 et H.263, et AAC et H.264 sur Media Foundation ; pas d'encodeur");
+  }, rt::ApiStatus::kPartial, "décodeurs FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1, HEVC, MPEG-4 et H.263, et AAC et H.264 sur Media Foundation ; encodeurs AAC LC, H.264 et HEVC de Media Foundation");
   r.bind(mc, "native_release", "()V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     release(rt, a.h(0));
     return 0;
@@ -783,7 +972,6 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
          [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto c = codec_of(rt, a.h(0));
     int32_t flags = a.i32(6);
-    if (flags & kConfigureEncode) rt.throw_new("Ljava/lang/IllegalArgumentException;", "le codec est un décodeur");
     if (flags & kConfigureBlockModel) {
       rt.throw_new("Ljava/lang/IllegalArgumentException;", "[AnyAndroid] CONFIGURE_FLAG_USE_BLOCK_MODEL non pris en charge");
     }
@@ -792,6 +980,29 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     }
     Configuration format = read_format(rt, a.h(1), a.h(2), c->description->mime);
     if (c->state != State::kInitialized) rt.throw_new("Ljava/lang/IllegalStateException;");
+    const bool encoder = media::is_encoder(*c->description);
+    if (encoder != ((flags & kConfigureEncode) != 0)) {
+      throw_codec_exception(rt, kUnknownError, encoder ? "le codec est un encodeur" : "le codec est un décodeur");
+    }
+    if (encoder) {
+      std::string why;
+      c->request = read_numbers(rt, a.h(1), a.h(2));
+      auto encoding = media::encoder_config(c->description->mime, c->request, &why);
+      std::unique_ptr<media::Encoder> made;
+      if (encoding) rt.run_blocking([&] { made = media::Encoder::create(*encoding, &why); });
+      if (c->state != State::kInitialized) rt.throw_new("Ljava/lang/IllegalStateException;");
+      if (!made) rt.throw_new("Ljava/lang/IllegalArgumentException;", why);
+      c->encoding = std::move(*encoding);
+      c->config = std::move(format.config);
+      c->colors = format.output.colors;
+      c->rotation = 0;
+      c->max_input_size = media::encoder_input_size(c->encoding);
+      c->encoder = made.get();
+      c->decoder = std::move(made);
+      c->output_format = c->decoder->initial_format();
+      c->state = State::kConfigured;
+      return 0;
+    }
     const int64_t surface = a.h(3) != kNull ? surface_of(rt, a.h(3)) : 0;
     const bool shown = surface || (flags & kConfigureDetachedSurface);
     c->config = std::move(format.config);
@@ -811,7 +1022,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     c->output_format = c->decoder->initial_format();
     c->state = State::kConfigured;
     return 0;
-  }, rt::ApiStatus::kPartial, "ni chiffrement, ni modèle par blocs, ni encodeur");
+  }, rt::ApiStatus::kPartial, "ni chiffrement, ni modèle par blocs");
   // MediaCodec::start: the input and output buffers (CCodecBufferChannel's arrays); after a
   // flush in asynchronous mode, resumes and hands out the input buffers again.
   r.bind(mc, "native_start", "()V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -824,16 +1035,24 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
         const uint64_t w = uint64_t(std::max(c->config.width, 16)), h = uint64_t(std::max(c->config.height, 16));
         uint64_t out = video ? std::max<uint64_t>(w * h + (w + 1) / 2 * ((h + 1) / 2) * 2, 4096)
                              : 2048u * 8 * 2;  // 2048 samples (HE-AAC) of up to 8 channels
+        if (c->encoder) out = std::max<uint64_t>(out, 64 * 1024);
         c->inputs.assign(kInputBuffers, Buffer{});
         c->outputs.assign(kOutputBuffers, Buffer{});
+        if (c->input) c->inputs.clear();
         for (Buffer& b : c->inputs) allocate(rt, b, in);
         if (!c->output) {
           for (Buffer& b : c->outputs) allocate(rt, b, out);
         }
         c->output_capacity = out;
         c->state = State::kStarted;
+        if (c->input) {
+          c->input->start([&rt, codec = std::weak_ptr<Codec>(c), run = c->run](std::vector<uint8_t> picture, int64_t time_us, bool end) {
+            surface_picture(rt, codec, run, picture, time_us, end);
+          });
+        }
       } else if (c->state == State::kFlushed) {
         c->state = State::kStarted;
+        wake(*c);
       } else {
         rt.throw_new("Ljava/lang/IllegalStateException;");
       }
@@ -875,6 +1094,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
   r.bind(mc, "native_dequeueInputBuffer", "(J)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto c = codec_of(rt, a.h(0));
     if (c->state != State::kStarted || c->async) rt.throw_new("Ljava/lang/IllegalStateException;");
+    if (c->input) rt.throw_new("Ljava/lang/IllegalStateException;", "dequeueInputBuffer can't be used with input surface");
     if (!c->error.empty()) throw_codec_exception(rt, kUnknownError, c->error);
     if (c->pending.size() >= kMaxPending) return rt::ret_int(kTryAgainLater);
     for (size_t i = 0; i < c->inputs.size(); ++i) {
@@ -903,24 +1123,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
       std::vector<uint8_t> bytes(static_cast<size_t>(size));
       if (size > 0) std::memcpy(bytes.data(), native_span(rt, b.address + offset, uint64_t(size)).data(), size_t(size));
       b.owned = false;
-      std::string error;
-      std::deque<media::DecodedBuffer> decoded;
-      bool ok = false;
-      {
-        Decoding here(*c);
-        rt.run_blocking([&] { ok = c->decoder->queue(bytes, pts, uint32_t(flags), decoded, &error); });
-      }
-      std::move(decoded.begin(), decoded.end(), std::back_inserter(c->pending));
-      if (!ok) {
-        c->error = error.empty() ? "erreur de décodage" : error;
-        if (c->async) {
-          Event e;
-          e.what = kCbError;
-          e.error = c->error;
-          events.push_back(std::move(e));
-        }
-      }
-      if (c->error.empty()) async_progress(rt, *c, events);
+      feed(rt, *c, bytes, pts, uint32_t(flags), events);
     }
     post(rt, a.h(0), events);
     return 0;
@@ -937,10 +1140,11 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
       if (!c->pending.empty() && c->pending.front().format_change) {
         c->output_format = c->pending.front().format;
         c->pending.pop_front();
+        wake(*c);
         return rt::ret_int(kOutputFormatChanged);
       }
       if (c->pending.empty()) {
-        if (!c->decoding || !wait_output(rt, *c, start, timeout_us)) return rt::ret_int(kTryAgainLater);
+        if ((!c->decoding && !c->input) || !wait_output(rt, *c, start, timeout_us)) return rt::ret_int(kTryAgainLater);
         continue;
       }
       // Buffers grown for the next output: the application learns it before it reads them.
@@ -948,6 +1152,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
       if (place_output(rt, *c, index)) break;
       if (!wait_output(rt, *c, start, timeout_us)) return rt::ret_int(kTryAgainLater);
     }
+    wake(*c);
     const Buffer& b = c->outputs[size_t(index)];
     const int32_t size = b.size, flags = b.flags;
     const int64_t pts_us = b.pts_us;
@@ -1015,13 +1220,30 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
   r.bind(mc, "getImage", "(ZI)Landroid/media/Image;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto c = codec_of(rt, a.h(0));
     const Buffer b = dequeued(rt, *c, a.z(1), a.i32(2));
-    if (a.z(1) || c->output || b.format.audio || b.size <= 0) return rt::ret_obj(kNull);
-    return rt::ret_obj(media_image(rt, b));
+    if (a.z(1)) {
+      if (!c->encoder || c->encoding.width <= 0) return rt::ret_obj(kNull);
+      Buffer picture;
+      picture.address = b.address, picture.capacity = b.capacity;
+      media::OutputFormat& f = picture.format;
+      f.width = f.stride = c->encoding.width, f.height = f.slice_height = c->encoding.height;
+      f.color_format = c->encoding.color_format;
+      return rt::ret_obj(media_image(rt, picture, true));
+    }
+    if (c->output || c->encoder || b.format.audio || b.size <= 0) return rt::ret_obj(kNull);
+    return rt::ret_obj(media_image(rt, b, false));
   });
   r.bind(mc, "getFormatNative", "(Z)Ljava/util/Map;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     auto c = codec_of(rt, a.h(0));
     Configuration input;
     media::OutputFormat output;
+    if (c->encoder && c->error.empty() && a.z(1)) {
+      media::EncoderConfig raw = c->encoding;
+      raw.color_standard = c->colors.standard, raw.color_range = c->colors.range, raw.color_transfer = c->colors.transfer;
+      const Handle map = format_map(rt, media::raw_format(raw));
+      rt::GlobalRef keep(rt, map);
+      if (raw.width > 0) put_crop(rt, map, raw.width, raw.height);
+      return rt::ret_obj(map);
+    }
     {
       if (c->state == State::kInitialized) rt.throw_new("Ljava/lang/IllegalStateException;");
       if (!c->error.empty()) throw_codec_exception(rt, kUnknownError, c->error);
@@ -1053,10 +1275,62 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
     codec_of(rt, a.h(0));
     return rt::ret_obj(kNull);
   });
-  // Parameters of a running codec (operating rate, sync requests...): nothing a software
-  // decoder here acts on.
+  // Parameters of a running codec: nothing a decoder here acts on; an encoder's bitrate and key frames, and its
+  // input surface's (CCodec::signalSetParameters, which ignores "bitrate").
   r.bind(mc, "setParameters", "([Ljava/lang/String;[Ljava/lang/Object;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    codec_of(rt, a.h(0));
+    auto c = codec_of(rt, a.h(0));
+    const media::EncoderRequest request = read_numbers(rt, a.h(1), a.h(2));
+    wait_idle(rt, *c);
+    if (c->encoder) set_encoder_parameters(*c->encoder, c->input.get(), request);
+    return 0;
+  });
+  r.bind(mc, "createInputSurface", "()Landroid/view/Surface;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto c = codec_of(rt, a.h(0));
+    check_input_surface(rt, *c);
+    auto input = VideoInput::create();
+    const auto native = uint64_t(consumer_surface(input));
+    attach_input(*c, std::move(input), false);
+    return rt::ret_obj(construct(rt, "Landroid/view/Surface;", "(J)V", {uint32_t(native), uint32_t(native >> 32)}));
+  });
+  // A PersistentSurface has a reference of the Surface as any Surface, and one more in mPersistentObject, which stands for
+  // the consumer's side.
+  r.bind(mc, "native_createPersistentInputSurface", "()Landroid/media/MediaCodec$PersistentSurface;", [](Runtime& rt, NativeArgs&) -> uint64_t {
+    const int64_t native = consumer_surface(VideoInput::create());
+    const Handle surface = construct(rt, "Landroid/media/MediaCodec$PersistentSurface;", "()V", {});
+    rt::GlobalRef keep(rt, surface);
+    rt.call_virtual(surface, "setNativeObjectLocked", "(J)V", {uint32_t(uint64_t(native)), uint32_t(uint64_t(native) >> 32)});
+    retain_native_surface(native);
+    swap_persistent(rt, surface, native);
+    return rt::ret_obj(surface);
+  });
+  r.bind(mc, "native_releasePersistentInputSurface", "(Landroid/view/Surface;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (const int64_t native = swap_persistent(rt, a.h(0), 0)) release_native_surface(native);
+    return 0;
+  });
+  r.bind(mc, "native_setInputSurface", "(Landroid/view/Surface;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto c = codec_of(rt, a.h(0));
+    const int64_t native = persistent_surface(rt, a.h(1));
+    auto input = native ? std::dynamic_pointer_cast<VideoInput>(native_surface_consumer(native)) : nullptr;
+    if (!input) rt.throw_new("Ljava/lang/IllegalArgumentException;", "input surface not valid");
+    check_input_surface(rt, *c);
+    attach_input(*c, std::move(input), true);
+    return 0;
+  });
+  r.bind(mc, "signalEndOfInputStream", "()V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    auto c = codec_of(rt, a.h(0));
+    if (c->state != State::kStarted && c->state != State::kFlushed) {
+      rt.throw_new("Ljava/lang/IllegalStateException;", "signalEndOfInputStream() is valid only at Executing states");
+    }
+    const auto input = c->input;
+    if (!input) rt.throw_new("Ljava/lang/IllegalStateException;", "signalEndOfInputStream() called without an input surface set");
+    if (!c->error.empty()) throw_codec_exception(rt, kUnknownError, c->error);
+    bool first = false;
+    rt.run_blocking([&] {
+      input->expect_end();
+      egl::core_finish_images(*input);
+      first = input->signal_end();
+    });
+    if (!first) rt.throw_new("Ljava/lang/IllegalStateException;", "EOS was already signaled");
     return 0;
   });
   r.bind(mc, "setVideoScalingMode", "(I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -1095,7 +1369,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
   r.bind(list, "native_init", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(list, "native_getCodecCount", "()I", [](Runtime&, NativeArgs&) -> uint64_t {
     return rt::ret_int(int32_t(available_codecs().size()));
-  }, rt::ApiStatus::kPartial, "décodeurs FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1, HEVC, MPEG-4 et H.263, et AAC et H.264 quand Media Foundation les a");
+  }, rt::ApiStatus::kPartial, "décodeurs FLAC, MP3, Opus, PCM, Vorbis, VP8, VP9, AV1, HEVC, MPEG-4 et H.263, et AAC et H.264 quand Media Foundation les a ; encodeurs AAC, H.264 et HEVC quand elle les a");
   r.bind(list, "getCodecName", "(I)Ljava/lang/String;", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     return rt::ret_obj(rt.new_string_utf8(codec_at(rt, a.i32(0)).name));
   });
@@ -1104,8 +1378,7 @@ void register_framework_media_codec(rt::NativeRegistry& r) {
   });
   // MediaCodecInfo's FLAG_IS_SOFTWARE_ONLY, as Codec2InfoBuilder marks the c2.android codecs.
   r.bind(list, "getAttributes", "(I)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    codec_at(rt, a.i32(0));
-    return rt::ret_int(4);
+    return rt::ret_int(media::is_encoder(codec_at(rt, a.i32(0))) ? 5 : 4);  // FLAG_IS_ENCODER: 1
   });
   r.bind(list, "getSecurityModel", "(I)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     codec_at(rt, a.i32(0));
