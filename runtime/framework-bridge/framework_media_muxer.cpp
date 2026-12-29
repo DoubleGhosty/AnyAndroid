@@ -119,7 +119,7 @@ uint64_t setup(Runtime& rt, NativeArgs& a) {
   } catch (const vfs::VfsError&) {
     rt.throw_new(kIllegalArgument, "Invalid file descriptor");
   }
-  auto muxer = media::Muxer::create(a.i32(1), file_sink(own),
+  auto muxer = media::Muxer::create(a.i32(1), std::make_unique<FileSink>(own),
                                     system_property("ro.build.version.release").value_or(std::string()));
   if (!muxer) rt.throw_new(kIllegalArgument, "Muxer creation failed");
   return rt::ret_long(muxers().add(std::move(muxer)));
@@ -154,8 +154,6 @@ uint64_t write_sample(Runtime& rt, NativeArgs& a) {
 }
 
 }  // namespace
-
-std::unique_ptr<media::MuxerSink> file_sink(int32_t own_fd) { return std::make_unique<FileSink>(own_fd); }
 
 void register_framework_media_muxer(rt::NativeRegistry& r) {
   const char* me = "Landroid/media/MediaMuxer;";

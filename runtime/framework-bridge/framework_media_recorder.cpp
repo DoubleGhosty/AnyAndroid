@@ -22,6 +22,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
@@ -331,19 +332,51 @@ void reset(Runtime& rt, Entry& e) {
 
 // --- mediarecorder.cpp ---
 
-// The descriptor the application gives, emptied and for this recorder alone.
+// Where the recording goes: the file behind the application's descriptor, which it may close. The recording's threads write
+// and let go of it without the runtime's lock, which guards the table of descriptors: the table is not used. A pipe or a
+// socket takes what follows what it has, which is all an ADTS file asks for.
+class RecordedFile final : public media::MuxerSink {
+ public:
+  explicit RecordedFile(std::shared_ptr<vfs::OpenFile> file) : file_(std::move(file)) {}
+  bool write_at(uint64_t offset, std::span<const uint8_t> data) override {
+    const bool stream = !file_->seekable();
+    try {
+      while (!data.empty()) {
+        if (stream && offset != streamed_) return false;
+        const size_t n = file_->write(offset, data);
+        if (n == 0) return false;
+        offset += n;
+        streamed_ += n;
+        data = data.subspan(n);
+      }
+    } catch (const vfs::VfsError& e) {
+      log::error(kTag, "write failed: errno " + std::to_string(e.err));
+      return false;
+    }
+    return true;
+  }
+
+ private:
+  std::shared_ptr<vfs::OpenFile> file_;
+  uint64_t streamed_ = 0;
+};
+
+// The descriptor the application gives, emptied.
 int32_t open_output(int32_t fd, std::unique_ptr<media::MuxerSink>& out) {
   try {
     if ((libcore_vfs().open_flags(fd) & 3) == 0) {
       log::error(kTag, "File descriptor is not in read-write mode or write-only mode");
       return kBadValue;
     }
-    libcore_vfs().ftruncate(fd, 0);
-    out = file_sink(libcore_vfs().dup(fd));
-    return kOk;
+    out = std::make_unique<RecordedFile>(libcore_vfs().open_file(fd));
   } catch (const vfs::VfsError&) {
     return kBadValue;
   }
+  try {
+    libcore_vfs().ftruncate(fd, 0);
+  } catch (const vfs::VfsError&) {  // a pipe, a socket: StagefrightRecorder::setOutputFile does not look at it
+  }
+  return kOk;
 }
 
 uint64_t setup(Runtime& rt, NativeArgs& a) {

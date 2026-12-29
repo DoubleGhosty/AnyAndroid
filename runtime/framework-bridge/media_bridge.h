@@ -41,8 +41,6 @@ void register_framework_media_retriever(rt::NativeRegistry& r);
 
 // MediaMuxer on media_muxer.h (framework_media_muxer.cpp).
 void register_framework_media_muxer(rt::NativeRegistry& r);
-// Where a writer's file goes: a descriptor of its own on the device's file system, closed with it; used from any thread.
-std::unique_ptr<media::MuxerSink> file_sink(int32_t own_fd);
 
 // MediaRecorder on media_recorder.h (framework_media_recorder.cpp).
 void register_framework_media_recorder(rt::NativeRegistry& r);

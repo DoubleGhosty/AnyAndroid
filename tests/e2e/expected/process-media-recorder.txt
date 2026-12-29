@@ -21,6 +21,7 @@ processus attaché : com.android.providers.media.module (un autre processus Wind
 enregistreur : note vocale : audio/mp4a-latm, 44100 Hz, 1 voie, son de 1000 Hz à mi-échelle, durée sans la pause tenue, lieu +48.8584+002.2945/ ; après : micros écoutés 0, opération false, stop IllegalStateException
 enregistreur : infos : [268436456]
 application : com.android.providers.media.MediaApplication
+enregistreur : ADTS dans un tube : audio/mp4a-latm, 44100 Hz, 1 voie, son de 1000 Hz à mi-échelle, durée tenue
 enregistreur : durée maximale d'une seconde : 44100 Hz, 1 voie, son de 1000 Hz à mi-échelle, tenue
 enregistreur : taille maximale : suivant donné deux fois IllegalStateException, approche true, fichier suivant true, tailles true
 enregistreur : un : 44100 Hz, 1 voie, son de 1000 Hz à mi-échelle ; deux : 44100 Hz, 1 voie, son de 1000 Hz à mi-échelle

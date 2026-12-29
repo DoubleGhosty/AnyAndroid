@@ -219,6 +219,7 @@ class Session {
     return create_transform(mime, mft_, error);
   }
   void close() {
+    const GiveBackMmx give_back;  // an encoder let go in the middle of its work ends here
     if (streaming_) {
       mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
       mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);

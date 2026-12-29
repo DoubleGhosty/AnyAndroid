@@ -9,11 +9,15 @@ import android.media.MediaPlayer;
 import android.media.MediaRecorder;
 import android.os.Handler;
 import android.os.Looper;
+import android.system.Os;
 import android.view.Surface;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.VideoView;
 import java.io.File;
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
@@ -32,7 +36,7 @@ public final class MediaRecorderProbe {
   private MediaRecorderProbe() {}
 
   /** MediaRecorder's AudioSource, VideoSource, OutputFormat, AudioEncoder, VideoEncoder. */
-  private static final int MIC = 1, CAMERA = 1, SURFACE = 2, THREE_GPP = 1, MPEG_4 = 2, WEBM = 9, AMR_NB = 1, AAC = 3, H264 = 2;
+  private static final int MIC = 1, CAMERA = 1, SURFACE = 2, THREE_GPP = 1, MPEG_4 = 2, ADTS = 6, WEBM = 9, AMR_NB = 1, AAC = 3, H264 = 2;
   private static final int MAX_DURATION = 800, MAX_FILESIZE = 801, APPROACHING = 802, NEXT_FILE = 803;
   private static final long PATIENCE_MS = 60000;
 
@@ -215,6 +219,7 @@ public final class MediaRecorderProbe {
     order();
     refusals(pkg);
     voiceNote();
+    streamed();
     limits();
     film();
   }
@@ -311,6 +316,42 @@ public final class MediaRecorderProbe {
     await("l'info de la piste finie", () -> infos.has(1 << 28 | 1000));
     say("infos : " + infos.all());
     r.release();
+  }
+
+  /** ADTS sent into a pipe as it is recorded, while the application opens and closes files. */
+  private static void streamed() throws Exception {
+    FileDescriptor[] pipe = Os.pipe2(0);
+    String file = path("flux.aac"), other = path("autre");
+    Thread copy = new Thread(() -> {
+      byte[] bytes = new byte[4096];
+      try (FileInputStream in = new FileInputStream(pipe[0]); FileOutputStream out = new FileOutputStream(file)) {
+        for (int n; (n = in.read(bytes)) > 0; ) out.write(bytes, 0, n);
+      } catch (Exception e) {
+        System.out.println("enregistreur : lecture du tube : " + e);
+      }
+    }, "tube");
+    copy.start();
+    Infos infos = new Infos();
+    MediaRecorder r = recorder(infos);
+    r.setAudioSource(MIC);
+    r.setOutputFormat(ADTS);
+    sound(r);
+    r.setMaxDuration(1500);
+    Reflect.call(r, "setOutputFile", pipe[1]);
+    r.prepare();
+    r.start();
+    for (int i = 0; !infos.has(MAX_DURATION); i++) {
+      try (FileOutputStream out = new FileOutputStream(other)) {
+        out.write(i);
+      }
+    }
+    r.stop();
+    r.release();
+    Os.close(pipe[1]);
+    copy.join();
+    long[] last = {0};
+    say("ADTS dans un tube : " + tracks(file) + ", " + heard(file, 0, last) + ", durée "
+        + (last[0] >= 1300000 && last[0] < 1700000 ? "tenue" : last[0] + " µs"));
   }
 
   private static void limits() throws Exception {
