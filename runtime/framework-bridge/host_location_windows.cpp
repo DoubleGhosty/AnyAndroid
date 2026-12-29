@@ -33,13 +33,10 @@
 
 namespace aa::bridge::location {
 
-namespace {
+// What the header of MinGW does not have. Not in an unnamed namespace: GCC would see that no class of this file implements
+// them, and drop the calls. IAsyncOperation<GeolocationAccessStatus>:
+namespace abi {
 
-namespace geo = ABI::Windows::Devices::Geolocation;
-namespace consent = ABI::Windows::Security::Authorization::AppCapabilityAccess;
-namespace foundation = ABI::Windows::Foundation;
-
-// What the header of MinGW does not have. IAsyncOperation<GeolocationAccessStatus>:
 struct AccessOperation : public IInspectable {
   virtual HRESULT STDMETHODCALLTYPE put_Completed(IUnknown* handler) = 0;
   virtual HRESULT STDMETHODCALLTYPE get_Completed(IUnknown** handler) = 0;
@@ -48,6 +45,16 @@ struct AccessOperation : public IInspectable {
 struct GeolocatorStatics : public IInspectable {
   virtual HRESULT STDMETHODCALLTYPE RequestAccessAsync(AccessOperation** operation) = 0;
 };
+
+}  // namespace abi
+
+namespace {
+
+using namespace abi;
+namespace geo = ABI::Windows::Devices::Geolocation;
+namespace consent = ABI::Windows::Security::Authorization::AppCapabilityAccess;
+namespace foundation = ABI::Windows::Foundation;
+
 constexpr IID kGeolocatorStatics = {0x9A8E7571, 0x2DF5, 0x4591, {0x9F, 0x87, 0xEB, 0x5F, 0xD8, 0x94, 0xE9, 0xB7}};
 // GeolocationAccessStatus.
 constexpr INT32 kAccessAllowed = 1, kAccessDenied = 2;
