@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j6                               # 281 suites, environ 20 min ; rien d'autre sur la machine
+ctest -j6                               # 300 suites, environ 20 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -232,6 +232,9 @@ Pièges connus :
   `NativeRecordProbe` et l'exemple `samples/native-record`. `ProcessLauncher.permissionFromProbe(paquet, permission,
   accordée)` accorde ou retire une permission en cours de route ; `InputPolicy` (`opensles_record.h`) est le point par où
   les tests unitaires remplacent la politique du son.
+- **Aucun test n'ouvre ni n'énumère la vraie webcam.** Absente, `AA_HOST_CAMERA` laisse prendre la webcam : la mettre à `none`
+  (ou `pattern`, `host_camera.h`) pour tout lancement à la main d'`anyandroid.exe` ou d'`aa_unit_tests.exe` sans CTest ;
+  `run_check.cmake` et `unit` le font. Seul `tools/dev/try-camera.sh`, pour le propriétaire, l'ouvre.
 - **Aucun test ne lit la vraie position.** `AA_HOST_LOCATION` vaut `none` pour `unit` et par défaut dans les e2e,
   `denied` (refus de Windows), ou des lieux `[secondes:]latitude,longitude[,précision[,altitude]]` séparés par des
   espaces, avec `fail=n`, `unplug=ms`, `deny=ms`. **Absent, c'est Windows** : le mettre dans tout lancement à la main.
@@ -340,10 +343,10 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **281 suites** en configuration complète (273 e2e) et **554 tests unitaires**. La CI
+- `main` compte **300 suites** en configuration complète (292 e2e) et **570 tests unitaires**. La CI
   Windows en voit **34** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
   Quand un test y plante, son étape « Crash » (`tools/ci-crash.sh`) nomme les fonctions de la pile.
-- **Dernière campagne** (`ctest -j6`) : 281 sur 281 le 29 décembre, 1200,35 s. Celles d'avant, le même jour : 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
+- **Dernière campagne** (`ctest -j6`) : 300 sur 300 le 29 décembre, 1175,51 s. Celles d'avant, le même jour : 281 sur 281, 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
   références : `host-services`, `host-platform` s'il y est sondé, et `host-probe`, qui les liste tous.
 - `net-gmscore-fcm` (vrai serveur de Google) échoue parfois : 2 fois sur 17 le 28 décembre, « No service » au lieu de
   « Server: Connected ». Dans l'échec dont la trace est gardée, le processus principal de GmsCore plante quatre fois, une
@@ -416,6 +419,12 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
   appelle son puits sur son propre fil, sans verrou, et avant la fin du flux il faut `expect_end()` puis
   `egl::core_finish_images()` sans le verrou du runtime, sinon la dernière image d'OpenGL peut manquer ; `MediaMuxer`
   accepte une piste vide à `stop`, `MediaRecorder` non. `AA_NO_MEDIA_FOUNDATION=1` simule un PC sans encodeur.
+- **Caméra** : le droit est au service `media.camera` (un bail), les images se font dans le processus de l'application
+  (`CameraDevice.java`), où sont ses surfaces. Les fils de la source et de Media Foundation ne touchent ni Java ni `Vfs`.
+  Verrous de `libcamera2ndk` : celui de l'appareil, puis celui du runtime, jamais l'inverse. `callback_thread.h` est l'`ALooper` commun
+  aux bibliothèques du NDK ; `camera_tags_generated.inc` vient de `tools/dev/gen_camera_tags.py`. Dans un essai avec un aperçu, `settle`
+  n'aboutit jamais : attendre avec `wait-pixel`. Une fenêtre de dialogue qui se ferme prend encore des touchers (défaut
+  antérieur, contourné dans `process-camera-demo`).
 - **Objets d'OpenGL** : seul le contexte qui a créé un tampon le supprime (`Trash`, `gl_host.cpp`). Le fil qui relit les images
   le faisait aussi : des images étaient fausses après un changement de taille.
 - **La table des descripteurs (`Vfs`) n'a pas de verrou à elle** : c'est celui du runtime qui la garde. Un fil de l'hôte qui
@@ -527,7 +536,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 
 ### 8.6 Relevé antérieur (octobre à mi-décembre) et étiquettes
 
-Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x1157**.
+Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x115B**.
 
 - G0-G2 : runtime Dalvik complet, threads, GC, JNI, libcore d'AOSP réelle, VFS, images.
 - G3/J0-J2 : DEX d'hôte (javac + D8), `ServiceManager` local, vrais `PathClassLoader`.
@@ -606,7 +615,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 UnixNativeDispatcher), 0x112D interpolateurs natifs de HWUI (`NativeInterpolatorFactory`), 0x112E
 ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`, 0x1130 connexions SQLite, 0x1131 instructions SQLite, 0x1132
 `CursorWindow`, 0x1133 `VelocityTracker`, 0x1134 `MediaPlayer`, 0x1135 analyseurs Expat (`ExpatParser`), 0x1136 jeux d'attributs Expat. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
-(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL, 0x1141 `BitmapRegionDecoder`, 0x1142 `SurfaceTexture`, 0x1143 `AnimatedImageDrawable`, 0x1144 `Movie`, 0x1145 `Picture`, 0x1146 `PathIterator`, 0x1147 `RenderEffect`, 0x1148 `RenderNodeAnimator`, 0x1149 axes des polices variables, 0x114A archives de `StrictJarFile`, 0x114B leurs parcours, 0x114C `HardwareBuffer`, 0x114D `EGLImage`, 0x114E `MediaMetadataRetriever`, 0x114F `ToneGenerator`, 0x1150 `ImageReader`, 0x1151 ses images, 0x1152 `ImageWriter`, 0x1153 ses images, 0x1154 `MediaMuxer`, 0x1155 `AudioRecord`, 0x1156 `MediaRecorder`. **Suivante : 0x1157.**
+(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL, 0x1141 `BitmapRegionDecoder`, 0x1142 `SurfaceTexture`, 0x1143 `AnimatedImageDrawable`, 0x1144 `Movie`, 0x1145 `Picture`, 0x1146 `PathIterator`, 0x1147 `RenderEffect`, 0x1148 `RenderNodeAnimator`, 0x1149 axes des polices variables, 0x114A archives de `StrictJarFile`, 0x114B leurs parcours, 0x114C `HardwareBuffer`, 0x114D `EGLImage`, 0x114E `MediaMetadataRetriever`, 0x114F `ToneGenerator`, 0x1150 `ImageReader`, 0x1151 ses images, 0x1152 `ImageWriter`, 0x1153 ses images, 0x1154 `MediaMuxer`, 0x1155 `AudioRecord`, 0x1156 `MediaRecorder`, 0x1157 `CameraMetadataNative`, 0x1158 images de la caméra, 0x1159 leurs sorties, 0x115A appareils de `libcamera2ndk`. **Suivante : 0x115B.**
 
 ## 9. Prochaines étapes, dans l'ordre
 
@@ -631,7 +640,7 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    réglage des permissions d'une application.
 10. **Vitesse de fond** : mesurer d'abord le débit de l'interpréteur et la mémoire sur une application
     lourde (jamais fait), puis un JIT x86_64 ou une compilation à l'avance.
-11. **Matériel** : position, capteurs, caméra (tous absents) ; puis Vulkan et l'accessibilité (pont vers
+11. **Matériel** : capteurs et vibreur (absents ; position et caméra faites) ; puis Vulkan et l'accessibilité (pont vers
     UI Automation).
 12. **Tests** : l'échec d'allocation de `RegisterStack::take` (corrigé dans `249d0d4`) n'a pas de test ;
     la CI Windows n'exécute pas le vrai framework (il faudrait un exécuteur auto-hébergé, décision du

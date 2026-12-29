@@ -93,8 +93,8 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 - *Mesure* : `tools/dev/ndk_coverage.py` compare les symboles des vraies bibliothèques de l'image aux
   nôtres (une bibliothèque dont un symbole manque ne se charge pas). Le 28 décembre : `libm` 286/286,
   `libaaudio` 89/89, `libOpenSLES` 56/56, `libc` 1454/1454, `libz` 97/99, `liblog` 19/56, `libdl` 12/12,
-  `libjnigraphics` 39/39, `libandroid` 400/459, `libmediandk` 273/379, `libEGL` 54/79, GLES 2/3 409/846 ; rien pour `libvulkan`, `libbinder_ndk`,
-  `libcamera2ndk`, `libamidi` et `libsync`. L'image exporte aussi des symboles que le NDK n'offre pas aux
+  `libjnigraphics` 39/39, `libandroid` 400/459, `libmediandk` 273/379, `libEGL` 54/79, GLES 2/3 409/846 ; le 29, `libcamera2ndk` au complet ; rien pour `libvulkan`, `libbinder_ndk`,
+  `libamidi` et `libsync`. L'image exporte aussi des symboles que le NDK n'offre pas aux
   applications (marqués `systemapi` ou `llndk` dans les fichiers `.map.txt` d'AOSP) : les deux qui manquent à `libz`
   et les 37 qui manquent à `liblog`.
 - *Manque à `libc`* : aucun symbole, mais `fork`, `popen` et `system` échouent (pas de shell, pas de copie d'un
@@ -229,7 +229,7 @@ sous-titres de `MediaPlayer`, ses flux réseau, `VolumeShaper`, les effets. `Med
 `AudioEffect`, `Visualizer`, `MediaSync`, `MediaDrm`,
 `MediaCrypto`, `JetPlayer`. Les encodeurs AAC, H.264 et HEVC et `MediaRecorder` marchent depuis le 29 décembre. Restent :
 **l'encodeur AMR NB**, réglage par défaut de `MediaRecorder` (absent de Windows : il faut une bibliothèque, telle
-l'opencore-amr d'AOSP, à approuver), Opus et FLAC, l'écriture Ogg et WebM, et `VideoSource.CAMERA` avec la caméra. *Effort* : M.
+l'opencore-amr d'AOSP, approuvé le 29 décembre), Opus et FLAC, l'écriture Ogg et WebM. *Effort* : M.
 VP8, VP9, AV1, HEVC, MPEG-4 et H.263 sont décodés depuis le 28 décembre par les bibliothèques d'AOSP. Il reste de ce
 côté l'assembleur de libvpx (nasm : toutes les fonctions rapides de VP8, la prédiction interne et les copies de VP9 en
 8 bits), la sortie P010 et les métadonnées HDR. *Effort* : S pour nasm, M pour P010 et HDR. *Utilisateur* : accepter
@@ -242,7 +242,9 @@ dictaphone. Effets de capture, historique partagé, direction du micro. *Effort*
 par une liaison, importance réelle des processus (`getUidProcessState` et `UidObserver` disent toujours TOP). *Effort* : M.
 
 **Matériel.**
-- Caméra : aucune (`getNumberOfCameras` = 0) ; Media Foundation vers une HAL Camera2. *XL*.
+- Caméra : faite le 29 décembre avec une source simulée. *Utilisateur* : essayer la vraie webcam (`tools/dev/try-camera.sh`). *S*.
+  Puis le branchement à chaud annoncé, l'interrupteur de confidentialité, plusieurs webcams, RAW et retraitement, `TextureView`. *M*.
+- Une fenêtre de dialogue qui se ferme prend encore des touchers. *S*.
 - Capteurs : absents (`SystemSensorManager`) ; API Sensor de Windows. *M*.
 - Position : faite le 29 décembre avec une source simulée. *Utilisateur* : essayer la vraie position du PC
   (`tools/dev/try-location.sh`). *S*. Puis géorepérage (`requestGeofence`), géocodeur, état des satellites. *M*.
