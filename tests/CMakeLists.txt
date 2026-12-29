@@ -21,6 +21,7 @@ add_executable(aa_unit_tests
   unit/test_skia.cpp
   unit/test_text.cpp
   unit/test_media_codec.cpp
+  unit/test_media_encoder.cpp
   unit/test_media_video.cpp
   unit/test_gl.cpp
   unit/test_shared_frames.cpp

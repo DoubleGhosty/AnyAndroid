@@ -27,13 +27,7 @@
 #include <vector>
 
 #ifdef _WIN32
-#include <windows.h>
-#include <objbase.h>
-#include <mfapi.h>
-#include <mferror.h>
-#include <mfidl.h>
-#include <mfobjects.h>
-#include <mftransform.h>
+#include "framework-bridge/media_foundation.h"
 #endif
 
 namespace aa::bridge::media {
@@ -282,99 +276,6 @@ bool parse_h264_colors(std::span<const uint8_t> unit, OutputFormat& format) {
 
 #ifdef _WIN32
 namespace {
-
-template <typename T>
-class Com {
- public:
-  Com() = default;
-  Com(const Com&) = delete;
-  Com& operator=(const Com&) = delete;
-  ~Com() { reset(); }
-  void reset() {
-    if (p_) p_->Release();
-    p_ = nullptr;
-  }
-  T** out() {
-    reset();
-    return &p_;
-  }
-  T* get() const { return p_; }
-  T* operator->() const { return p_; }
-  explicit operator bool() const { return p_ != nullptr; }
-  // Takes over a reference the caller owns.
-  void adopt(T* p) {
-    reset();
-    p_ = p;
-  }
-
- private:
-  T* p_ = nullptr;
-};
-
-std::string hresult(HRESULT hr) {
-  char text[16];
-  std::snprintf(text, sizeof text, "0x%08lX", static_cast<unsigned long>(hr));
-  return text;
-}
-
-// mfplat.dll's entry points, loaded once: linking against it would keep the program from
-// starting where Media Foundation is absent.
-struct MfApi {
-  bool ok = false;
-  std::string error;
-  decltype(&::MFTEnumEx) enum_ex = nullptr;
-  decltype(&::MFCreateMediaType) create_media_type = nullptr;
-  decltype(&::MFCreateSample) create_sample = nullptr;
-  decltype(&::MFCreateMemoryBuffer) create_memory_buffer = nullptr;
-};
-
-template <typename F>
-F proc(HMODULE module, const char* name) {
-  return reinterpret_cast<F>(reinterpret_cast<void*>(GetProcAddress(module, name)));
-}
-
-const MfApi& mf() {
-  static const MfApi api = [] {
-    MfApi a;
-    // AA_NO_MEDIA_FOUNDATION=1: as on a Windows without it (the CI's Windows Server), to check
-    // that the tests skip there.
-    if (const char* off = std::getenv("AA_NO_MEDIA_FOUNDATION"); off && *off && std::strcmp(off, "0") != 0) {
-      a.error = "Media Foundation désactivée (AA_NO_MEDIA_FOUNDATION)";
-      return a;
-    }
-    HMODULE dll = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!dll) {
-      a.error = "Media Foundation absente (mfplat.dll introuvable)";
-      return a;
-    }
-    auto startup = proc<decltype(&::MFStartup)>(dll, "MFStartup");
-    a.enum_ex = proc<decltype(&::MFTEnumEx)>(dll, "MFTEnumEx");
-    a.create_media_type = proc<decltype(&::MFCreateMediaType)>(dll, "MFCreateMediaType");
-    a.create_sample = proc<decltype(&::MFCreateSample)>(dll, "MFCreateSample");
-    a.create_memory_buffer = proc<decltype(&::MFCreateMemoryBuffer)>(dll, "MFCreateMemoryBuffer");
-    if (!startup || !a.enum_ex || !a.create_media_type || !a.create_sample || !a.create_memory_buffer) {
-      a.error = "Media Foundation incomplète (fonctions de mfplat.dll absentes)";
-      return a;
-    }
-    // The transforms are free-threaded COM objects used from any thread of the process (the
-    // codec's natives run on the application's threads): the multithreaded apartment is kept
-    // alive for them, which also puts the threads without COM in it.
-    CO_MTA_USAGE_COOKIE cookie = nullptr;
-    HRESULT hr = CoIncrementMTAUsage(&cookie);
-    if (FAILED(hr)) {
-      a.error = "apartement COM multithread indisponible : HRESULT " + hresult(hr);
-      return a;
-    }
-    hr = startup(MF_VERSION, MFSTARTUP_LITE);
-    if (FAILED(hr)) {
-      a.error = "MFStartup a échoué : HRESULT " + hresult(hr);
-      return a;
-    }
-    a.ok = true;  // never shut down: decoders may live until the process ends
-    return a;
-  }();
-  return api;
-}
 
 struct DecoderKind {
   GUID category;

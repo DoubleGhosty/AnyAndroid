@@ -92,6 +92,15 @@ struct OutputFormat {
   int32_t color_transfer = 0;
   // The application's, which CCodecConfig reports (0 without one): the decoder does not set it.
   int32_t rotation = 0;
+  // An encoder's output (media_encoder.h): the type of what it encodes; empty for a decoder.
+  std::string encoded_mime;
+  int32_t bitrate = 0;
+  int32_t bitrate_mode = 0;
+  float frame_rate = 0;
+  int32_t profile = 0;  // MediaCodecInfo.CodecProfileLevel's
+  int32_t level = 0;
+  std::vector<uint8_t> csd0;  // AudioSpecificConfig, the SPS, or HEVC's parameter sets
+  std::vector<uint8_t> csd1;  // the PPS
   bool operator==(const OutputFormat&) const = default;
 };
 
@@ -104,6 +113,7 @@ struct DecodedBuffer {
   std::vector<uint8_t> data;
   int64_t pts_us = 0;
   bool eos = false;
+  uint32_t flags = 0;  // an encoder's: kFlagKeyFrame, kFlagCodecConfig (the end of the stream is `eos`)
 };
 
 // The size of the codec's input buffers, as CCodec sets it: the component's, a header's
