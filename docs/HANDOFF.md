@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j6                               # 260 suites, environ 22 min ; rien d'autre sur la machine
+ctest -j6                               # 274 suites, environ 22 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -232,7 +232,16 @@ Pièges connus :
   `NativeRecordProbe` et l'exemple `samples/native-record`. `ProcessLauncher.permissionFromProbe(paquet, permission,
   accordée)` accorde ou retire une permission en cours de route ; `InputPolicy` (`opensles_record.h`) est le point par où
   les tests unitaires remplacent la politique du son.
-- Le motif d'`UNORDERED` (`aa_e2e`, `run_check.cmake`) ne commence pas par « ^ ».
+- **Aucun test ne lit la vraie position.** `AA_HOST_LOCATION` vaut `none` pour `unit` et par défaut dans les e2e,
+  `denied` (refus de Windows), ou des lieux `[secondes:]latitude,longitude[,précision[,altitude]]` séparés par des
+  espaces, avec `fail=n`, `unplug=ms`, `deny=ms`. **Absent, c'est Windows** : le mettre dans tout lancement à la main.
+  Une position ne va ni dans un journal, ni dans une trace, ni dans un message d'exception.
+  `ProcessLauncher.locationFromProbe()` dit qui écoute, sans position. Ne jamais laisser WebView2 accorder
+  `COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION`.
+- **`aa.launcher`** (les `…FromProbe` de `ProcessLauncher`) ne répond qu'à un lancement avec `--probe` : toute
+  application peut l'atteindre.
+- Le motif d'`UNORDERED` (`aa_e2e`, `run_check.cmake`) ne commence pas par « ^ ». `IGNORE <motif>` retire des lignes de
+  la sortie et de la référence. `settle` n'aboutit pas sur un écran qui change chaque seconde : `wait-pixel`.
 - **AVX2 sous Windows** : GCC n'aligne pas la pile à 32 octets (bogue 54412). Les fichiers AVX2 de libvpx sont assemblés
   avec `-Wa,-muse-unaligned-vector-move` ; sans cela, plantage au hasard. `VPX_SIMD_CAPS=0` force le C, `0x3f` coupe AVX2.
   Sa configuration se régénère par `runtime/third_party/libvpx/config/x86_64/generate.py`.
@@ -313,6 +322,7 @@ test automatique.
 | Vidéo sur une `Surface` | `MediaCodec` et `AMediaCodec` vers une fenêtre ou une `SurfaceTexture` : heure, rotation, couleurs, `onFrameRendered` | e2e `process-video`, `process-video-texture`, `process-native-video`, `-arm64` ; tests `video_output_*` |
 | Vidéo dans `MediaPlayer` | les sept formats vidéo, `VideoView`, `seekTo`, boucle, rotation, pistes | e2e `process-video-view`, `-vp8`, `-vp9`, `-av1`, `-hevc`, `-mpeg4`, `-h263`, `process-media-player-video` |
 | Microphone | `AudioRecord`, AAudio et OpenSL ES ; permission, silence en arrière-plan | e2e `process-record`, `process-native-record`, `-arm64` ; vrai micro non essayé |
+| Position | `LocationManager`, page web, GmsCore ; précise, approchée, arrière-plan | e2e `process-location*`, `process-webview-location`, `process-gms-location` ; vraie position non essayée |
 | Opérations des permissions | mode d'après la permission et le premier plan | e2e `process-app-ops` |
 | `SurfaceTexture` | images d'un `Canvas`, d'EGL ou d'un codec en texture externe | e2e `process-surface-texture` |
 | Son natif | `libOpenSLES` (lecteur sur file de tampons) et `libaaudio` (écriture et rappels), x86_64 et arm64 | e2e `process-native-sound`, `-arm64` ; tests `opensles_*`, `aaudio_*` |
@@ -330,16 +340,18 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **260 suites** en configuration complète (252 e2e) et **524 tests unitaires**. La CI
+- `main` compte **274 suites** en configuration complète (266 e2e) et **532 tests unitaires**. La CI
   Windows en voit **34** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
   Quand un test y plante, son étape « Crash » (`tools/ci-crash.sh`) nomme les fonctions de la pile.
-- **Dernière campagne** (`ctest -j6`) : 260 sur 260 le 28 décembre, 1286,21 s. Celles d'avant, le même jour : 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
+- **Dernière campagne** (`ctest -j6`) : 274 sur 274 le 29 décembre, 1229,93 s. Celle d'avant, le même jour : 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
   références : `host-services`, `host-platform` s'il y est sondé, et `host-probe`, qui les liste tous.
 - `net-gmscore-fcm` (vrai serveur de Google) échoue parfois : 2 fois sur 17 le 28 décembre, « No service » au lieu de
   « Server: Connected ». Dans l'échec dont la trace est gardée, le processus principal de GmsCore plante quatre fois, une
   quinzaine de secondes après chaque départ : une de ses `IntentOperation` attend un résultat qui n'arrive pas (« Timed
   out: …[status=PENDING] » sur `GmsIntentOperationChimeraService-Executor`). Aucun plantage dans les dix traces réussies
   comparées. **Cause non trouvée** : il reste à savoir quel appel ne répond pas.
+- `process-crash` échoue parfois sous charge : une ligne « cycle : MainActivity.onPause » de trop avant la fin du
+  processus. Vu 1 fois sur 21 avec le code d'avant la position ; non corrigé.
 - `process-gmscore-add-account-single-process` a échoué une fois le 25 décembre, cause inconnue ; vert depuis.
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.

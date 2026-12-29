@@ -189,8 +189,8 @@ YouTube n'a pas été relancé depuis). *Effort* : S à M. *Utilisateur* : un co
 
 **Services récents, écarts connus.** Sessions multimédias : appui long, écouteurs de notifications, media2.
 Volumes : « Ne pas déranger », panneau du volume, sorties autres que le haut-parleur. Barres du système : rien ne les dessine
-(SystemUI). Identité partagée : pas de migration vers une identité propre. Octrois
-d'URI persistants (`uri_grants`). Visibilité des paquets : aucun filtre. Trafic et batterie : aucune mesure dans le temps.
+(SystemUI). Identité partagée : pas de migration vers une identité propre.
+Visibilité des paquets : aucun filtre. Trafic et batterie : aucune mesure dans le temps.
 Heure et fuseau : seulement ceux de Windows. `blob_store` absent. *Effort* : M.
 *Utilisateur* : non.
 
@@ -242,8 +242,8 @@ par une liaison, importance réelle des processus (`getUidProcessState` et `UidO
 **Matériel.**
 - Caméra : aucune (`getNumberOfCameras` = 0) ; Media Foundation vers une HAL Camera2. *XL*.
 - Capteurs : absents (`SystemSensorManager`) ; API Sensor de Windows. *M*.
-- Position : seul le fournisseur `passive` existe ; `Windows.Devices.Geolocation`. *M*.
-  *Utilisateur* : autorisation de position côté Windows.
+- Position : faite le 29 décembre avec une source simulée. *Utilisateur* : essayer la vraie position du PC
+  (`tools/dev/try-location.sh`). *S*. Puis géorepérage (`requestGeofence`), géocodeur, état des satellites. *M*.
 - Bluetooth, téléphonie : absents par choix (« appareil sans… ») ; Wi-Fi présent mais éteint, sans
   `wifiscanner` ni Wi-Fi Direct. Priorité basse.
 
