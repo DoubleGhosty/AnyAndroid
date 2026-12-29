@@ -109,7 +109,7 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
   `AChoreographer` et `ASensorManager` (sans capteur) depuis le 24 décembre ; les
   polices, `AHardwareBuffer` et les petites familles depuis le 28 ; il lui manque surtout `ASurfaceControl`. `libmediandk` a
   `AMediaFormat`, `AMediaCodec` et `AMediaExtractor` depuis le même jour, et la sortie vers une `Surface` depuis le
-  25 décembre ; `AImageReader` et `AMediaMuxer` depuis le 28 ; il lui manque les encodeurs, `AMediaCrypto` et `AMediaDrm`. Relevé du
+  25 décembre ; `AImageReader` et `AMediaMuxer` depuis le 28 ; les encodeurs depuis le 29 ; il lui manque `AMediaCrypto` et `AMediaDrm`. Relevé du
   24 décembre : CameraX, Mapbox, OpenCV et WebRTC se chargent ; il manque `libdataloader.so` à une
   bibliothèque du Play Store.
 - *Comment* : `runtime/bionic/jnigraphics.cpp` et `looper.cpp` servent de modèles ;
@@ -224,10 +224,12 @@ aussi), M4A, ADTS, MP3, Ogg (Vorbis, Opus), WAV, FLAC, Matroska et WebM (e2e `ho
 `process-media-player-*`). La sortie vidéo sur une `Surface` est faite depuis le 25 décembre (e2e `process-video*`,
 `process-native-video*`), celle de `MediaPlayer` et de `VideoView` aussi (e2e `process-video-view`,
 `process-media-player-video`). Restent : MPEG-2 TS, le décodage au fil de l'eau, la vitesse de lecture et les
-sous-titres de `MediaPlayer`, ses flux réseau, les encodeurs, `VolumeShaper`, les effets. `MediaMetadataRetriever`, `ToneGenerator`, `ImageReader`, `ImageWriter` et `MediaMuxer` (MP4) marchent depuis le
+sous-titres de `MediaPlayer`, ses flux réseau, `VolumeShaper`, les effets. `MediaMetadataRetriever`, `ToneGenerator`, `ImageReader`, `ImageWriter` et `MediaMuxer` (MP4) marchent depuis le
 28 décembre. Classes de `android.media` encore sans code natif :
 `AudioEffect`, `Visualizer`, `MediaSync`, `MediaDrm`,
-`MediaCrypto`, `JetPlayer`, `MediaRecorder`. *Comment* : Media Foundation de Windows pour les encodeurs. *Effort* : L.
+`MediaCrypto`, `JetPlayer`. Les encodeurs AAC, H.264 et HEVC et `MediaRecorder` marchent depuis le 29 décembre. Restent :
+**l'encodeur AMR NB**, réglage par défaut de `MediaRecorder` (absent de Windows : il faut une bibliothèque, telle
+l'opencore-amr d'AOSP, à approuver), Opus et FLAC, l'écriture Ogg et WebM, et `VideoSource.CAMERA` avec la caméra. *Effort* : M.
 VP8, VP9, AV1, HEVC, MPEG-4 et H.263 sont décodés depuis le 28 décembre par les bibliothèques d'AOSP. Il reste de ce
 côté l'assembleur de libvpx (nasm : toutes les fonctions rapides de VP8, la prédiction interne et les copies de VP9 en
 8 bits), la sortie P010 et les métadonnées HDR. *Effort* : S pour nasm, M pour P010 et HDR. *Utilisateur* : accepter
@@ -350,7 +352,7 @@ entières d'applications.
     télécharger ; ANGLE reste une option à approuver.
 12. **MediaCodec sur Media Foundation** (AAC, H.264) (L). Sans utilisateur. **Fait le 23 décembre**
     en mode ByteBuffer, synchrone et asynchrone (e2e `host-media-codec`, tests unitaires `media_*`) ;
-    `MediaExtractor` fait le même jour ; sortie sur une `Surface` faite le 25 décembre ; restent les encodeurs (voir
+    `MediaExtractor` fait le même jour ; sortie sur une `Surface` faite le 25 décembre ; encodeurs faits le 29 (voir
     « Codecs média »).
 13. **Le Play Store : parcourir le catalogue, installer une application gratuite** (M, après le
     point 3). **Avec l'utilisateur** (compte, réseau).

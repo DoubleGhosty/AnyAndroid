@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j6                               # 274 suites, environ 22 min ; rien d'autre sur la machine
+ctest -j6                               # 281 suites, environ 20 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -291,7 +291,7 @@ des preuves est dans [STATUS.md](STATUS.md), la liste longue de ce qui manque da
 3. Les points 6, 8, 9 et 10 du §9.
 
 Pour un deuxième agent, des sujets indépendants : décodage au fil de l'eau et vitesse de lecture dans `MediaPlayer`,
-extracteur MPEG-2 TS, FLAC dans Ogg et MP4, encodeurs.
+extracteur MPEG-2 TS, FLAC dans Ogg et MP4.
 
 ### 8.1 Ce qui marche
 
@@ -340,10 +340,10 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **274 suites** en configuration complète (266 e2e) et **532 tests unitaires**. La CI
+- `main` compte **281 suites** en configuration complète (273 e2e) et **554 tests unitaires**. La CI
   Windows en voit **34** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
   Quand un test y plante, son étape « Crash » (`tools/ci-crash.sh`) nomme les fonctions de la pile.
-- **Dernière campagne** (`ctest -j6`) : 274 sur 274 le 29 décembre, 1229,93 s. Celle d'avant, le même jour : 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
+- **Dernière campagne** (`ctest -j6`) : 281 sur 281 le 29 décembre, 1200,35 s. Celles d'avant, le même jour : 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
   références : `host-services`, `host-platform` s'il y est sondé, et `host-probe`, qui les liste tous.
 - `net-gmscore-fcm` (vrai serveur de Google) échoue parfois : 2 fois sur 17 le 28 décembre, « No service » au lieu de
   « Server: Connected ». Dans l'échec dont la trace est gardée, le processus principal de GmsCore plante quatre fois, une
@@ -409,7 +409,18 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
   liens et initialiseurs seulement, aucune de leurs fonctions n'a été appelée. Les fonctions de zlib, de
   `scanf` et de `regex.h` écrites pour elles ne sont appelées que par nos tests.
 - **`libmediandk`** : essayée avec nos échantillons et les tests unitaires, jamais par WebRTC ni un vrai
-  lecteur. Pas d'encodeur. `AMediaMuxer` n'a que des tests unitaires.
+  lecteur.
+- **Encodeurs et `MediaRecorder`** (`media_encoder`, `video_input`, `media_recorder`). À savoir avant d'y toucher :
+  l'encodeur HEVC de Windows laisse les registres MMX occupés, d'où `emms` après chaque appel (sinon tout calcul x87 du fil est
+  faux) ; les images d'une surface d'entrée sont en NV12 quel que soit le format demandé (`Encoder::take_nv12`) ; `VideoInput`
+  appelle son puits sur son propre fil, sans verrou, et avant la fin du flux il faut `expect_end()` puis
+  `egl::core_finish_images()` sans le verrou du runtime, sinon la dernière image d'OpenGL peut manquer ; `MediaMuxer`
+  accepte une piste vide à `stop`, `MediaRecorder` non. `AA_NO_MEDIA_FOUNDATION=1` simule un PC sans encodeur.
+- **Objets d'OpenGL** : seul le contexte qui a créé un tampon le supprime (`Trash`, `gl_host.cpp`). Le fil qui relit les images
+  le faisait aussi : des images étaient fausses après un changement de taille.
+- **La table des descripteurs (`Vfs`) n'a pas de verrou à elle** : c'est celui du runtime qui la garde. Un fil de l'hôte qui
+  écrit dans un fichier garde l'`OpenFile` (`Vfs::open_file`), jamais le numéro du descripteur (défaut trouvé en relisant
+  `MediaRecorder`, dont les fils écrivent pendant que l'application ouvre des fichiers).
 - **Réseau du PC** : les applications en suivent les changements, prouvé sur un réseau simulé (`AA_HOST_NETWORK`,
   `host_network.cpp`). Une vraie coupure n'a jamais été essayée : il faut le propriétaire pour débrancher.
 - **Volumes** : lus dans le son mélangé, jamais écoutés à l'oreille ni comparés à un téléphone.
@@ -516,7 +527,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 
 ### 8.6 Relevé antérieur (octobre à mi-décembre) et étiquettes
 
-Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x1156**.
+Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x1157**.
 
 - G0-G2 : runtime Dalvik complet, threads, GC, JNI, libcore d'AOSP réelle, VFS, images.
 - G3/J0-J2 : DEX d'hôte (javac + D8), `ServiceManager` local, vrais `PathClassLoader`.
@@ -595,7 +606,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 UnixNativeDispatcher), 0x112D interpolateurs natifs de HWUI (`NativeInterpolatorFactory`), 0x112E
 ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`, 0x1130 connexions SQLite, 0x1131 instructions SQLite, 0x1132
 `CursorWindow`, 0x1133 `VelocityTracker`, 0x1134 `MediaPlayer`, 0x1135 analyseurs Expat (`ExpatParser`), 0x1136 jeux d'attributs Expat. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
-(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL, 0x1141 `BitmapRegionDecoder`, 0x1142 `SurfaceTexture`, 0x1143 `AnimatedImageDrawable`, 0x1144 `Movie`, 0x1145 `Picture`, 0x1146 `PathIterator`, 0x1147 `RenderEffect`, 0x1148 `RenderNodeAnimator`, 0x1149 axes des polices variables, 0x114A archives de `StrictJarFile`, 0x114B leurs parcours, 0x114C `HardwareBuffer`, 0x114D `EGLImage`, 0x114E `MediaMetadataRetriever`, 0x114F `ToneGenerator`, 0x1150 `ImageReader`, 0x1151 ses images, 0x1152 `ImageWriter`, 0x1153 ses images, 0x1154 `MediaMuxer`, 0x1155 `AudioRecord`. **Suivante : 0x1156.**
+(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL, 0x1141 `BitmapRegionDecoder`, 0x1142 `SurfaceTexture`, 0x1143 `AnimatedImageDrawable`, 0x1144 `Movie`, 0x1145 `Picture`, 0x1146 `PathIterator`, 0x1147 `RenderEffect`, 0x1148 `RenderNodeAnimator`, 0x1149 axes des polices variables, 0x114A archives de `StrictJarFile`, 0x114B leurs parcours, 0x114C `HardwareBuffer`, 0x114D `EGLImage`, 0x114E `MediaMetadataRetriever`, 0x114F `ToneGenerator`, 0x1150 `ImageReader`, 0x1151 ses images, 0x1152 `ImageWriter`, 0x1153 ses images, 0x1154 `MediaMuxer`, 0x1155 `AudioRecord`, 0x1156 `MediaRecorder`. **Suivante : 0x1157.**
 
 ## 9. Prochaines étapes, dans l'ordre
 
@@ -613,7 +624,7 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    25 décembre, puis la vidéo de `MediaPlayer` et de `VideoView` (`file_player.cpp`).
 6. **G4** : `libandroid` et `libmediandk` complètes (§8, « Pour reprendre »), fautes dans les fonctions de l'hôte, `dlclose`
    et un espace de noms par chargeur de classes, état AF_UNIX entre processus.
-7. **Média** : extracteur MPEG-2 TS (MP4, MP3, Ogg, WAV, FLAC, Matroska et WebM sont faits), pistes et fragments chiffrés, encodeurs ; dans `MediaPlayer`, décodage au fil de l'eau, vitesse de lecture,
+7. **Média** : extracteur MPEG-2 TS (MP4, MP3, Ogg, WAV, FLAC, Matroska et WebM sont faits), pistes et fragments chiffrés, encodeurs AMR et Opus, écriture Ogg et WebM ; dans `MediaPlayer`, décodage au fil de l'eau, vitesse de lecture,
    sous-titres et flux réseau.
 8. **Intégration** : saisie composée (TSF), actions et icônes des notifications, plusieurs fenêtres.
 9. **Permissions** : défaut 9 du §8.5, rôles et octrois par défaut des paquets de l'image, écran de
