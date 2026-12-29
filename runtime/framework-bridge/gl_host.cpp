@@ -171,11 +171,13 @@ struct Swaps {
   std::condition_variable changed;
   std::vector<unsigned> free;  // read, ready to be drawn into again, the oldest first
   int made = 0;                // the buffers of this generation, the one drawn into included
-  uint64_t generation = 0;     // one per size and context: the reader deletes the buffers of a past one
+  uint64_t generation = 0;     // one per size and context: the reader gives the buffers of a past one up
   int pending = 0;             // images not delivered yet
 };
 
-// OpenGL objects nobody uses any more, deleted when their context is current next.
+// OpenGL objects nobody uses any more, deleted when their context is current next, and nowhere else: with the
+// reader deleting renderbuffers while the application's thread made others, images drawn after a resize were stale, empty or
+// overwritten by the next (measured; it is as if the driver gave the name deleted before the deletion was done).
 struct Trash {
   std::mutex lock;
   std::vector<unsigned> framebuffers, renderbuffers;
@@ -192,6 +194,7 @@ class Reader {
     void* fence = nullptr;  // signalled once the image is drawn
     int32_t width = 0, height = 0;
     Deliver deliver;
+    std::weak_ptr<Trash> trash;  // of the context that made `color`
   };
 
   // For the context `share`, current here. Null when the driver refuses one more.
@@ -282,7 +285,14 @@ class Reader {
       if (!past) s.free.push_back(job.color);
     }
     s.changed.notify_all();
-    if (past) delete_renderbuffers_(1, &job.color);
+    if (past) {
+      if (const auto trash = job.trash.lock()) {
+        std::lock_guard<std::mutex> guard(trash->lock);
+        trash->renderbuffers.push_back(job.color);
+      } else {
+        delete_renderbuffers_(1, &job.color);
+      }
+    }
     try {
       job.deliver(std::move(pixels), job.width, job.height, took);
     } catch (...) {  // a Java listener's exception, or the end of the runtime: no caller to give it to
@@ -372,7 +382,7 @@ struct Surface {
   Surface& operator=(const Surface&) = delete;
   ~Surface() { drop_buffers(); }
 
-  // Gives its OpenGL objects up; the reader deletes the buffers it still has to read.
+  // Gives its OpenGL objects up; the reader does so with the buffers it still has to read.
   void drop_buffers() {
     std::vector<unsigned> buffers;
     {
@@ -627,6 +637,7 @@ bool swap(Surface& s, Deliver deliver) {
   auto attach = fn<FramebufferRenderbuffer>("glFramebufferRenderbuffer");
   if (!fence_sync || !flush || !gen_rb || !bind_rb || !storage || !bind_fb || !attach) return false;
   if (!c.reader && !(c.reader = Reader::start(c.rc))) return false;
+  empty_trash();
   void* fence = fence_sync(kSyncGpuCommandsComplete, 0);
   if (!fence) return false;
   flush();  // or the reader could wait for commands never sent to the driver
@@ -637,7 +648,7 @@ bool swap(Surface& s, Deliver deliver) {
     ++swaps.pending;
     generation = swaps.generation;
   }
-  c.reader->add({s.swaps, s.color, generation, fence, s.width, s.height, std::move(deliver)});
+  c.reader->add({s.swaps, s.color, generation, fence, s.width, s.height, std::move(deliver), c.trash});
   // The buffer of the next image.
   s.color = 0;
   {

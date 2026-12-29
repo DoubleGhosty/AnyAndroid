@@ -167,3 +167,32 @@ TEST(gl_refusal_names_its_cause) {
   bool ok = gl::available(&why);
   CHECK(ok || !why.empty());
 }
+
+// The buffers of the size before go while those of the new one are made: no image may be another's.
+TEST(gl_images_after_a_resize_are_their_own) {
+  if (skip_without_gpu()) return;
+  auto context = gl::create_context(nullptr, 2);
+  auto surface = gl::create_surface(64, 32, true);
+  CHECK(gl::make_current(context, surface));
+  auto clear_color = reinterpret_cast<ClearColor>(gl::proc("glClearColor"));
+  auto clear = reinterpret_cast<Clear>(gl::proc("glClear"));
+  int bad = 0, total = 0;
+  for (int round = 0; round < 400; ++round) {
+    const int w = 16 + (round % 5) * 16;
+    gl::resize_surface(*surface, w, w / 2);
+    for (int i = 0; i < 6; ++i) {
+      const int v = (round * 6 + i) % 255 + 1;
+      clear_color(float(v) / 255.0f, 0, 0, 1);
+      clear(kColorBufferBit);
+      CHECK(gl::swap(*surface, [&, v, i, round](std::shared_ptr<aa::bridge::PixelBuffer> p, int32_t, int32_t, int64_t) {
+        ++total;
+        if (p->data.front() != (0xFF000000u | uint32_t(v)) || p->data.back() != p->data.front()) {
+          if (++bad < 5) std::printf("  tour %d, image %d : %08x %08x au lieu de %02x\n", round, i, p->data.front(), p->data.back(), v);
+        }
+      }));
+    }
+  }
+  gl::finish(*surface);
+  CHECK_EQ(total, 2400);
+  CHECK_EQ(bad, 0);
+}
