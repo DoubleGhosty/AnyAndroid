@@ -1822,18 +1822,19 @@ quit"
       # The location, asked by an application in its window (location-demo, the simulated source): the dialog of the
       # permission controller with its "Precise" and "Approximate" pictures. "While using the app" gives the position as
       # measured (green window), "Approximate" first a position made approximate to 2 km (orange), "Don't allow" none
-      # (red). The position itself is only shown in the window.
-      aa_e2e(process-location-window CODE 0 MATCH "\nposition précise reçue"
+      # (red). The position itself is only shown in the window. Before that it tries to give itself the permission through
+      # the service of the probes ("aa.launcher"), which refuses.
+      aa_e2e(process-location-window CODE 0 MATCH "permission prise sans l'utilisateur : refusé\n(.*\n)*position précise reçue"
         FRAME 1080x1920 "540,28,#1A1B20" "540,1000,#00A000" "300,1420,#00A000" "20,1800,#00A000"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nwait-pixel 200 1220 #4C5E8B 60000\nsettle 1000\ntap 540 1220\nwait-pixel 540 1000 #00A000 60000\nwait-pixel 20 1800 #00A000 5000\nquit"
              ${S}/location-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.location)
-      aa_e2e(process-location-window-approximate CODE 0 MATCH "\nposition approchée reçue"
+      aa_e2e(process-location-window-approximate CODE 0 MATCH "permission prise sans l'utilisateur : refusé\n(.*\n)*position approchée reçue"
         FRAME 1080x1920 "540,28,#1A1B20" "540,1000,#E08000" "300,1420,#E08000" "20,1800,#E08000"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nwait-pixel 200 1220 #4C5E8B 60000\nsettle 1000\ntap 700 760\nwait-pixel 700 1075 #B9CBFF 60000\nsettle 1000\ntap 540 1220\nwait-pixel 540 1000 #E08000 60000\nwait-pixel 20 1800 #E08000 5000\nquit"
              ${S}/location-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.location)
-      aa_e2e(process-location-window-refused CODE 0 MATCH "\nposition refusée"
+      aa_e2e(process-location-window-refused CODE 0 MATCH "permission prise sans l'utilisateur : refusé\n(.*\n)*position refusée"
         FRAME 1080x1920 "540,28,#1A1B20" "540,1000,#C00000" "300,1420,#C00000" "20,1800,#C00000"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              --input "after-frames 1\nwait-pixel 200 1220 #4C5E8B 60000\nsettle 1000\ntap 540 1513\nwait-pixel 540 1000 #C00000 60000\nwait-pixel 20 1800 #C00000 5000\nquit"

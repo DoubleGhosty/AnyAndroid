@@ -212,8 +212,16 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
 
   /** What the first process does for a probe of another one: the ...FromProbe methods. */
   private static final class EndService extends android.os.Binder {
+    private final boolean probing;
+
+    EndService(boolean probing) {
+      this.probing = probing;
+    }
+
     @Override
     protected boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply, int flags) {
+      // Any application can reach this service: without a probe it must not give itself a permission here.
+      if (!probing) throw new SecurityException("aa.launcher answers the probes only");
       if (code == 2) {
         boolean simulated = data.readInt() != 0;
         int n = data.readInt();
@@ -274,7 +282,7 @@ public final class ProcessLauncher implements ActivityService.AttachHandler {
       if (!probed[0]) throw new Stop();
     });
     prelude();
-    if (Processes.systemServer()) android.os.ServiceManager.addService("aa.launcher", new EndService());
+    if (Processes.systemServer()) android.os.ServiceManager.addService("aa.launcher", new EndService(probe != null));
     Launcher.log("démarrage : ActivityThread.main");
     try {
       ActivityThread.main(new String[0]);

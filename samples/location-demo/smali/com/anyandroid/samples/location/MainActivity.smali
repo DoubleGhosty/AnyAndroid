@@ -12,6 +12,22 @@
 #       setContentView(state);
 #       show("Position : pas encore demandée", 0xFF808080);
 #       manager = getSystemService(LocationManager.class);
+#       grantItself();
+#     }
+#
+#     // What the probes of the host do for themselves (ProcessLauncher.permissionFromProbe): refused to an application,
+#     // the dialog of the permission comes all the same.
+#     private void grantItself() {
+#       Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+#       data.writeString("com.anyandroid.samples.location");
+#       data.writeString(ACCESS_COARSE_LOCATION);
+#       data.writeInt(1);
+#       try {
+#         ServiceManager.getService("aa.launcher").transact(3, data, reply, 0);
+#         reply.readException();
+#       } catch (SecurityException e) {
+#         System.out.println("permission prise sans l'utilisateur : refusé");
+#       }
 #     }
 #
 #     @Override protected void onResume() {
@@ -79,6 +95,38 @@
     move-result-object v0
     check-cast v0, Landroid/location/LocationManager;
     iput-object v0, p0, Lcom/anyandroid/samples/location/MainActivity;->manager:Landroid/location/LocationManager;
+    invoke-direct {p0}, Lcom/anyandroid/samples/location/MainActivity;->grantItself()V
+    return-void
+.end method
+
+.method private grantItself()V
+    .registers 7
+    invoke-static {}, Landroid/os/Parcel;->obtain()Landroid/os/Parcel;
+    move-result-object v2
+    invoke-static {}, Landroid/os/Parcel;->obtain()Landroid/os/Parcel;
+    move-result-object v3
+    const-string v0, "com.anyandroid.samples.location"
+    invoke-virtual {v2, v0}, Landroid/os/Parcel;->writeString(Ljava/lang/String;)V
+    const-string v0, "android.permission.ACCESS_COARSE_LOCATION"
+    invoke-virtual {v2, v0}, Landroid/os/Parcel;->writeString(Ljava/lang/String;)V
+    const/4 v0, 0x1
+    invoke-virtual {v2, v0}, Landroid/os/Parcel;->writeInt(I)V
+    :try_start
+    const-string v0, "aa.launcher"
+    invoke-static {v0}, Landroid/os/ServiceManager;->getService(Ljava/lang/String;)Landroid/os/IBinder;
+    move-result-object v0
+    const/4 v1, 0x3
+    const/4 v4, 0x0
+    invoke-interface {v0, v1, v2, v3, v4}, Landroid/os/IBinder;->transact(ILandroid/os/Parcel;Landroid/os/Parcel;I)Z
+    invoke-virtual {v3}, Landroid/os/Parcel;->readException()V
+    :try_end
+    .catch Ljava/lang/SecurityException; {:try_start .. :try_end} :refused
+    return-void
+    :refused
+    move-exception v0
+    sget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    const-string v1, "permission prise sans l'utilisateur : refusé"
+    invoke-virtual {v0, v1}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
     return-void
 .end method
 
