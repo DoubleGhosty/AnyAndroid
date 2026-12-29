@@ -38,6 +38,7 @@ add_executable(aa_unit_tests
   unit/test_media_retriever.cpp
   unit/test_media_muxer.cpp
   unit/test_tone_generator.cpp
+  unit/test_camera2ndk.cpp
   unit/test_camera_metadata.cpp
   unit/test_camera_pictures.cpp
   unit/test_host_camera.cpp
@@ -1170,6 +1171,22 @@ if(AA_LIBCORE_DIR)
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.CameraFilmProbe)
       set_tests_properties(e2e-process-camera-film PROPERTIES ENVIRONMENT
         "AA_HOST_CAMERA=pattern back 1280x720;AA_HOST_MICROPHONE=tone 1000")
+      # libcamera2ndk (samples/native-camera, NativeCameraProbe): refused without the permission; what the camera is; a
+      # preview in an AImageReader and a photograph in another, the order of the callbacks, what is refused, the end of a
+      # session and of a device, the listener of the manager; then the preview in the window of the activity.
+      set(camera_abis native-camera)
+      if(AA_ARM64)
+        list(APPEND camera_abis native-camera-arm64)
+      endif()
+      foreach(apk ${camera_abis})
+        aa_e2e(process-${apk} CODE 0 MATCH "activité au premier plan(.*\n)*caméra : permission donnée"
+          ERROR_MATCH "I/native-camera: liste : 0, 1 caméra, « 0 ».*I/native-camera: inconnue : -10001.*I/native-camera: caméra 0 : face 1, capteur 90, tailles JPEG 1, BLOB 0, nom 1, absente -10004.*I/native-camera: sans la permission : -10013.*I/native-camera: avec elle : 0.*I/native-camera: prise : rappels [+]?-[\r\n].*I/native-camera: session : 0, 0 ; sortie non configurée : -10001.*I/native-camera: autre session : 0 ; la première : -10007, suite -1, rappels F.*I/native-camera: aperçu : 3 plans : 150,44,21 226,1,149 76,85,255 29,255,107 255,128,128.*I/native-camera: réglages : 0, -10001, -10001 ; photo : 0, 0, rappels scq, contexte 1, orientation 90, même instant 1, 1 plan, 1280x720.*I/native-camera: arrêt : 0, suite finie 1, prête 1, autre 0.*I/native-camera: session fermée : rappels F.*I/native-camera: sortie partagée : 0, 0, 0, 0 ; la sienne 1, l'autre 0.*I/native-camera: rendue : 0, rappels [+].*I/native-camera: dans la fenêtre : 0"
+          FRAME 1080x1920 "270,500,#FE0000" "810,500,#00FF01" "270,1500,#0000FF" "810,1500,#FFFF00" "540,1000,#FFFFFF"
+          ARGS exec --input "after-frames 1\nwait-pixel 270 500 #FE0000 120000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+               --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativecamera --probe aa.host.NativeCameraProbe)
+        set_tests_properties(e2e-process-${apk} PROPERTIES ENVIRONMENT "AA_HOST_CAMERA=pattern back 1280x720")
+      endforeach()
       # The routes and the players of the sound (MediaRouterProbe): MediaRouter and MediaRouter2 find the
       # speaker, the one route of the device ("media_router", as MediaRouterService.SystemProvider gives it);
       # AudioManager names it for a media stream and for a call, and tells a listener of the player that

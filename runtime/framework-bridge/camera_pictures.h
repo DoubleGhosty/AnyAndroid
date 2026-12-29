@@ -25,5 +25,7 @@ void mirror_picture(uint32_t* pixels, int32_t width, int32_t height);
 void register_framework_camera(rt::NativeRegistry& r);
 // android.hardware.Camera.
 void register_framework_legacy_camera(rt::NativeRegistry& r);
+// aa.host.NativeCamera, under libcamera2ndk (camera2ndk_native.cpp).
+void register_framework_native_camera(rt::NativeRegistry& r);
 
 }  // namespace aa::bridge

@@ -9,4 +9,12 @@ public class SubmitInfo {
   public SubmitInfo(int requestId, long lastFrameNumber) {
     throw new RuntimeException("stub");
   }
+
+  public int getRequestId() {
+    throw new RuntimeException("stub");
+  }
+
+  public long getLastFrameNumber() {
+    throw new RuntimeException("stub");
+  }
 }

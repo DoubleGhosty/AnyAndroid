@@ -25,4 +25,12 @@ public class CameraMetadataNative {
   public boolean isEmpty() {
     throw new RuntimeException("stub");
   }
+
+  public void swap(CameraMetadataNative other) {
+    throw new RuntimeException("stub");
+  }
+
+  public long getMetadataPtr() {
+    throw new RuntimeException("stub");
+  }
 }

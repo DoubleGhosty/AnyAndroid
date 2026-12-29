@@ -7,4 +7,24 @@ public class CaptureResultExtras {
       long lastCompletedReprocessFrameNumber, long lastCompletedZslFrameNumber, boolean hasReadoutTimestamp, long readoutTimestamp) {
     throw new RuntimeException("stub");
   }
+
+  public int getRequestId() {
+    throw new RuntimeException("stub");
+  }
+
+  public int getSubsequenceId() {
+    throw new RuntimeException("stub");
+  }
+
+  public long getFrameNumber() {
+    throw new RuntimeException("stub");
+  }
+
+  public int getErrorStreamId() {
+    throw new RuntimeException("stub");
+  }
+
+  public long getLastCompletedRegularFrameNumber() {
+    throw new RuntimeException("stub");
+  }
 }

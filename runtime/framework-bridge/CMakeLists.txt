@@ -32,6 +32,8 @@ add_library(aa_bridge STATIC
   framework_region.cpp
   framework_surface.cpp
   framework_surface_texture.cpp
+  camera2ndk_metadata.cpp
+  camera2ndk_native.cpp
   camera_exif.cpp
   camera_metadata.cpp
   framework_camera.cpp

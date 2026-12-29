@@ -23,6 +23,9 @@ constexpr size_t kCameraTypeSize[kCameraTypes] = {1, 4, 4, 8, 8, 8};
 constexpr uint64_t kNoCameraVendor = ~uint64_t(0);
 
 int32_t camera_tag_type(uint32_t tag);                              // -1: no such tag
+// What the NDK does of a tag: only read it, let a request have it, not list it.
+enum class CameraTagUse { kRead = 0, kRequest = 1, kHidden = 2 };
+CameraTagUse camera_tag_use(uint32_t tag);
 const char* camera_tag_name(uint32_t tag);                          // null: no such tag
 std::optional<uint32_t> camera_tag_of(std::string_view name);       // "android.jpeg.orientation"
 
@@ -40,6 +43,9 @@ struct CameraMetadata {
   std::vector<uint8_t> pack() const;  // sorted; as large as it needs to be
   size_t packed_size() const;
 };
+
+// What a CameraMetadataNative.mMetadataPtr designates, null when it is closed; with the runtime's lock, as long as it is held.
+CameraMetadata* java_camera_metadata(int64_t ptr);
 
 void register_framework_camera_metadata(rt::NativeRegistry& r);
 void register_framework_camera_info(rt::NativeRegistry& r);

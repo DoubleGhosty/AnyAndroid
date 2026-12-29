@@ -25,6 +25,7 @@ struct Tag {
   uint32_t tag;
   const char* name;
   int32_t type;
+  int32_t use;  // CameraTagUse
 };
 constexpr Tag kTags[] = {
 #include "framework-bridge/camera_tags_generated.inc"
@@ -58,6 +59,11 @@ size_t aligned(size_t v) { return (v + 7) & ~size_t(7); }
 int32_t camera_tag_type(uint32_t tag) {
   const Tag* t = find_tag(tag);
   return t ? t->type : -1;
+}
+
+CameraTagUse camera_tag_use(uint32_t tag) {
+  const Tag* t = find_tag(tag);
+  return t ? CameraTagUse(t->use) : CameraTagUse::kRead;
 }
 
 const char* camera_tag_name(uint32_t tag) {
@@ -220,6 +226,11 @@ void write_parcel(Runtime& rt, Handle parcel, const CameraMetadata& m) {
 }
 
 }  // namespace
+
+CameraMetadata* java_camera_metadata(int64_t ptr) {
+  const auto h = holders().get(ptr);
+  return h ? h->metadata.get() : nullptr;
+}
 
 void register_framework_camera_metadata(rt::NativeRegistry& r) {
   const char* c = "Landroid/hardware/camera2/impl/CameraMetadataNative;";

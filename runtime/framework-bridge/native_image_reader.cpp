@@ -4,18 +4,15 @@
 //
 // Its queue is image_queue.h's, as android.media.ImageReader's.
 //
-// Not done: what only a camera or an encoder gives (JPEG, HEIC, RAW, depth), P010; the usage bits of the producer; a
+// Not done: what only some cameras or an encoder give (HEIC, RAW, depth), P010; the usage bits of the producer; a
 // window sent to another process (AImageReader_getWindowNativeHandle, which new devices refuse too).
 #include <algorithm>
-#include <condition_variable>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -23,6 +20,7 @@
 #include "bionic/bionic.h"
 #include "common/log.h"
 #include "elf/elf_loader.h"  // AA_SYSV
+#include "framework-bridge/callback_thread.h"
 #include "framework-bridge/hardware_buffer.h"
 #include "framework-bridge/image_queue.h"
 #include "framework-bridge/internal.h"
@@ -47,78 +45,6 @@ int32_t planes_of(uint32_t format) {  // AImageReader::getNumPlanesForFormat
     default: return -1;
   }
 }
-
-template <typename Fn>
-Fn* shim(const char* name) {
-  return reinterpret_cast<Fn*>(bionic::lookup(name));
-}
-
-// The reader's ALooper: calls the application back, in order, on a thread of its own, which is one of the shims' since
-// what it runs is native code.
-class CallbackThread : public std::enable_shared_from_this<CallbackThread> {
- public:
-  void post(std::function<void()> event) {
-    std::lock_guard<std::mutex> guard(lock_);
-    if (quit_) return;
-    events_.push_back(std::move(event));
-    if (!started_) {
-      using Start = void* AA_SYSV(void*);
-      auto* self = new std::shared_ptr<CallbackThread>(shared_from_this());
-      auto* create = shim<int AA_SYSV(int64_t*, const void*, Start*, void*)>("pthread_create");
-      started_ = create && create(&thread_, nullptr, &run, self) == 0;
-      if (!started_) {
-        delete self;
-        events_.clear();
-        log::error(kTag, "Failed to start the looper");
-        return;
-      }
-    }
-    changed_.notify_all();
-  }
-
-  // No callback once it returns, other than the one it is called from.
-  void stop() {
-    {
-      std::lock_guard<std::mutex> guard(lock_);
-      if (quit_) return;
-      quit_ = true;
-      events_.clear();
-      if (!started_) return;
-    }
-    changed_.notify_all();
-    if (id_ == std::this_thread::get_id()) {
-      if (auto* detach = shim<int AA_SYSV(int64_t)>("pthread_detach")) detach(thread_);
-    } else if (auto* join = shim<int AA_SYSV(int64_t, void**)>("pthread_join")) {
-      join(thread_, nullptr);
-    }
-  }
-
- private:
-  static void* AA_SYSV run(void* data) {
-    std::unique_ptr<std::shared_ptr<CallbackThread>> given(static_cast<std::shared_ptr<CallbackThread>*>(data));
-    const std::shared_ptr<CallbackThread> self = *given;
-    given.reset();
-    std::unique_lock<std::mutex> guard(self->lock_);
-    self->id_ = std::this_thread::get_id();
-    for (;;) {
-      self->changed_.wait(guard, [&] { return self->quit_ || !self->events_.empty(); });
-      if (self->quit_) return nullptr;
-      auto event = std::move(self->events_.front());
-      self->events_.pop_front();
-      guard.unlock();
-      event();
-      event = nullptr;
-      guard.lock();
-    }
-  }
-
-  std::mutex lock_;
-  std::condition_variable changed_;
-  std::deque<std::function<void()>> events_;
-  bool started_ = false, quit_ = false;
-  int64_t thread_ = 0;  // its pthread_t
-  std::thread::id id_;
-};
 
 struct Reader;
 struct Image;
@@ -353,7 +279,7 @@ int32_t AA_SYSV ir_native_handle(Reader* r, void** out) { return r && out ? kErr
 void AA_SYSV im_delete_async(Image* image, int32_t fence) {
   if (!image) return;
   if (fence >= 0) {
-    if (auto* close = shim<int AA_SYSV(int)>("close")) close(fence);
+    if (auto* close = reinterpret_cast<int(AA_SYSV*)(int)>(bionic::lookup("close"))) close(fence);
   }
   {
     std::lock_guard<std::mutex> guard(image->reader->lock);
@@ -426,20 +352,22 @@ int32_t with_plane(const Image* image, int32_t index, Use use) {
   }
   switch (image->format) {
     case kBufferYuv420: case kBufferP010: case kBufferRgba8888: case kBufferRgbx8888: case kBufferRgb888: case kBufferRgb565: case kBufferY8:
-    case kBufferY16: case kBufferRaw16: return use(*image->buffer, image->buffer->layout.planes[index]);
+    case kBufferY16: case kBufferRaw16: case kBufferBlob: return use(*image->buffer, image->buffer->layout.planes[index]);
     default: return kErrorUnsupported;  // RGBA_FP16 too
   }
 }
 int32_t AA_SYSV im_pixel_stride(const Image* image, int32_t plane, int32_t* out) {
   if (!image || !out) return invalid("AImage_getPlanePixelStride");
   return with_plane(image, plane, [&](HardwareBuffer& b, const BufferLayout::Plane& p) {
+    if (b.description.format == kBufferBlob) return kErrorUnsupported;  // the bytes of a JPEG
     *out = b.description.format == kBufferY16 ? 2 : int32_t(p.pixel_stride);
     return kOk;
   });
 }
 int32_t AA_SYSV im_row_stride(const Image* image, int32_t plane, int32_t* out) {
   if (!image || !out) return invalid("AImage_getPlaneRowStride");
-  return with_plane(image, plane, [&](HardwareBuffer&, const BufferLayout::Plane& p) {
+  return with_plane(image, plane, [&](HardwareBuffer& b, const BufferLayout::Plane& p) {
+    if (b.description.format == kBufferBlob) return kErrorUnsupported;
     *out = int32_t(p.row_stride);
     return kOk;
   });
@@ -453,6 +381,8 @@ int32_t AA_SYSV im_data(const Image* image, int32_t plane, uint8_t** data, int32
       // Only up to the last sample.
       *length = plane == 0 ? int32_t(p.row_stride * (d.height - 1) + d.width)
                            : int32_t(p.row_stride) * (int32_t(d.height) / 2 - 1) + int32_t(p.pixel_stride) * (int32_t(d.width) / 2 - 1) + 1;
+    } else if (d.format == kBufferBlob) {
+      *length = int32_t(d.width);  // the camera's buffer is as long as its JPEG
     } else {
       *length = int32_t(p.row_stride * d.height);
     }

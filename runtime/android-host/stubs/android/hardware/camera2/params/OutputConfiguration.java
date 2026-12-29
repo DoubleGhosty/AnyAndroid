@@ -25,4 +25,20 @@ public final class OutputConfiguration {
   public boolean isDeferredConfiguration() {
     throw new RuntimeException("stub");
   }
+
+  public OutputConfiguration(android.view.Surface surface) {
+    throw new RuntimeException("stub");
+  }
+
+  public void enableSurfaceSharing() {
+    throw new RuntimeException("stub");
+  }
+
+  public void addSurface(android.view.Surface surface) {
+    throw new RuntimeException("stub");
+  }
+
+  public void setPhysicalCameraId(String physicalCameraId) {
+    throw new RuntimeException("stub");
+  }
 }

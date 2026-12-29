@@ -325,6 +325,8 @@ void* media_symbol(std::string_view name);
 void* image_reader_symbol(std::string_view name);
 // The same for libOpenSLES (opensles_engine.cpp).
 void* opensles_symbol(std::string_view name);
+// libcamera2ndk (camera2ndk_native.cpp).
+void* camera_symbol(std::string_view name);
 // The same for libaaudio (aaudio_native.cpp).
 void* aaudio_symbol(std::string_view name);
 // What AAssetManager and AConfiguration read of an AssetManager's native object

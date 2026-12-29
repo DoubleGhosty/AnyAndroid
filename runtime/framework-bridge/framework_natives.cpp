@@ -1306,6 +1306,7 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_framework_image_reader(r);
   register_framework_camera(r);
   register_framework_legacy_camera(r);
+  register_framework_native_camera(r);
   register_framework_camera_info(r);
   register_framework_camera_metadata(r);
   register_framework_image_writer(r);
