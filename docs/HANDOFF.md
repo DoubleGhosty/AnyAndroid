@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j6                               # 300 suites, environ 20 min ; rien d'autre sur la machine
+ctest -j6                               # 303 suites, environ 20 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -343,10 +343,10 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **300 suites** en configuration complète (292 e2e) et **570 tests unitaires**. La CI
+- `main` compte **303 suites** en configuration complète (295 e2e) et **585 tests unitaires**. La CI
   Windows en voit **34** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
   Quand un test y plante, son étape « Crash » (`tools/ci-crash.sh`) nomme les fonctions de la pile.
-- **Dernière campagne** (`ctest -j6`) : 300 sur 300 le 29 décembre, 1175,51 s. Celles d'avant, le même jour : 281 sur 281, 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
+- **Dernière campagne** (`ctest -j6`) : 303 sur 303 le 29 décembre, 1249,68 s. Celles d'avant, le même jour : 300 sur 300, 281 sur 281, 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
   références : `host-services`, `host-platform` s'il y est sondé, et `host-probe`, qui les liste tous.
 - `net-gmscore-fcm` (vrai serveur de Google) échoue parfois : 2 fois sur 17 le 28 décembre, « No service » au lieu de
   « Server: Connected ». Dans l'échec dont la trace est gardée, le processus principal de GmsCore plante quatre fois, une
@@ -633,7 +633,7 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    25 décembre, puis la vidéo de `MediaPlayer` et de `VideoView` (`file_player.cpp`).
 6. **G4** : `libandroid` et `libmediandk` complètes (§8, « Pour reprendre »), fautes dans les fonctions de l'hôte, `dlclose`
    et un espace de noms par chargeur de classes, état AF_UNIX entre processus.
-7. **Média** : extracteur MPEG-2 TS (MP4, MP3, Ogg, WAV, FLAC, Matroska et WebM sont faits), pistes et fragments chiffrés, encodeurs AMR et Opus, écriture Ogg et WebM ; dans `MediaPlayer`, décodage au fil de l'eau, vitesse de lecture,
+7. **Média** : extracteur MPEG-2 TS (MP4, MP3, Ogg, WAV, FLAC, Matroska et WebM sont faits), pistes et fragments chiffrés, encodeurs AMR WB et Opus, écriture Ogg et WebM ; dans `MediaPlayer`, décodage au fil de l'eau, vitesse de lecture,
    sous-titres et flux réseau.
 8. **Intégration** : saisie composée (TSF), actions et icônes des notifications, plusieurs fenêtres.
 9. **Permissions** : défaut 9 du §8.5, rôles et octrois par défaut des paquets de l'image, écran de

@@ -228,8 +228,7 @@ sous-titres de `MediaPlayer`, ses flux réseau, `VolumeShaper`, les effets. `Med
 28 décembre. Classes de `android.media` encore sans code natif :
 `AudioEffect`, `Visualizer`, `MediaSync`, `MediaDrm`,
 `MediaCrypto`, `JetPlayer`. Les encodeurs AAC, H.264 et HEVC et `MediaRecorder` marchent depuis le 29 décembre. Restent :
-**l'encodeur AMR NB**, réglage par défaut de `MediaRecorder` (absent de Windows : il faut une bibliothèque, telle
-l'opencore-amr d'AOSP, approuvé le 29 décembre), Opus et FLAC, l'écriture Ogg et WebM. *Effort* : M.
+les encodeurs AMR WB (bibliothèque VisualOn d'AOSP, à approuver ; l'AMR NB marche depuis le 29 décembre), Opus et FLAC, l'écriture Ogg et WebM. *Effort* : M.
 VP8, VP9, AV1, HEVC, MPEG-4 et H.263 sont décodés depuis le 28 décembre par les bibliothèques d'AOSP. Il reste de ce
 côté l'assembleur de libvpx (nasm : toutes les fonctions rapides de VP8, la prédiction interne et les copies de VP9 en
 8 bits), la sortie P010 et les métadonnées HDR. *Effort* : S pour nasm, M pour P010 et HDR. *Utilisateur* : accepter
