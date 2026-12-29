@@ -1,0 +1,14 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+caméra : liste [], android.hardware.camera false, .any false, .front false, .flash false
+caméra : caractéristiques de la caméra 7 : IllegalArgumentException (Unable to retrieve camera characteristics for unknown device 7: No such file or directory (-2))
+caméra : ouverture : IllegalArgumentException (Unable to retrieve camera characteristics for unknown device 0: No such file or directory (-2))
+caméra : ouverture permise : IllegalArgumentException (Unable to retrieve camera characteristics for unknown device 0: No such file or directory (-2))
+caméra : lampe : IllegalArgumentException (Camera ID "0" is a not valid camera ID), prévenue false
+boucle principale quittée

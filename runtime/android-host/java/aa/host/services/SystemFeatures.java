@@ -25,6 +25,11 @@ public final class SystemFeatures {
         "android.hardware.wifi",
         "android.software.app_widgets"));
     if (AudioPolicyService.hasMicrophone()) names.add("android.hardware.microphone");
+    // As PackageManagerService has them from the HAL: "camera" is one that faces away from the user.
+    if (aa.host.HostCamera.present()) {
+      names.add("android.hardware.camera.any");
+      names.add(aa.host.HostCamera.sensor().front ? "android.hardware.camera.front" : "android.hardware.camera");
+    }
     if (HostLocation.exists()) {
       names.add("android.hardware.location");
       names.add("android.hardware.location.gps");

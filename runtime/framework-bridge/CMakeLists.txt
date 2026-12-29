@@ -32,6 +32,7 @@ add_library(aa_bridge STATIC
   framework_region.cpp
   framework_surface.cpp
   framework_surface_texture.cpp
+  camera_metadata.cpp
   hardware_buffer.cpp
   egl_image.cpp
   native_image_reader.cpp
@@ -69,6 +70,7 @@ add_library(aa_bridge STATIC
   framework_media_extractor.cpp
   framework_media_retriever.cpp
   framework_media_muxer.cpp
+  framework_camera_info.cpp
   framework_media_recorder.cpp
   media_recorder.cpp
   media_muxer.cpp

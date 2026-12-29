@@ -47,6 +47,7 @@ std::unique_ptr<Source> open_webcam(int32_t width, int32_t height, int32_t fps, 
                                     Status& status);
 // Whether there is one, without opening it.
 bool webcam_present();
+void forget_webcam_present();  // asks Windows again the next time
 
 struct Options {
   enum class Kind { kWebcam, kNone, kPattern };
@@ -63,6 +64,8 @@ const Options& options();
 // Replaces what the environment says, as at the start of a process; no Capture may be left (unit tests).
 void configure(const Options& options);
 bool present();
+// What another process saw of it, a webcam pulled out: `present` looks again, and a made-up camera that is to be unplugged is.
+void gone();
 
 // The pictures of the camera, as long as it lives. Two at once are refused as busy, as Windows would.
 class Capture {

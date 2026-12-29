@@ -10,7 +10,7 @@
 // - As on Android, reset, release and the finalizer finish the file of a recording in progress.
 //
 // Limits: the recorder is in the application's process, not in a media server: a process killed while it records leaves
-// a file without its index. No choice of the microphone, whose routing never changes. CamcorderProfile has no profile.
+// a file without its index. No choice of the microphone, whose routing never changes.
 //
 // Handle table: 0x1156 (one entry per recorder, in MediaRecorder.mNativeContext).
 #include <algorithm>
@@ -738,17 +738,6 @@ void register_framework_media_recorder(rt::NativeRegistry& r) {
   };
   r.bind(c, "native_setPreferredMicrophoneDirection", "(I)I", no_choice);
   r.bind(c, "native_setPreferredMicrophoneFieldDimension", "(F)I", no_choice);
-
-  // CamcorderProfile: those of the cameras, of which there is none.
-  const char* p = "Landroid/media/CamcorderProfile;";
-  r.bind(p, "native_init", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
-  r.bind(p, "native_has_camcorder_profile", "(II)Z", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_bool(false); });
-  r.bind(p, "native_get_camcorder_profile", "(II)Landroid/media/CamcorderProfile;", [](Runtime& rt, NativeArgs&) -> uint64_t {
-    rt.throw_new(kRuntimeException, "Error retrieving camcorder profile params");
-    return 0;
-  });
-  r.bind(p, "native_get_camcorder_profiles", "(IIZ)Landroid/media/EncoderProfiles;",
-         [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_obj(kNull); });
 }
 
 }  // namespace aa::bridge

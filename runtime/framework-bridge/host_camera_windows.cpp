@@ -350,16 +350,26 @@ std::unique_ptr<Source> open_webcam(int32_t width, int32_t height, int32_t fps, 
   return webcam;
 }
 
+namespace {
+
+std::mutex g_present_lock;
+int64_t g_present_asked = 0;  // 0: never
+bool g_present = false;
+
+}  // namespace
+
 bool webcam_present() {
-  static std::mutex lock;
-  static int64_t asked = 0;
-  static bool there = false;
-  std::lock_guard<std::mutex> guard(lock);
-  if (asked && clock::monotonic_nanos() - asked < 2'000 * kMs) return there;
+  std::lock_guard<std::mutex> guard(g_present_lock);
+  if (g_present_asked && clock::monotonic_nanos() - g_present_asked < 2'000 * kMs) return g_present;
   Com<IMFActivate> any;
-  there = api().ok && first_webcam(any) == S_OK;
-  asked = clock::monotonic_nanos();
-  return there;
+  g_present = api().ok && first_webcam(any) == S_OK;
+  g_present_asked = clock::monotonic_nanos();
+  return g_present;
+}
+
+void forget_webcam_present() {
+  std::lock_guard<std::mutex> guard(g_present_lock);
+  g_present_asked = 0;
 }
 
 }  // namespace aa::bridge::camera

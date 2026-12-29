@@ -38,6 +38,7 @@ add_executable(aa_unit_tests
   unit/test_media_retriever.cpp
   unit/test_media_muxer.cpp
   unit/test_tone_generator.cpp
+  unit/test_camera_metadata.cpp
   unit/test_host_camera.cpp
   unit/test_host_location.cpp
   unit/test_host_network.cpp
@@ -1065,6 +1066,10 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.LocationMockProbe)
       set_tests_properties(e2e-process-location-mock PROPERTIES ENVIRONMENT "AA_HOST_LOCATION=none")
+      # G5: the camera, always one made up (AA_HOST_CAMERA, never the PC's webcam). CameraManager on a device without one.
+      aa_e2e(process-camera-none CODE 0 GOLDEN process-camera-none.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.CameraProbe)
       # The routes and the players of the sound (MediaRouterProbe): MediaRouter and MediaRouter2 find the
       # speaker, the one route of the device ("media_router", as MediaRouterService.SystemProvider gives it);
       # AudioManager names it for a media stream and for a call, and tells a listener of the player that

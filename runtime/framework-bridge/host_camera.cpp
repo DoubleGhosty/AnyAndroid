@@ -213,6 +213,14 @@ bool present() {
   return webcam_present();
 }
 
+void gone() {
+  {
+    std::lock_guard<std::mutex> guard(device().lock);
+    if (device().options.unplug_ms >= 0) device().first_open = clock::monotonic_nanos() - device().options.unplug_ms * kMs - 1;
+  }
+  forget_webcam_present();
+}
+
 int open_sources() {
   std::lock_guard<std::mutex> guard(device().lock);
   return device().sources;
@@ -393,6 +401,7 @@ std::unique_ptr<Source> open_webcam(int32_t, int32_t, int32_t, const std::functi
   return nullptr;
 }
 bool webcam_present() { return false; }
+void forget_webcam_present() {}
 #endif
 
 }  // namespace aa::bridge::camera
