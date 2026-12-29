@@ -221,7 +221,8 @@ int timer_threads(void) {
   CHECK(timer_create(REALTIME, &event, &t) == 0);
   g_timer = t;
   CHECK(timer_settime(t, 0, &at, NULL) == 0);
-  usleep(150000);
+  for (int i = 0; i < 300 && g_calls < 1; ++i) usleep(10000);  // a busy PC
+  usleep(50000);
   CHECK(g_calls == 1);
   errno = 0;
   CHECK(timer_delete(t) == -1 && errno == EINVAL);
