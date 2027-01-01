@@ -254,8 +254,11 @@ par une liaison, importance réelle des processus (`getUidProcessState` et `UidO
 
 **Intégration Windows.**
 - Presse-papiers : service `clipboard` fait le 22 décembre (e2e `process-clipboard`).
-- IME : `InputMethodService` n'a aucune méthode de saisie. La saisie composée (accents morts,
-  CJK, emoji) demande TSF ou IMM. *M à L*.
+- Clavier : celui du PC est un clavier physique d'Android depuis le 1er janvier (raccourcis, touches tenues, accents morts ;
+  e2e `process-keyboard`).
+- Souris : un seul doigt, sans clic droit ni survol, ni pincement du pavé tactile, ni stylet. Le répartiteur n'a qu'un
+  pointeur par mouvement. *M*.
+- IME : `InputMethodService` n'a aucune méthode de saisie. La saisie composée (CJK, emoji) demande TSF ou IMM. *M à L*.
 - Accessibilité : il faudrait un pont vers UI Automation. *L*.
 - Notifications : montrées par Windows depuis le 23 décembre (bulles de la zone de notification,
   clic vers le `contentIntent`). Restent les actions, l'icône de l'application et les vrais toasts

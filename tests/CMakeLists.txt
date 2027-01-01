@@ -52,6 +52,7 @@ add_executable(aa_unit_tests
   unit/test_native_buffers.cpp
   unit/test_native_images.cpp
   unit/test_native_families.cpp
+  unit/test_keyboard.cpp
   unit/test_elf.cpp
   unit/test_elf_tls.cpp
   unit/test_bionic.cpp)
@@ -61,6 +62,9 @@ target_link_libraries(aa_unit_tests PRIVATE aa_tooling aa_bridge aa_dex aa_apk a
 target_compile_definitions(aa_unit_tests PRIVATE AA_ELF_TEST_DIR="${AA_ELF_TEST_DIR}"
                            AA_MEDIA_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/e2e/data/media")
 add_dependencies(aa_unit_tests aa_elf_test_libs)
+if(WIN32)
+  target_link_libraries(aa_unit_tests PRIVATE aa_backend_win32)
+endif()
 if(AA_ARM64)
   target_sources(aa_unit_tests PRIVATE unit/test_arm64.cpp)
   target_link_libraries(aa_unit_tests PRIVATE aa_arm64)
@@ -1024,6 +1028,14 @@ if(AA_LIBCORE_DIR)
         MATCH "presse-papiers : écouteur ajouté : oui\npresse-papiers : au départ : hasPrimaryClip false, getPrimaryClip null\npresse-papiers : copie : hasPrimaryClip true, hasText true\npresse-papiers : collage : « Bonjour du presse-papiers », 1 élément\npresse-papiers : description : étiquette « étiquette », type text/plain, text/\\* true, horodatée true\npresse-papiers : clip sans élément refusé : IllegalArgumentException \\(No items\\)\npresse-papiers : source \\(SET_CLIP_SOURCE\\) : SecurityException \\(Access denied, requires: android.permission.SET_CLIP_SOURCE\\)\npresse-papiers : notifications d'accès \\(MANAGE_CLIPBOARD_ACCESS_NOTIFICATION\\) : SecurityException \\(areClipboardAccessNotificationsEnable requires permission MANAGE_CLIPBOARD_ACCESS_NOTIFICATION\\)\npresse-papiers : paquet d'autrui : SecurityException \\(Package android does not belong to [0-9]+\\)\npresse-papiers : effacement : hasPrimaryClip false, hasText false, getPrimaryClip null\n.*presse-papiers : écouteur : 2 appels \\(copie et effacement\\), sur le fil principal true\n.*presse-papiers : écouteur retiré : 2 appels après une nouvelle copie"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.ClipboardProbe)
+      # The PC's keyboard (KeyboardProbe): a French layout, then a Russian one chosen while the application runs. Typed in
+      # a text field: capitals, an accented letter, a dead key then its letter, AltGr, copy, paste and undo by Ctrl.
+      aa_e2e(process-keyboard CODE 0 GOLDEN process-keyboard.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nwait-pixel 540 1800 #2E7D32 60000\nsleep 1000\nkeys A\nkeys SHIFT+A\nkeys KEYCODE_2\nkeys LEFT_BRACKET\nkeys E\nkeys ALTGR+E\nkeys CTRL+A\nkeys CTRL+C\nkeys MOVE_END\nkeys CTRL+V\nkeys CTRL+Z\nkeys W 300\nsettle 200\nkeyboard ${CMAKE_CURRENT_SOURCE_DIR}/e2e/data/keyboards/russian.kcm\nsettle 200\nkeys Q\nkeys KEYCODE_2\nsettle 200\nquit"
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.KeyboardProbe)
+      set_tests_properties(e2e-process-keyboard PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]"
+        ENVIRONMENT "AA_HOST_KEYBOARD=${CMAKE_CURRENT_SOURCE_DIR}/e2e/data/keyboards/french.kcm")
       # G5: the operation of a runtime permission (AppOpsProbe): the camera's follows the permission granted and
       # revoked, is allowed in front only, five seconds after the application has left; its watcher is told.
       aa_e2e(process-app-ops CODE 0 GOLDEN process-app-ops.txt UNORDERED "(cycle : |activité au|tâche passée)"

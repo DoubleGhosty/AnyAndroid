@@ -1,0 +1,16 @@
+# Two keys of a Russian keyboard.
+type OVERLAY
+key Q {
+    label: '\u0419'
+    base: '\u0439'
+    shift: '\u0419'
+    capslock: '\u0419'
+    shift+capslock: '\u0439'
+}
+key 2 {
+    label: '\u0032'
+    base: '\u0032'
+    shift: '\u0022'
+    capslock: '\u0022'
+    shift+capslock: '\u0032'
+}

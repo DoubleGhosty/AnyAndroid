@@ -415,9 +415,7 @@ La souris et le clavier de la fenêtre atteignent l'application comme sur un té
   et `KeyEvent`, `InputEventReceiver.dispatchInputEvent` (statique dans Android 17), mouvements
   regroupés jusqu'à l'image suivante, fin des événements (`finishInputEvent`) rapportée ;
 - `FrameWindow` : bouton gauche = doigt (capture, conversion par le cadre de l'image, appuis dans
-  les bandes ignorés), molette = `ACTION_SCROLL`, touches spéciales (Entrée, Retour arrière,
-  Échap = BACK, flèches…), caractères tapés (`WM_CHAR`, toute disposition de clavier) convertis en
-  frappes du `Virtual.kcm` de l'image ou en `ACTION_MULTIPLE` ;
+  les bandes ignorés), molette = `ACTION_SCROLL`, clavier (ci-dessous), Échap = BACK ;
 - `exec --input "<étapes>"` (appuis, touches, texte, attentes d'images et de stabilisation) et
   `--trace-input` rendent les tests déterministes.
 
@@ -429,6 +427,27 @@ processus se termine), chaque test lancé trois fois à
 l'identique ; et deux vrais clics de souris dans la fenêtre Win32 (sous Xvfb) donnent la même
 image. Le clic joue un son (`View.playSoundEffect`) : le service `audio` répond comme
 `AudioService` (l'effet sonore du clic n'est pas encore joué).
+
+**Le clavier du PC est un clavier physique d'Android** (1er janvier). Avant, la fenêtre n'envoyait que des caractères : Ctrl+C,
+Ctrl+V et Ctrl+A n'arrivaient jamais à l'application, une touche tenue (un jeu qui avance avec W) ne se voyait pas, et une
+lettre accentuée partait en `ACTION_MULTIPLE`, qu'ignorent Compose et les pages web.
+- `backends/input/pc_keyboard.cpp` lit la disposition choisie dans Windows et en fait une surcouche `.kcm`, comme les fichiers de
+  dispositions d'Android (mêmes codes que son `french.kcm`) : majuscules, verrouillage, AltGr, accents morts. Un changement de
+  disposition est suivi pendant que l'application tourne.
+- L'application voit un appareil d'entrée « PC Keyboard » (`InputService`, numéro 2), `Configuration.keyboard` vaut QWERTY et le
+  clavier n'est pas caché. C'est le code d'Android qui compose `^` + `e`, colle et annule.
+- Chaque touche a son appui, ses répétitions et son relâchement, son code de position Linux, les modificateurs gauche et droit.
+  Quand la fenêtre perd le clavier, les touches tenues sont relâchées. Ce que tape une méthode de saisie ou un programme reste du
+  texte.
+- `AA_HOST_KEYBOARD` (un fichier `.kcm`) donne ce clavier à un lancement sans fenêtre ; les scripts ont `keys CTRL+A` et
+  `keyboard <fichier>`.
+
+Preuves : 5 tests unitaires `keyboard_*`, dont un sur la disposition active de Windows ; e2e `process-keyboard` sur le vrai
+framework (A, é, ê par accent mort, €, tout sélectionner, copier, coller, annuler, puis une disposition russe), vingt passages
+identiques par dix à la fois. À la main, sur la vraie fenêtre, dans un bureau Windows séparé et avec la disposition AZERTY du
+PC : lettres, accents, `€`, `@`, accent mort, touche tenue, Ctrl+A. Le changement de disposition n'est prouvé que par script, pas
+dans la vraie fenêtre. Restent : la saisie composée (chinois, japonais, emoji), les
+touches multimédias, et deux caractères par touche (l'arabe « لا » part en texte).
 
 **Son : `AudioTrack` et la sortie audio** (10 décembre). Un mélangeur comme le `MixerThread`
 d'AudioFlinger (`framework-bridge/audio_flinger.cpp`) : une sortie principale 48 kHz stéréo,

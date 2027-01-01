@@ -11,6 +11,14 @@ public final class InputDevice {
       throw new RuntimeException("stub");
     }
 
+    public Builder setGeneration(int generation) {
+      throw new RuntimeException("stub");
+    }
+
+    public Builder setExternal(boolean isExternal) {
+      throw new RuntimeException("stub");
+    }
+
     public Builder setName(String name) {
       throw new RuntimeException("stub");
     }

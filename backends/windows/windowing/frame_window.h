@@ -3,7 +3,6 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -15,7 +14,12 @@
 #endif
 #include <windows.h>
 
+#include "input/pc_keyboard.h"
+
 namespace aa::backend {
+
+// A keyboard layout of Windows, for read_keyboard_layout.
+LayoutSource windows_layout(HKL layout);
 
 // The screen of the emulated device in a Win32 window (J8 of ADR-006): the
 // frames that the real framework posts (bridge::PostedFrame, RGBA bytes
@@ -27,12 +31,14 @@ class FrameWindow {
  public:
   // What the user does, called on the window's thread. Touch actions are
   // MotionEvent's (0 down, 1 up, 2 move, 3 cancel); scrolls are in notches
-  // (+ right, + up); keys are KeyEvent codes with META_* states.
+  // (+ right, + up); keys are those of the PC's keyboard (pc_keyboard.h) with META_* states; `layout` is the .kcm
+  // overlay of its layout, given by set_input and each time the user chooses another one.
   struct FrameInput {
     std::function<void(int32_t action, float x, float y)> touch;
     std::function<void(float x, float y, float horizontal, float vertical)> scroll;
-    std::function<void(int32_t key_code, bool down, int32_t meta_state, int32_t repeat)> key;
+    std::function<void(const KeyStroke& key, int32_t meta_state)> key;
     std::function<void(std::u16string text)> text;
+    std::function<void(const std::string& overlay)> layout;
   };
 
   // A window for a display of display_width x display_height pixels, sized to
@@ -50,9 +56,8 @@ class FrameWindow {
   // it, the window is destroyed.
   void set_on_close(std::function<void()> fn);
   // The receivers of the user's input; none by default (input ignored). The
-  // left button is a finger, the wheel scrolls, the special keys (Enter,
-  // Backspace, Escape as BACK, arrows, Tab, Delete, Home, End, Page up/down)
-  // are keys, printable characters (of any keyboard layout) are text.
+  // left button is a finger, the wheel scrolls, Escape is BACK; what an
+  // input method or another program types is text.
   void set_input(FrameInput input);
 
  private:
@@ -63,7 +68,11 @@ class FrameWindow {
   // The rectangle of the window where the image is drawn, and the image's size.
   RECT image_rect(int32_t* width, int32_t* height);
   bool handle_mouse(UINT msg, WPARAM wp, LPARAM lp);
-  bool handle_key(UINT msg, WPARAM wp, LPARAM lp);
+  // A key message before its translation into characters; false when Windows keeps it.
+  bool handle_key(const MSG& message);
+  void handle_character(wchar_t c);
+  void release_keys();
+  void read_layout(HKL layout);
   FrameInput input();
 
   int32_t display_width_, display_height_;
@@ -76,13 +85,15 @@ class FrameWindow {
   // The frame shown, BGRA for GDI.
   int32_t frame_width_ = 0, frame_height_ = 0;
   std::vector<uint32_t> bgra_;
-  // Input (window thread only, but the receivers): the finger held by the
-  // left button and its last point, the keys held (virtual key -> repeats),
-  // a high surrogate waiting for its pair.
+  // Input (window thread only, but the receivers and the layout's overlay): the finger held by the
+  // left button and its last point, the keyboard, whether its left Ctrl is the one Windows adds to
+  // AltGr, a high surrogate waiting for its pair.
   FrameInput input_;
   bool finger_down_ = false;
   float finger_x_ = 0, finger_y_ = 0;
-  std::map<UINT, int32_t> keys_held_;
+  PcKeyboard keyboard_;
+  std::string layout_overlay_;
+  bool altgr_control_ = false;
   wchar_t high_surrogate_ = 0;
 };
 

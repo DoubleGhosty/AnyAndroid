@@ -241,6 +241,8 @@ Pièges connus :
   Une position ne va ni dans un journal, ni dans une trace, ni dans un message d'exception.
   `ProcessLauncher.locationFromProbe()` dit qui écoute, sans position. Ne jamais laisser WebView2 accorder
   `COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION`.
+- **Clavier du PC** : avec `--window`, la disposition de Windows ; sans fenêtre, aucun, ou celui de `AA_HOST_KEYBOARD=<fichier.kcm>`
+  (exemples dans `tests/e2e/data/keyboards`). Dans un script, `keys KEYCODE_2` est la touche 2 ; `keys 2` est le code 2.
 - **`aa.launcher`** (les `…FromProbe` de `ProcessLauncher`) ne répond qu'à un lancement avec `--probe` : toute
   application peut l'atteindre.
 - Le motif d'`UNORDERED` (`aa_e2e`, `run_check.cmake`) ne commence pas par « ^ ». `IGNORE <motif>` retire des lignes de

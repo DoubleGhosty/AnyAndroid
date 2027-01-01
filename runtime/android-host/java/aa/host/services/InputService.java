@@ -6,14 +6,23 @@ import android.view.KeyCharacterMap;
 
 /**
  * The "input" service (ADR-006 J8): the input devices of the emulated phone, as system_server's
- * InputReader reports them. For now the virtual keyboard (id -1, always present on Android), with
- * the key character map {@code Virtual.kcm} of the system image; the window's mouse and keyboard
- * reach the application through its InputChannel.
+ * InputReader reports them: the virtual keyboard (id -1, always present on Android), with the key
+ * character map {@code Virtual.kcm} of the system image, and the PC's keyboard when the host gives
+ * one, with {@code Generic.kcm} and the layout of Windows. The window's mouse and its keys reach the
+ * application through its InputChannel.
  */
 public final class InputService extends IInputManager.Stub {
   private static final String VIRTUAL_KEYBOARD_KCM = "/system/usr/keychars/Virtual.kcm";
 
+  /** The PC's keyboard (bridge.h, kHostKeyboard). */
+  private static final int HOST_KEYBOARD = 2;
+
+  private static InputService instance;
+
   private InputDevice virtualKeyboard;
+  private InputDevice hostKeyboard;
+  /** EventHub and InputReader: another one each time the device changes. */
+  private int generation = 1;
 
   /**
    * InputManagerService.getVelocityTrackerStrategy: the "persist.input.velocitytracker.strategy"
@@ -29,8 +38,7 @@ public final class InputService extends IInputManager.Stub {
 
   /**
    * registerInputDevicesChangedListener: one listener per process (its pid), dropped when the
-   * process dies (binderDied). The devices never change here (a touchscreen and a keyboard), so
-   * the listeners are kept and never called.
+   * process dies (binderDied). Called when the PC's keyboard changes its layout.
    */
   public synchronized void registerInputDevicesChangedListener(android.hardware.input.IInputDevicesChangedListener listener) {
     if (listener == null) throw new IllegalArgumentException("listener must not be null");
@@ -52,6 +60,36 @@ public final class InputService extends IInputManager.Stub {
 
   public InputService() {
     super(LocalPermissionEnforcer.INSTANCE);
+    instance = this;
+  }
+
+  /** Whether the device has a hardware keyboard: the PC's. */
+  static native boolean nativeHasHostKeyboard();
+
+  /** The map of the PC's keyboard with its current layout. */
+  private static native KeyCharacterMap nativeHostKeyboardMap(int deviceId);
+
+  /**
+   * The user chose another layout in Windows (bridge, on the input dispatcher's thread):
+   * InputManagerService.deliverInputDevicesChanged, with the id and the generation of each device.
+   */
+  private static void hostKeyboardChanged() {
+    InputService service = instance;
+    if (service == null) return;
+    java.util.List<android.hardware.input.IInputDevicesChangedListener> listeners;
+    int[] devices;
+    synchronized (service) {
+      service.hostKeyboard = null;
+      devices = new int[] {KeyCharacterMap.VIRTUAL_KEYBOARD, 0, HOST_KEYBOARD, ++service.generation};
+      listeners = new java.util.ArrayList<>(service.devicesListeners.values());
+    }
+    for (android.hardware.input.IInputDevicesChangedListener listener : listeners) {
+      try {
+        listener.onInputDevicesChanged(devices);
+      } catch (android.os.RemoteException e) {
+        // Its process died: binderDied takes it out.
+      }
+    }
   }
 
   /** InputReader's map loading (EventHub, KeyCharacterMap::load), done by the bridge. */
@@ -59,6 +97,21 @@ public final class InputService extends IInputManager.Stub {
 
   @Override
   public synchronized InputDevice getInputDevice(int deviceId) {
+    if (deviceId == HOST_KEYBOARD && nativeHasHostKeyboard()) {
+      if (hostKeyboard == null) {
+        hostKeyboard = new InputDevice.Builder()
+            .setId(HOST_KEYBOARD)
+            .setGeneration(generation)
+            .setName("PC Keyboard")
+            .setDescriptor("pc-keyboard")
+            .setExternal(true)
+            .setSources(InputDevice.SOURCE_KEYBOARD)
+            .setKeyboardType(InputDevice.KEYBOARD_TYPE_ALPHABETIC)
+            .setKeyCharacterMap(nativeHostKeyboardMap(HOST_KEYBOARD))
+            .build();
+      }
+      return hostKeyboard;
+    }
     if (deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD) {
       return null;
     }
@@ -78,7 +131,8 @@ public final class InputService extends IInputManager.Stub {
 
   @Override
   public int[] getInputDeviceIds() {
-    return new int[] {KeyCharacterMap.VIRTUAL_KEYBOARD};
+    return nativeHasHostKeyboard() ? new int[] {KeyCharacterMap.VIRTUAL_KEYBOARD, HOST_KEYBOARD}
+        : new int[] {KeyCharacterMap.VIRTUAL_KEYBOARD};
   }
 
   /** InputManager.SWITCH_STATE_OFF: a phone, not a tablet folded over its keyboard. */

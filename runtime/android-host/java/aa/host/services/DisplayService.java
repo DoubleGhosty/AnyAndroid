@@ -162,8 +162,8 @@ public final class DisplayService extends IDisplayManager.Stub {
 
   /**
    * DisplayContent.computeScreenConfiguration and computeScreenAppConfiguration (android-17.0.0_r1)
-   * for this display without decor insets, at its rotation, a touchscreen and no hardware keyboard nor
-   * navigation (PhoneWindowManager.adjustConfigurationLw hides them), uiMode of a phone by day
+   * for this display without decor insets, at its rotation, a touchscreen, the PC's keyboard if it has one
+   * (InputService) and no navigation (PhoneWindowManager.adjustConfigurationLw hides what is absent), uiMode of a phone by day
    * (UiModeManagerService), font scale 1.
    */
   private static void computeScreenConfiguration(Object config) {
@@ -189,10 +189,11 @@ public final class DisplayService extends IDisplayManager.Stub {
     Reflect.set(config, "uiMode", UI_MODE_TYPE_NORMAL | UI_MODE_NIGHT_NO);
     Reflect.set(config, "colorMode", COLOR_MODE_HDR_NO | COLOR_MODE_WIDE_COLOR_GAMUT_NO);
     Reflect.set(config, "touchscreen", TOUCHSCREEN_FINGER);
-    Reflect.set(config, "keyboard", KEYBOARD_NOKEYS);
+    boolean keyboard = InputService.nativeHasHostKeyboard();
+    Reflect.set(config, "keyboard", keyboard ? KEYBOARD_QWERTY : KEYBOARD_NOKEYS);
     Reflect.set(config, "navigation", NAVIGATION_NONAV);
     Reflect.set(config, "keyboardHidden", KEYBOARDHIDDEN_NO);  // a soft input method
-    Reflect.set(config, "hardKeyboardHidden", HARDKEYBOARDHIDDEN_YES);
+    Reflect.set(config, "hardKeyboardHidden", keyboard ? HARDKEYBOARDHIDDEN_NO : HARDKEYBOARDHIDDEN_YES);
     Reflect.set(config, "navigationHidden", NAVIGATIONHIDDEN_YES);
     Reflect.set(config, "fontScale", 1f);
   }
@@ -203,8 +204,9 @@ public final class DisplayService extends IDisplayManager.Stub {
       SCREENLAYOUT_ROUND_MASK = 0x300, SCREENLAYOUT_ROUND_NO = 0x100;
   private static final int UI_MODE_TYPE_NORMAL = 0x01, UI_MODE_NIGHT_NO = 0x10;
   private static final int COLOR_MODE_WIDE_COLOR_GAMUT_NO = 0x1, COLOR_MODE_HDR_NO = 0x4;
-  private static final int TOUCHSCREEN_FINGER = 3, KEYBOARD_NOKEYS = 1, NAVIGATION_NONAV = 1;
-  private static final int KEYBOARDHIDDEN_NO = 1, HARDKEYBOARDHIDDEN_YES = 2, NAVIGATIONHIDDEN_YES = 2;
+  private static final int TOUCHSCREEN_FINGER = 3, KEYBOARD_NOKEYS = 1, KEYBOARD_QWERTY = 2, NAVIGATION_NONAV = 1;
+  private static final int KEYBOARDHIDDEN_NO = 1, HARDKEYBOARDHIDDEN_NO = 1, HARDKEYBOARDHIDDEN_YES = 2,
+      NAVIGATIONHIDDEN_YES = 2;
 
   /** Bounds, application and maximum bounds of the display, full screen, standard activity, its rotation. */
   public static void fillWindowConfiguration(Object configuration) {

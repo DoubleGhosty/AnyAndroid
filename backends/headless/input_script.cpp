@@ -4,6 +4,9 @@
 #include <charconv>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <thread>
 
 #include "common/text.h"
@@ -54,6 +57,24 @@ bool all_digits(std::string_view s) {
   }
   return true;
 }
+
+// "key" and "keys": a KEYCODE_ label or a code.
+std::optional<int32_t> parse_key(std::string_view s) {
+  if (!all_digits(s)) {
+    const std::optional<int32_t> code = bridge::key_code_from_label(s);
+    return code && *code != 0 ? code : std::nullopt;  // KEYCODE_UNKNOWN
+  }
+  const auto n = parse_count(s, 100000);
+  if (!n || *n == 0 || bridge::key_code_label(int32_t(*n)) == std::to_string(*n)) return std::nullopt;
+  return int32_t(*n);
+}
+
+// The modifiers of "keys": their key and the META_* bits it sets.
+struct Modifier {
+  std::string_view name;
+  int32_t key_code, meta_state;
+};
+constexpr Modifier kModifiers[] = {{"SHIFT", 59, 0x41}, {"CTRL", 113, 0x3000}, {"ALT", 57, 0x12}, {"ALTGR", 58, 0x22}};
 
 // One step, without its surrounding spaces; "" when valid.
 std::string parse_step(std::string_view step, int32_t width, int32_t height, InputStep& out) {
@@ -107,17 +128,35 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     out.count = *n;
   } else if (command == "key") {
     if (!expect_args(1)) return "attendu « key NOM » ou « key CODE »";
-    std::optional<int32_t> code;
-    if (all_digits(w[1])) {
-      auto n = parse_count(w[1], 100000);
-      if (n && *n > 0 && bridge::key_code_label(int32_t(*n)) != std::to_string(*n)) code = int32_t(*n);
-    } else {
-      code = bridge::key_code_from_label(w[1]);
-      if (code && *code == 0) code.reset();  // KEYCODE_UNKNOWN
-    }
+    const std::optional<int32_t> code = parse_key(w[1]);
     if (!code) return "touche inconnue : " + std::string(w[1]);
     out.kind = InputStep::Kind::kKey;
     out.key_code = *code;
+  } else if (command == "keys") {
+    if (!expect_args(1) && !expect_args(2)) return "attendu « keys [MODIFICATEUR+…]NOM [MS] »";
+    std::string_view name = w[1];
+    for (size_t plus; (plus = name.find('+')) != std::string_view::npos; name.remove_prefix(plus + 1)) {
+      const auto* m = std::find_if(std::begin(kModifiers), std::end(kModifiers),
+                                   [&](const Modifier& k) { return k.name == name.substr(0, plus); });
+      if (m == std::end(kModifiers)) {
+        return "modificateur inconnu : " + std::string(name.substr(0, plus)) + " (attendu SHIFT, CTRL, ALT ou ALTGR)";
+      }
+      out.modifiers.push_back(m->key_code);
+    }
+    const std::optional<int32_t> code = parse_key(name);
+    if (!code) return "touche inconnue : " + std::string(name);
+    const auto n = expect_args(2) ? parse_count(w[2], kMaxSleepMs) : std::optional<uint64_t>(0);
+    if (!n) return "durée invalide : " + std::string(w[2]);
+    out.kind = InputStep::Kind::kKeys;
+    out.key_code = *code;
+    out.count = *n;
+  } else if (command == "keyboard") {
+    if (w.size() < 2) return "attendu « keyboard FICHIER »";
+    const std::string_view file = step.substr(size_t(w[1].data() - step.data()));
+    std::ifstream in(std::filesystem::path(std::u8string(file.begin(), file.end())), std::ios::binary);
+    if (!in) return "fichier illisible : " + std::string(file);
+    out.kind = InputStep::Kind::kKeyboard;
+    out.layout.assign(std::istreambuf_iterator<char>(in), {});
   } else if (command == "text") {
     std::string_view rest = step.substr(command.size());
     if (rest.empty() || (rest[0] != ' ' && rest[0] != '\t') || rest.find_first_not_of(" \t") == std::string_view::npos) {
@@ -170,7 +209,7 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     out.kind = InputStep::Kind::kQuit;
   } else {
     return "étape inconnue « " + std::string(command) +
-           " » (attendu after-frames, tap, press, swipe, key, text, sleep, settle, wait-pixel, rotate ou quit)";
+           " » (attendu after-frames, tap, press, swipe, key, keys, keyboard, text, sleep, settle, wait-pixel, rotate ou quit)";
   }
   return {};
 }
@@ -191,6 +230,22 @@ void send_swipe(const InputStep& s) {
   }
   std::this_thread::sleep_until(down + std::chrono::milliseconds(s.count));
   bridge::inject_touch(bridge::TouchAction::kUp, s.to_x, s.to_y);
+}
+
+// As the PC's keyboard does it: the modifiers go down one after the other, and up in the other order.
+void send_keys(const InputStep& s) {
+  int32_t meta = 0;
+  const auto bits = [](int32_t key_code) {
+    for (const Modifier& m : kModifiers) {
+      if (m.key_code == key_code) return m.meta_state;
+    }
+    return 0;
+  };
+  for (const int32_t m : s.modifiers) bridge::inject_host_key(m, 0, true, meta |= bits(m));
+  bridge::inject_host_key(s.key_code, 0, true, meta);
+  std::this_thread::sleep_for(std::chrono::milliseconds(s.count));
+  bridge::inject_host_key(s.key_code, 0, false, meta);
+  for (auto m = s.modifiers.rbegin(); m != s.modifiers.rend(); ++m) bridge::inject_host_key(*m, 0, false, meta &= ~bits(*m));
 }
 
 }  // namespace
@@ -254,6 +309,12 @@ void run_input_script(const std::vector<InputStep>& steps, const InputScriptHook
       case InputStep::Kind::kKey:
         bridge::inject_key(s.key_code, true);
         bridge::inject_key(s.key_code, false);
+        break;
+      case InputStep::Kind::kKeys:
+        send_keys(s);
+        break;
+      case InputStep::Kind::kKeyboard:
+        bridge::set_host_keyboard(s.layout);
         break;
       case InputStep::Kind::kText:
         bridge::inject_text(s.text);

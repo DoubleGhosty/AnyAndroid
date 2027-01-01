@@ -148,6 +148,30 @@ std::shared_ptr<const KeyCharacterMap> load_base_map(Runtime& rt, const std::str
   return KeyCharacterMap::load_contents(path, contents, KeyCharacterMap::Format::kBase, lookup_of(rt), error);
 }
 
+// The PC's keyboard: the overlay of its layout, once the host gave one (set_host_keyboard).
+constexpr char kGenericKeyboardMap[] = "/system/usr/keychars/Generic.kcm";
+std::mutex host_keyboard_lock;
+std::optional<std::string> host_keyboard_overlay;
+
+// EventHub::loadKeyMap and KeyCharacterMap::combine: the map of a full keyboard with its layout over it.
+std::shared_ptr<const KeyCharacterMap> host_keyboard_map(Runtime& rt, const std::string& overlay) {
+  bool readable = false;
+  std::string error;
+  auto base = load_base_map(rt, kGenericKeyboardMap, &readable, &error);
+  if (!base) {
+    log::warn("input", "carte de touches " + std::string(kGenericKeyboardMap) + (readable ? " invalide : " + error : " illisible"));
+    return nullptr;
+  }
+  auto layout = KeyCharacterMap::load_contents("clavier du PC", overlay, KeyCharacterMap::Format::kOverlay, lookup_of(rt), &error);
+  if (!layout) {
+    log::warn("input", "disposition du clavier du PC invalide : " + error);
+    return base;
+  }
+  auto map = std::make_shared<KeyCharacterMap>(*base);
+  map->combine(*layout);
+  return map;
+}
+
 void set_int_field(Runtime& rt, Handle obj, const char* name, int32_t v) {
   rt::Object& o = rt.nonnull(obj, name);
   rt::Field* f = find_field(o.klass, name, "I");
@@ -290,6 +314,19 @@ void register_key_character_map(rt::NativeRegistry& r) {
            }
            return rt::ret_obj(java_map(rt, a.i32(0), std::move(map)));
          });
+  r.bind("Laa/host/services/InputService;", "nativeHasHostKeyboard", "()Z", [](Runtime&, NativeArgs&) -> uint64_t {
+    std::lock_guard<std::mutex> guard(host_keyboard_lock);
+    return rt::ret_bool(host_keyboard_overlay.has_value());
+  });
+  r.bind("Laa/host/services/InputService;", "nativeHostKeyboardMap", "(I)Landroid/view/KeyCharacterMap;",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           std::string overlay;
+           {
+             std::lock_guard<std::mutex> guard(host_keyboard_lock);
+             overlay = host_keyboard_overlay.value_or("type OVERLAY\n");
+           }
+           return rt::ret_obj(java_map(rt, a.i32(0), host_keyboard_map(rt, overlay)));
+         });
 }
 
 void register_key_event(rt::NativeRegistry& r) {
@@ -312,6 +349,17 @@ void register_key_event(rt::NativeRegistry& r) {
 }
 
 }  // namespace
+
+bool keep_host_keyboard(std::string overlay) {
+  std::lock_guard<std::mutex> guard(host_keyboard_lock);
+  const bool changed = host_keyboard_overlay && *host_keyboard_overlay != overlay;
+  host_keyboard_overlay = std::move(overlay);
+  return changed;
+}
+
+void host_keyboard_changed(Runtime& rt) {
+  rt.call_static("Laa/host/services/InputService;", "hostKeyboardChanged", "()V", {});
+}
 
 std::shared_ptr<const KeyCharacterMap> virtual_key_character_map(Runtime& rt) {
   {

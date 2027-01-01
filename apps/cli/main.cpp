@@ -128,6 +128,7 @@ void usage() {
       "      --input \"<étapes>\" : entrées scriptées, étapes séparées par ';' ou des retours à la ligne :\n"
       "        after-frames N (attend N images publiées), tap X Y, press X Y MS (appui long),\n"
       "        swipe X1 Y1 X2 Y2 [MS] (glissement), key NOM|CODE, text <caractères>,\n"
+      "        keys [SHIFT+|CTRL+|ALT+|ALTGR+]NOM [MS] (clavier du PC), keyboard <fichier.kcm> (sa disposition),\n"
       "        sleep MS, settle MS (attend la fin des événements puis MS ms sans nouvelle image),\n"
       "        wait-pixel X Y #RRVVBB MS (attend cette couleur sur l'écran, MS ms au plus),\n"
       "        rotate 0|90|180|270 (tourne l'appareil ; touchers suivants dans l'écran tourné), quit.\n"
@@ -1038,6 +1039,11 @@ int cmd_exec(const Args& a) {
   for (const auto* d : app.dex_files) runtime.add_dex(d);
   lifecycle::ConsoleHost host(app.package);
   bridge::install(runtime.registry(), host);
+  // The PC's keyboard: with the window, the layout of Windows; for a test, that of a .kcm overlay (AA_HOST_KEYBOARD).
+  if (const wchar_t* keyboard = _wgetenv(L"AA_HOST_KEYBOARD"); keyboard && *keyboard && std::wstring_view(keyboard) != L"none") {
+    const std::vector<uint8_t> layout = read_file(fs::path(keyboard), 1u << 20);
+    bridge::set_host_keyboard(std::string(layout.begin(), layout.end()));
+  }
   // The device's screen: the frames the framework posts, as PNG files and/or
   // in a window (J8). Closing the window ends the process, as Android kills it.
   std::shared_ptr<backend::FrameWindow> screen;
@@ -1053,8 +1059,11 @@ int cmd_exec(const Args& a) {
     screen->set_input({
         [](int32_t action, float x, float y) { bridge::inject_touch(bridge::TouchAction(action), x, y); },
         [](float x, float y, float h, float v) { bridge::inject_scroll(x, y, h, v); },
-        [](int32_t code, bool down, int32_t meta, int32_t repeat) { bridge::inject_key(code, down, meta, repeat); },
-        [](std::u16string typed) { bridge::inject_text(std::move(typed)); }});
+        [](const backend::KeyStroke& k, int32_t meta) {
+          bridge::inject_host_key(k.key_code, k.scan_code, k.down, meta, k.repeat);
+        },
+        [](std::u16string typed) { bridge::inject_text(std::move(typed)); },
+        [](const std::string& overlay) { bridge::set_host_keyboard(overlay); }});
   }
   // Notifications shown by Windows: with the window, or asked for (--host-notifications).
   bridge::enable_host_notifications(screen != nullptr || a.has("--host-notifications"));

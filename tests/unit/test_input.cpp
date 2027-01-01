@@ -312,6 +312,17 @@ TEST(input_scripts_are_parsed_up_front) {
   CHECK(fails("swipe 10 20 30", "attendu « swipe X1 Y1 X2 Y2 [MS] »"));
   CHECK(fails("swipe 10 20 1080 20", "hors de l'écran"));
   CHECK(fails("swipe 10 20 30 40 vite", "durée invalide"));
+  // Keys of the PC's keyboard, with their modifiers.
+  auto keys = backend::parse_input_script("keys CTRL+SHIFT+V; keys W 250; keys ALTGR+E", 1080, 1920, &error);
+  CHECK(keys.has_value() && (*keys)[0].kind == Kind::kKeys && (*keys)[0].key_code == 50 &&
+        (*keys)[0].modifiers == (std::vector<int32_t>{113, 59}) && (*keys)[0].count == 0u && (*keys)[1].key_code == 51 &&
+        (*keys)[1].modifiers.empty() && (*keys)[1].count == 250u && (*keys)[2].modifiers == std::vector<int32_t>{58});
+  CHECK(fails("keys", "attendu « keys"));
+  CHECK(fails("keys WIN+A", "modificateur inconnu : WIN"));
+  CHECK(fails("keys CTRL+", "touche inconnue"));
+  CHECK(fails("keys A longtemps", "durée invalide"));
+  CHECK(fails("keyboard", "attendu « keyboard FICHIER »"));
+  CHECK(fails("keyboard absent.kcm", "fichier illisible"));
   auto pixel = backend::parse_input_script("wait-pixel 700 290 #ffA001 60000", 1080, 1920, &error);
   CHECK(pixel.has_value() && (*pixel)[0].kind == Kind::kWaitPixel && (*pixel)[0].x == 700.0f &&
         (*pixel)[0].y == 290.0f && (*pixel)[0].rgb == 0xFFA001u && (*pixel)[0].count == 60000u);

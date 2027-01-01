@@ -229,6 +229,14 @@ void inject_touch(TouchAction action, float x, float y);
 // A key of the virtual keyboard (device -1): KeyEvent.KEYCODE_*, META_* state,
 // repeat count of an auto-repeated ACTION_DOWN.
 void inject_key(int32_t key_code, bool down, int32_t meta_state = 0, int32_t repeat = 0);
+// The PC's keyboard as a hardware keyboard of the device (kHostKeyboard, an InputDevice): the image's Generic.kcm with
+// `overlay`, the .kcm overlay of its layout ("type OVERLAY", KEYCODE_ labels). Given before the runtime starts, the
+// device has such a keyboard (Configuration.keyboard); given again when the layout changes, as Android does when the
+// user chooses another one.
+constexpr int32_t kHostKeyboard = 2;  // the first id InputReader gives
+void set_host_keyboard(std::string overlay);
+// A key of it: the same, with Linux's code of the key (KeyEvent.getScanCode).
+void inject_host_key(int32_t key_code, int32_t scan_code, bool down, int32_t meta_state, int32_t repeat = 0);
 // Typed text (UTF-16), as the key strokes of the virtual keyboard's key
 // character map (Virtual.kcm); characters no key types arrive as a KeyEvent
 // ACTION_MULTIPLE with KEYCODE_UNKNOWN and the characters, as Android does.
@@ -244,6 +252,7 @@ struct InputEventInfo {
   float x = 0, y = 0;                                // touch, scroll: display pixels
   float horizontal = 0, vertical = 0;                // scroll
   int32_t key_code = 0, meta_state = 0, repeat = 0;  // key
+  int32_t device_id = -1, scan_code = 0;             // key: its keyboard (KeyCharacterMap.VIRTUAL_KEYBOARD)
   std::u16string characters;                         // ACTION_MULTIPLE
 };
 // The fate of an event: finished by its window (InputEventReceiver

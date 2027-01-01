@@ -16,6 +16,10 @@ namespace aa::backend {
 //   tap X Y          a touch at (X, Y) display pixels: ACTION_DOWN then ACTION_UP
 //   key NAME|CODE    a key pressed then released (KEYCODE_ label, with or
 //                    without the prefix, or code)
+//   keys [MOD+...]NAME|CODE [MS]
+//                    a key of the PC's keyboard (bridge.h, inject_host_key) held MS milliseconds (0 without it) with
+//                    the modifiers SHIFT, CTRL, ALT and ALTGR: each one is pressed before it and released after it
+//   keyboard FILE    the user chooses another layout of that keyboard: a .kcm overlay (up to the next ';' or line break)
 //   text <chars>     typed text (UTF-8, up to the next ';' or line break)
 //   press X Y MS     a touch held MS milliseconds at (X, Y) (a long press: the shell's
 //                    `input swipe X Y X Y MS`)
@@ -35,14 +39,16 @@ namespace aa::backend {
 //   quit             wait for the events sent to be finished, flush the
 //                    standard streams and end the process (code 0)
 struct InputStep {
-  enum class Kind { kAfterFrames, kTap, kPress, kSwipe, kKey, kText, kSleep, kSettle, kWaitPixel, kRotate, kQuit };
+  enum class Kind { kAfterFrames, kTap, kPress, kSwipe, kKey, kKeys, kKeyboard, kText, kSleep, kSettle, kWaitPixel, kRotate, kQuit };
   Kind kind = Kind::kQuit;
-  uint64_t count = 0;    // after-frames: frames; press, swipe, sleep, settle, wait-pixel: milliseconds; rotate: Surface.ROTATION_*
+  uint64_t count = 0;    // after-frames: frames; press, swipe, keys, sleep, settle, wait-pixel: milliseconds; rotate: Surface.ROTATION_*
   float x = 0, y = 0;    // tap, press, swipe, wait-pixel
   float to_x = 0, to_y = 0;  // swipe
   uint32_t rgb = 0;      // wait-pixel: 0xRRGGBB
-  int32_t key_code = 0;  // key
+  int32_t key_code = 0;  // key, keys
+  std::vector<int32_t> modifiers;  // keys: their key codes
   std::u16string text;   // text
+  std::string layout;    // keyboard: the file's contents
   bool operator==(const InputStep&) const = default;
 };
 

@@ -46,6 +46,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "common/clock.h"
@@ -80,13 +81,14 @@ constexpr int32_t kKeyActionDown = 0, kKeyActionUp = 1, kKeyActionMultiple = 2;
 constexpr int32_t kKeyFlagFromSystem = 0x8;
 
 // An event of the inbound queue (InputDispatcher's EventEntry): an injected
-// event, text still to be typed, or a focus change.
+// event, text still to be typed, a focus change, or a call to the services (a new layout of the PC's keyboard).
 struct Entry {
-  enum class Kind { kMotion, kKey, kText, kFocus } kind = Kind::kKey;
+  enum class Kind { kMotion, kKey, kText, kFocus, kCall } kind = Kind::kKey;
   InputEventInfo info;
   int64_t event_time = 0, down_time = 0;  // monotonic nanoseconds
   uint64_t connection = 0;                // focus: the window's connection
   bool has_focus = false;
+  std::function<void(Runtime&)> call;
 };
 
 // A message published on a connection (InputMessage), unread by its consumer.
@@ -153,7 +155,8 @@ struct Dispatcher {
   std::optional<int64_t> key_wait_deadline;
   // Host side: the down time of the current gesture and of the keys held.
   std::optional<int64_t> gesture_down_time;
-  std::map<int32_t, int64_t> key_down_times;
+  std::map<std::pair<int32_t, int32_t>, int64_t> key_down_times;  // by keyboard and key code
+  std::vector<Entry> early_calls;  // before there was a runtime to make them
   std::shared_ptr<std::function<void(const InputFinished&)>> listener;
 };
 
@@ -317,6 +320,8 @@ std::string encode_event(uint64_t connection, const Message& m) {
   w.u32(uint32_t(e.key_code));
   w.u32(uint32_t(e.meta_state));
   w.u32(uint32_t(e.repeat));
+  w.u32(uint32_t(e.device_id));
+  w.u32(uint32_t(e.scan_code));
   w.u32(uint32_t(e.characters.size()));
   for (char16_t c : e.characters) w.out.append(reinterpret_cast<const char*>(&c), 2);
   w.u32(uint32_t(m.frame_left));
@@ -501,8 +506,8 @@ Handle obtain_key_event(Runtime& rt, const Message& m) {
                                "(IJJIIIIIIIII[BLjava/lang/String;)Landroid/view/KeyEvent;",
                                {uint32_t(next_input_event_id()), lo(m.down_time), hi(m.down_time), lo(m.event_time),
                                 hi(m.event_time), uint32_t(e.action), uint32_t(e.key_code), uint32_t(e.repeat),
-                                uint32_t(e.meta_state), uint32_t(kVirtualKeyboard), 0, uint32_t(kKeyFlagFromSystem),
-                                kSourceKeyboard, uint32_t(kInvalidDisplay), hmac.get(), characters.get()}));
+                                uint32_t(e.meta_state), uint32_t(e.device_id), uint32_t(e.scan_code),
+                                uint32_t(kKeyFlagFromSystem), kSourceKeyboard, uint32_t(kInvalidDisplay), hmac.get(), characters.get()}));
 }
 
 // An event published to a receiver that went away: out of the wait queue.
@@ -766,6 +771,7 @@ void run_dispatcher() {
     std::vector<Post> posts;
     std::vector<InputFinished> reports;
     std::optional<Entry> text;
+    std::function<void(Runtime&)> call;
     switch (e.kind) {
       case Entry::Kind::kFocus:
         if (auto c = connection_locked(d, e.connection); c && !c->closed) {
@@ -785,6 +791,13 @@ void run_dispatcher() {
       case Entry::Kind::kMotion:
         dispatch_motion_locked(d, e, posts, reports);
         break;
+      case Entry::Kind::kCall:
+        if (d.runtime) {
+          call = std::move(e.call);
+        } else {
+          d.early_calls.push_back(std::move(e));
+        }
+        break;
       case Entry::Kind::kText:
         if (d.focused == 0 || !d.runtime) {
           reports.push_back(dropped(e.info, 0, {}, "aucune fenêtre n'a le focus"));
@@ -802,13 +815,14 @@ void run_dispatcher() {
       guard.lock();
       d.busy = false;
     }
-    if (!posts.empty() || text) {
+    if (!posts.empty() || text || call) {
       Runtime* rt = d.runtime;
       d.busy = true;
       guard.unlock();
       try {
         Runtime::Scope scope(*rt, "InputDispatcher");
         post_reads(*rt, posts);
+        if (call) call(*rt);
         if (text) {
           // Typed text becomes key events at the head of the queue.
           std::vector<Entry> typed = typed_entries(virtual_key_character_map(*rt).get(), *text);
@@ -879,6 +893,7 @@ void input_receiver_attached(Runtime& rt, int64_t receiver, uint64_t connection,
   {
     std::lock_guard<std::mutex> guard(d.lock);
     if (!d.runtime) d.runtime = &rt;
+    for (Entry& e : std::exchange(d.early_calls, {})) enqueue_locked(d, std::move(e));
     auto c = ensure_connection_locked(d, connection);
     if (c->receiver != 0) d.receivers.erase(c->receiver);
     previous = std::move(c->weak);
@@ -1031,6 +1046,8 @@ void input_message(uint32_t from, const std::string& payload) {
         e.key_code = int32_t(r.get<uint32_t>());
         e.meta_state = int32_t(r.get<uint32_t>());
         e.repeat = int32_t(r.get<uint32_t>());
+        e.device_id = int32_t(r.get<uint32_t>());
+        e.scan_code = int32_t(r.get<uint32_t>());
         uint32_t n = r.get<uint32_t>();
         if (!r.ok || n > 100000) break;
         for (uint32_t i = 0; i < n; ++i) e.characters.push_back(char16_t(r.get<uint16_t>()));
@@ -1199,29 +1216,61 @@ void inject_touch(TouchAction action, float x, float y) {
   notify_input(d);
 }
 
-void inject_key(int32_t key_code, bool down, int32_t meta_state, int32_t repeat) {
+namespace {
+
+void inject_key_of(int32_t device_id, int32_t key_code, int32_t scan_code, bool down, int32_t meta_state, int32_t repeat) {
   Entry e;
   e.kind = Entry::Kind::kKey;
   e.info.type = Type::kKey;
   e.info.action = down ? kKeyActionDown : kKeyActionUp;
   e.info.key_code = key_code;
+  e.info.device_id = device_id;
+  e.info.scan_code = scan_code;
   e.info.meta_state = meta_state;
   e.info.repeat = down && repeat > 0 ? repeat : 0;
   e.event_time = clock::monotonic_nanos();
   Dispatcher& d = dispatcher();
   {
     std::lock_guard<std::mutex> guard(d.lock);
-    auto held = d.key_down_times.find(key_code);
+    const std::pair<int32_t, int32_t> key(device_id, key_code);
+    auto held = d.key_down_times.find(key);
     if (down) {
       // An auto-repeated down keeps the time of the first one.
       if (e.info.repeat == 0 || held == d.key_down_times.end()) {
-        held = d.key_down_times.insert_or_assign(key_code, e.event_time).first;
+        held = d.key_down_times.insert_or_assign(key, e.event_time).first;
       }
       e.down_time = held->second;
     } else {
       e.down_time = held != d.key_down_times.end() ? held->second : e.event_time;
       if (held != d.key_down_times.end()) d.key_down_times.erase(held);
     }
+    enqueue_locked(d, std::move(e));
+  }
+  notify_input(d);
+}
+
+}  // namespace
+
+void inject_key(int32_t key_code, bool down, int32_t meta_state, int32_t repeat) {
+  inject_key_of(kVirtualKeyboard, key_code, 0, down, meta_state, repeat);
+}
+
+void inject_host_key(int32_t key_code, int32_t scan_code, bool down, int32_t meta_state, int32_t repeat) {
+  inject_key_of(kHostKeyboard, key_code, scan_code, down, meta_state, repeat);
+}
+
+void set_host_keyboard(std::string overlay) {
+  // After the keys typed with the previous layout.
+  if (keep_host_keyboard(std::move(overlay))) run_on_dispatcher(host_keyboard_changed);
+}
+
+void run_on_dispatcher(std::function<void(Runtime&)> call) {
+  Entry e;
+  e.kind = Entry::Kind::kCall;
+  e.call = std::move(call);
+  Dispatcher& d = dispatcher();
+  {
+    std::lock_guard<std::mutex> guard(d.lock);
     enqueue_locked(d, std::move(e));
   }
   notify_input(d);

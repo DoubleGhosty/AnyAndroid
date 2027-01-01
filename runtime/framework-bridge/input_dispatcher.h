@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -48,6 +49,10 @@ bool input_receiver_probably_has_input(int64_t receiver);
 // not done it yet (InputReader loads it at boot). Null when unreadable. Call
 // inside a Runtime::Scope (the KEYCODE_ labels come from KeyEvent).
 std::shared_ptr<const KeyCharacterMap> virtual_key_character_map(rt::Runtime& rt);
+// The PC's keyboard (set_host_keyboard): keeps the overlay of its layout, true when it replaces another one; then tells
+// the input service that the device changed (on the dispatcher's thread, inside a Runtime::Scope).
+bool keep_host_keyboard(std::string overlay);
+void host_keyboard_changed(rt::Runtime& rt);
 
 // --- Natives of the host's window list ---------------------------------------------
 
@@ -55,5 +60,9 @@ std::shared_ptr<const KeyCharacterMap> virtual_key_character_map(rt::Runtime& rt
 // (registered by register_framework_surface).
 void register_input_windows(rt::NativeRegistry& r);
 void register_host_notifications(rt::NativeRegistry& r);  // host_notifications.cpp
+
+// Calls `call` on the dispatcher's thread, inside a Runtime::Scope, once the events sent before it are delivered: what
+// the host tells the services. Kept until the first window when the runtime does not run yet.
+void run_on_dispatcher(std::function<void(rt::Runtime&)> call);
 
 }  // namespace aa::bridge

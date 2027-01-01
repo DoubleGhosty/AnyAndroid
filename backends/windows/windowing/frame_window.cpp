@@ -41,37 +41,30 @@ RECT fit(const RECT& area, int32_t w, int32_t h) {
 
 Box box_of(const RECT& r) { return Box{r.left, r.top, r.right, r.bottom}; }
 
-// Android key codes of the special keys (KeyEvent.KEYCODE_*); 0 for the others.
-int32_t android_key_code(UINT vk) {
-  switch (vk) {
-    case VK_RETURN: return 66;   // ENTER
-    case VK_BACK: return 67;     // DEL
-    case VK_ESCAPE: return 4;    // BACK
-    case VK_UP: return 19;       // DPAD_UP
-    case VK_DOWN: return 20;     // DPAD_DOWN
-    case VK_LEFT: return 21;     // DPAD_LEFT
-    case VK_RIGHT: return 22;    // DPAD_RIGHT
-    case VK_TAB: return 61;      // TAB
-    case VK_DELETE: return 112;  // FORWARD_DEL
-    case VK_HOME: return 122;    // MOVE_HOME
-    case VK_END: return 123;     // MOVE_END
-    case VK_PRIOR: return 92;    // PAGE_UP
-    case VK_NEXT: return 93;     // PAGE_DOWN
-    default: return 0;
-  }
+// KeyEvent.META_* of the modifiers held and of the locks.
+int32_t meta_state(bool altgr_control) {
+  auto held = [](int vk) { return (GetKeyState(vk) & 0x8000) != 0; };
+  auto locked = [](int vk) { return (GetKeyState(vk) & 1) != 0; };
+  int32_t meta = 0;
+  if (held(VK_LSHIFT)) meta |= 0x1 | 0x40;                          // META_SHIFT_ON | META_SHIFT_LEFT_ON
+  if (held(VK_RSHIFT)) meta |= 0x1 | 0x80;                          // META_SHIFT_RIGHT_ON
+  if (held(VK_LCONTROL) && !altgr_control) meta |= 0x1000 | 0x2000;  // META_CTRL_ON | META_CTRL_LEFT_ON
+  if (held(VK_RCONTROL)) meta |= 0x1000 | 0x4000;                   // META_CTRL_RIGHT_ON
+  if (held(VK_LMENU)) meta |= 0x2 | 0x10;                           // META_ALT_ON | META_ALT_LEFT_ON
+  if (held(VK_RMENU)) meta |= 0x2 | 0x20;                           // META_ALT_RIGHT_ON
+  if (locked(VK_CAPITAL)) meta |= 0x100000;                         // META_CAPS_LOCK_ON
+  if (locked(VK_NUMLOCK)) meta |= 0x200000;                         // META_NUM_LOCK_ON
+  if (locked(VK_SCROLL)) meta |= 0x400000;                          // META_SCROLL_LOCK_ON
+  return meta;
 }
 
-// KeyEvent.META_* of the modifiers held: Shift, Ctrl and Alt, left and right.
-int32_t meta_state() {
-  auto held = [](int vk) { return (GetKeyState(vk) & 0x8000) != 0; };
-  int32_t meta = 0;
-  if (held(VK_LSHIFT)) meta |= 0x1 | 0x40;      // META_SHIFT_ON | META_SHIFT_LEFT_ON
-  if (held(VK_RSHIFT)) meta |= 0x1 | 0x80;      // META_SHIFT_RIGHT_ON
-  if (held(VK_LCONTROL)) meta |= 0x1000 | 0x2000;  // META_CTRL_ON | META_CTRL_LEFT_ON
-  if (held(VK_RCONTROL)) meta |= 0x1000 | 0x4000;  // META_CTRL_RIGHT_ON
-  if (held(VK_LMENU)) meta |= 0x2 | 0x10;       // META_ALT_ON | META_ALT_LEFT_ON
-  if (held(VK_RMENU)) meta |= 0x2 | 0x20;       // META_ALT_RIGHT_ON
-  return meta;
+// Windows holds the left Ctrl for AltGr: the same instant, just before the right Alt.
+bool is_altgr_control(const MSG& m) {
+  if (m.wParam != VK_CONTROL || (HIWORD(m.lParam) & KF_EXTENDED)) return false;
+  MSG next;
+  return PeekMessageW(&next, m.hwnd, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE) &&
+         (next.message == WM_KEYDOWN || next.message == WM_SYSKEYDOWN) && next.wParam == VK_MENU &&
+         (HIWORD(next.lParam) & KF_EXTENDED) && next.time == m.time;
 }
 
 }  // namespace
@@ -99,8 +92,14 @@ void FrameWindow::set_on_close(std::function<void()> fn) {
 }
 
 void FrameWindow::set_input(FrameInput input) {
-  std::lock_guard<std::mutex> guard(lock_);
-  input_ = std::move(input);
+  std::string overlay;
+  std::function<void(const std::string&)> layout = input.layout;
+  {
+    std::lock_guard<std::mutex> guard(lock_);
+    input_ = std::move(input);
+    overlay = layout_overlay_;
+  }
+  if (layout && !overlay.empty()) layout(overlay);
 }
 
 FrameWindow::FrameInput FrameWindow::input() {
@@ -177,54 +176,86 @@ bool FrameWindow::handle_mouse(UINT msg, WPARAM wp, LPARAM lp) {
   return false;
 }
 
-// The special keys as Android keys (auto-repeat counted), printable
-// characters as text: WM_CHAR gives them as the keyboard layout types them.
-bool FrameWindow::handle_key(UINT msg, WPARAM wp, LPARAM lp) {
-  FrameInput in = input();
-  switch (msg) {
-    case WM_KEYDOWN:
-    case WM_SYSKEYDOWN: {
-      int32_t code = android_key_code(UINT(wp));
-      if (code == 0 || !in.key) return false;
-      bool repeated = (lp & (1 << 30)) != 0;  // the key was already down
-      int32_t& repeat = keys_held_[UINT(wp)];
-      repeat = repeated ? repeat + 1 : 0;
-      in.key(code, true, meta_state(), repeat);
-      return msg == WM_KEYDOWN;  // system keys keep their default handling (Alt+F4...)
-    }
-    case WM_KEYUP:
-    case WM_SYSKEYUP: {
-      int32_t code = android_key_code(UINT(wp));
-      if (code == 0 || !in.key) return false;
-      keys_held_.erase(UINT(wp));
-      in.key(code, false, meta_state(), 0);
-      return msg == WM_KEYUP;
-    }
-    case WM_KILLFOCUS:
-      // Keys held when the window loses the keyboard: released.
-      for (const auto& [vk, repeat] : keys_held_) {
-        if (in.key) in.key(android_key_code(vk), false, 0, 0);
-      }
-      keys_held_.clear();
-      return false;
-    case WM_CHAR: {
-      wchar_t c = wchar_t(wp);
-      if (c >= 0xD800 && c <= 0xDBFF) {
-        high_surrogate_ = c;
-        return true;
-      }
-      std::u16string text;
-      if (c >= 0xDC00 && c <= 0xDFFF) {
-        if (high_surrogate_ != 0) text = {char16_t(high_surrogate_), char16_t(c)};
-      } else if (c >= 0x20 && c != 0x7F) {  // control characters come as keys
-        text = {char16_t(c)};
-      }
-      high_surrogate_ = 0;
-      if (!text.empty() && in.text) in.text(std::move(text));
-      return true;
-    }
+// The keys of the keyboard, whatever they type: their characters are in the key character map that Android has of it.
+bool FrameWindow::handle_key(const MSG& m) {
+  const bool down = m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN;
+  // Alt+F4 and Alt+Space are the window's.
+  if (m.message == WM_SYSKEYDOWN && (HIWORD(m.lParam) & KF_ALTDOWN) && (m.wParam == VK_F4 || m.wParam == VK_SPACE)) return false;
+  if (down && is_altgr_control(m)) {
+    altgr_control_ = true;
+    return true;
   }
-  return false;
+  if (!down && altgr_control_ && m.wParam == VK_CONTROL && !(HIWORD(m.lParam) & KF_EXTENDED)) {
+    altgr_control_ = false;
+    return true;
+  }
+  KeyMessage key;
+  key.virtual_key = UINT(m.wParam);
+  key.scan = ScanCode(HIWORD(m.lParam) & 0xFF);
+  if (key.scan == 0) key.scan = ScanCode(MapVirtualKeyW(key.virtual_key, MAPVK_VK_TO_VSC));  // sent by a program
+  if (HIWORD(m.lParam) & KF_EXTENDED) key.scan |= kExtendedKey;
+  key.down = down;
+  key.repeated = (HIWORD(m.lParam) & KF_REPEAT) != 0;
+  const std::optional<KeyStroke> stroke = keyboard_.translate(key);
+  if (!stroke) return false;
+  if (FrameInput in = input(); in.key) in.key(*stroke, meta_state(altgr_control_));
+  return true;
+}
+
+// WM_CHAR: what an input method or another program types.
+void FrameWindow::handle_character(wchar_t c) {
+  if (c >= 0xD800 && c <= 0xDBFF) {
+    high_surrogate_ = c;
+    return;
+  }
+  std::u16string text;
+  if (c >= 0xDC00 && c <= 0xDFFF) {
+    if (high_surrogate_ != 0) text = {char16_t(high_surrogate_), char16_t(c)};
+  } else if (c >= 0x20 && c != 0x7F) {  // control characters come as keys
+    text = {char16_t(c)};
+  }
+  high_surrogate_ = 0;
+  if (text.empty()) return;
+  if (FrameInput in = input(); in.text) in.text(std::move(text));
+}
+
+void FrameWindow::release_keys() {
+  altgr_control_ = false;
+  FrameInput in = input();
+  for (const KeyStroke& key : keyboard_.release_all()) {
+    if (in.key) in.key(key, 0);
+  }
+}
+
+// What the keys of a layout type, without pressing any (ToUnicodeEx, which leaves the keyboard's state alone: 1 << 2).
+LayoutSource windows_layout(HKL layout) {
+  LayoutSource source;
+  source.virtual_key = [layout](ScanCode scan) { return uint32_t(MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK_EX, layout)); };
+  source.typed = [layout](uint32_t vk, ScanCode scan, unsigned modifiers) {
+    BYTE state[256] = {};
+    if (modifiers & kTypeShift) state[VK_SHIFT] = state[VK_LSHIFT] = 0x80;
+    if (modifiers & kTypeCapsLock) state[VK_CAPITAL] = 1;
+    if (modifiers & kTypeAltGr) state[VK_CONTROL] = state[VK_LCONTROL] = state[VK_MENU] = state[VK_RMENU] = 0x80;
+    wchar_t typed[8] = {};
+    const int n = ToUnicodeEx(vk, scan, state, typed, 8, 1 << 2, layout);
+    TypedCharacters t;
+    t.dead = n < 0;
+    for (int i = 0; i < (n < 0 ? 1 : std::min(n, 8)); i++) t.text.push_back(char16_t(typed[i]));
+    return t;
+  };
+  return source;
+}
+
+void FrameWindow::read_layout(HKL layout) {
+  keyboard_.set_layout(read_keyboard_layout(windows_layout(layout)));
+  std::function<void(const std::string&)> changed;
+  {
+    std::lock_guard<std::mutex> guard(lock_);
+    if (layout_overlay_ == keyboard_.layout().overlay) return;
+    layout_overlay_ = keyboard_.layout().overlay;
+    changed = input_.layout;
+  }
+  if (changed) changed(keyboard_.layout().overlay);
 }
 
 void FrameWindow::present(int32_t width, int32_t height, const uint32_t* rgba) {
@@ -276,6 +307,7 @@ void FrameWindow::run(std::u16string title) {
   int x = work.left + (work_w - w) / 2, y = work.top + std::max(0, (work_h - h) / 2);
   HWND hwnd = CreateWindowExW(0, kClass, text::u16_to_wide(title).c_str(), style, x, y, w, h, nullptr, nullptr,
                               instance, this);
+  read_layout(GetKeyboardLayout(0));
   {
     std::lock_guard<std::mutex> guard(lock_);
     hwnd_ = hwnd;
@@ -287,7 +319,10 @@ void FrameWindow::run(std::u16string title) {
   UpdateWindow(hwnd);
   MSG msg;
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-    TranslateMessage(&msg);
+    if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN || msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP) {
+      if (handle_key(msg)) continue;
+      TranslateMessage(&msg);
+    }
     DispatchMessageW(&msg);
   }
   std::lock_guard<std::mutex> guard(lock_);
@@ -305,8 +340,17 @@ LRESULT CALLBACK FrameWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 LRESULT FrameWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
-  if (handle_mouse(msg, wp, lp) || handle_key(msg, wp, lp)) return 0;
+  if (handle_mouse(msg, wp, lp)) return 0;
   switch (msg) {
+    case WM_CHAR:
+      handle_character(wchar_t(wp));
+      return 0;
+    case WM_KILLFOCUS:
+      release_keys();
+      break;
+    case WM_INPUTLANGCHANGE:
+      read_layout(reinterpret_cast<HKL>(lp));
+      break;
     case kFrameMsg:
       InvalidateRect(hwnd_, nullptr, FALSE);
       return 0;

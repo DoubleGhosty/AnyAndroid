@@ -1,0 +1,25 @@
+# A few keys of a French keyboard (AZERTY), as input/pc_keyboard.cpp writes the layout of Windows.
+type OVERLAY
+key 2 {
+    label: '\u00c9'
+    base: '\u00e9'
+    shift: '\u0032'
+    capslock: '\u0032'
+    shift+capslock: '\u00e9'
+    ralt: '\u0303'
+}
+key E {
+    label: '\u0045'
+    base: '\u0065'
+    shift: '\u0045'
+    capslock: '\u0045'
+    shift+capslock: '\u0065'
+    ralt: '\u20ac'
+}
+key LEFT_BRACKET {
+    label: '\u005e'
+    base: '\u0302'
+    shift: '\u0308'
+    capslock: '\u0308'
+    shift+capslock: '\u0302'
+}
