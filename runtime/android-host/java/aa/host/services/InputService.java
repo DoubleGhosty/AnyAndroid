@@ -18,6 +18,9 @@ public final class InputService extends IInputManager.Stub {
   /** The PC's keyboard (bridge.h, kHostKeyboard). */
   private static final int HOST_KEYBOARD = 2;
 
+  /** The phone's touchscreen (bridge.h, kTouchscreen): the left button of the mouse, and the fingers on the PC's. */
+  private static final int TOUCHSCREEN = 1;
+
   /** The PC's mouse (bridge.h, kHostMouse). */
   private static final int HOST_MOUSE = 3;
 
@@ -123,6 +126,21 @@ public final class InputService extends IInputManager.Stub {
       }
       return hostKeyboard;
     }
+    if (deviceId == TOUCHSCREEN) {
+      int touch = InputDevice.SOURCE_TOUCHSCREEN;
+      return new InputDevice.Builder()
+          .setId(TOUCHSCREEN)
+          .setName("Touchscreen")
+          .setDescriptor("touchscreen")
+          .setSources(touch)
+          .setKeyCharacterMap(KeyCharacterMap.obtainEmptyMap(TOUCHSCREEN))
+          // TouchInputMapper.populateDeviceInfo: AXIS_X, AXIS_Y, AXIS_PRESSURE, AXIS_SIZE
+          .addMotionRange(0, touch, 0, DisplayService.width() - 1, 0, 0, 0)
+          .addMotionRange(1, touch, 0, DisplayService.height() - 1, 0, 0, 0)
+          .addMotionRange(2, touch, 0, 1, 0, 0, 0)
+          .addMotionRange(3, touch, 0, 1, 0, 0, 0)
+          .build();
+    }
     if (deviceId == HOST_MOUSE && nativeHasHostMouse()) {
       if (hostMouse == null) {
         int mouse = InputDevice.SOURCE_MOUSE;
@@ -162,7 +180,8 @@ public final class InputService extends IInputManager.Stub {
 
   @Override
   public int[] getInputDeviceIds() {
-    java.util.stream.IntStream.Builder ids = java.util.stream.IntStream.builder().add(KeyCharacterMap.VIRTUAL_KEYBOARD);
+    java.util.stream.IntStream.Builder ids = java.util.stream.IntStream.builder().add(KeyCharacterMap.VIRTUAL_KEYBOARD)
+        .add(TOUCHSCREEN);
     if (nativeHasHostKeyboard()) ids.add(HOST_KEYBOARD);
     if (nativeHasHostMouse()) ids.add(HOST_MOUSE);
     return ids.build().toArray();

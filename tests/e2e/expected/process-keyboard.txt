@@ -8,6 +8,7 @@ cycle : MainActivity.onResume
 activité au premier plan
 clavier : configuration : clavier 2, caché 1
 clavier : appareil -1 : Virtual, sources 0x101, type 2, virtuel true, externe false
+clavier : appareil 1 : Touchscreen, sources 0x1002, type 0, virtuel false, externe false
 clavier : appareil 2 : PC Keyboard, sources 0x101, type 2, virtuel false, externe true
 clavier : appui KEYCODE_A, « a », méta 0x0, appareil 2
 clavier : texte « a »
@@ -56,6 +57,7 @@ clavier : texte « aAéê€w »
 clavier : relâchement KEYCODE_W, « w », méta 0x0, appareil 2
 clavier : onInputDeviceChanged 2
 clavier : appareil -1 : Virtual, sources 0x101, type 2, virtuel true, externe false
+clavier : appareil 1 : Touchscreen, sources 0x1002, type 0, virtuel false, externe false
 clavier : appareil 2 : PC Keyboard, sources 0x101, type 2, virtuel false, externe true
 clavier : appui KEYCODE_Q, « й », méta 0x0, appareil 2
 clavier : texte « aAéê€wй »

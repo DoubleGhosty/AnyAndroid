@@ -71,9 +71,6 @@ using Type = InputEventInfo::Type;
 constexpr int64_t kKeyWaitingForEventsTimeout = 500'000'000;  // ns
 
 constexpr int32_t kVirtualKeyboard = -1;  // KeyCharacterMap.VIRTUAL_KEYBOARD
-// Touches and mouse events: the input service declares no such device; the
-// shell's `input` command then sends them from device 0.
-constexpr int32_t kPointerDevice = 0;
 constexpr uint8_t kClassificationPinch = 5;  // MotionEvent.CLASSIFICATION_PINCH
 constexpr float kPinchSeparation = 200;      // INITIAL_PINCH_SEPARATION_PX
 constexpr int32_t kDefaultDisplay = 0;   // Display.DEFAULT_DISPLAY
@@ -682,7 +679,7 @@ std::shared_ptr<MotionEvent> make_motion(const Entry& e, int32_t action, const I
   float cursor_x = mouse ? e.info.x : kInvalidCursorPosition;
   float cursor_y = mouse ? e.info.y : kInvalidCursorPosition;
   auto m = std::make_shared<MotionEvent>();
-  m->initialize(next_input_event_id(), mouse ? kHostMouse : kPointerDevice, mouse ? kSourceMouse : kSourceTouchscreen,
+  m->initialize(next_input_event_id(), mouse ? kHostMouse : kTouchscreen, mouse ? kSourceMouse : kSourceTouchscreen,
                 kDefaultDisplay, MotionEvent::Hmac{}, action, e.info.action_button, 0, 0, e.info.meta_state,
                 e.info.buttons, pinch ? kClassificationPinch : 0, transform, 1.0f, 1.0f, cursor_x, cursor_y, raw, e.down_time, e.event_time,
                 fingers.size(), props.data(), coords.data());

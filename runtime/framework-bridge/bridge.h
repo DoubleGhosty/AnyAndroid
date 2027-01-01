@@ -255,6 +255,8 @@ struct TouchPointer {
   bool operator==(const TouchPointer&) const = default;
 };
 void inject_fingers(int32_t action, std::vector<TouchPointer> fingers);
+// The phone's touchscreen (an InputDevice), whose fingers are the left button and those on the PC's.
+constexpr int32_t kTouchscreen = 1;
 // The PC's mouse (kHostMouse, SOURCE_MOUSE) at a point with MotionEvent.BUTTON_* held: the events of CursorInputMapper,
 // hover without a button, else ACTION_DOWN, BUTTON_PRESS, MOVE, BUTTON_RELEASE and UP.
 constexpr int32_t kHostMouse = 3;
@@ -276,7 +278,7 @@ void inject_key(int32_t key_code, bool down, int32_t meta_state = 0, int32_t rep
 // `overlay`, the .kcm overlay of its layout ("type OVERLAY", KEYCODE_ labels). Given before the runtime starts, the
 // device has such a keyboard (Configuration.keyboard); given again when the layout changes, as Android does when the
 // user chooses another one.
-constexpr int32_t kHostKeyboard = 2;  // the first id InputReader gives
+constexpr int32_t kHostKeyboard = 2;
 void set_host_keyboard(std::string overlay);
 // A key of it: the same, with Linux's code of the key (KeyEvent.getScanCode).
 void inject_host_key(int32_t key_code, int32_t scan_code, bool down, int32_t meta_state, int32_t repeat = 0);

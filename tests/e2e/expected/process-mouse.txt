@@ -7,6 +7,7 @@ cycle : MainActivity.onStart
 cycle : MainActivity.onResume
 activité au premier plan
 souris : appareil -1 : Virtual, sources 0x101, axes 0
+souris : appareil 1 : Touchscreen, sources 0x1002, axes 4
 souris : appareil 3 : PC Mouse, sources 0x2002, axes 5
 souris : HOVER_ENTER en 300,153, boutons 0, outil 3, source 0x2002, appareil PC Mouse, classe 0
 souris : HOVER_MOVE en 400,153, boutons 0, outil 3, source 0x2002, appareil PC Mouse, classe 0
@@ -31,11 +32,11 @@ souris : HOVER_MOVE en 400,153, boutons 0, outil 3, source 0x2002, appareil PC M
 souris : SCROLL en 400,153, boutons 0, molette -1.0 et 0.0, outil 3, source 0x2002, appareil PC Mouse, classe 0
 souris : HOVER_MOVE en 400,153, boutons 0, outil 3, source 0x2002, appareil PC Mouse, classe 0
 souris : SCROLL en 400,153, boutons 0, molette 0.0 et 2.0, outil 3, source 0x2002, appareil PC Mouse, classe 0
-souris : DOWN en 290,253, boutons 0, outil 1, source 0x1002, appareil aucun, classe 0
-souris : POINTER_DOWN (1) en 290,253 et 790,253, boutons 0, outil 1, source 0x1002, appareil aucun, classe 0
-souris : POINTER_UP (1) en 40,253 et 1040,253, boutons 0, outil 1, source 0x1002, appareil aucun, classe 0
+souris : DOWN en 290,253, boutons 0, outil 1, source 0x1002, appareil Touchscreen, classe 0
+souris : POINTER_DOWN (1) en 290,253 et 790,253, boutons 0, outil 1, source 0x1002, appareil Touchscreen, classe 0
+souris : POINTER_UP (1) en 40,253 et 1040,253, boutons 0, outil 1, source 0x1002, appareil Touchscreen, classe 0
 souris : échelle 1.8
-souris : UP en 40,253, boutons 0, outil 1, source 0x1002, appareil aucun, classe 0
+souris : UP en 40,253, boutons 0, outil 1, source 0x1002, appareil Touchscreen, classe 0
 souris : HOVER_EXIT en 540,253, boutons 0, outil 3, source 0x2002, appareil PC Mouse, classe 0
 souris : DOWN en 440,253, boutons 0, outil 1, source 0x2002, appareil PC Mouse, classe 5
 souris : POINTER_DOWN (1) en 440,253 et 640,253, boutons 0, outil 1, source 0x2002, appareil PC Mouse, classe 5
