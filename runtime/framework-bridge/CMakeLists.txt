@@ -145,6 +145,7 @@ add_library(aa_bridge STATIC
   host_camera_windows.cpp
   host_location.cpp
   host_location_windows.cpp
+  host_sensors.cpp
   host_sensors_windows.cpp
   host_network.cpp
   libcore_nio.cpp

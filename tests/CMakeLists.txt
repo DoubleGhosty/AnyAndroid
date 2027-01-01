@@ -44,6 +44,7 @@ add_executable(aa_unit_tests
   unit/test_camera_pictures.cpp
   unit/test_host_camera.cpp
   unit/test_host_location.cpp
+  unit/test_host_sensors.cpp
   unit/test_host_network.cpp
   unit/test_image_animation.cpp
   unit/test_mediandk.cpp
@@ -71,13 +72,13 @@ if(AA_ARM64)
   target_link_libraries(aa_unit_tests PRIVATE aa_arm64)
 endif()
 add_test(NAME unit COMMAND aa_unit_tests)
-# No test opens the host's microphone (audio_capture.h) or webcam (host_camera.h), nor reads its position (host_location.h); run_check.cmake says the
-# same to the others.
-set_tests_properties(unit PROPERTIES ENVIRONMENT "AA_HOST_MICROPHONE=none;AA_HOST_LOCATION=none;AA_HOST_CAMERA=none")
+# No test opens the host's microphone (audio_capture.h) or webcam (host_camera.h), nor reads its position
+# (host_location.h) or its sensors (host_sensors.h); run_check.cmake says the same to the others.
+set_tests_properties(unit PROPERTIES ENVIRONMENT "AA_HOST_MICROPHONE=none;AA_HOST_LOCATION=none;AA_HOST_CAMERA=none;AA_HOST_SENSORS=none")
 # The same pictures on a processor without AVX2, and by libvpx's C code alone (vpx_ports/x86.h: MMX to SSE4.1, nothing).
 foreach(caps 0x3f 0)
   add_test(NAME unit-video-${caps} COMMAND aa_unit_tests media_video)
-  set_tests_properties(unit-video-${caps} PROPERTIES ENVIRONMENT "AA_HOST_MICROPHONE=none;AA_HOST_LOCATION=none;AA_HOST_CAMERA=none;VPX_SIMD_CAPS=${caps}")
+  set_tests_properties(unit-video-${caps} PROPERTIES ENVIRONMENT "AA_HOST_MICROPHONE=none;AA_HOST_LOCATION=none;AA_HOST_CAMERA=none;AA_HOST_SENSORS=none;VPX_SIMD_CAPS=${caps}")
 endforeach()
 # Every HandleTable has its own kind tag (framework-bridge/handles.h).
 add_test(NAME handle-kinds COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
@@ -1115,6 +1116,15 @@ if(AA_LIBCORE_DIR)
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.LocationMockProbe)
       set_tests_properties(e2e-process-location-mock PROPERTIES ENVIRONMENT "AA_HOST_LOCATION=none")
+      # G5: the sensors, always made up (AA_HOST_SENSORS, never the PC's own): SensorManager with an accelerometer and a light
+      # that changes, at 200 Hz at most, silent behind the home screen; then on a device without any.
+      aa_e2e(process-sensors CODE 0 GOLDEN process-sensors.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.SensorsProbe)
+      set_tests_properties(e2e-process-sensors PROPERTIES ENVIRONMENT "AA_HOST_SENSORS=accelerometer=0.5,0,9.75 light=250@1500:40")
+      aa_e2e(process-sensors-none CODE 0 GOLDEN process-sensors-none.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.SensorsProbe)
       # G5: the camera, always one made up (AA_HOST_CAMERA, never the PC's webcam). CameraManager on a device without one.
       aa_e2e(process-camera-none CODE 0 GOLDEN process-camera-none.txt UNORDERED "(cycle : |activité au|tâche passée)"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

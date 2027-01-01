@@ -1,0 +1,13 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+capteurs : liste : 0
+capteurs : fonctions : aucune
+capteurs : par défaut : gyroscope null, mouvement null
+capteurs : sans l'un des deux : écoute false
+boucle principale quittée

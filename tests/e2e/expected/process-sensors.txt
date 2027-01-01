@@ -1,0 +1,30 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+capteurs : liste : 2
+capteurs : 1 android.sensor.accelerometer, « Simulated accelerometer », de 5000 à 1000000 µs, mode 0, portée 78.4532
+capteurs : 5 android.sensor.light, « Simulated light », de 0 à 1000000 µs, mode 1, portée 100000.0
+capteurs : fonctions : accelerometer light
+capteurs : par défaut : gyroscope null, mouvement null
+capteurs : accéléromètre : écoute true, true
+capteurs :   [0.5, 0.0, 9.75], précision 3, dans l'ordre true
+capteurs :   au plus vite : 200 Hz au plus
+capteurs : lumière : écoute true, true
+capteurs :   [250.0] puis [40.0]
+capteurs :   puis rien true
+capteurs :   vidage true, fini true
+cycle : MainActivity.onPause
+cycle : MainActivity.onStop
+tâche passée en arrière-plan
+capteurs : derrière l'écran d'accueil : silence true, vidage false
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+capteurs : revenue : true, la lumière redite true [40.0]
+capteurs : plus d'écoute : silence true
+boucle principale quittée

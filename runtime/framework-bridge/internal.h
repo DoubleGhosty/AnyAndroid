@@ -20,6 +20,10 @@ namespace aa::res {
 struct ResConfig;
 }
 
+namespace aa::bridge::sensors {
+struct Limits;  // host_sensors.h
+}
+
 namespace aa::bridge {
 
 struct HardwareBuffer;  // hardware_buffer.h
@@ -438,8 +442,10 @@ void register_framework_debug(rt::NativeRegistry& r);
 void register_framework_jar(rt::NativeRegistry& r);
 // android.drm.DrmManagerClient without DRM engine (framework_drm.cpp).
 void register_framework_drm(rt::NativeRegistry& r);
-// SystemSensorManager on a device without sensors (framework_sensors.cpp).
+// SystemSensorManager on the sensors of the host (framework_sensors.cpp).
 void register_framework_sensors(rt::NativeRegistry& r);
+// What SensorService allows `package`, of this process; from then on, it also says when the process is out of sight.
+sensors::Limits sensor_limits(rt::Runtime& rt, const std::string& package);
 // MotionEvent (framework_motion_event.cpp), registered by register_framework_natives.
 void register_framework_motion_event(rt::NativeRegistry& r);
 class MotionEvent;

@@ -35,6 +35,10 @@ public final class SystemFeatures {
       names.add("android.hardware.location.gps");
       names.add("android.hardware.location.network");
     }
+    for (int type : aa.host.SensorAccess.types()) {
+      String sensor = type == 1 ? "accelerometer" : type == 2 ? "compass" : type == 4 ? "gyroscope" : type == 5 ? "light" : null;
+      if (sensor != null) names.add("android.hardware.sensor." + sensor);
+    }
     if (aa.host.webkit.WebViewHost.available()) names.add("android.software.webview");
     return Collections.unmodifiableList(names);
   }
