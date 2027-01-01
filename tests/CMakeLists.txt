@@ -1126,6 +1126,13 @@ if(AA_LIBCORE_DIR)
       aa_e2e(process-sensors-none CODE 0 GOLDEN process-sensors-none.txt UNORDERED "(cycle : |activité au|tâche passée)"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.SensorsProbe)
+      # No vibrator: none is announced, to vibrate has no effect; refused, as on a phone, without the permission VIBRATE.
+      aa_e2e(process-vibrator CODE 0 GOLDEN process-vibrator.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.VibratorProbe)
+      aa_e2e(process-vibrator-refused CODE 0 GOLDEN process-vibrator-refused.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --probe aa.host.VibratorProbe)
       # G5: the camera, always one made up (AA_HOST_CAMERA, never the PC's webcam). CameraManager on a device without one.
       aa_e2e(process-camera-none CODE 0 GOLDEN process-camera-none.txt UNORDERED "(cycle : |activité au|tâche passée)"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

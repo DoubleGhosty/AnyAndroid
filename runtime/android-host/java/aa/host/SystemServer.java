@@ -76,6 +76,7 @@ public final class SystemServer {
     ServiceManager.addService("media.audio_policy", new aa.host.services.AudioPolicyService(packages, appOps, checker, audio));
     ServiceManager.addService("media.camera", new aa.host.services.CameraService(packages, appOps, checker));
     ServiceManager.addService(aa.host.SensorAccess.SERVICE, new aa.host.services.SensorService(packages));
+    ServiceManager.addService("vibrator_manager", new aa.host.services.VibratorManagerService(packages));
     ServiceManager.addService("content", new ContentService(packages));
     NotificationService notifications = new NotificationService(packages);
     ServiceManager.addService("notification", notifications);

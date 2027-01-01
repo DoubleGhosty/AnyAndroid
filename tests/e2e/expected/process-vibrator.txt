@@ -1,0 +1,16 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+vibreur : services : true true, true
+vibreur : hasVibrator false, amplitude false, vibreurs 0, par défaut false
+vibreur : vibrate : accepté, accepté, accepté, en millisecondes accepté, ensemble accepté
+vibreur : cancel : accepté, accepté
+vibreur : retour haptique : accepté
+vibreur :   false
+vibreur : isVibrating : accepté
+boucle principale quittée
