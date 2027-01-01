@@ -38,8 +38,6 @@ cycle : NextActivity.onResume
 tâches : 1 .NextActivity (2) 3 .SoloActivity (1) 2 .NextActivity (2)
 activité au premier plan
 cycle : NextActivity.onPause
-cycle : SoloActivity.onStop
-cycle : SoloActivity.onStart
 cycle : SoloActivity.onResume
 SoloActivity revient : tâche 3
 activité au premier plan

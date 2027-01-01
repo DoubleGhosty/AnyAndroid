@@ -46,8 +46,9 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   public static final int STATE_STARTED = 1;
   public static final int STATE_RESUMED = 2;
   public static final int STATE_PAUSED = 3;
-  public static final int STATE_STOPPED = 4;
-  public static final int STATE_DESTROYED = 5;
+  public static final int STATE_STOPPING = 4;  // the stop is asked for; the activity has not reported it yet
+  public static final int STATE_STOPPED = 5;
+  public static final int STATE_DESTROYED = 6;
 
   public static final class ActivityRecord {
     public final IBinder token;
@@ -666,7 +667,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       return;
     }
     stack.remove(rec);
-    if (rec.state != STATE_STOPPED) stopActivity(rec);
+    if (rec.state < STATE_STOPPING) stopActivity(rec);
     destroyActivity(rec);
   }
 
@@ -792,8 +793,9 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       // the activities under it are not stopped (they only stop once another one is visible).
       // Those above the topmost activity that occludes its parent stay visible, paused
       // (TaskFragment.getVisibility: a translucent or floating activity lets the one under it show).
-      // The resumed activity is on top: when it occludes, every other one is hidden.
-      boolean covered = rec != null && occludesParent(rec);
+      // Those above the resumed one are not hidden by it: brought to the front since (its report comes
+      // after the startActivity of its onResume), the top one waits for its pause to resume.
+      boolean covered = false;
       for (ActivityRecord r : rec != null && rec.finishing ? new ArrayDeque<ActivityRecord>() : stack) {
         boolean hidden = covered;
         if (!r.finishing && occludesParent(r)) covered = true;
@@ -829,6 +831,11 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     boolean movedToBack;
     synchronized (this) {
       ActivityRecord rec = activities.get(token);
+      // ActivityRecord.activityStopped: resumed again since the stop was asked for, it is not stopped.
+      if (rec != null && rec.state != STATE_STOPPING) {
+        System.err.println("I/ActivityTaskManager: Activity reported stop, but no longer stopping: " + rec.info.name);
+        return;
+      }
       if (rec != null) {
         rec.moveTo(STATE_STOPPED);
         if (persistentState != null) rec.persistentState = persistentState;
@@ -1057,7 +1064,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       java.util.List<ActivityRecord> crashed = new java.util.ArrayList<>();
       for (ActivityRecord r : service.stack) {
         if (r.finishing) continue;
-        if (crashed.isEmpty() ? !ranIn(r, key) : r.state == STATE_INITIALIZING || r.state >= STATE_STOPPED) break;
+        if (crashed.isEmpty() ? !ranIn(r, key) : r.state == STATE_INITIALIZING || r.state >= STATE_STOPPING) break;
         crashed.add(r);
         if (crashed.size() == 2) break;
       }
@@ -1236,6 +1243,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   private void stopActivity(ActivityRecord rec) {
     Object thread = threadOf(rec);
     if (thread == null) return;
+    rec.moveTo(STATE_STOPPING);  // stopIfPossible
     // Hidden: it enters again when it is next made visible (ActivityRecord.setVisibility).
     rec.enteringAnimation = true;
     try {

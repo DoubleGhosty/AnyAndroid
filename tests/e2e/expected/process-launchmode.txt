@@ -35,9 +35,9 @@ cycle : TaskActivity.onStart
 cycle : TaskActivity.onResume
 activité au premier plan
 cycle : TaskActivity.onPause
-MainActivity reçoit l'intention 6
 cycle : PlainActivity.onStop
 cycle : PlainActivity.onDestroy
+MainActivity reçoit l'intention 6
 cycle : MainActivity.onStart
 cycle : MainActivity.onResume
 activité au premier plan
