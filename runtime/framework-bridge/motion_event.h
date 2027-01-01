@@ -26,6 +26,7 @@ enum : int32_t {
   kAxisX = 0,
   kAxisY = 1,
   kAxisPressure = 2,
+  kAxisGesturePinchScaleFactor = 52,
   kAxisSize = 3,
   kAxisTouchMajor = 4,
   kAxisTouchMinor = 5,

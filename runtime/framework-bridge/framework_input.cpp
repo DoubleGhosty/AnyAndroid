@@ -152,6 +152,9 @@ std::shared_ptr<const KeyCharacterMap> load_base_map(Runtime& rt, const std::str
 constexpr char kGenericKeyboardMap[] = "/system/usr/keychars/Generic.kcm";
 std::mutex host_keyboard_lock;
 std::optional<std::string> host_keyboard_overlay;
+// The PC's mouse: what shows its pointer's shape (bridge::set_host_mouse), none without a mouse.
+std::mutex host_mouse_lock;
+std::function<void(int32_t)> host_mouse_icon;
 
 // EventHub::loadKeyMap and KeyCharacterMap::combine: the map of a full keyboard with its layout over it.
 std::shared_ptr<const KeyCharacterMap> host_keyboard_map(Runtime& rt, const std::string& overlay) {
@@ -318,6 +321,19 @@ void register_key_character_map(rt::NativeRegistry& r) {
     std::lock_guard<std::mutex> guard(host_keyboard_lock);
     return rt::ret_bool(host_keyboard_overlay.has_value());
   });
+  r.bind("Laa/host/services/InputService;", "nativeHasHostMouse", "()Z", [](Runtime&, NativeArgs&) -> uint64_t {
+    std::lock_guard<std::mutex> guard(host_mouse_lock);
+    return rt::ret_bool(host_mouse_icon != nullptr);
+  });
+  r.bind("Laa/host/services/InputService;", "nativeSetPointerIcon", "(I)V", [](Runtime&, NativeArgs& a) -> uint64_t {
+    std::function<void(int32_t)> show;
+    {
+      std::lock_guard<std::mutex> guard(host_mouse_lock);
+      show = host_mouse_icon;
+    }
+    if (show) show(a.i32(0));
+    return 0;
+  });
   r.bind("Laa/host/services/InputService;", "nativeHostKeyboardMap", "(I)Landroid/view/KeyCharacterMap;",
          [](Runtime& rt, NativeArgs& a) -> uint64_t {
            std::string overlay;
@@ -355,6 +371,11 @@ bool keep_host_keyboard(std::string overlay) {
   const bool changed = host_keyboard_overlay && *host_keyboard_overlay != overlay;
   host_keyboard_overlay = std::move(overlay);
   return changed;
+}
+
+void set_host_mouse(std::function<void(int32_t type)> icon) {
+  std::lock_guard<std::mutex> guard(host_mouse_lock);
+  host_mouse_icon = std::move(icon);
 }
 
 void host_keyboard_changed(Runtime& rt) {

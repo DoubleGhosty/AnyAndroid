@@ -3,12 +3,13 @@ package aa.host.services;
 import android.hardware.input.IInputManager;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
+import android.view.PointerIcon;
 
 /**
  * The "input" service (ADR-006 J8): the input devices of the emulated phone, as system_server's
  * InputReader reports them: the virtual keyboard (id -1, always present on Android), with the key
  * character map {@code Virtual.kcm} of the system image, and the PC's keyboard when the host gives
- * one, with {@code Generic.kcm} and the layout of Windows. The window's mouse and its keys reach the
+ * one, with {@code Generic.kcm} and the layout of Windows, and its mouse. What they do reaches the
  * application through its InputChannel.
  */
 public final class InputService extends IInputManager.Stub {
@@ -17,10 +18,14 @@ public final class InputService extends IInputManager.Stub {
   /** The PC's keyboard (bridge.h, kHostKeyboard). */
   private static final int HOST_KEYBOARD = 2;
 
+  /** The PC's mouse (bridge.h, kHostMouse). */
+  private static final int HOST_MOUSE = 3;
+
   private static InputService instance;
 
   private InputDevice virtualKeyboard;
   private InputDevice hostKeyboard;
+  private InputDevice hostMouse;
   /** EventHub and InputReader: another one each time the device changes. */
   private int generation = 1;
 
@@ -80,7 +85,13 @@ public final class InputService extends IInputManager.Stub {
     int[] devices;
     synchronized (service) {
       service.hostKeyboard = null;
-      devices = new int[] {KeyCharacterMap.VIRTUAL_KEYBOARD, 0, HOST_KEYBOARD, ++service.generation};
+      ++service.generation;
+      int[] ids = service.getInputDeviceIds();
+      devices = new int[ids.length * 2];
+      for (int i = 0; i < ids.length; i++) {
+        devices[i * 2] = ids[i];
+        devices[i * 2 + 1] = ids[i] == HOST_KEYBOARD ? service.generation : 0;
+      }
       listeners = new java.util.ArrayList<>(service.devicesListeners.values());
     }
     for (android.hardware.input.IInputDevicesChangedListener listener : listeners) {
@@ -112,6 +123,26 @@ public final class InputService extends IInputManager.Stub {
       }
       return hostKeyboard;
     }
+    if (deviceId == HOST_MOUSE && nativeHasHostMouse()) {
+      if (hostMouse == null) {
+        int mouse = InputDevice.SOURCE_MOUSE;
+        hostMouse = new InputDevice.Builder()
+            .setId(HOST_MOUSE)
+            .setName("PC Mouse")
+            .setDescriptor("pc-mouse")
+            .setExternal(true)
+            .setSources(mouse)
+            .setKeyCharacterMap(KeyCharacterMap.obtainEmptyMap(HOST_MOUSE))  // what writeToParcel asks for
+            // CursorInputMapper.populateDeviceInfo: AXIS_X, AXIS_Y, AXIS_PRESSURE, AXIS_VSCROLL, AXIS_HSCROLL
+            .addMotionRange(0, mouse, 0, DisplayService.width() - 1, 0, 0, 0)
+            .addMotionRange(1, mouse, 0, DisplayService.height() - 1, 0, 0, 0)
+            .addMotionRange(2, mouse, 0, 1, 0, 0, 0)
+            .addMotionRange(9, mouse, -1, 1, 0, 0, 0)
+            .addMotionRange(10, mouse, -1, 1, 0, 0, 0)
+            .build();
+      }
+      return hostMouse;
+    }
     if (deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD) {
       return null;
     }
@@ -131,8 +162,28 @@ public final class InputService extends IInputManager.Stub {
 
   @Override
   public int[] getInputDeviceIds() {
-    return nativeHasHostKeyboard() ? new int[] {KeyCharacterMap.VIRTUAL_KEYBOARD, HOST_KEYBOARD}
-        : new int[] {KeyCharacterMap.VIRTUAL_KEYBOARD};
+    java.util.stream.IntStream.Builder ids = java.util.stream.IntStream.builder().add(KeyCharacterMap.VIRTUAL_KEYBOARD);
+    if (nativeHasHostKeyboard()) ids.add(HOST_KEYBOARD);
+    if (nativeHasHostMouse()) ids.add(HOST_MOUSE);
+    return ids.build().toArray();
+  }
+
+  /** Whether the PC's mouse is a device of the phone: with a window, or an input script that moves it. */
+  private static native boolean nativeHasHostMouse();
+
+  /** The shape of the PC's pointer over the window under it. */
+  private static native void nativeSetPointerIcon(int type);
+
+  /**
+   * InputManagerService.setPointerIcon: the window under the mouse chose a shape. The shapes of Android
+   * become those of Windows; a picture of the application's (TYPE_CUSTOM) stays an arrow.
+   */
+  @Override
+  public boolean setPointerIcon(PointerIcon icon, int displayId, int deviceId, int pointerId, android.os.IBinder inputToken) {
+    java.util.Objects.requireNonNull(icon);
+    if (deviceId != HOST_MOUSE || !nativeHasHostMouse()) return false;
+    nativeSetPointerIcon(icon.getType());
+    return true;
   }
 
   /** InputManager.SWITCH_STATE_OFF: a phone, not a tablet folded over its keyboard. */

@@ -3,6 +3,9 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <optional>
+#include <utility>
 
 #include "common/text.h"
 #include "windows/windowing/letterbox.h"
@@ -14,6 +17,9 @@ namespace {
 
 constexpr UINT kFrameMsg = WM_APP + 1;   // a new frame: repaint
 constexpr UINT kCloseMsg = WM_APP + 2;   // the owner goes away: destroy the window
+constexpr UINT kPointerIconMsg = WM_APP + 3;  // another shape for the pointer
+constexpr UINT_PTR kPinchTimer = 1;
+constexpr UINT kPinchEndMs = 250;  // without the wheel: the fingers are lifted
 constexpr wchar_t kClass[] = L"AnyAndroidScreen";
 
 using SetDpiContextFn = BOOL(WINAPI*)(HANDLE);
@@ -117,17 +123,46 @@ RECT FrameWindow::image_rect(int32_t* width, int32_t* height) {
   return fit(client, *width, *height);
 }
 
+// The mouse is over the image: Windows will say when it leaves the window.
+void FrameWindow::enter_mouse() {
+  if (hovering_) return;
+  hovering_ = true;
+  TRACKMOUSEEVENT track{};
+  track.cbSize = sizeof track;
+  track.dwFlags = TME_LEAVE;
+  track.hwndTrack = hwnd_;
+  TrackMouseEvent(&track);
+}
+
+void FrameWindow::leave_mouse(const FrameInput& in) {
+  end_pinch(in);
+  if (!hovering_) return;
+  hovering_ = false;
+  if (in.mouse_leave) in.mouse_leave();
+}
+
+void FrameWindow::end_pinch(const FrameInput& in) {
+  if (!pinching_) return;
+  pinching_ = false;
+  KillTimer(hwnd_, kPinchTimer);
+  if (in.pinch) in.pinch(0, 0, 0, 0);
+}
+
 // The left button is a finger on the image (captured while it is down, so
-// that a drag out of the window keeps the gesture); the wheel scrolls at the
-// pointer. Presses in the bands around the image are ignored.
+// that a drag out of the window keeps the gesture); the other buttons, the hover and the wheel are those of a mouse.
+// Presses in the bands around the image are ignored.
 bool FrameWindow::handle_mouse(UINT msg, WPARAM wp, LPARAM lp) {
   FrameInput in = input();
   int32_t w = 0, h = 0;
   RECT image = image_rect(&w, &h);
+  const auto button = [msg] {
+    return msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP ? 2 : 4;  // BUTTON_SECONDARY, BUTTON_TERTIARY
+  };
   switch (msg) {
     case WM_LBUTTONDOWN: {
       auto p = window_to_image(box_of(image), w, h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-      if (!p || !in.touch) return true;
+      if (!p || !in.touch || mouse_buttons_ != 0) return true;
+      leave_mouse(in);
       SetCapture(hwnd_);
       finger_down_ = true;
       finger_x_ = p->x;
@@ -135,15 +170,68 @@ bool FrameWindow::handle_mouse(UINT msg, WPARAM wp, LPARAM lp) {
       in.touch(0, p->x, p->y);
       return true;
     }
-    case WM_MOUSEMOVE: {
-      if (!finger_down_ || !in.touch) return true;
-      ImagePoint p = window_to_image_clamped(box_of(image), w, h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-      if (p.x == finger_x_ && p.y == finger_y_) return true;
-      finger_x_ = p.x;
-      finger_y_ = p.y;
-      in.touch(2, p.x, p.y);
+    case WM_RBUTTONDOWN:
+    case WM_MBUTTONDOWN: {
+      auto p = window_to_image(box_of(image), w, h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+      if (!p || !in.mouse || finger_down_) return true;
+      end_pinch(in);
+      if (mouse_buttons_ == 0) SetCapture(hwnd_);
+      mouse_buttons_ |= button();
+      enter_mouse();
+      in.mouse(p->x, p->y, mouse_buttons_, meta_state(altgr_control_));
       return true;
     }
+    case WM_RBUTTONUP:
+    case WM_MBUTTONUP: {
+      if (!(mouse_buttons_ & button())) return true;
+      ImagePoint p = window_to_image_clamped(box_of(image), w, h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+      mouse_buttons_ &= ~button();
+      if (mouse_buttons_ == 0) ReleaseCapture();
+      if (in.mouse) in.mouse(p.x, p.y, mouse_buttons_, meta_state(altgr_control_));
+      return true;
+    }
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONUP: {  // synthesizeButtonKeys
+      KeyStroke key;
+      key.key_code = GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? 4 : 125;  // KEYCODE_BACK, KEYCODE_FORWARD
+      key.down = msg == WM_XBUTTONDOWN;
+      if (in.key) in.key(key, meta_state(altgr_control_));
+      return true;
+    }
+    case WM_MOUSEMOVE: {
+      if (finger_down_) {
+        ImagePoint p = window_to_image_clamped(box_of(image), w, h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        if (!in.touch || (p.x == finger_x_ && p.y == finger_y_)) return true;
+        finger_x_ = p.x;
+        finger_y_ = p.y;
+        in.touch(2, p.x, p.y);
+        return true;
+      }
+      if (!in.mouse || fingers_.any()) return true;
+      const POINT at{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+      // A hand on the wheel or the touchpad shakes the mouse a little.
+      if (pinching_ && std::abs(at.x - pinch_at_.x) <= GetSystemMetrics(SM_CXDRAG) &&
+          std::abs(at.y - pinch_at_.y) <= GetSystemMetrics(SM_CYDRAG)) {
+        return true;
+      }
+      end_pinch(in);
+      if (mouse_buttons_ != 0) {
+        ImagePoint p = window_to_image_clamped(box_of(image), w, h, at.x, at.y);
+        in.mouse(p.x, p.y, mouse_buttons_, meta_state(altgr_control_));
+        return true;
+      }
+      auto p = window_to_image(box_of(image), w, h, at.x, at.y);
+      if (!p) {
+        leave_mouse(in);
+        return true;
+      }
+      enter_mouse();
+      in.mouse(p->x, p->y, 0, meta_state(altgr_control_));
+      return true;
+    }
+    case WM_MOUSELEAVE:
+      if (mouse_buttons_ == 0) leave_mouse(in);
+      return true;
     case WM_LBUTTONUP: {
       if (!finger_down_) return true;
       ImagePoint p = window_to_image_clamped(box_of(image), w, h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
@@ -153,10 +241,14 @@ bool FrameWindow::handle_mouse(UINT msg, WPARAM wp, LPARAM lp) {
       return true;
     }
     case WM_CAPTURECHANGED:
-      // The capture lost while the button is down: the gesture is cancelled.
+      // The capture lost while a button is down: the gesture is cancelled.
       if (finger_down_) {
         finger_down_ = false;
         if (in.touch) in.touch(3, finger_x_, finger_y_);
+      }
+      if (mouse_buttons_ != 0) {
+        mouse_buttons_ = 0;
+        leave_mouse(in);
       }
       return true;
     case WM_MOUSEWHEEL:
@@ -164,17 +256,104 @@ bool FrameWindow::handle_mouse(UINT msg, WPARAM wp, LPARAM lp) {
       POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};  // screen coordinates
       ScreenToClient(hwnd_, &pt);
       auto p = window_to_image(box_of(image), w, h, pt.x, pt.y);
-      if (!p || !in.scroll) return true;
-      float notches = float(GET_WHEEL_DELTA_WPARAM(wp)) / float(WHEEL_DELTA);
+      if (!p) return true;
+      const float notches = float(GET_WHEEL_DELTA_WPARAM(wp)) / float(WHEEL_DELTA);
+      const int32_t meta = meta_state(altgr_control_);
+      if (msg == WM_MOUSEWHEEL && (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL)) {
+        if (!in.pinch || finger_down_ || mouse_buttons_ != 0) return true;
+        enter_mouse();
+        if (!pinching_) pinch_at_ = pt;
+        pinching_ = true;
+        SetTimer(hwnd_, kPinchTimer, kPinchEndMs, nullptr);  // from the last turn of the wheel
+        in.pinch(p->x, p->y, pinch_scale(notches), 0);       // without Ctrl, which is the zoom itself
+        return true;
+      }
+      if (!in.scroll || finger_down_) return true;
+      enter_mouse();
+      end_pinch(in);
       if (msg == WM_MOUSEWHEEL) {
-        in.scroll(p->x, p->y, 0.0f, notches);
+        in.scroll(p->x, p->y, 0.0f, notches, meta);
       } else {
-        in.scroll(p->x, p->y, notches, 0.0f);
+        in.scroll(p->x, p->y, notches, 0.0f, meta);
       }
       return true;
     }
+    case WM_TIMER:
+      if (wp != kPinchTimer) return false;
+      end_pinch(in);
+      return true;
   }
   return false;
+}
+
+bool FrameWindow::handle_pointer(UINT msg, WPARAM wp) {
+  const UINT32 id = GET_POINTERID_WPARAM(wp);
+  POINTER_INPUT_TYPE type = PT_POINTER;
+  if (!GetPointerType(id, &type) || type != PT_TOUCH) return false;
+  FrameInput in = input();
+  std::optional<Fingers::Event> event;
+  POINTER_INFO info{};
+  if (!fingers_.holds(id) && msg != WM_POINTERDOWN) return true;  // lifted, or its gesture was cancelled
+  if (msg == WM_POINTERCAPTURECHANGED || !GetPointerInfo(id, &info) || (info.pointerFlags & POINTER_FLAG_CANCELED)) {
+    event = fingers_.cancel();
+  } else {
+    int32_t w = 0, h = 0;
+    const Box image = box_of(image_rect(&w, &h));
+    POINT at = info.ptPixelLocation;
+    ScreenToClient(hwnd_, &at);
+    const ImagePoint p = window_to_image_clamped(image, w, h, at.x, at.y);
+    if (msg == WM_POINTERDOWN) {
+      if (!window_to_image(image, w, h, at.x, at.y)) return true;  // in the bands around the image
+      leave_mouse(in);
+      event = fingers_.down(id, p.x, p.y);
+    } else if (msg == WM_POINTERUP) {
+      event = fingers_.up(id, p.x, p.y);
+    } else {
+      event = fingers_.move(id, p.x, p.y);
+    }
+  }
+  if (event && in.fingers) in.fingers(std::move(*event));
+  return true;
+}
+
+void FrameWindow::set_pointer_icon(int32_t type) {
+  pointer_icon_ = type;
+  HWND hwnd;
+  {
+    std::lock_guard<std::mutex> guard(lock_);
+    hwnd = hwnd_;
+  }
+  if (hwnd) PostMessageW(hwnd, kPointerIconMsg, 0, 0);
+}
+
+// PointerIcon.TYPE_* in Windows's own pointers; false over the bands, whose pointer is the window's.
+bool FrameWindow::show_pointer_icon() {
+  POINT at;
+  int32_t w = 0, h = 0;
+  const Box image = box_of(image_rect(&w, &h));
+  if (!GetCursorPos(&at) || !ScreenToClient(hwnd_, &at) || !window_to_image(image, w, h, at.x, at.y)) return false;
+  LPWSTR name = nullptr;
+  switch (pointer_icon_) {
+    case 0: SetCursor(nullptr); return true;      // NULL: hidden
+    case 1002: name = IDC_HAND; break;
+    case 1003: name = IDC_HELP; break;
+    case 1004: name = IDC_WAIT; break;
+    case 1006:                                    // CELL
+    case 1007: name = IDC_CROSS; break;
+    case 1008:                                    // TEXT, VERTICAL_TEXT
+    case 1009: name = IDC_IBEAM; break;
+    case 1012: name = IDC_NO; break;
+    case 1013:                                    // ALL_SCROLL, GRAB, GRABBING
+    case 1020:
+    case 1021: name = IDC_SIZEALL; break;
+    case 1014: name = IDC_SIZEWE; break;
+    case 1015: name = IDC_SIZENS; break;
+    case 1016: name = IDC_SIZENESW; break;
+    case 1017: name = IDC_SIZENWSE; break;
+    default: name = IDC_ARROW; break;
+  }
+  SetCursor(LoadCursorW(nullptr, name));
+  return true;
 }
 
 // The keys of the keyboard, whatever they type: their characters are in the key character map that Android has of it.
@@ -341,8 +520,22 @@ LRESULT CALLBACK FrameWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 LRESULT FrameWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
-  if (handle_mouse(msg, wp, lp)) return 0;
+  if (handle_mouse(msg, wp, lp)) return msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP ? TRUE : 0;
   switch (msg) {
+    case WM_POINTERDOWN:
+    case WM_POINTERUPDATE:
+    case WM_POINTERUP:
+    case WM_POINTERCAPTURECHANGED:
+      if (handle_pointer(msg, wp)) return 0;
+      break;
+    case WM_SETCURSOR:
+      if (LOWORD(lp) == HTCLIENT && show_pointer_icon()) return TRUE;
+      break;
+    case kPointerIconMsg: {
+      POINT at;
+      if (GetCursorPos(&at) && WindowFromPoint(at) == hwnd_) show_pointer_icon();
+      return 0;
+    }
     case WM_CHAR:
       handle_character(wchar_t(wp));
       return 0;

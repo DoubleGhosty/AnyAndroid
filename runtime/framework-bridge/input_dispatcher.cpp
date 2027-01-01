@@ -74,6 +74,8 @@ constexpr int32_t kVirtualKeyboard = -1;  // KeyCharacterMap.VIRTUAL_KEYBOARD
 // Touches and mouse events: the input service declares no such device; the
 // shell's `input` command then sends them from device 0.
 constexpr int32_t kPointerDevice = 0;
+constexpr uint8_t kClassificationPinch = 5;  // MotionEvent.CLASSIFICATION_PINCH
+constexpr float kPinchSeparation = 200;      // INITIAL_PINCH_SEPARATION_PX
 constexpr int32_t kDefaultDisplay = 0;   // Display.DEFAULT_DISPLAY
 constexpr int32_t kInvalidDisplay = -1;  // Display.INVALID_DISPLAY: the keys of a keyboard
 constexpr int32_t kKeyActionDown = 0, kKeyActionUp = 1, kKeyActionMultiple = 2;
@@ -150,11 +152,18 @@ struct Dispatcher {
   uint32_t next_seq = 1;
   uint64_t focused = 0;       // connection of the focused window
   uint64_t touch_target = 0;  // connection of the window of the current gesture
+  uint64_t mouse_target = 0;  // the same for a gesture of the mouse
+  uint64_t hovered = 0;       // connection of the window under the mouse, no button held
   bool thread_started = false;
   bool busy = false;  // the dispatcher thread works outside the lock
   std::optional<int64_t> key_wait_deadline;
   // Host side: the down time of the current gesture and of the keys held.
   std::optional<int64_t> gesture_down_time;
+  float mouse_x = 0, mouse_y = 0;
+  int32_t mouse_buttons = 0;
+  bool mouse_inside = false;  // it hovers
+  int64_t mouse_down_time = 0;
+  float pinch_separation = 0;  // between the two fingers of a pinch; 0 without one
   std::map<std::pair<int32_t, int32_t>, int64_t> key_down_times;  // by keyboard and key code
   std::vector<Entry> early_calls;  // before there was a runtime to make them
   std::shared_ptr<std::function<void(const InputFinished&)>> listener;
@@ -324,6 +333,15 @@ std::string encode_event(uint64_t connection, const Message& m) {
   w.u32(uint32_t(e.scan_code));
   w.u32(uint32_t(e.characters.size()));
   for (char16_t c : e.characters) w.out.append(reinterpret_cast<const char*>(&c), 2);
+  w.u32(uint32_t(e.buttons));
+  w.u32(uint32_t(e.action_button));
+  w.f32(e.scale);
+  w.u8(uint8_t(e.fingers.size()));
+  for (const TouchPointer& f : e.fingers) {
+    w.u32(uint32_t(f.id));
+    w.f32(f.x);
+    w.f32(f.y);
+  }
   w.u32(uint32_t(m.frame_left));
   w.u32(uint32_t(m.frame_top));
   return w.out;
@@ -406,12 +424,19 @@ void post_reads(Runtime& rt, const std::vector<Post>& posts) {
 
 bool can_add_sample(const Batch& b, const MotionEvent& m) {
   const MotionEvent& head = *b.event;
-  return head.device_id() == m.device_id() && head.source() == m.source() &&
-         head.action_masked() == m.action_masked() && head.pointer_count() == m.pointer_count() &&
-         head.pointer_id(0) == m.pointer_id(0);
+  if (head.device_id() != m.device_id() || head.source() != m.source() || head.action_masked() != m.action_masked() ||
+      head.pointer_count() != m.pointer_count()) {
+    return false;
+  }
+  for (size_t i = 0; i < head.pointer_count(); i++) {
+    if (head.pointer_id(i) != m.pointer_id(i)) return false;
+  }
+  return true;
 }
 
+// Each move of a pinch says how much it changed since the one before: none may hide in another's history.
 bool batchable(const MotionEvent& m) {
+  if (m.classification() == kClassificationPinch) return false;
   int32_t a = m.action_masked();
   return a == kMotionActionMove || a == kMotionActionHoverMove;
 }
@@ -622,33 +647,45 @@ bool consume_events(Runtime& rt, int64_t receiver, bool consume_batches) {
 // --- The dispatcher thread ---------------------------------------------------------------------
 
 // A Java-free motion event for a window (InputDispatcher's dispatch entry):
-// one pointer at display coordinates, the window's frame offset as its
+// the pointers at display coordinates, the window's frame offset as its
 // transform, the display's (identity) as the raw one. A touch's ACTION_UP
 // has no pressure, as the shell's `input tap` sends it.
 std::shared_ptr<MotionEvent> make_motion(const Entry& e, int32_t action, const InputRect& frame) {
   const bool scroll = e.info.type == Type::kScroll;
-  PointerProperties props;
-  props.id = 0;
-  props.tool_type = scroll ? kToolTypeMouse : kToolTypeFinger;
-  PointerCoords coords;
-  coords.set_axis_value(kAxisX, e.info.x);
-  coords.set_axis_value(kAxisY, e.info.y);
-  if (scroll) {
-    coords.set_axis_value(kAxisVScroll, e.info.vertical);
-    coords.set_axis_value(kAxisHScroll, e.info.horizontal);
-  } else {
-    coords.set_axis_value(kAxisPressure, action == kMotionActionUp ? 0.0f : 1.0f);
-    coords.set_axis_value(kAxisSize, 1.0f);
+  const bool pinch = e.info.type == Type::kPinch;
+  const bool mouse = scroll || pinch || e.info.type == Type::kMouse;
+  std::vector<TouchPointer> fingers = e.info.fingers;
+  if (fingers.empty()) fingers.push_back(TouchPointer{0, e.info.x, e.info.y});
+  std::vector<PointerProperties> props(fingers.size());
+  std::vector<PointerCoords> coords(fingers.size());
+  for (size_t i = 0; i < fingers.size(); i++) {
+    props[i].id = fingers[i].id;
+    props[i].tool_type = mouse && !pinch ? kToolTypeMouse : kToolTypeFinger;
+    coords[i].set_axis_value(kAxisX, fingers[i].x);
+    coords[i].set_axis_value(kAxisY, fingers[i].y);
+    if (scroll) {
+      coords[i].set_axis_value(kAxisVScroll, e.info.vertical);
+      coords[i].set_axis_value(kAxisHScroll, e.info.horizontal);
+    } else if (pinch) {
+      if (i == 0) coords[i].set_axis_value(kAxisGesturePinchScaleFactor, e.info.scale);
+      coords[i].set_axis_value(kAxisPressure, 1.0f);
+    } else if (mouse) {
+      coords[i].set_axis_value(kAxisPressure, e.info.buttons != 0 ? 1.0f : 0.0f);
+    } else {
+      coords[i].set_axis_value(kAxisPressure, action == kMotionActionUp ? 0.0f : 1.0f);
+      coords[i].set_axis_value(kAxisSize, 1.0f);
+    }
   }
   UiTransform transform;
   transform.set(-float(frame.left), -float(frame.top));
   UiTransform raw;  // the display: no rotation, no offset
-  float cursor_x = scroll ? e.info.x : kInvalidCursorPosition;
-  float cursor_y = scroll ? e.info.y : kInvalidCursorPosition;
+  float cursor_x = mouse ? e.info.x : kInvalidCursorPosition;
+  float cursor_y = mouse ? e.info.y : kInvalidCursorPosition;
   auto m = std::make_shared<MotionEvent>();
-  m->initialize(next_input_event_id(), kPointerDevice, scroll ? kSourceMouse : kSourceTouchscreen, kDefaultDisplay,
-                MotionEvent::Hmac{}, action, 0, 0, 0, 0, 0, 0, transform, 1.0f, 1.0f, cursor_x, cursor_y, raw,
-                e.down_time, e.event_time, 1, &props, &coords);
+  m->initialize(next_input_event_id(), mouse ? kHostMouse : kPointerDevice, mouse ? kSourceMouse : kSourceTouchscreen,
+                kDefaultDisplay, MotionEvent::Hmac{}, action, e.info.action_button, 0, 0, e.info.meta_state,
+                e.info.buttons, pinch ? kClassificationPinch : 0, transform, 1.0f, 1.0f, cursor_x, cursor_y, raw, e.down_time, e.event_time,
+                fingers.size(), props.data(), coords.data());
   return m;
 }
 
@@ -682,10 +719,63 @@ bool publish_event_locked(Dispatcher& d, const Entry& e, uint64_t connection, in
   return true;
 }
 
+// The window under the mouse changes (getHoveringWindowsLocked): the old one sees it leave, the new one enter.
+void hover_locked(Dispatcher& d, const Entry& e, uint64_t window, std::vector<Post>& posts,
+                  std::vector<InputFinished>& reports) {
+  if (d.hovered != 0 && d.hovered != window && window_locked(d, d.hovered)) {
+    Entry leaving = e;
+    leaving.info.type = Type::kMouse;
+    leaving.info.action_button = 0;
+    leaving.info.fingers.clear();
+    publish_event_locked(d, leaving, d.hovered, kMotionActionHoverExit, posts, reports);
+  }
+  const bool entered = d.hovered != window;
+  d.hovered = window;
+  if (window != 0) {
+    publish_event_locked(d, e, window, entered ? kMotionActionHoverEnter : kMotionActionHoverMove, posts, reports);
+  }
+}
+
+// The mouse (InputDispatcher::DispatcherTouchState::findTouchedWindowTargets): the window under it while it hovers, that
+// of its ACTION_DOWN while a button is held.
+void dispatch_mouse_locked(Dispatcher& d, const Entry& e, std::vector<Post>& posts,
+                           std::vector<InputFinished>& reports) {
+  const int32_t action = e.info.action;
+  if (action == kMotionActionHoverMove) {
+    const int over = find_touched_window(d.windows, e.info.x, e.info.y);
+    hover_locked(d, e, over < 0 ? 0 : d.windows[size_t(over)].connection, posts, reports);
+    return;
+  }
+  if (action == kMotionActionHoverExit) {
+    hover_locked(d, e, 0, posts, reports);
+    return;
+  }
+  if (action == kMotionActionDown) {
+    hover_locked(d, e, 0, posts, reports);  // an ACTION_DOWN ends the hover
+    const int touched = find_touched_window(d.windows, e.info.x, e.info.y);
+    for (size_t i : find_outside_targets(d.windows, touched)) {
+      publish_event_locked(d, e, d.windows[i].connection, kMotionActionOutside, posts, reports);
+    }
+    d.mouse_target = touched < 0 ? 0 : d.windows[size_t(touched)].connection;
+  }
+  if (d.mouse_target == 0) {
+    reports.push_back(dropped(e.info, 0, {}, action == kMotionActionDown ? "aucune fenêtre touchée" : "pas de geste en cours"));
+    return;
+  }
+  const uint64_t target = d.mouse_target;
+  if (action == kMotionActionUp || action == kMotionActionCancel) d.mouse_target = 0;
+  publish_event_locked(d, e, target, action, posts, reports);
+}
+
 // InputDispatcher::dispatchMotionLocked: the windows of a touch or a scroll.
+// The fingers of a gesture all go to the window of the first one.
 void dispatch_motion_locked(Dispatcher& d, const Entry& e, std::vector<Post>& posts,
                             std::vector<InputFinished>& reports) {
   const int32_t action = e.info.action;
+  if (e.info.type == Type::kMouse || e.info.type == Type::kPinch) {
+    dispatch_mouse_locked(d, e, posts, reports);
+    return;
+  }
   if (e.info.type == Type::kScroll) {
     int touched = find_touched_window(d.windows, e.info.x, e.info.y);
     if (touched < 0) {
@@ -1051,6 +1141,18 @@ void input_message(uint32_t from, const std::string& payload) {
         uint32_t n = r.get<uint32_t>();
         if (!r.ok || n > 100000) break;
         for (uint32_t i = 0; i < n; ++i) e.characters.push_back(char16_t(r.get<uint16_t>()));
+        e.buttons = int32_t(r.get<uint32_t>());
+        e.action_button = int32_t(r.get<uint32_t>());
+        e.scale = r.get<float>();
+        const uint8_t fingers = r.get<uint8_t>();
+        if (!r.ok || fingers > kMaxPointers) break;
+        for (uint8_t i = 0; i < fingers; ++i) {
+          TouchPointer f;
+          f.id = int32_t(r.get<uint32_t>());
+          f.x = r.get<float>();
+          f.y = r.get<float>();
+          e.fingers.push_back(f);
+        }
         m.frame_left = int32_t(r.get<uint32_t>());
         m.frame_top = int32_t(r.get<uint32_t>());
         if (!r.ok) break;
@@ -1164,6 +1266,7 @@ void register_input_windows(rt::NativeRegistry& r) {
              if (!d.runtime) d.runtime = &rt;
              for (const InputWindow& w : windows) ensure_connection_locked(d, w.connection)->name = w.name;
              d.windows = std::move(windows);
+             if (d.hovered != 0 && !window_locked(d, d.hovered)) d.hovered = 0;
              update_focus_locked(d);
            }
            notify_input(d);
@@ -1184,6 +1287,8 @@ void register_input_windows(rt::NativeRegistry& r) {
       abort_connection_locked(*c, "fenêtre retirée", reports);
       c->closed = true;
       if (d.touch_target == connection) d.touch_target = 0;
+      if (d.mouse_target == connection) d.mouse_target = 0;
+      if (d.hovered == connection) d.hovered = 0;
       if (c->receiver == 0) {
         erased = c;
         d.connections.erase(connection);
@@ -1249,7 +1354,178 @@ void inject_key_of(int32_t device_id, int32_t key_code, int32_t scan_code, bool 
   notify_input(d);
 }
 
+// UncapturedGestureConverter: an event of the two fingers of a pinch around the mouse, the first one alone when it comes
+// down and goes up.
+void pinch_event_locked(Dispatcher& d, int32_t action, size_t fingers, float scale, int32_t meta_state) {
+  const TouchPointer pair[2] = {{0, d.mouse_x - d.pinch_separation / 2, d.mouse_y},
+                                {1, d.mouse_x + d.pinch_separation / 2, d.mouse_y}};
+  Entry e;
+  e.kind = Entry::Kind::kMotion;
+  e.info.type = Type::kPinch;
+  e.info.action = action;
+  e.info.x = d.mouse_x;
+  e.info.y = d.mouse_y;
+  e.info.fingers.assign(pair, pair + fingers);
+  e.info.scale = scale;
+  e.info.meta_state = meta_state;
+  e.info.device_id = kHostMouse;
+  e.event_time = clock::monotonic_nanos();
+  e.down_time = d.mouse_down_time;
+  enqueue_locked(d, std::move(e));
+}
+
+constexpr int32_t kSecondFinger = 1 << kMotionActionPointerIndexShift;
+
+void end_pinch_locked(Dispatcher& d, int32_t meta_state) {
+  if (d.pinch_separation == 0) return;
+  pinch_event_locked(d, kMotionActionPointerUp | kSecondFinger, 2, 1, meta_state);
+  pinch_event_locked(d, kMotionActionUp, 1, 1, meta_state);
+  d.pinch_separation = 0;
+  d.mouse_inside = false;  // so that the mouse hovers again wherever it is
+}
+
+// CursorInputMapper::sync: the events of the mouse's new position and buttons, in Android's order. A held primary,
+// secondary or tertiary button is an ACTION_DOWN.
+void mouse_sync_locked(Dispatcher& d, float x, float y, int32_t buttons, int32_t meta_state, float horizontal,
+                       float vertical) {
+  constexpr int32_t kPointerButtons = 1 | 2 | 4;  // BUTTON_PRIMARY, SECONDARY, TERTIARY
+  buttons &= kPointerButtons;                      // Back and Forward are keys
+  end_pinch_locked(d, meta_state);
+  const int64_t now = clock::monotonic_nanos();
+  const int32_t last = d.mouse_buttons;
+  const bool was_down = last != 0, down = buttons != 0;
+  const bool moved = !d.mouse_inside || x != d.mouse_x || y != d.mouse_y;
+  const bool scrolled = horizontal != 0 || vertical != 0;
+  if (!was_down && down) d.mouse_down_time = now;
+  const auto add = [&](int32_t action, int32_t state, int32_t action_button) {
+    Entry e;
+    e.kind = Entry::Kind::kMotion;
+    e.info.type = Type::kMouse;
+    e.info.action = action;
+    e.info.x = x;
+    e.info.y = y;
+    e.info.buttons = state;
+    e.info.action_button = action_button;
+    e.info.meta_state = meta_state;
+    e.info.device_id = kHostMouse;
+    e.event_time = now;
+    e.down_time = d.mouse_down_time;
+    if (action == kMotionActionScroll) {
+      e.info.type = Type::kScroll;
+      e.info.horizontal = horizontal;
+      e.info.vertical = vertical;
+    }
+    enqueue_locked(d, std::move(e));
+  };
+  if (moved || scrolled) add(was_down ? kMotionActionMove : kMotionActionHoverMove, last, 0);
+  int32_t state = last;
+  for (int32_t b = 1; b <= 4; b <<= 1) {
+    if (!(last & ~buttons & b)) continue;
+    state &= ~b;
+    add(kMotionActionButtonRelease, state, b);
+  }
+  if (was_down != down) add(down ? kMotionActionDown : kMotionActionUp, buttons, 0);
+  for (int32_t b = 1; b <= 4; b <<= 1) {
+    if (!(buttons & ~last & b)) continue;
+    state |= b;
+    add(kMotionActionButtonPress, state, b);
+  }
+  if (was_down && !down) add(kMotionActionHoverMove, buttons, 0);
+  if (scrolled) add(kMotionActionScroll, buttons, 0);
+  d.mouse_x = x;
+  d.mouse_y = y;
+  d.mouse_buttons = buttons;
+  d.mouse_inside = true;
+}
+
 }  // namespace
+
+void inject_mouse(float x, float y, int32_t buttons, int32_t meta_state) {
+  Dispatcher& d = dispatcher();
+  {
+    std::lock_guard<std::mutex> guard(d.lock);
+    mouse_sync_locked(d, x, y, buttons, meta_state, 0, 0);
+  }
+  notify_input(d);
+}
+
+void inject_mouse_leave() {
+  Dispatcher& d = dispatcher();
+  {
+    std::lock_guard<std::mutex> guard(d.lock);
+    end_pinch_locked(d, 0);  // the hover is already over then
+    if (d.mouse_inside) {
+      Entry e;
+      e.kind = Entry::Kind::kMotion;
+      e.info.type = Type::kMouse;
+      e.info.action = d.mouse_buttons != 0 ? kMotionActionCancel : kMotionActionHoverExit;
+      e.info.x = d.mouse_x;
+      e.info.y = d.mouse_y;
+      e.info.device_id = kHostMouse;
+      e.event_time = clock::monotonic_nanos();
+      e.down_time = d.mouse_down_time;
+      enqueue_locked(d, std::move(e));
+    }
+    d.mouse_inside = false;
+    d.mouse_buttons = 0;
+  }
+  notify_input(d);
+}
+
+void inject_pinch(float x, float y, float scale, int32_t meta_state) {
+  if (!(scale > 0)) return;
+  Dispatcher& d = dispatcher();
+  {
+    std::lock_guard<std::mutex> guard(d.lock);
+    if (d.mouse_buttons != 0) return;  // the mouse holds something
+    if (d.pinch_separation == 0) {
+      d.mouse_x = x;
+      d.mouse_y = y;
+      d.mouse_inside = true;
+      d.mouse_down_time = clock::monotonic_nanos();
+      d.pinch_separation = kPinchSeparation;
+      pinch_event_locked(d, kMotionActionDown, 1, 1, meta_state);
+      pinch_event_locked(d, kMotionActionPointerDown | kSecondFinger, 2, 1, meta_state);
+    }
+    d.pinch_separation *= scale;
+    pinch_event_locked(d, kMotionActionMove, 2, scale, meta_state);
+  }
+  notify_input(d);
+}
+
+void inject_pinch_end() {
+  Dispatcher& d = dispatcher();
+  {
+    std::lock_guard<std::mutex> guard(d.lock);
+    if (d.pinch_separation == 0) return;
+    const float x = d.mouse_x, y = d.mouse_y;
+    mouse_sync_locked(d, x, y, 0, 0, 0, 0);  // ends the pinch, then hovers (endPinch, enterHover)
+  }
+  notify_input(d);
+}
+
+void inject_fingers(int32_t action, std::vector<TouchPointer> fingers) {
+  if (fingers.empty() || fingers.size() > kMaxPointers) return;
+  const size_t index = size_t(action >> kMotionActionPointerIndexShift) & 0xFF;
+  const TouchPointer& changed = fingers[index < fingers.size() ? index : 0];
+  Entry e;
+  e.kind = Entry::Kind::kMotion;
+  e.info.type = Type::kTouch;
+  e.info.action = action;
+  e.info.x = changed.x;
+  e.info.y = changed.y;
+  e.info.fingers = std::move(fingers);
+  e.event_time = clock::monotonic_nanos();
+  Dispatcher& d = dispatcher();
+  {
+    std::lock_guard<std::mutex> guard(d.lock);
+    if (action == kMotionActionDown) d.gesture_down_time = e.event_time;
+    e.down_time = d.gesture_down_time.value_or(e.event_time);
+    if (action == kMotionActionUp || action == kMotionActionCancel) d.gesture_down_time.reset();
+    enqueue_locked(d, std::move(e));
+  }
+  notify_input(d);
+}
 
 void inject_key(int32_t key_code, bool down, int32_t meta_state, int32_t repeat) {
   inject_key_of(kVirtualKeyboard, key_code, 0, down, meta_state, repeat);
@@ -1292,20 +1568,11 @@ void inject_text(std::u16string text) {
   notify_input(d);
 }
 
-void inject_scroll(float x, float y, float horizontal, float vertical) {
-  Entry e;
-  e.kind = Entry::Kind::kMotion;
-  e.info.type = Type::kScroll;
-  e.info.action = kMotionActionScroll;
-  e.info.x = x;
-  e.info.y = y;
-  e.info.horizontal = horizontal;
-  e.info.vertical = vertical;
-  e.event_time = e.down_time = clock::monotonic_nanos();
+void inject_scroll(float x, float y, float horizontal, float vertical, int32_t meta_state) {
   Dispatcher& d = dispatcher();
   {
     std::lock_guard<std::mutex> guard(d.lock);
-    enqueue_locked(d, std::move(e));
+    mouse_sync_locked(d, x, y, d.mouse_buttons, meta_state, horizontal, vertical);
   }
   notify_input(d);
 }

@@ -1039,6 +1039,14 @@ if(AA_LIBCORE_DIR)
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.KeyboardProbe)
       set_tests_properties(e2e-process-keyboard PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]"
         ENVIRONMENT "AA_HOST_KEYBOARD=${CMAKE_CURRENT_SOURCE_DIR}/e2e/data/keyboards/french.kcm")
+      # The PC's mouse (MouseProbe) over a view then a text field: hover, right and middle buttons, the context click, the
+      # wheel, the pointer's shapes, then two fingers of a touchscreen and a touchpad's pinch.
+      aa_e2e(process-mouse CODE 0 GOLDEN process-mouse.txt
+        ERROR_MATCH "pointeur de la souris : 1002\n.*pointeur de la souris : 1008\n.*pointeur de la souris : 1002\n"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nwait-pixel 540 1800 #2E7D32 60000\nsleep 1000\nmouse 300 300\nsettle 200\nmouse 400 300\nsettle 200\nmouse 400 300 right\nsettle 200\nmouse 450 320 right\nsettle 200\nmouse 450 320\nsettle 200\nmouse 450 320 middle\nmouse 450 320\nsettle 200\nmouse 540 1500\nsettle 200\nwheel 400 300 -1\nsettle 200\nwheel 400 300 0 2\nsettle 200\npinch 540 400 500 1000 500\nsettle 200\nzoom 540 400 2\nsettle 200\nmouse-leave\nsettle 200\nquit"
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.MouseProbe)
+      set_tests_properties(e2e-process-mouse PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # One clipboard for the device and the PC: a text copied by another program of the PC (`copy`) pasted in a text field,
       # the field's text copied back to the PC, then another text of the PC.
       aa_e2e(process-clipboard-pc CODE 0

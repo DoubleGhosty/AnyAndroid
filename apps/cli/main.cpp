@@ -124,11 +124,14 @@ void usage() {
       "      --frame-out <fichier.png> : écrit chaque image publiée par une fenêtre (la dernière reste).\n"
       "      --window [--title <texte>] : montre l'écran de l'appareil dans une fenêtre Windows (images\n"
       "        publiées par le vrai framework) ; la souris et le clavier en sont les entrées (clic :\n"
-      "        toucher, molette : défilement, Échap : retour) ; la fermer termine le processus.\n"
+      "        toucher, clics droit et du milieu et survol : souris, molette : défilement, zoom avec Ctrl,\n"
+      "        Échap : retour), un écran tactile aussi ; la fermer termine le processus.\n"
       "      --input \"<étapes>\" : entrées scriptées, étapes séparées par ';' ou des retours à la ligne :\n"
       "        after-frames N (attend N images publiées), tap X Y, press X Y MS (appui long),\n"
       "        swipe X1 Y1 X2 Y2 [MS] (glissement), key NOM|CODE, text <caractères>,\n"
       "        keys [SHIFT+|CTRL+|ALT+|ALTGR+]NOM [MS] (clavier du PC), keyboard <fichier.kcm> (sa disposition),\n"
+      "        pinch X Y DE À [MS] (deux doigts, leur écart), mouse X Y [left|right|middle[+…]] (souris du PC et\n"
+      "        boutons tenus), mouse-leave, wheel X Y CRANS [HORIZONTAL], zoom X Y ÉCHELLE (pavé tactile),\n"
       "        copy <caractères> (un autre programme du PC les copie),\n"
       "        sleep MS, settle MS (attend la fin des événements puis MS ms sans nouvelle image),\n"
       "        wait-pixel X Y #RRVVBB MS (attend cette couleur sur l'écran, MS ms au plus),\n"
@@ -1059,12 +1062,28 @@ int cmd_exec(const Args& a) {
     // The window's mouse and keyboard are the device's input (J8).
     screen->set_input({
         [](int32_t action, float x, float y) { bridge::inject_touch(bridge::TouchAction(action), x, y); },
-        [](float x, float y, float h, float v) { bridge::inject_scroll(x, y, h, v); },
+        [](backend::Fingers::Event e) { bridge::inject_fingers(e.action, std::move(e.fingers)); },
+        [](float x, float y, int32_t buttons, int32_t meta) { bridge::inject_mouse(x, y, buttons, meta); },
+        [] { bridge::inject_mouse_leave(); },
+        [](float x, float y, float scale, int32_t meta) {
+          if (scale > 0) {
+            bridge::inject_pinch(x, y, scale, meta);
+          } else {
+            bridge::inject_pinch_end();
+          }
+        },
+        [](float x, float y, float h, float v, int32_t meta) { bridge::inject_scroll(x, y, h, v, meta); },
         [](const backend::KeyStroke& k, int32_t meta) {
           bridge::inject_host_key(k.key_code, k.scan_code, k.down, meta, k.repeat);
         },
         [](std::u16string typed) { bridge::inject_text(std::move(typed)); },
         [](const std::string& overlay) { bridge::set_host_keyboard(overlay); }});
+    bridge::set_host_mouse([weak = std::weak_ptr(screen)](int32_t icon) {
+      if (auto window = weak.lock()) window->set_pointer_icon(icon);
+    });
+  }
+  if (input_steps && !screen && backend::uses_mouse(*input_steps)) {
+    bridge::set_host_mouse([](int32_t icon) { err("pointeur de la souris : " + std::to_string(icon)); });
   }
   // One clipboard for the device and the PC: that of Windows with the window, that of the script's `copy` steps.
   if (input_steps && std::any_of(input_steps->begin(), input_steps->end(), [](const backend::InputStep& s) {

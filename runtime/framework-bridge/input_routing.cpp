@@ -162,7 +162,21 @@ std::string describe_input_event(const InputEventInfo& e) {
   using Type = InputEventInfo::Type;
   std::string s;
   switch (e.type) {
+    case Type::kPinch:
+      s = e.action == 1 ? "pincement : fin " : e.action == 2 ? "pincement : échelle " + coordinate(e.scale) + " "
+          : e.action == 3 ? "pincement annulé " : "pincement ";
+      return s + std::to_string(e.fingers.size()) + (e.fingers.size() > 1 ? " doigts autour de " : " doigt, autour de ") +
+             point(e.x, e.y);
     case Type::kTouch:
+      if (e.fingers.size() > 1) {
+        const int32_t masked = e.action & 0xFF;
+        const size_t index = size_t(e.action >> 8) & 0xFF;
+        s = masked == 5 ? "appui" : masked == 6 ? "relâchement" : masked == 3 ? "geste annulé" : "glissement";
+        if ((masked == 5 || masked == 6) && index < e.fingers.size()) s += " du doigt " + std::to_string(e.fingers[index].id);
+        s += " :";
+        for (const TouchPointer& f : e.fingers) s += " " + std::to_string(f.id) + "=" + point(f.x, f.y);
+        return s;
+      }
       switch (e.action) {
         case 0: s = "appui "; break;
         case 1: s = "relâchement "; break;
@@ -172,6 +186,25 @@ std::string describe_input_event(const InputEventInfo& e) {
         default: s = "geste (action " + std::to_string(e.action) + ") en "; break;
       }
       return s + point(e.x, e.y);
+    case Type::kMouse: {
+      const auto button = [&] {
+        return e.action_button == 1 ? "gauche " : e.action_button == 2 ? "droit " : e.action_button == 4 ? "du milieu " : "";
+      };
+      switch (e.action) {
+        case 0: s = "souris : appui "; break;
+        case 1: s = "souris : fin d'appui "; break;
+        case 2: s = "souris : glissement "; break;
+        case 3: s = "souris : geste annulé en "; break;
+        case 4: s = "souris : appui extérieur en "; break;
+        case 7: s = "souris : survol "; break;
+        case 9: s = "souris : entrée "; break;
+        case 10: s = "souris : sortie "; break;
+        case 11: s = std::string("souris : bouton ") + button() + "enfoncé "; break;
+        case 12: s = std::string("souris : bouton ") + button() + "relâché "; break;
+        default: s = "souris (action " + std::to_string(e.action) + ") "; break;
+      }
+      return s + point(e.x, e.y);
+    }
     case Type::kScroll:
       return "défilement h=" + coordinate(e.horizontal) + " v=" + coordinate(e.vertical) + " en " + point(e.x, e.y);
     case Type::kCharacters:

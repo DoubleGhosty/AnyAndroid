@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include "common/text.h"
 #include "framework-bridge/bridge.h"
@@ -127,6 +129,56 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     out.kind = InputStep::Kind::kSwipe;
     out.x = at[0], out.y = at[1], out.to_x = at[2], out.to_y = at[3];
     out.count = *n;
+  } else if (command == "pinch" || command == "mouse" || command == "wheel" || command == "zoom") {
+    const bool pinch = command == "pinch", mouse = command == "mouse", wheel = command == "wheel";
+    const size_t given = w.size() - 1;
+    if (pinch && given != 4 && given != 5) return "attendu « pinch X Y DE À [MS] »";
+    if (mouse && given != 2 && given != 3) return "attendu « mouse X Y [left|right|middle[+…]] »";
+    if (wheel && given != 3 && given != 4) return "attendu « wheel X Y CRANS [HORIZONTAL] »";
+    if (command == "zoom" && given != 3) return "attendu « zoom X Y ÉCHELLE »";
+    auto x = parse_coordinate(w[1]), y = parse_coordinate(w[2]);
+    if (!x || !y) return "coordonnées invalides";
+    if (*x < 0 || *y < 0 || *x >= float(width) || *y >= float(height)) {
+      return "point hors de l'écran (" + std::to_string(width) + "x" + std::to_string(height) + ")";
+    }
+    out.x = *x;
+    out.y = *y;
+    if (mouse) {
+      out.kind = InputStep::Kind::kMouse;
+      std::string_view held = given == 3 ? w[3] : std::string_view();
+      while (!held.empty()) {
+        const size_t plus = held.find('+');
+        const std::string_view name = held.substr(0, plus);
+        const int32_t button = name == "left" ? 1 : name == "right" ? 2 : name == "middle" ? 4 : 0;
+        if (button == 0) return "bouton inconnu : " + std::string(name) + " (attendu left, right ou middle)";
+        out.buttons |= button;
+        held = plus == std::string_view::npos ? std::string_view() : held.substr(plus + 1);
+      }
+      return {};
+    }
+    auto first = parse_coordinate(w[3]);
+    auto second = pinch || given == 4 ? parse_coordinate(w[4]) : std::optional<float>(0.0f);
+    if (!first || !second) return "valeur invalide";
+    if (pinch) {
+      if (*first <= 0 || *second <= 0) return "écart entre les doigts invalide";
+      auto n = given == 5 ? parse_count(w[5], kMaxSleepMs) : std::optional<uint64_t>(kSwipeMs);
+      if (!n) return "durée invalide : " + std::string(w[5]);
+      out.kind = InputStep::Kind::kPinch;
+      out.to_x = *first;
+      out.to_y = *second;
+      out.count = *n;
+    } else if (wheel) {
+      out.kind = InputStep::Kind::kWheel;
+      out.to_y = *first;
+      out.to_x = *second;
+    } else {
+      if (*first <= 0) return "échelle invalide : " + std::string(w[3]);
+      out.kind = InputStep::Kind::kZoom;
+      out.to_x = *first;
+    }
+  } else if (command == "mouse-leave") {
+    if (!expect_args(0)) return "« mouse-leave » ne prend pas d'argument";
+    out.kind = InputStep::Kind::kMouseLeave;
   } else if (command == "key") {
     if (!expect_args(1)) return "attendu « key NOM » ou « key CODE »";
     const std::optional<int32_t> code = parse_key(w[1]);
@@ -210,7 +262,7 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     out.kind = InputStep::Kind::kQuit;
   } else {
     return "étape inconnue « " + std::string(command) +
-           " » (attendu after-frames, tap, press, swipe, key, keys, keyboard, copy, text, sleep, settle, wait-pixel, rotate ou quit)";
+           " » (attendu after-frames, tap, press, swipe, key, keys, keyboard, copy, text, pinch, mouse, mouse-leave, wheel, zoom, sleep, settle, wait-pixel, rotate ou quit)";
   }
   return {};
 }
@@ -231,6 +283,25 @@ void send_swipe(const InputStep& s) {
   }
   std::this_thread::sleep_until(down + std::chrono::milliseconds(s.count));
   bridge::inject_touch(bridge::TouchAction::kUp, s.to_x, s.to_y);
+}
+
+// Two fingers down one after the other, moved together, then up one after the other.
+void send_pinch(const InputStep& s) {
+  using Clock = std::chrono::steady_clock;
+  const auto at = [&s](float apart) {
+    return std::vector<bridge::TouchPointer>{{0, s.x - apart / 2, s.y}, {1, s.x + apart / 2, s.y}};
+  };
+  constexpr int32_t kSecond = 1 << 8;  // ACTION_POINTER_INDEX_SHIFT
+  const Clock::time_point down = Clock::now();
+  bridge::inject_fingers(0, {at(s.to_x)[0]});
+  bridge::inject_fingers(5 | kSecond, at(s.to_x));
+  constexpr int kMoves = 20;
+  for (int i = 1; i <= kMoves; i++) {
+    std::this_thread::sleep_until(down + std::chrono::milliseconds(s.count * uint64_t(i) / kMoves));
+    bridge::inject_fingers(2, at(s.to_x + (s.to_y - s.to_x) * float(i) / float(kMoves)));
+  }
+  bridge::inject_fingers(6 | kSecond, at(s.to_y));
+  bridge::inject_fingers(1, {at(s.to_y)[0]});
 }
 
 // As the PC's keyboard does it: the modifiers go down one after the other, and up in the other order.
@@ -317,6 +388,12 @@ std::optional<std::vector<InputStep>> parse_input_script(std::string_view script
   return steps;
 }
 
+bool uses_mouse(const std::vector<InputStep>& steps) {
+  return std::any_of(steps.begin(), steps.end(), [](const InputStep& s) {
+    return s.kind == InputStep::Kind::kMouse || s.kind == InputStep::Kind::kWheel || s.kind == InputStep::Kind::kZoom;
+  });
+}
+
 void run_input_script(const std::vector<InputStep>& steps, const InputScriptHooks& hooks) {
   for (const InputStep& s : steps) {
     switch (s.kind) {
@@ -339,6 +416,22 @@ void run_input_script(const std::vector<InputStep>& steps, const InputScriptHook
         break;
       case InputStep::Kind::kSwipe:
         send_swipe(s);
+        break;
+      case InputStep::Kind::kPinch:
+        send_pinch(s);
+        break;
+      case InputStep::Kind::kMouse:
+        bridge::inject_mouse(s.x, s.y, s.buttons);
+        break;
+      case InputStep::Kind::kMouseLeave:
+        bridge::inject_mouse_leave();
+        break;
+      case InputStep::Kind::kWheel:
+        bridge::inject_scroll(s.x, s.y, s.to_x, s.to_y);
+        break;
+      case InputStep::Kind::kZoom:
+        for (int i = 0; i < 5; i++) bridge::inject_pinch(s.x, s.y, std::pow(s.to_x, 0.2f));
+        bridge::inject_pinch_end();
         break;
       case InputStep::Kind::kKey:
         bridge::inject_key(s.key_code, true);

@@ -2,6 +2,7 @@ package android.view;
 
 public final class InputDevice {
   public static final int SOURCE_KEYBOARD = 0x00000101;
+  public static final int SOURCE_MOUSE = 0x00002002;
   public static final int KEYBOARD_TYPE_ALPHABETIC = 2;
 
   public static final class Builder {
@@ -36,6 +37,10 @@ public final class InputDevice {
     }
 
     public Builder setKeyCharacterMap(KeyCharacterMap keyCharacterMap) {
+      throw new RuntimeException("stub");
+    }
+
+    public Builder addMotionRange(int axis, int source, float min, float max, float flat, float fuzz, float resolution) {
       throw new RuntimeException("stub");
     }
 

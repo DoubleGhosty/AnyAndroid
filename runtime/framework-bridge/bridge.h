@@ -247,6 +247,28 @@ enum class TouchAction : int32_t { kDown = 0, kUp = 1, kMove = 2, kCancel = 3 };
 // One finger of a touchscreen (SOURCE_TOUCHSCREEN, TOOL_TYPE_FINGER); the
 // events of a gesture keep the time of its ACTION_DOWN.
 void inject_touch(TouchAction action, float x, float y);
+// The fingers on the touchscreen, all of them, the one that goes down or up included, by ascending id: `action` is
+// MotionEvent's (ACTION_POINTER_DOWN and ACTION_POINTER_UP with the index of their finger).
+struct TouchPointer {
+  int32_t id = 0;
+  float x = 0, y = 0;
+  bool operator==(const TouchPointer&) const = default;
+};
+void inject_fingers(int32_t action, std::vector<TouchPointer> fingers);
+// The PC's mouse (kHostMouse, SOURCE_MOUSE) at a point with MotionEvent.BUTTON_* held: the events of CursorInputMapper,
+// hover without a button, else ACTION_DOWN, BUTTON_PRESS, MOVE, BUTTON_RELEASE and UP.
+constexpr int32_t kHostMouse = 3;
+void inject_mouse(float x, float y, int32_t buttons, int32_t meta_state = 0);
+// The mouse left the screen, or something else took its buttons: ACTION_HOVER_EXIT or ACTION_CANCEL.
+void inject_mouse_leave();
+// The two fingers of a touchpad's pinch around the mouse, as UncapturedGestureConverter sends them (SOURCE_MOUSE,
+// CLASSIFICATION_PINCH): the first call starts it, `scale` is the change since the call before. The end lets the mouse
+// hover again; any other event of the mouse ends it too.
+void inject_pinch(float x, float y, float scale, int32_t meta_state = 0);
+void inject_pinch_end();
+// The PC has a mouse: an InputDevice (kHostMouse) for the applications. `icon` gets the pointer's shape over the window
+// under it, PointerIcon.TYPE_* (InputManagerService.setPointerIcon). Before the framework starts.
+void set_host_mouse(std::function<void(int32_t type)> icon);
 // A key of the virtual keyboard (device -1): KeyEvent.KEYCODE_*, META_* state,
 // repeat count of an auto-repeated ACTION_DOWN.
 void inject_key(int32_t key_code, bool down, int32_t meta_state = 0, int32_t repeat = 0);
@@ -264,13 +286,16 @@ void inject_host_key(int32_t key_code, int32_t scan_code, bool down, int32_t met
 void inject_text(std::u16string text);
 // A mouse wheel at (x, y): MotionEvent ACTION_SCROLL (SOURCE_MOUSE) with
 // AXIS_HSCROLL (+ right) and AXIS_VSCROLL (+ up), in notches.
-void inject_scroll(float x, float y, float horizontal, float vertical);
+void inject_scroll(float x, float y, float horizontal, float vertical, int32_t meta_state = 0);
 
 // An event as the dispatcher delivered it.
 struct InputEventInfo {
-  enum class Type { kTouch, kKey, kCharacters, kScroll } type = Type::kKey;
+  enum class Type { kTouch, kKey, kCharacters, kScroll, kMouse, kPinch } type = Type::kKey;
   int32_t action = 0;                                // MotionEvent or KeyEvent action
-  float x = 0, y = 0;                                // touch, scroll: display pixels
+  float x = 0, y = 0;                                // touch, scroll, mouse: display pixels
+  std::vector<TouchPointer> fingers;                 // touch with several fingers, pinch: all of them
+  float scale = 0;                                   // pinch: AXIS_GESTURE_PINCH_SCALE_FACTOR
+  int32_t buttons = 0, action_button = 0;            // mouse: MotionEvent.BUTTON_* held, pressed or released
   float horizontal = 0, vertical = 0;                // scroll
   int32_t key_code = 0, meta_state = 0, repeat = 0;  // key
   int32_t device_id = -1, scan_code = 0;             // key: its keyboard (KeyCharacterMap.VIRTUAL_KEYBOARD)

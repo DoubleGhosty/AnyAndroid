@@ -13,6 +13,7 @@ public interface IInputManager {
   }
 
   InputDevice getInputDevice(int deviceId);
+  boolean setPointerIcon(android.view.PointerIcon icon, int displayId, int deviceId, int pointerId, android.os.IBinder inputToken);
   int[] getInputDeviceIds();
   int isInTabletMode();
 }

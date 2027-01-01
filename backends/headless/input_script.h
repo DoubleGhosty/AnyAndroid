@@ -28,6 +28,16 @@ namespace aa::backend {
 //   swipe X1 Y1 X2 Y2 [MS]
 //                    a finger moved in a straight line in MS milliseconds (300 without it), as
 //                    the shell's `input swipe`
+//   pinch X Y FROM TO [MS]
+//                    two fingers around (X, Y), on the same line, FROM then TO pixels apart after MS milliseconds
+//                    (300 without it)
+//   mouse X Y [BUTTON[+BUTTON...]]
+//                    the PC's mouse moves to (X, Y) with the buttons left, right or middle held (none: it hovers): what
+//                    changed since the step before is pressed or released there
+//   mouse-leave      the mouse leaves the device's screen
+//   wheel X Y NOTCHES [HORIZONTAL]
+//                    the mouse's wheel turns at (X, Y), up when positive, and sideways, to the right when positive
+//   zoom X Y SCALE   the pinch of a touchpad around the mouse at (X, Y), in five moves (the window's Ctrl and wheel)
 //   sleep MS         wait MS milliseconds
 //   settle MS        wait for the events sent to be finished, then for MS
 //                    milliseconds without a new frame (the screen has settled)
@@ -41,11 +51,12 @@ namespace aa::backend {
 //   quit             wait for the events sent to be finished, flush the
 //                    standard streams and end the process (code 0)
 struct InputStep {
-  enum class Kind { kAfterFrames, kTap, kPress, kSwipe, kKey, kKeys, kKeyboard, kCopy, kText, kSleep, kSettle, kWaitPixel, kRotate, kQuit };
+  enum class Kind { kAfterFrames, kTap, kPress, kSwipe, kKey, kKeys, kKeyboard, kCopy, kText, kPinch, kMouse, kMouseLeave, kWheel, kZoom, kSleep, kSettle, kWaitPixel, kRotate, kQuit };
   Kind kind = Kind::kQuit;
-  uint64_t count = 0;    // after-frames: frames; press, swipe, keys, sleep, settle, wait-pixel: milliseconds; rotate: Surface.ROTATION_*
-  float x = 0, y = 0;    // tap, press, swipe, wait-pixel
-  float to_x = 0, to_y = 0;  // swipe
+  uint64_t count = 0;    // after-frames: frames; press, swipe, pinch, keys, sleep, settle, wait-pixel: milliseconds; rotate: Surface.ROTATION_*
+  float x = 0, y = 0;    // tap, press, swipe, pinch, mouse, wheel, zoom, wait-pixel
+  float to_x = 0, to_y = 0;  // swipe; pinch: the distances between the fingers; wheel: horizontal, vertical; zoom: scale
+  int32_t buttons = 0;       // mouse: MotionEvent.BUTTON_* held
   uint32_t rgb = 0;      // wait-pixel: 0xRRGGBB
   int32_t key_code = 0;  // key, keys
   std::vector<int32_t> modifiers;  // keys: their key codes
@@ -53,6 +64,9 @@ struct InputStep {
   std::string layout;    // keyboard: the file's contents
   bool operator==(const InputStep&) const = default;
 };
+
+// Whether a step of the script needs the PC to have a mouse (bridge::set_host_mouse).
+bool uses_mouse(const std::vector<InputStep>& steps);
 
 // The steps of a script for a display of width x height pixels; nullopt with
 // the reason (French) in *error when a step is malformed.

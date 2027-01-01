@@ -16,6 +16,7 @@
 #include <windows.h>
 
 #include "framework-bridge/bridge.h"
+#include "input/fingers.h"
 #include "input/pc_keyboard.h"
 
 namespace aa::backend {
@@ -32,12 +33,17 @@ LayoutSource windows_layout(HKL layout);
 class FrameWindow {
  public:
   // What the user does, called on the window's thread. Touch actions are
-  // MotionEvent's (0 down, 1 up, 2 move, 3 cancel); scrolls are in notches
+  // MotionEvent's (0 down, 1 up, 2 move, 3 cancel, and those of several fingers with `fingers`); the mouse has
+  // MotionEvent.BUTTON_* held; a pinch is a change of scale, 0 at its end; scrolls are in notches
   // (+ right, + up); keys are those of the PC's keyboard (pc_keyboard.h) with META_* states; `layout` is the .kcm
   // overlay of its layout, given by set_input and each time the user chooses another one.
   struct FrameInput {
     std::function<void(int32_t action, float x, float y)> touch;
-    std::function<void(float x, float y, float horizontal, float vertical)> scroll;
+    std::function<void(Fingers::Event event)> fingers;
+    std::function<void(float x, float y, int32_t buttons, int32_t meta_state)> mouse;
+    std::function<void()> mouse_leave;
+    std::function<void(float x, float y, float scale, int32_t meta_state)> pinch;
+    std::function<void(float x, float y, float horizontal, float vertical, int32_t meta_state)> scroll;
     std::function<void(const KeyStroke& key, int32_t meta_state)> key;
     std::function<void(std::u16string text)> text;
     std::function<void(const std::string& overlay)> layout;
@@ -58,9 +64,12 @@ class FrameWindow {
   // it, the window is destroyed.
   void set_on_close(std::function<void()> fn);
   // The receivers of the user's input; none by default (input ignored). The
-  // left button is a finger, the wheel scrolls, Escape is BACK; what an
+  // left button is a finger, the other ones and the hover are those of a mouse, the wheel scrolls (with Ctrl, and for
+  // a touchpad's pinch, it zooms), Escape and the mouse's Back button are BACK; what an
   // input method or another program types is text.
   void set_input(FrameInput input);
+  // The pointer's shape over the image: PointerIcon.TYPE_*. Any thread.
+  void set_pointer_icon(int32_t type);
   // The clipboard of Windows, for the device while this window has the keyboard; `changed` is called on the window's
   // thread when another program changed it meanwhile, and when the window gets the keyboard back.
   bridge::HostClipboard share_clipboard(std::function<void()> changed);
@@ -73,6 +82,12 @@ class FrameWindow {
   // The rectangle of the window where the image is drawn, and the image's size.
   RECT image_rect(int32_t* width, int32_t* height);
   bool handle_mouse(UINT msg, WPARAM wp, LPARAM lp);
+  // The fingers of a touchscreen (WM_POINTER*); false for a pen or a mouse, which Windows makes into mouse messages.
+  bool handle_pointer(UINT msg, WPARAM wp);
+  void enter_mouse();
+  void leave_mouse(const FrameInput& in);
+  void end_pinch(const FrameInput& in);
+  bool show_pointer_icon();
   // A key message before its translation into characters; false when Windows keeps it.
   bool handle_key(const MSG& message);
   void handle_character(wchar_t c);
@@ -98,6 +113,11 @@ class FrameWindow {
   FrameInput input_;
   bool finger_down_ = false;
   float finger_x_ = 0, finger_y_ = 0;
+  Fingers fingers_;
+  int32_t mouse_buttons_ = 0;  // held, MotionEvent.BUTTON_*
+  bool hovering_ = false, pinching_ = false;
+  POINT pinch_at_{};
+  std::atomic<int32_t> pointer_icon_{1000};  // PointerIcon.TYPE_ARROW
   PcKeyboard keyboard_;
   std::string layout_overlay_;
   bool altgr_control_ = false;

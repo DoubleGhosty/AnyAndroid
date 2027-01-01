@@ -3,13 +3,16 @@
 // strokes, overlays and the parcel layout. Then the input dispatcher's
 // decisions (input_routing.h), the input scripts of `exec --input` and the
 // window's letterbox mapping.
+#include <cmath>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "framework-bridge/input_routing.h"
 #include "framework-bridge/key_character_map.h"
 #include "headless/input_script.h"
+#include "input/fingers.h"
 #include "test.h"
 #include "windows/windowing/letterbox.h"
 
@@ -326,6 +329,23 @@ TEST(input_scripts_are_parsed_up_front) {
   CHECK(fails("copy", "attendu « copy <caractères> »"));
   CHECK(fails("keyboard", "attendu « keyboard FICHIER »"));
   CHECK(fails("keyboard absent.kcm", "fichier illisible"));
+  // The PC's mouse, its wheel, and two fingers.
+  auto mouse = backend::parse_input_script(
+      "mouse 10 20; mouse 10 20 right+middle; mouse-leave; wheel 5 6 -1.5; wheel 5 6 0 2; zoom 5 6 1.5; pinch 540 400 300 800 250",
+      1080, 1920, &error);
+  CHECK(mouse.has_value() && mouse->size() == 7u && backend::uses_mouse(*mouse));
+  CHECK((*mouse)[0].kind == Kind::kMouse && (*mouse)[0].buttons == 0 && (*mouse)[1].buttons == (2 | 4));
+  CHECK((*mouse)[2].kind == Kind::kMouseLeave);
+  CHECK((*mouse)[3].kind == Kind::kWheel && (*mouse)[3].to_y == -1.5f && (*mouse)[3].to_x == 0.0f && (*mouse)[4].to_x == 2.0f);
+  CHECK((*mouse)[5].kind == Kind::kZoom && (*mouse)[5].to_x == 1.5f);
+  CHECK((*mouse)[6].kind == Kind::kPinch && (*mouse)[6].to_x == 300.0f && (*mouse)[6].to_y == 800.0f && (*mouse)[6].count == 250u);
+  CHECK(!backend::uses_mouse({(*mouse)[6]}));
+  CHECK(fails("mouse 10", "attendu « mouse X Y"));
+  CHECK(fails("mouse 10 20 gauche", "bouton inconnu : gauche"));
+  CHECK(fails("mouse 1080 20", "hors de l'écran"));
+  CHECK(fails("wheel 10 20", "attendu « wheel X Y CRANS"));
+  CHECK(fails("zoom 10 20 0", "échelle invalide"));
+  CHECK(fails("pinch 10 20 0 30", "écart entre les doigts invalide"));
   auto pixel = backend::parse_input_script("wait-pixel 700 290 #ffA001 60000", 1080, 1920, &error);
   CHECK(pixel.has_value() && (*pixel)[0].kind == Kind::kWaitPixel && (*pixel)[0].x == 700.0f &&
         (*pixel)[0].y == 290.0f && (*pixel)[0].rgb == 0xFFA001u && (*pixel)[0].count == 60000u);
@@ -362,6 +382,59 @@ TEST(input_script_waits_for_a_pixel) {
 
 // The display (1080 x 1920) in a square window: bands on the sides, the
 // window's pixels mapped back to the display's, presses in the bands ignored.
+// The fingers of a touchscreen: the lowest free id, the index of the finger in the action, all of them in each event.
+TEST(input_fingers_keep_the_ids_of_android) {
+  using Points = std::vector<bridge::TouchPointer>;
+  backend::Fingers fingers;
+  CHECK(!fingers.any() && !fingers.move(70, 1, 1) && !fingers.up(70, 1, 1) && !fingers.cancel());
+  auto e = fingers.down(70, 10, 20);
+  CHECK(e && e->action == 0 && e->fingers == (Points{{0, 10, 20}}));
+  e = fingers.down(12, 30, 40);
+  CHECK(e && e->action == (5 | 1 << 8) && e->fingers == (Points{{0, 10, 20}, {1, 30, 40}}));
+  CHECK(!fingers.down(12, 30, 40));  // already down
+  CHECK(fingers.holds(12) && !fingers.holds(13));
+  e = fingers.move(12, 35, 45);
+  CHECK(e && e->action == 2 && e->fingers == (Points{{0, 10, 20}, {1, 35, 45}}));
+  CHECK(!fingers.move(12, 35, 45));  // it did not move
+  e = fingers.up(70, 11, 21);        // the first finger leaves: the other one keeps its id
+  CHECK(e && e->action == 6 && e->fingers == (Points{{0, 11, 21}, {1, 35, 45}}));
+  e = fingers.down(99, 50, 60);  // the next one takes the free id, and comes first
+  CHECK(e && e->action == 5 && e->fingers == (Points{{0, 50, 60}, {1, 35, 45}}));
+  e = fingers.up(99, 50, 60);
+  CHECK(e && e->action == 6);
+  e = fingers.up(12, 35, 45);
+  CHECK(e && e->action == 1 && e->fingers == (Points{{1, 35, 45}}) && !fingers.any());
+  fingers.down(1, 1, 1);
+  fingers.down(2, 2, 2);
+  e = fingers.cancel();
+  CHECK(e && e->action == 3 && e->fingers.size() == 2u && !fingers.any());
+  CHECK(!fingers.up(1, 1, 1));  // the gesture was cancelled
+  for (uint32_t i = 0; i < 16; i++) CHECK(fingers.down(i, 0, 0).has_value());
+  CHECK(!fingers.down(16, 0, 0));  // MAX_POINTERS
+}
+
+// What the traces say of the mouse and of several fingers; a pinch gives back what it took.
+TEST(input_mouse_and_fingers_in_the_traces) {
+  bridge::InputEventInfo e;
+  e.type = bridge::InputEventInfo::Type::kMouse;
+  e.action = 7;
+  e.x = 12;
+  e.y = 34.5f;
+  CHECK_EQ(bridge::describe_input_event(e), std::string("souris : survol 12,34.5"));
+  e.action = 11;
+  e.action_button = 2;
+  CHECK_EQ(bridge::describe_input_event(e), std::string("souris : bouton droit enfoncé 12,34.5"));
+  e = {};
+  e.type = bridge::InputEventInfo::Type::kTouch;
+  e.action = 5 | 1 << 8;
+  e.fingers = {{0, 1, 2}, {3, 4, 5}};
+  CHECK_EQ(bridge::describe_input_event(e), std::string("appui du doigt 3 : 0=1,2 3=4,5"));
+  e.action = 2;
+  CHECK_EQ(bridge::describe_input_event(e), std::string("glissement : 0=1,2 3=4,5"));
+  CHECK(std::abs(backend::pinch_scale(1) * backend::pinch_scale(-1) - 1) < 1e-6f && backend::pinch_scale(0) == 1.0f);
+  CHECK(backend::pinch_scale(100) == backend::pinch_scale(4));  // a wheel that turns wildly
+}
+
 TEST(input_letterbox_maps_window_pixels_to_the_display) {
   backend::Box image = backend::fit_letterbox({0, 0, 800, 800}, 1080, 1920);
   CHECK(image == (backend::Box{175, 0, 625, 800}));

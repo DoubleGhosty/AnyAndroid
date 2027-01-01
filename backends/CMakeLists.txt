@@ -1,6 +1,7 @@
 # Window backends: a scriptable headless backend (tests, CI) with the input
 # scripts of `exec --input`, and the native Win32 backend.
-add_library(aa_backend_headless STATIC headless/headless_backend.cpp headless/input_script.cpp input/pc_keyboard.cpp)
+add_library(aa_backend_headless STATIC headless/headless_backend.cpp headless/input_script.cpp input/fingers.cpp
+            input/pc_keyboard.cpp)
 target_include_directories(aa_backend_headless PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(aa_backend_headless PUBLIC aa_bridge)
 
