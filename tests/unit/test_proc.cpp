@@ -10,6 +10,7 @@
 
 #include "common/thread_name.h"
 #include "test.h"
+#include "vfs/host_threads.h"
 
 using namespace aa;
 
@@ -56,4 +57,24 @@ TEST(thread_names) {
   CHECK_EQ(short_thread_name("com.example.app"), std::string("com.example.app"));
   CHECK_EQ(short_thread_name("DefaultDispatcher-worker-1"), std::string("DefaultDispatch"));
   CHECK_EQ(short_thread_name("binder@1.2-service-long"), std::string("binder@1.2-serv"));
+}
+
+TEST(thread_numbers) {
+  uint32_t ended = 0;
+  {
+    Parked other;
+    const std::vector<uint32_t> ids = vfs::thread_ids();
+    CHECK(std::is_sorted(ids.begin(), ids.end()));
+    CHECK(std::count(ids.begin(), ids.end(), other.tid) == 1 && std::count(ids.begin(), ids.end(), GetCurrentThreadId()) == 1);
+    CHECK(vfs::is_own_thread(other.tid) && vfs::is_own_thread(GetCurrentThreadId()));
+    // One that has ended while a handle to it is still open.
+    const HANDLE handle = OpenThread(SYNCHRONIZE, FALSE, ended = other.tid);
+    other.stop();
+    CHECK(!vfs::is_own_thread(ended));
+    const std::vector<uint32_t> after = vfs::thread_ids();
+    CHECK(std::count(after.begin(), after.end(), ended) == 0);
+    CloseHandle(handle);
+  }
+  CHECK(!vfs::is_own_thread(0) && !vfs::is_own_thread(3));
+  CHECK(vfs::is_own_thread(vfs::leader_thread()));
 }
