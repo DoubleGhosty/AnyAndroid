@@ -90,7 +90,8 @@ static void read_all(Reader* r) {
     }
   }
 }
-// Until `count` events came by the identifier, for `ms` at most; the mean time between them in microseconds, 0: not all.
+// Until `count` events came by the identifier, for `ms` at most; the mean time between them in microseconds, 0: not all,
+// or a single one (r->count tells).
 static int64_t collect(Reader* r, int count, int ms) {
   const int64_t end = now_ms() + ms;
   r->count = 0;
@@ -163,8 +164,8 @@ static void* read_sensors(void* arg) {
 
   tell(activity, "pret");
   int64_t end = now_ms() + 30000;
-  while (collect(&moves, 1, 1000) && now_ms() < end) {
-  }
+  do collect(&moves, 1, 1000);
+  while (moves.count && now_ms() < end);
   LOG("derrière l'écran d'accueil : %s", moves.count ? "encore des mesures" : "silence");
   tell(activity, "silence");
   const int back = collect(&moves, 5, 30000) != 0;
