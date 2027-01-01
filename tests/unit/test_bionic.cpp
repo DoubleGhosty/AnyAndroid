@@ -840,31 +840,6 @@ TEST(bionic_dates_divisions_rounding) {
   CHECK_EQ(bionic::error_number(), 2);  // ENOENT
 }
 
-// libandroid's sensors on a device without any (native/android/sensor.cpp).
-TEST(bionic_sensors_of_a_device_without_any) {
-  Fixture f;
-  void* manager = shim<void*(AA_SYSV*)(const char*)>("ASensorManager_getInstanceForPackage")("com.example");
-  CHECK(manager != nullptr && manager == shim<void*(AA_SYSV*)()>("ASensorManager_getInstance")());
-  void* list = nullptr;
-  auto sensors = shim<int(AA_SYSV*)(void*, void**)>("ASensorManager_getSensorList");
-  CHECK_EQ(sensors(manager, &list), 0);
-  CHECK(list != nullptr);
-  CHECK_EQ(sensors(nullptr, &list), -22);  // BAD_VALUE
-  CHECK(shim<void*(AA_SYSV*)(void*, int)>("ASensorManager_getDefaultSensor")(manager, 1 /* ACCELEROMETER */) == nullptr);
-  void* looper = shim<void*(AA_SYSV*)(int)>("ALooper_prepare")(1 /* ALLOW_NON_CALLBACKS */);
-  auto create = shim<void*(AA_SYSV*)(void*, void*, int, void*, void*)>("ASensorManager_createEventQueue");
-  CHECK(create(manager, nullptr, 3, nullptr, nullptr) == nullptr);
-  void* queue = create(manager, looper, 3, nullptr, nullptr);
-  CHECK(queue != nullptr);
-  CHECK_EQ(shim<int(AA_SYSV*)(void*)>("ASensorEventQueue_hasEvents")(queue), -1);
-  char events[104];
-  CHECK_EQ(shim<int64_t(AA_SYSV*)(void*, void*, size_t)>("ASensorEventQueue_getEvents")(queue, events, 1), 0);
-  CHECK_EQ(shim<int(AA_SYSV*)(void*, void*)>("ASensorEventQueue_enableSensor")(queue, nullptr), -22);
-  CHECK_EQ(shim<int(AA_SYSV*)(int, int*, int*, void**)>("ALooper_pollOnce")(0, nullptr, nullptr, nullptr), -3);  // TIMEOUT
-  CHECK_EQ(shim<int(AA_SYSV*)(void*, void*)>("ASensorManager_destroyEventQueue")(manager, queue), 0);
-  CHECK_EQ(shim<int(AA_SYSV*)(void*)>("ASensor_getMinDelay")(nullptr), INT32_MIN);
-}
-
 // AChoreographer on a thread with a looper of its own: callbacks run from ALooper_pollOnce at the
 // vsyncs, multiples of the period, each once, those posted meanwhile at the next one.
 namespace {

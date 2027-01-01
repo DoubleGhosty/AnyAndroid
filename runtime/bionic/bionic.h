@@ -326,6 +326,9 @@ enum class FormatArgument : uint8_t { kInteger, kDouble, kQuad };
 std::vector<FormatArgument> format_arguments(const char* format);
 std::vector<FormatArgument> format_arguments(const char32_t* format);
 
+// net.cpp: a stream descriptor, closed by exec, whose other end is the Winsock socket `peer`, which the caller owns
+// and closes; -1 with errno.
+int loopback_descriptor(uintptr_t& peer);
 // The calling thread's errno as the .so sees it (Linux values).
 int& error_number();
 

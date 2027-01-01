@@ -74,7 +74,6 @@ const Table& table() {
     add_regex(t);
     add_jnigraphics(t);
     add_looper(t);
-    add_sensor(t);
     add_performance(t);
     add_multinetwork(t);
     add_choreographer(t);

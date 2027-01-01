@@ -161,6 +161,10 @@ aa_sample(native-record DEPENDS ${record_so} EXTRA_ARGS --asset ${record_so}=lib
 set(camera_native SOURCE native-camera/jni/nativecamera.c LIBS c log android camera2ndk mediandk)
 aa_native_library(libnativecamera OUT camera_so ABI x86_64 ${camera_native})
 aa_sample(native-camera DEPENDS ${camera_so} EXTRA_ARGS --asset ${camera_so}=lib/x86_64/libnativecamera.so)
+# native-sensors: the sensors by ASensorManager from native code.
+set(sensors_native SOURCE native-sensors/jni/nativesensors.c LIBS c log android)
+aa_native_library(libnativesensors OUT sensors_so ABI x86_64 ${sensors_native})
+aa_sample(native-sensors DEPENDS ${sensors_so} EXTRA_ARGS --asset ${sensors_so}=lib/x86_64/libnativesensors.so)
 # native-images: AImageDecoder and AndroidBitmap_* (libjnigraphics) on the Bitmaps of an activity.
 set(images_native SOURCE native-images/jni/nativeimages.c LIBS c log android jnigraphics)
 aa_native_library(libnativeimages OUT images_so ABI x86_64 ${images_native})
@@ -200,6 +204,9 @@ if(AA_ARM64)
   aa_native_library(libnativecamera OUT camera_arm_so ABI arm64-v8a ${camera_native})
   aa_sample(native-camera-arm64 DIR native-camera DEPENDS ${camera_arm_so} EXTRA_ARGS
     --asset ${camera_arm_so}=lib/arm64-v8a/libnativecamera.so)
+  aa_native_library(libnativesensors OUT sensors_arm_so ABI arm64-v8a ${sensors_native})
+  aa_sample(native-sensors-arm64 DIR native-sensors DEPENDS ${sensors_arm_so} EXTRA_ARGS
+    --asset ${sensors_arm_so}=lib/arm64-v8a/libnativesensors.so)
   aa_native_library(libnativeimages OUT images_arm_so ABI arm64-v8a ${images_native})
   aa_sample(native-images-arm64 DIR native-images DEPENDS ${images_arm_so} EXTRA_ARGS
     --asset ${images_arm_so}=lib/arm64-v8a/libnativeimages.so)

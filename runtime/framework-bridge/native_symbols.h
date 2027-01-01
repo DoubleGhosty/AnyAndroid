@@ -29,6 +29,8 @@ void* family_symbol(std::string_view name);
 // AActivityManager, ADynamicInstrumentationManager, APermissionManager, ASharedMemory_dupFromJava,
 // AStorageManager (native_services.cpp).
 void* service_symbol(std::string_view name);
+// ASensorManager, ASensorEventQueue, ASensor (native_sensors.cpp).
+void* sensor_symbol(std::string_view name);
 
 // `work` under the lock of the runtime whose native code this is, from any thread (native_libraries.cpp). False without
 // a runtime, where these functions answer as when the framework or its service is not there, and when it ended with an

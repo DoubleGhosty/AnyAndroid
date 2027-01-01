@@ -201,9 +201,6 @@ std::thread quiet_thread(F f) {
     f();
   });
 }
-// net.cpp: a stream descriptor, closed by exec, whose other end is the Winsock socket `peer`, which the caller owns
-// and closes; -1 with errno.
-int loopback_descriptor(uintptr_t& peer);
 // signalfd (net.cpp): told, from any thread, that the pending signals may have changed; whether one of
 // `wanted` is pending; one taken for the caller, its siginfo_t (128 bytes) written, 0 without one.
 struct SignalWatcher {
@@ -218,7 +215,6 @@ void add_gzfile(Table& t);
 void add_regex(Table& t);
 void add_jnigraphics(Table& t);
 void add_looper(Table& t);
-void add_sensor(Table& t);
 void add_performance(Table& t);
 void add_multinetwork(Table& t);
 void add_choreographer(Table& t);

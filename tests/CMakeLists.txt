@@ -45,6 +45,7 @@ add_executable(aa_unit_tests
   unit/test_host_camera.cpp
   unit/test_host_location.cpp
   unit/test_host_sensors.cpp
+  unit/test_native_sensors.cpp
   unit/test_host_network.cpp
   unit/test_image_animation.cpp
   unit/test_mediandk.cpp
@@ -1625,6 +1626,20 @@ if(AA_LIBCORE_DIR)
           ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativerecord --probe aa.host.NativeRecordProbe)
         set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]" ENVIRONMENT "AA_HOST_MICROPHONE=tone 1000")
+      endforeach()
+      # The sensors of native code (samples/native-sensors, NativeSensorsProbe), made up: faster than 200 Hz with the
+      # permission, by the identifier of a queue and by a callback; silence behind the home screen, then again.
+      set(sensors_abis native-sensors)
+      if(AA_ARM64)
+        list(APPEND sensors_abis native-sensors-arm64)
+      endif()
+      foreach(apk ${sensors_abis})
+        aa_e2e(process-${apk} CODE 0
+          MATCH "capteurs natifs : avec la permission : 2500 µs.*capteurs natifs : prête true.*tâche passée en arrière-plan.*capteurs natifs : silence true.*activité au premier plan.*capteurs natifs : finie true"
+          ERROR_MATCH "I/native-sensors: 2 capteurs.*: 1 android.sensor.accelerometer, « Simulated accelerometer », 2500 µs, mode 0, résolution 10/1000.*: 5 android.sensor.light, « Simulated light », 0 µs, mode 1, résolution 1000/1000.*: gyroscope 0, lumière qui réveille 0.*: refus : période -22, non activé -22, rien à lire -1.*: accéléromètre : 0, 100 mesures : 50 0 975 /100, précision 3, dans l'ordre 1.*: au plus vite : plus de 250 Hz.*: ralenti : 0, 20 Hz au plus.*: lumière : 0, 250 puis 40.*: derrière l'écran d'accueil : silence.*: revenue : 1, lumière 40.*: arrêt : 0, 0 mesure, encore -22 . fin 0 0"
+          ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativesensors --probe aa.host.NativeSensorsProbe)
+        set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]" ENVIRONMENT "AA_HOST_SENSORS=accelerometer=0.5,0,9.75 light=250@1500:40")
       endforeach()
       # AMediaCodec on the window of an activity without Java code (samples/native-video): pictures
       # released at once and at their time, onFrameRendered, the last one stretched over the window.

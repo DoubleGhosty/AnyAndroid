@@ -43,7 +43,6 @@ add_library(aa_bionic STATIC
   random.cpp
   scan.cpp
   search.cpp
-  sensor.cpp
   stdio.cpp
   stdio_memory.cpp
   stdio_print.cpp
