@@ -113,7 +113,8 @@ void remove_start_script(int32_t, int64_t) {}
 void post_message(int32_t, int64_t, const std::string&) {}
 void reply_call(int64_t, bool, const std::string&) {}
 void decide_navigation(int64_t, bool) {}
-void touch(int32_t, int32_t, float, float) {}
+void touch(int32_t, int32_t, const std::vector<Finger>&) {}
+void mouse(int32_t, const MouseEvent&) {}
 void insert_text(int32_t, const std::string&) {}
 void press_key(int32_t, const std::string&) {}
 bool copy_frame(int32_t, std::vector<uint32_t>&, int32_t&, int32_t&) { return false; }
@@ -1416,16 +1417,46 @@ void decide_navigation(int64_t navigation, bool cancel) {
   post_task([] {});  // wakes the thread's wait
 }
 
-void touch(int32_t view, int32_t action, float x, float y) {
-  on_view(view, [action, x, y](View& v) {
+void touch(int32_t view, int32_t action, const std::vector<Finger>& fingers) {
+  on_view(view, [action, fingers](View& v) {
     activity(v);
     static const char* types[] = {"touchStart", "touchEnd", "touchMove", "touchCancel"};
     if (action < 0 || action > 3) return;
-    char point[96];
-    std::snprintf(point, sizeof point, "{\"x\":%.2f,\"y\":%.2f}", double(x) / v.scale, double(y) / v.scale);
-    std::string params = std::string("{\"type\":\"") + types[action] + "\",\"touchPoints\":[" +
-                         (action == 1 || action == 3 ? "" : point) + "]}";
-    devtools(v, "Input.dispatchTouchEvent", params);
+    // Chromium lifts the fingers that are no longer listed.
+    std::string points;
+    if (action == 0 || action == 2) {
+      for (const Finger& f : fingers) {
+        char point[112];
+        std::snprintf(point, sizeof point, "%s{\"x\":%.2f,\"y\":%.2f,\"id\":%d}", points.empty() ? "" : ",",
+                      double(f.x) / v.scale, double(f.y) / v.scale, int(f.id));
+        points += point;
+      }
+    }
+    devtools(v, "Input.dispatchTouchEvent",
+             std::string("{\"type\":\"") + types[action] + "\",\"touchPoints\":[" + points + "]}");
+  });
+}
+
+void mouse(int32_t view, const MouseEvent& event) {
+  on_view(view, [event](View& v) {
+    activity(v);
+    static const char* types[] = {"mouseMoved", "mousePressed", "mouseReleased", "mouseWheel"};
+    const auto name = [](int32_t button) {
+      return button & 1 ? "left" : button & 2 ? "right" : button & 4 ? "middle" : "none";
+    };
+    const bool click = event.action == MouseEvent::Action::kPress || event.action == MouseEvent::Action::kRelease;
+    // The page's modifiers: Alt 1, Ctrl 2, Meta 4, Shift 8; MouseEvent.buttons has the bits of Android's BUTTON_*.
+    const int32_t meta = event.meta_state;
+    const int modifiers = (meta & 0x2 ? 1 : 0) | (meta & 0x1000 ? 2 : 0) | (meta & 0x10000 ? 4 : 0) | (meta & 0x1 ? 8 : 0);
+    constexpr double kScrollFactor = 64;  // config_verticalScrollFactor and config_horizontalScrollFactor, in dp
+    char params[352];
+    std::snprintf(params, sizeof params,
+                  "{\"type\":\"%s\",\"x\":%.2f,\"y\":%.2f,\"modifiers\":%d,\"button\":\"%s\",\"buttons\":%d,"
+                  "\"clickCount\":%d,\"deltaX\":%.2f,\"deltaY\":%.2f,\"pointerType\":\"mouse\"}",
+                  types[int(event.action)], double(event.x) / v.scale, double(event.y) / v.scale, modifiers,
+                  name(click ? event.button : event.buttons), int(event.buttons & 7), click ? 1 : 0,
+                  double(event.horizontal) * kScrollFactor, -double(event.vertical) * kScrollFactor);
+    devtools(v, "Input.dispatchMouseEvent", params);
   });
 }
 

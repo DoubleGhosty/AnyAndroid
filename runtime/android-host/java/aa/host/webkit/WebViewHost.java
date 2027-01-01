@@ -188,7 +188,9 @@ public final class WebViewHost {
   static native void nativePostMessage(int view, long document, String json);
   static native void nativeReplyCall(long call, boolean ok, String value);
   static native void nativeDecideNavigation(long navigation, boolean cancel);
-  static native void nativeTouch(int view, int action, float x, float y);
+  static native void nativeTouch(int view, int action, int[] ids, float[] points);
+  static native void nativeMouse(int view, int action, float x, float y, int buttons, int button, int meta,
+      float horizontal, float vertical);
   static native void nativeInsertText(int view, String text);
   static native void nativePressKey(int view, String key);
   static native int[] nativeCopyFrame(int view, int[] size);

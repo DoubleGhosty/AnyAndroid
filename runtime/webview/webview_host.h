@@ -83,8 +83,21 @@ void post_message(int32_t view, int64_t document, const std::string& json);
 void reply_call(int64_t call, bool ok, const std::string& value);
 void decide_navigation(int64_t navigation, bool cancel);
 
-// Touch: action 0 down, 1 up, 2 move, 3 cancel, at (x, y) pixels of the view.
-void touch(int32_t view, int32_t action, float x, float y);
+// The fingers on the page after a change, in pixels of the view: action 0 down, 1 up (none is left), 2 move, or one was
+// lifted, 3 cancel.
+struct Finger {
+  int32_t id = 0;
+  float x = 0, y = 0;
+};
+void touch(int32_t view, int32_t action, const std::vector<Finger>& fingers);
+// The mouse at (x, y) pixels of the view, with MotionEvent.BUTTON_* held, the one pressed or released, and the notches
+// of the wheel (+ right, + up).
+struct MouseEvent {
+  enum class Action { kMove, kPress, kRelease, kWheel } action = Action::kMove;
+  float x = 0, y = 0, horizontal = 0, vertical = 0;
+  int32_t buttons = 0, button = 0, meta_state = 0;
+};
+void mouse(int32_t view, const MouseEvent& event);
 void insert_text(int32_t view, const std::string& text);
 // A key by its DOM name ("Backspace", "Enter", "Tab", "ArrowLeft"...), down then up.
 void press_key(int32_t view, const std::string& key);

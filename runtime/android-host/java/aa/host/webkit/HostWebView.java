@@ -522,23 +522,68 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
   }
 
   public boolean onTouchEvent(MotionEvent ev) {
-    int action;
-    switch (ev.getActionMasked()) {
-      case 0: action = 0; webView.requestFocus(); break;  // ACTION_DOWN
-      case 1: action = 1; break;  // ACTION_UP
-      case 2: action = 2; break;  // ACTION_MOVE
-      case 3: action = 3; break;  // ACTION_CANCEL
-      default: return true;
+    int action = ev.getActionMasked();
+    if (action == 0) webView.requestFocus();  // ACTION_DOWN
+    if (ev.getToolType(0) == 3) {  // TOOL_TYPE_MOUSE: its buttons come as ACTION_BUTTON_PRESS and RELEASE
+      if (action == 2) mouse(ev, MOUSE_MOVE);
+      return true;
     }
-    if (!destroyed) WebViewHost.nativeTouch(id, action, ev.getX(), ev.getY());
+    if (action == 4 || action > 6 || destroyed) return true;  // ACTION_OUTSIDE, those of a mouse
+    // The fingers left on the page: none for ACTION_UP and ACTION_CANCEL, the others for ACTION_POINTER_UP.
+    int lifted = action == 6 ? ev.getActionIndex() : -1;
+    int count = action == 1 || action == 3 ? 0 : ev.getPointerCount() - (lifted < 0 ? 0 : 1);
+    int[] ids = new int[count];
+    float[] points = new float[count * 2];
+    for (int i = 0, n = 0; n < count; i++) {
+      if (i == lifted) continue;
+      ids[n] = ev.getPointerId(i);
+      points[n * 2] = ev.getX(i);
+      points[n * 2 + 1] = ev.getY(i);
+      n++;
+    }
+    WebViewHost.nativeTouch(id, action == 5 ? 0 : action == 6 ? 2 : action, ids, points);
     return true;
   }
 
+  private static final int MOUSE_MOVE = 0;
+  private static final int MOUSE_PRESS = 1;
+  private static final int MOUSE_RELEASE = 2;
+  private static final int MOUSE_WHEEL = 3;
+
+  private void mouse(MotionEvent ev, int action) {
+    if (destroyed) return;
+    boolean wheel = action == MOUSE_WHEEL;
+    WebViewHost.nativeMouse(id, action, ev.getX(), ev.getY(), ev.getButtonState(), ev.getActionButton(), ev.getMetaState(),
+        wheel ? ev.getAxisValue(10) : 0, wheel ? ev.getAxisValue(9) : 0);  // AXIS_HSCROLL, AXIS_VSCROLL
+  }
+
   public boolean onHoverEvent(MotionEvent event) {
+    if (event.getToolType(0) == 3 && !destroyed) {
+      if (event.getActionMasked() == 10) {  // ACTION_HOVER_EXIT
+        WebViewHost.nativeMouse(id, MOUSE_MOVE, -1, -1, 0, 0, 0, 0, 0);
+      } else {
+        mouse(event, MOUSE_MOVE);
+      }
+    }
     return access.super_onHoverEvent(event);
   }
 
   public boolean onGenericMotionEvent(MotionEvent event) {
+    if (event.getToolType(0) == 3 && !destroyed) {
+      switch (event.getActionMasked()) {
+        case 8:  // ACTION_SCROLL
+          mouse(event, MOUSE_WHEEL);
+          return true;
+        case 11:  // ACTION_BUTTON_PRESS
+          mouse(event, MOUSE_PRESS);
+          return true;
+        case 12:  // ACTION_BUTTON_RELEASE
+          mouse(event, MOUSE_RELEASE);
+          return true;
+        default:
+          break;
+      }
+    }
     return access.super_onGenericMotionEvent(event);
   }
 

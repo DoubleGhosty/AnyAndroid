@@ -1,8 +1,10 @@
 // Natives of aa.host.webkit.WebViewHost: the application's WebViewFactoryProvider (host DEX)
 // over the WebView2 host of runtime/webview (ADR-010). Every call only queues work for the
 // WebView2 thread, except nativeGetCookies, nativeStorageUsage and nativeNextEvent, which wait with the GIL released.
+#include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <vector>
 
 #include "framework-bridge/internal.h"
 #include "webview_host.h"
@@ -148,8 +150,31 @@ void register_android_webkit(rt::NativeRegistry& r) {
     webview::decide_navigation(a.i64(0), a.z(2));
     return 0;
   });
-  r.bind(c, "nativeTouch", "(IIFF)V", [](Runtime&, NativeArgs& a) -> uint64_t {
-    webview::touch(a.i32(0), a.i32(1), a.f32(2), a.f32(3));
+  r.bind(c, "nativeTouch", "(II[I[F)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    if (a.h(2) == kNull || a.h(3) == kNull) rt.throw_npe("doigts");
+    rt::ArrayObject& ids = rt.array(a.h(2), "int[]");
+    rt::ArrayObject& points = rt.array(a.h(3), "float[]");
+    if (points.length != ids.length * 2) return 0;
+    std::vector<webview::Finger> fingers(ids.length);
+    for (size_t i = 0; i < fingers.size(); i++) {
+      std::memcpy(&fingers[i].id, ids.data.data() + i * 4, 4);
+      std::memcpy(&fingers[i].x, points.data.data() + i * 8, 4);
+      std::memcpy(&fingers[i].y, points.data.data() + i * 8 + 4, 4);
+    }
+    webview::touch(a.i32(0), a.i32(1), fingers);
+    return 0;
+  });
+  r.bind(c, "nativeMouse", "(IIFFIIIFF)V", [](Runtime&, NativeArgs& a) -> uint64_t {
+    webview::MouseEvent e;
+    e.action = webview::MouseEvent::Action(std::clamp(a.i32(1), 0, 3));
+    e.x = a.f32(2);
+    e.y = a.f32(3);
+    e.buttons = a.i32(4);
+    e.button = a.i32(5);
+    e.meta_state = a.i32(6);
+    e.horizontal = a.f32(7);
+    e.vertical = a.f32(8);
+    webview::mouse(a.i32(0), e);
     return 0;
   });
   r.bind(c, "nativeInsertText", "(ILjava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {

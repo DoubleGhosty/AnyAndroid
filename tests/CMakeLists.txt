@@ -2226,6 +2226,14 @@ quit"
                --input "after-frames 1\nsettle 5000\ntap 200 230\nsettle 4000\ntext abc 42\nsettle 2500\nkey DEL\nsettle 1500\ntap 60 320\nsettle 3000\nquit"
                ${browser2}
                --data "data:text/html,<body style='margin:0%3Bfont-size:30px'><input id=i style='font-size:30px%3Bwidth:300px%3Bdisplay:block'><button style='font-size:30px%3Bdisplay:block' onclick='t.textContent=\"[\"+i.value+\"]\"%3Bdocument.body.style.background=\"%23336633\"%3Bconsole.log(\"clic\",1+1)'>OK</button><h1 id=t>vide</h1></body>")
+        # The PC's mouse on a page: it hovers, the wheel scrolls (64 pixels of the page for a notch, as Android's WebView),
+        # the right button asks for the page's menu; then two fingers, one lifted after the other. The waits are those above.
+        aa_e2e(process-webview-mouse CODE 0
+          MATCH "WebView : console log : survol 205\n.*WebView : console log : bas 192\n.*WebView : console log : menu 205 bouton 2\n.*WebView : console log : doigts 2\n.*WebView : console log : reste 1\n.*WebView : console log : reste 0\n"
+          ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               --input "after-frames 1\nsettle 5000\nmouse 540 1000\nsettle 1500\nwheel 540 1000 -3\nsettle 2000\nmouse 540 1000 right\nmouse 540 1000\nsettle 1500\npinch 540 1000 300 600\nsettle 2000\nquit"
+               ${browser2}
+               --data "data:text/html,<meta name=viewport content='width=device-width'><body style='margin:0%3Bheight:6000px%3Bbackground:%23336633'><script>let s=0%3Bconst l=(...a)=>console.log(...a)%3Bonmousemove=e=>{if(!s++)l('survol',e.clientX)}%3Bonscroll=()=>{if(Math.round(scrollY)==192)l('bas',192)}%3Boncontextmenu=e=>l('menu',e.clientX,'bouton',e.button)%3Bontouchstart=e=>{if(e.touches.length>1)l('doigts',e.touches.length)}%3Bontouchend=e=>l('reste',e.touches.length)</script></body>")
         # Before the first WebView: the suffix of the data directory is accepted, then refused.
         aa_e2e(process-webview-setup CODE 0
           MATCH "suffixe accepté, agent true, fournisseur HostFactoryProvider, ensuite Can't set data directory suffix: WebView already initialized ; Can't disable WebView: WebView already initialized"
@@ -2252,7 +2260,7 @@ quit"
           ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER};AA_HOST_LOCATION=48.8584,2.2945,5,35")
         set_tests_properties(e2e-process-webview-setup e2e-process-webview-storage e2e-process-webview-support
           PROPERTIES ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
-        set_tests_properties(e2e-process-webview-page e2e-process-webview-input PROPERTIES
+        set_tests_properties(e2e-process-webview-page e2e-process-webview-input e2e-process-webview-mouse PROPERTIES
           FIXTURES_REQUIRED gsi-apps ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")
         # ADR-011 P4: on a device with the WebView, the provider of the ":remote" process asks
         # WebView.getCurrentWebViewPackage, answered by the "webviewupdate" service of the first
