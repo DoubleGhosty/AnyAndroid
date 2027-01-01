@@ -47,10 +47,12 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 
 **Fautes et signaux de l'invité.**
 - *Fait* : fautes des bibliothèques x86_64 (22 décembre), minuteries dans les deux architectures (26), fautes de
-  l'invité ARM64 et `sigaltstack` pour lui (27). Un processus qui en meurt dit où (28, e2e `native-host-fault`).
+  l'invité ARM64 et `sigaltstack` pour lui (27). Un processus qui en meurt dit où (28, e2e `native-host-fault`). Un
+  signal atteint un fil bloqué dans une attente de bionic (1er janvier).
 - *Manque* : une faute dans une fonction de l'hôte appelée par une bibliothèque (`memcpy(NULL, …)`, `strlen` d'un
   pointeur faux) termine le processus au lieu d'être un signal, dans les deux architectures. `sigaltstack` en x86_64 :
-  un débordement de pile y reste fatal. Pas d'exception C++ qui traverse des cadres de l'hôte. Aucun signal ne vient
+  un débordement de pile y reste fatal. Un fil qui attend dans le runtime (`Object.wait`, `park`) ne prend un signal qu'à
+  la fin de son attente. Pas d'exception C++ qui traverse des cadres de l'hôte. Aucun signal ne vient
   d'un autre processus (ADR-009, « Écarts restants »).
 - *Pourquoi* : Breakpad/Crashpad (rapports de plantage) et les machines virtuelles embarquées (JavaScriptCore,
   Hermes, mono) se servent de `SIGSEGV`.

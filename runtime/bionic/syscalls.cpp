@@ -115,7 +115,14 @@ int64_t futex(uint32_t* word, int raw_op, uint32_t value, const Timespec* timeou
       due = {now / 1000000000 + timeout->tv_sec, now % 1000000000 + timeout->tv_nsec};
       timeout = &due;
     }
-    return wait_until(at, value, timeout, op == 9 && (raw_op & 256)) ? 0 : -kETIMEDOUT;
+    switch (wait_until(at, value, timeout, op == 9 && (raw_op & 256), true)) {
+      case Wait::kWoken: return 0;
+      case Wait::kTimedOut: return -kETIMEDOUT;
+      case Wait::kInterrupted: break;
+    }
+    if (at.load() != value) return 0;
+    WakeByAddressSingle(word);  // a wake that came to this thread meanwhile goes to the next one
+    return -kEINTR;
   }
   if (op == 1 || op == 10) {  // FUTEX_WAKE, FUTEX_WAKE_BITSET: how many were woken is not known
     if (value == 1) WakeByAddressSingle(word);

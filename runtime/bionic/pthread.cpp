@@ -197,6 +197,12 @@ int AA_SYSV bi_create(Thread** out, const Attr* attr, StartFn start, void* arg) 
 Thread* AA_SYSV bi_self() { return self(); }
 int AA_SYSV bi_equal(Thread* a, Thread* b) { return a == b; }
 
+// The signals sent to the calling thread meanwhile are handled during the wait (an alertable one: signals.cpp).
+void wait_for_end(HANDLE thread) {
+  while (WaitForSingleObjectEx(thread, INFINITE, TRUE) == WAIT_IO_COMPLETION) {
+  }
+}
+
 int AA_SYSV bi_join(Thread* t, void** result) {
   if (t == self()) return kEDEADLK;
   if (!t) return kESRCH;
@@ -205,12 +211,12 @@ int AA_SYSV bi_join(Thread* t, void** result) {
   if (t->foreign) {
     HANDLE h = OpenThread(SYNCHRONIZE, FALSE, t->tid);
     if (!h) return kESRCH;
-    WaitForSingleObject(h, INFINITE);
+    wait_for_end(h);
     CloseHandle(h);
     if (result) *result = nullptr;
     return 0;
   }
-  WaitForSingleObject(t->handle, INFINITE);
+  wait_for_end(t->handle);
   if (result) *result = t->result;
   CloseHandle(t->handle);
   delete t;

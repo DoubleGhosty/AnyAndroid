@@ -634,7 +634,8 @@ TEST(arm64_whole_signals) {  // ndk_signals.c
   with_library("libaa_arm64ndk_signals.so", "signals", [&](const elf::Library& lib) {
     std::string failed;  // the functions, with the line of the check
     for (const char* name : {"posix_timers", "timer_overruns", "timer_threads", "interval_timers", "interrupted_sleeps", "queued_signals",
-                             "signal_descriptors", "memory_calls", "calls_refused", "scheduling_attributes", "left_callbacks", "left_handlers"}) {
+                             "signal_descriptors", "memory_calls", "calls_refused", "scheduling_attributes", "left_callbacks", "left_handlers",
+                           "interrupted_waits", "stopped_world"}) {
       if (const int32_t line = int32_t(call(lib, name))) failed += std::string(name) + " " + std::to_string(line) + " ";
     }
     CHECK_EQ(failed, std::string());

@@ -5,7 +5,9 @@
 //    returns, as Linux delivers on the way back to user space;
 //  - to another thread asynchronously, by a special user APC (QueueUserAPC2): Windows interrupts
 //    that thread wherever it runs and the handler runs there, as a signal would (a plain APC,
-//    run at its next alertable wait, where special ones do not exist);
+//    run at its next alertable wait, where special ones do not exist). Windows does not end a wait
+//    on an address for an APC, so those of the locks, semaphores and futexes go through sleep_on,
+//    which the sender ends (end_sleep); the waits of Winsock and pthread_join's are alertable;
 //  - blocked, a signal stays pending until the thread unblocks it (sigprocmask), or sigwait
 //    takes it;
 //  - a signal directed at the process goes to the calling thread if it does not block it, else
@@ -47,6 +49,7 @@
 #include "common/clock.h"
 #include "common/log.h"
 #include "elf/elf_tls.h"
+#include "bionic/waits.h"
 #include "internal.h"
 
 namespace aa::bionic {
@@ -69,7 +72,8 @@ struct LinuxSigaction {
   uint64_t sa_restorer;
 };
 static_assert(sizeof(LinuxSigaction) == 32);
-constexpr int32_t kSaSiginfo = 0x4, kSaOnstack = 0x08000000, kSaNodefer = 0x40000000, kSaResethand = 0x80000000;
+constexpr int32_t kSaSiginfo = 0x4, kSaOnstack = 0x08000000, kSaRestart = 0x10000000, kSaNodefer = 0x40000000,
+                  kSaResethand = 0x80000000;
 constexpr uint64_t kSigDfl = 0, kSigIgn = 1;
 
 // siginfo_t (128 bytes): signo, errno, code, then for a signal of a process its pid, uid and
@@ -135,6 +139,9 @@ struct ThreadSignals {
   std::condition_variable changed;
   Queue pending;
   uint64_t handled = 0;           // how many handlers ran (the thread's own count)
+  uint64_t not_restarting = 0;    // those of them without SA_RESTART
+  std::atomic<void*> sleeping_on{nullptr};  // the word sleep_on waits on, if it does
+  std::atomic<bool> called{false};          // a signal came for it meanwhile (end_sleep)
   AlternateStack alternate{0, 2, 0, 0};  // sigaltstack: SS_DISABLE until one is given
 };
 
@@ -296,6 +303,7 @@ GuestSignals g_guest;  // the translator of AArch64 code, if any
 void run_handler(ThreadSignals& t, const LinuxSigaction& action, int sig, LinuxSiginfo& info, LinuxUcontext& u,
                  const Fault* fault = nullptr) {
   ++t.handled;
+  if (!(action.sa_flags & kSaRestart)) ++t.not_restarting;
   const SigSet saved = t.mask.load();
   t.mask.store((saved | action.sa_mask | ((action.sa_flags & kSaNodefer) ? 0 : bit(sig))) & ~kUnblockable);
   HandlerRun run;
@@ -368,6 +376,27 @@ void interrupt(DWORD tid) {
   CloseHandle(h);
 }
 
+// Takes `t` out of sleep_on, if it is there. Woken again until it has left: between its last look at `called` and its
+// sleep, a wake reaches nobody. Other threads asleep on the same word wake for nothing (waits.h).
+void end_sleep(ThreadSignals& t) {
+  t.called = true;
+  for (int i = 1;; ++i) {
+    void* word = t.sleeping_on.load();
+    if (!word || !t.called.load()) return;
+    WakeByAddressAll(word);
+    if (i <= 64) {
+      SwitchToThread();
+      continue;
+    }
+    Sleep(1);
+    if (i % 256) continue;
+    HANDLE h = OpenThread(SYNCHRONIZE, FALSE, t.tid);
+    const bool ended = !h || WaitForSingleObject(h, 0) == WAIT_OBJECT_0;  // killed in its sleep
+    if (h) CloseHandle(h);
+    if (ended) return;
+  }
+}
+
 // A signal for thread `tid` (0: the process). SIGKILL ends the process at once.
 int send(DWORD tid, int sig, int32_t code, uint64_t value) {
   if (sig < 0 || sig > kNsig) return kEINVAL;
@@ -412,6 +441,7 @@ int send(DWORD tid, int sig, int32_t code, uint64_t value) {
     deliver_pending(me);
   } else if (!(target->mask.load() & bit(sig))) {
     interrupt(target->tid);
+    end_sleep(*target);
   }
   return 0;
 }
@@ -689,7 +719,7 @@ int AA_SYSV bi_sigaction(int sig, const LinuxSigaction* act, LinuxSigaction* old
 uint64_t AA_SYSV bi_signal(int sig, uint64_t handler) {
   LinuxSigaction act{}, old{};
   act.handler = handler;
-  act.sa_flags = 0x10000000;  // SA_RESTART
+  act.sa_flags = kSaRestart;
   if (bi_sigaction(sig, &act, &old) != 0) return ~uint64_t(0);
   return old.handler;
 }
@@ -911,7 +941,6 @@ uint64_t AA_SYSV bi_sigset(int sig, uint64_t disposition) {
   return before & bit(sig) ? kSigHold : old.handler;
 }
 int AA_SYSV bi_siginterrupt(int sig, int flag) {
-  constexpr int32_t kSaRestart = 0x10000000;
   LinuxSigaction act{};
   if (bi_sigaction(sig, nullptr, &act) == -1) return -1;
   act.sa_flags = flag ? act.sa_flags & ~kSaRestart : act.sa_flags | kSaRestart;
@@ -1033,6 +1062,29 @@ void AA_SYSV bi_psiginfo(const LinuxSiginfo* info, const char* message) { bi_psi
 
 }  // namespace
 
+// The sleep of waits.h. No handler runs inside WaitOnAddress, whose own state a wait of the handler would disturb: the
+// APC leaves the signal to this function (t_held), which handles it once out of the sleep.
+SleepEnd sleep_on(std::atomic<uint32_t>& word, uint32_t value, DWORD ms) {
+  const auto sleep = [&] {
+    return WaitOnAddress(&word, &value, sizeof value, ms) || GetLastError() != ERROR_TIMEOUT ? SleepEnd::kWoken : SleepEnd::kTimedOut;
+  };
+  if (t_held) return sleep();  // no signal is handled now, nor once the thread's record is gone
+  ThreadSignals& t = self();
+  const uint64_t handled = t.handled, not_restarting = t.not_restarting;
+  for (;;) {
+    ++t_held;
+    t.sleeping_on = &word;
+    const bool asleep = !t.called.load();
+    const SleepEnd end = asleep ? sleep() : SleepEnd::kWoken;
+    t.sleeping_on = nullptr;
+    --t_held;
+    if (t.called.exchange(false) || t_missed) deliver_missed();
+    if (t.handled != handled) return t.not_restarting == not_restarting ? SleepEnd::kRestart : SleepEnd::kInterrupted;
+    if (asleep) return end;
+    // Called before this sleep, for a signal handled since: not a wake.
+  }
+}
+
 // pthread_kill (pthread.cpp): a signal for the thread `tid`; the error returned.
 int signal_thread(uint32_t tid, int sig) { return send(DWORD(tid), sig, kSiTkill, 0); }
 int signal_thread(uint32_t tid, int sig, uint64_t value) { return send(DWORD(tid), sig, kSiQueue, value); }
@@ -1152,7 +1204,10 @@ int signal_from_kernel(uint32_t tid, uint32_t first, int sig, int32_t code, uint
       add_pending(target->pending, sig, std::move(p));
     }
     target->changed.notify_all();
-    if (!(target->mask.load() & bit(sig))) interrupt(target->tid);
+    if (!(target->mask.load() & bit(sig))) {
+      interrupt(target->tid);
+      end_sleep(*target);
+    }
   }
   pending_changed();
   return 0;

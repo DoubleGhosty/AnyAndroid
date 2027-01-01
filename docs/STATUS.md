@@ -820,6 +820,13 @@ ne compte plus aucun symbole absent de `libc` sur 1454, contre 778 le 25 décemb
   « Fermé à l'exec » (`FD_CLOEXEC`) est un vrai drapeau, en natif comme par `Os.fcntlInt` : il était toujours annoncé.
 - Attentes (26 décembre) : `poll`, `select` et `epoll_wait` ne rendaient jamais EINTR quand un signal venait d'un autre
   fil ; c'est fait, avec le masque de `ppoll`, `pselect`, `epoll_pwait` et `epoll_pwait2`.
+- **Un signal atteint un fil endormi** (1er janvier). Un fil bloqué dans un verrou, une condition, un sémaphore, un futex ou
+  `pthread_join` ne voyait un signal qu'à la fin de son attente. Or le ramasse-miettes d'Unity
+  (Boehm, IL2CPP) et les machines virtuelles embarquées (mono, Hermes) arrêtent ainsi tous les fils : l'application restait
+  figée. L'émetteur réveille maintenant le fil ; le gestionnaire tourne, puis l'attente reprend, ou rend EINTR là où Linux le
+  fait (sémaphore à partir du niveau d'API 24, futex). Tests `bionic_whole_signals` et `arm64_whole_signals` : cent
+  arrêts de tous les fils sur six sortes d'attente ; ils échouent sans la correction. Limite : un fil attaché à Java qui
+  attend dans le runtime (`Object.wait`, `park`) ne prend un signal qu'à la fin de son attente.
 - Minuteries et signaux (26 décembre) : `timer_create` (signal, fil ou rien ; horloges de temps processeur comprises),
   `setitimer`, `alarm`, `signalfd`, signaux temps réel mis en file avec leur valeur. Une attente (`nanosleep`, `usleep`,
   `sleep`) finit quand un gestionnaire a tourné ; un nouveau fil commence avec le masque de signaux de son créateur (il

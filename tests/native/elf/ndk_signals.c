@@ -36,6 +36,12 @@ extern int usleep(unsigned), nanosleep(const struct timespec*, struct timespec*)
 extern int sigaction(int, const struct sigaction*, struct sigaction*), sigprocmask(int, const unsigned long*, unsigned long*), sigwaitinfo(const unsigned long*, struct siginfo*);
 extern int sigtimedwait(const unsigned long*, struct siginfo*, const struct timespec*), sigpending(unsigned long*), sigqueue(int, int, void*), kill(int, int), raise(int);
 extern int pthread_sigmask(int, const unsigned long*, unsigned long*), pthread_create(long*, const void*, void* (*)(void*), void*), pthread_join(long, void**);
+extern int pthread_kill(long, int), pthread_equal(long, long), sigsuspend(const unsigned long*);
+extern long pthread_self(void);
+extern int sem_init(unsigned*, int, unsigned), sem_wait(unsigned*), sem_timedwait(unsigned*, const struct timespec*), sem_post(unsigned*);
+extern int pthread_mutex_lock(long*), pthread_mutex_unlock(long*);
+extern int pthread_cond_wait(long*, long*), pthread_cond_timedwait(long*, long*, const struct timespec*), pthread_cond_signal(long*);
+extern int pthread_rwlock_rdlock(long*), pthread_rwlock_wrlock(long*), pthread_rwlock_unlock(long*);
 extern int gettid(void), getpid(void);
 extern unsigned getuid(void);
 extern int signalfd(int, const unsigned long*, int), poll(struct pollfd*, unsigned long, int), close(int), eventfd(unsigned, int);
@@ -624,6 +630,173 @@ int left_handlers(void) {
     longjmp(g_out, 5);
   }
   CHECK(r == SIGUSR2 && g_count == 1 && !blocked(SIGUSR2));
+  CHECK(sigaction(SIGUSR1, &old, NULL) == 0 && sigaction(SIGUSR2, &old2, NULL) == 0);
+  return 0;
+}
+
+// The waits that a signal of another thread ends, or that it is handled in: those of the locks, semaphores and futexes,
+// of pthread_join and of poll. Each has its own thread, which says when it is about to wait and what it got.
+#if defined(__aarch64__)
+enum { FUTEX = 98 };
+#else
+enum { FUTEX = 202 };
+#endif
+enum { SA_SIGINFO = 4, SA_RESTART = 0x10000000 };
+enum { WAIT_SEM, WAIT_SEM_TIMED, WAIT_MUTEX, WAIT_COND, WAIT_COND_TIMED, WAIT_RWLOCK, WAIT_FUTEX, WAIT_FUTEX_TIMED, WAIT_JOIN, WAIT_POLL, WAITS };
+struct waiter {
+  int kind;
+  volatile int ready, done, result, error;
+  long thread, other;
+  unsigned sem;
+  long mutex[5], cond[6], lock[7];
+  volatile int word, go;
+};
+static struct waiter g_waiters[WAITS];
+static int futex_call(volatile int* word, long op, long value, const struct timespec* timeout) {
+  return (int)syscall(FUTEX, word, op, value, timeout, 0l, 0l);
+}
+static struct timespec in_seconds(int clock, long seconds) {
+  struct timespec t;
+  clock_gettime(clock, &t);
+  t.tv_sec += seconds;
+  return t;
+}
+static void* until_told(void* word) {
+  while (!*(volatile int*)word) usleep(1000);
+  return NULL;
+}
+static void* wait_somewhere(void* p) {
+  struct waiter* w = p;
+  const struct timespec late = in_seconds(REALTIME, 60), minute = {60, 0};
+  struct pollfd none = {-1, 0, 0};
+  int r = 0;
+  errno = 0;
+  if (w->kind == WAIT_COND || w->kind == WAIT_COND_TIMED) pthread_mutex_lock(w->mutex);
+  w->ready = 1;
+  switch (w->kind) {
+    case WAIT_SEM: r = sem_wait(&w->sem); break;
+    case WAIT_SEM_TIMED: r = sem_timedwait(&w->sem, &late); break;
+    case WAIT_MUTEX: r = pthread_mutex_lock(w->mutex); break;
+    case WAIT_COND: r = pthread_cond_wait(w->cond, w->mutex); break;
+    case WAIT_COND_TIMED: r = pthread_cond_timedwait(w->cond, w->mutex, &late); break;
+    case WAIT_RWLOCK: r = pthread_rwlock_rdlock(w->lock); break;
+    // 0 may be a wake for nothing (futex(2)).
+    case WAIT_FUTEX: while ((r = futex_call(&w->word, 128, 0, NULL)) == 0 && !w->word) {} break;
+    case WAIT_FUTEX_TIMED: while ((r = futex_call(&w->word, 128, 0, &minute)) == 0 && !w->word) {} break;
+    case WAIT_JOIN: r = pthread_join(w->other, NULL); break;
+    case WAIT_POLL: r = poll(&none, 1, 60000); break;
+  }
+  w->error = errno;
+  w->result = r;
+  w->done = 1;
+  if (w->kind == WAIT_MUTEX || w->kind == WAIT_COND || w->kind == WAIT_COND_TIMED) pthread_mutex_unlock(w->mutex);
+  if (w->kind == WAIT_RWLOCK) pthread_rwlock_unlock(w->lock);
+  return NULL;
+}
+static int start_waiter(int kind) {
+  struct waiter* w = &g_waiters[kind];
+  memset(w, 0, sizeof *w);
+  w->kind = kind;
+  if (kind == WAIT_MUTEX) CHECK(pthread_mutex_lock(w->mutex) == 0);
+  if (kind == WAIT_RWLOCK) CHECK(pthread_rwlock_wrlock(w->lock) == 0);
+  if (kind == WAIT_JOIN) CHECK(pthread_create(&w->other, NULL, until_told, (void*)&w->go) == 0);
+  CHECK(pthread_create(&w->thread, NULL, wait_somewhere, w) == 0);
+  while (!w->ready) usleep(1000);
+  return 0;
+}
+// Ends the wait as its own kind of wake does, if a handler did not.
+static int release_waiter(int kind) {
+  struct waiter* w = &g_waiters[kind];
+  if (kind == WAIT_MUTEX) CHECK(pthread_mutex_unlock(w->mutex) == 0);
+  if (kind == WAIT_RWLOCK) CHECK(pthread_rwlock_unlock(w->lock) == 0);
+  w->go = 1;
+  w->word = 1;
+  for (int i = 0; i < 5000 && !w->done; ++i) {
+    if (kind == WAIT_SEM || kind == WAIT_SEM_TIMED) sem_post(&w->sem);
+    if (kind == WAIT_COND || kind == WAIT_COND_TIMED) pthread_cond_signal(w->cond);
+    if (kind == WAIT_FUTEX || kind == WAIT_FUTEX_TIMED) futex_call(&w->word, 129, 1, NULL);
+    usleep(1000);
+  }
+  CHECK(w->done && pthread_join(w->thread, NULL) == 0);
+  return 0;
+}
+static volatile int g_ran_on[WAITS];
+static void count_waiter(int sig, struct siginfo* info, void* context) {
+  (void)sig, (void)info, (void)context;
+  const int error = errno;
+  for (int i = 0; i < WAITS; ++i) {
+    if (pthread_equal(g_waiters[i].thread, pthread_self())) g_ran_on[i] = g_ran_on[i] + 1;
+  }
+  errno = error;
+}
+int interrupted_waits(void) {
+  struct sigaction old;
+  for (int restart = 0; restart < 2; ++restart) {
+    struct sigaction act = {SA_SIGINFO | (restart ? SA_RESTART : 0), count_waiter, 0, NULL};
+    CHECK(sigaction(SIGUSR1, &act, restart ? NULL : &old) == 0);
+    for (int kind = 0; kind < WAITS; ++kind) {
+      struct waiter* w = &g_waiters[kind];
+      if (start_waiter(kind)) return __LINE__ * 100 + kind;
+      usleep(20000);  // it is asleep by now
+      g_ran_on[kind] = 0;
+      if (w->done || pthread_kill(w->thread, SIGUSR1)) return __LINE__ * 100 + kind;
+      for (int i = 0; i < 3000 && !g_ran_on[kind]; ++i) usleep(1000);
+      if (g_ran_on[kind] != 1) return __LINE__ * 100 + kind;  // handled while it waits
+      // EINTR: a wait with a limit whatever the handler, the others without SA_RESTART; never for the locks.
+      const int limited = kind == WAIT_SEM_TIMED || kind == WAIT_FUTEX_TIMED || kind == WAIT_POLL;
+      const int ends = limited || (!restart && (kind == WAIT_SEM || kind == WAIT_FUTEX));
+      for (int i = 0; i < (ends ? 3000 : 50) && !w->done; ++i) usleep(1000);
+      if (ends && !(w->done && w->result == -1 && w->error == EINTR)) return __LINE__ * 100 + kind;
+      const int woken = kind == WAIT_COND_TIMED || (!restart && kind == WAIT_COND);  // for nothing, as bionic's
+      if (!ends && w->done != woken) return __LINE__ * 100 + kind;
+      if (release_waiter(kind)) return __LINE__ * 100 + kind;
+      if (!ends && w->result != 0) return __LINE__ * 100 + kind;
+    }
+  }
+  CHECK(sigaction(SIGUSR1, &old, NULL) == 0);
+  return 0;
+}
+
+// A collector that stops the other threads as Boehm's does (Unity, Mono): a signal to each, whose handler posts a
+// semaphore, then waits in sigsuspend for the signal that lets it go on.
+static unsigned g_answers;
+static volatile int g_world_stopped;
+static void stop_here(int sig, struct siginfo* info, void* context) {
+  (void)sig, (void)info, (void)context;
+  const int error = errno;
+  const unsigned long all_but_go = ~bit(SIGUSR2);
+  sem_post(&g_answers);
+  while (g_world_stopped) sigsuspend(&all_but_go);
+  sem_post(&g_answers);
+  errno = error;
+}
+static void go_on(int sig, struct siginfo* info, void* context) { (void)sig, (void)info, (void)context; }
+static int all_answered(int count) {
+  const struct timespec late = in_seconds(REALTIME, 10);
+  while (count) {
+    if (sem_timedwait(&g_answers, &late) == 0) --count;
+    else CHECK(errno == EINTR);
+  }
+  return 0;
+}
+int stopped_world(void) {
+  const struct sigaction stop = {SA_SIGINFO | SA_RESTART, stop_here, ~0ul, NULL}, go = {SA_SIGINFO | SA_RESTART, go_on, 0, NULL};
+  struct sigaction old, old2;
+  CHECK(sem_init(&g_answers, 0, 0) == 0 && sigaction(SIGUSR1, &stop, &old) == 0 && sigaction(SIGUSR2, &go, &old2) == 0);
+  static const int kinds[] = {WAIT_SEM, WAIT_MUTEX, WAIT_COND, WAIT_RWLOCK, WAIT_FUTEX, WAIT_JOIN};
+  enum { KINDS = sizeof kinds / sizeof *kinds };
+  for (int i = 0; i < KINDS; ++i) CHECK(start_waiter(kinds[i]) == 0);
+  for (int round = 0; round < 100; ++round) {
+    g_world_stopped = 1;
+    for (int i = 0; i < KINDS; ++i) CHECK(pthread_kill(g_waiters[kinds[i]].thread, SIGUSR1) == 0);
+    CHECK(all_answered(KINDS) == 0);
+    g_world_stopped = 0;
+    for (int i = 0; i < KINDS; ++i) CHECK(pthread_kill(g_waiters[kinds[i]].thread, SIGUSR2) == 0);
+    CHECK(all_answered(KINDS) == 0);
+  }
+  for (int i = 0; i < KINDS; ++i) {
+    CHECK(!g_waiters[kinds[i]].done && release_waiter(kinds[i]) == 0 && g_waiters[kinds[i]].result == 0);
+  }
   CHECK(sigaction(SIGUSR1, &old, NULL) == 0 && sigaction(SIGUSR2, &old2, NULL) == 0);
   return 0;
 }

@@ -30,19 +30,30 @@ int check_timespec(const Timespec* at) {
   return at->tv_sec < 0 ? kETIMEDOUT : 0;
 }
 
-bool wait_until(std::atomic<uint32_t>& word, uint32_t value, const Timespec* at, bool realtime) {
-  auto* address = reinterpret_cast<volatile void*>(&word);
+Wait wait_until(std::atomic<uint32_t>& word, uint32_t value, const Timespec* at, bool realtime, bool any_wake) {
+  const auto counts = [&] { return any_wake || word.load() != value; };
   if (!at) {
-    WaitOnAddress(address, &value, sizeof(value), INFINITE);
-    return true;
+    for (;;) {
+      const SleepEnd end = sleep_on(word, value, INFINITE);
+      if (end == SleepEnd::kInterrupted) return Wait::kInterrupted;
+      if (end == SleepEnd::kWoken && counts()) return Wait::kWoken;
+    }
   }
   constexpr int64_t kSecond = 1000000000, kEver = std::numeric_limits<int64_t>::max();
   const int64_t due = at->tv_sec >= kEver / kSecond ? kEver : at->tv_sec * kSecond + at->tv_nsec;
   for (;;) {
     const int64_t left = due - (realtime ? clock::unix_millis() * 1000000 : clock::monotonic_nanos());
-    if (left <= 0) return false;
+    if (left <= 0) return Wait::kTimedOut;
     const auto ms = DWORD(std::min<int64_t>((left - 1) / 1000000 + 1, 0x7fffffff));
-    if (WaitOnAddress(address, &value, sizeof(value), ms) || GetLastError() != ERROR_TIMEOUT) return true;
+    switch (sleep_on(word, value, ms)) {
+      case SleepEnd::kWoken:
+        if (counts()) return Wait::kWoken;
+        break;
+      case SleepEnd::kTimedOut: break;
+      // The kernel does not restart a futex wait that has a limit (ERESTART_RESTARTBLOCK).
+      case SleepEnd::kRestart:
+      case SleepEnd::kInterrupted: return Wait::kInterrupted;
+    }
   }
 }
 
@@ -115,7 +126,7 @@ int lock_until(Mutex* m, const Timespec* at, bool realtime) {
     if (int e = check_timespec(at)) return e;
     const uint32_t contended = (m->state.load(std::memory_order_relaxed) & kTypeMask) | 2;
     while (m->state.exchange(contended, std::memory_order_acquire) & kLockMask) {
-      if (!wait_until(m->state, contended, at, realtime)) return kETIMEDOUT;
+      if (wait_until(m->state, contended, at, realtime) == Wait::kTimedOut) return kETIMEDOUT;
     }
   }
   m->owner.store(self, std::memory_order_relaxed);
@@ -266,9 +277,9 @@ int cond_wait_until(Cond* c, Mutex* m, const Timespec* at, bool realtime) {
     m->count = depth;
     return e;
   }
-  // Returns at once if a signal came after `seen`.
-  const bool woken = wait_until(c->sequence, seen, at, realtime);
-  const bool timed_out = !woken && c->sequence.load(std::memory_order_acquire) == seen;
+  // Returns at once if a signal came after `seen`; a handler that ran is a wake for nothing, as in bionic.
+  const Wait wait = wait_until(c->sequence, seen, at, realtime);
+  const bool timed_out = wait == Wait::kTimedOut && c->sequence.load(std::memory_order_acquire) == seen;
   bi_mutex_lock(m);
   m->count = depth;
   return timed_out ? kETIMEDOUT : 0;
@@ -352,7 +363,7 @@ int rwlock_until(RwLock* l, int(AA_SYSV* attempt)(RwLock*), const Timespec* at, 
     const uint32_t serial = l->serial.load();
     if (int e = attempt(l); e != kEBUSY) return e;
     if (int e = check_timespec(at)) return e;
-    if (!wait_until(l->serial, serial, at, realtime)) return kETIMEDOUT;
+    if (wait_until(l->serial, serial, at, realtime) == Wait::kTimedOut) return kETIMEDOUT;
   }
 }
 int read_until(RwLock* l, const Timespec* at, bool realtime) { return rwlock_until(l, bi_rwlock_tryrdlock, at, realtime); }
@@ -489,15 +500,23 @@ bool try_decrement(void* sem) {
   return false;
 }
 int AA_SYSV bi_sem_trywait(void* sem) { return try_decrement(sem) ? 0 : fail(kEAGAIN); }
+// A handler that ran ends the wait with EINTR, for an application that targets API 24 or later here, and always where
+// there is a limit. The semaphore is tried once more first: the wake of a sem_post may have come to this thread.
 int AA_SYSV bi_sem_wait(void* sem) {
-  while (!try_decrement(sem)) wait_on(sem_count(sem), 0);
+  while (!try_decrement(sem)) {
+    if (wait_until(sem_count(sem), 0, nullptr, false) == Wait::kInterrupted && target_sdk() >= 24) {
+      return try_decrement(sem) ? 0 : fail(kEINTR);
+    }
+  }
   return 0;
 }
 int sem_wait_until(void* sem, const Timespec* at, bool realtime) {
   if (try_decrement(sem)) return 0;
   if (int e = at ? check_timespec(at) : kEINVAL) return fail(e);
   do {
-    if (!wait_until(sem_count(sem), 0, at, realtime)) return fail(kETIMEDOUT);
+    const Wait wait = wait_until(sem_count(sem), 0, at, realtime);
+    if (wait == Wait::kTimedOut) return fail(kETIMEDOUT);
+    if (wait == Wait::kInterrupted) return try_decrement(sem) ? 0 : fail(kEINTR);
   } while (!try_decrement(sem));
   return 0;
 }
