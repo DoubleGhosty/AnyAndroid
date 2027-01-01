@@ -16,6 +16,7 @@
 
 #include "bionic/internal.h"
 #include "bionic/waits.h"
+#include "common/thread_name.h"
 #include "elf/elf_tls.h"
 
 namespace aa::bionic {
@@ -189,6 +190,7 @@ int AA_SYSV bi_create(Thread** out, const Attr* attr, StartFn start, void* arg) 
     delete t;
     return kEAGAIN;
   }
+  set_thread_name(t->tid, thread_name(0));  // the kernel copies comm with the rest of the task
   *out = t;
   ResumeThread(t->handle);
   return 0;
@@ -264,23 +266,11 @@ int AA_SYSV bi_getattr_np(Thread* t, Attr* out) {
 }
 
 int AA_SYSV bi_setname_np(Thread* t, const char* name) {
-  size_t n = std::strlen(name);
-  if (n > 15) return kERANGE_;  // 16 bytes with the NUL, as the kernel's comm
-  HANDLE h = t == self() ? GetCurrentThread() : (t->handle ? t->handle : OpenThread(THREAD_SET_LIMITED_INFORMATION, FALSE, t->tid));
-  if (!h) return kESRCH;
-  std::wstring w(name, name + n);
-  SetThreadDescription(h, w.c_str());
-  if (h != GetCurrentThread() && h != t->handle) CloseHandle(h);
-  return 0;
+  if (std::strlen(name) > 15) return kERANGE_;  // 16 bytes with the NUL, as the kernel's comm
+  return set_thread_name(t == self() ? 0 : t->tid, name) ? 0 : kESRCH;
 }
 int AA_SYSV bi_getname_np(Thread* t, char* buf, size_t size) {
-  HANDLE h = t == self() ? GetCurrentThread() : t->handle;
-  std::string name;
-  PWSTR w = nullptr;
-  if (h && SUCCEEDED(GetThreadDescription(h, &w)) && w) {
-    for (PWSTR p = w; *p; ++p) name.push_back(char(*p < 0x80 ? *p : '?'));
-    LocalFree(w);
-  }
+  const std::string name = thread_name(t == self() ? 0 : t->tid);
   if (name.size() >= size) return kERANGE_;
   std::memcpy(buf, name.c_str(), name.size() + 1);
   return 0;

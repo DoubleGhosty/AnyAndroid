@@ -16,6 +16,7 @@
 #include "common/clock.h"
 #include "common/log.h"
 #include "common/text.h"
+#include "common/thread_name.h"
 #include "dex-engine/runtime.h"
 
 #ifdef _WIN32
@@ -332,6 +333,7 @@ void Runtime::thread_main(VmThread* t) {
   t->stack_high = current_stack_high();
   t->os_tid = current_os_tid();
   acquire_gil(t);
+  set_thread_name(0, short_thread_name(t->name));  // Thread::CreateCallback
   t->scope_depth = 1;
   try {
     try {

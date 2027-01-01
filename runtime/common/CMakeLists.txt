@@ -7,6 +7,7 @@ add_library(aa_common STATIC
   log.cpp
   mapped_file.cpp
   text.cpp
+  thread_name.cpp
   unicode.cpp
   user_settings.cpp)
 target_include_directories(aa_common PUBLIC ${AA_RUNTIME_DIR})

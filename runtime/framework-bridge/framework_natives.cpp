@@ -22,6 +22,7 @@
 #include "common/linux_net.h"
 #include "common/log.h"
 #include "common/text.h"
+#include "common/thread_name.h"
 #include "elf/elf_loader.h"  // AA_SYSV
 #include "framework-bridge/camera_metadata.h"
 #include "framework-bridge/camera_pictures.h"
@@ -818,15 +819,11 @@ void register_process_binder(rt::NativeRegistry& r) {
   // Process.setArgV0: the process's name for native code (__progname of the bionic shims).
   r.bind(proc, "setArgV0Native", "(Ljava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     if (a.h(0) == kNull) return 0;
-    std::string name = rt.string_utf8(a.h(0));
+    const std::string name = rt.string_utf8(a.h(0));
     bionic::set_program_name(name);
     // Zygote's SetThreadName, which has named the process before: its 15 last characters (the first ones without a dot
     // or with an '@') are the tag of the native lines that have none.
-    if (name.size() > 15) {
-      const bool end = name.find('.') != std::string::npos && name.find('@') == std::string::npos;
-      name = end ? name.substr(name.size() - 15) : name.substr(0, 15);
-    }
-    bionic::set_default_log_tag(name);
+    bionic::set_default_log_tag(short_thread_name(name));
     vfs::set_process_name(name);
     return 0;
   });

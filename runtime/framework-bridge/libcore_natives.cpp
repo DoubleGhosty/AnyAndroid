@@ -35,6 +35,7 @@
 #include "common/clock.h"
 #include "common/log.h"
 #include "common/text.h"
+#include "common/thread_name.h"
 #include "common/unicode.h"
 #include "dex-engine/jlang.h"
 #include "framework-bridge/internal.h"
@@ -338,7 +339,10 @@ void register_system(rt::NativeRegistry& r) {
   });
   // nativeCreate is the core's (core_classes.cpp), next to Thread.start().
   r.bind(th, "setNativeName", "(Ljava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
-    if (rt::VmThread* t = rt.thread_of_peer(a.h(0)); t && a.h(1) != kNull) t->name = rt.string_utf8(a.h(1));
+    if (rt::VmThread* t = rt.thread_of_peer(a.h(0)); t && a.h(1) != kNull) {
+      t->name = rt.string_utf8(a.h(1));
+      if (t->alive && t->os_tid) set_thread_name(t->os_tid, short_thread_name(t->name));
+    }
     return 0;
   });
   r.bind(th, "setPriority0", "(II)V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; }, S::kPartial,

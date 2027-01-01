@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/thread_name.h"
 #include "internal.h"
 
 namespace aa::bionic {
@@ -101,20 +102,13 @@ int AA_SYSV bi_prctl(int option, ...) {
     case 15: {  // PR_SET_NAME
       const char* name = reinterpret_cast<const char*>(arg2);
       if (!name) return fail(kEFAULT);
-      std::string n(name, strnlen(name, 15));
-      std::wstring w(n.begin(), n.end());
-      SetThreadDescription(GetCurrentThread(), w.c_str());
+      set_thread_name(0, std::string_view(name, strnlen(name, 15)));
       return 0;
     }
     case 16: {  // PR_GET_NAME
       char* out = reinterpret_cast<char*>(arg2);
       if (!out) return fail(kEFAULT);
-      PWSTR w = nullptr;
-      std::string n;
-      if (SUCCEEDED(GetThreadDescription(GetCurrentThread(), &w)) && w) {
-        for (const wchar_t* p = w; *p && n.size() < 15; ++p) n.push_back(char(*p < 0x80 ? *p : '?'));
-        LocalFree(w);
-      }
+      const std::string n = thread_name(0);
       std::memset(out, 0, 16);
       std::memcpy(out, n.data(), n.size());
       return 0;

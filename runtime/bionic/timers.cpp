@@ -18,6 +18,7 @@
 #include <utility>
 
 #include "common/clock.h"
+#include "common/thread_name.h"
 #include "internal.h"
 
 namespace aa::bionic {
@@ -206,8 +207,7 @@ struct Caller {
 void* AA_SYSV call_function(void* p) {
   const std::unique_ptr<std::shared_ptr<Caller>> own(static_cast<std::shared_ptr<Caller>*>(p));
   Caller& c = **own;
-  const std::wstring name(c.name.begin(), c.name.end());
-  SetThreadDescription(GetCurrentThread(), name.c_str());
+  set_thread_name(0, c.name);
   for (;;) {
     {
       std::unique_lock<std::mutex> guard(c.lock);
