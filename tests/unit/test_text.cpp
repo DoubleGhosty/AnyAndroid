@@ -337,6 +337,12 @@ TEST(text_measure_bounds_and_extent) {
   CHECK_EQ(b, (text::TextRect{0, -7, 5.5f + 5, 0}));
   text::Extent e = text::text_extent(s, 0, 2, text::Bidi::kForceLtr, p);
   CHECK_EQ(e, (text::Extent{-8, 2}));
+  // A text of size 0 leaves nothing behind in the font that the next one shares.
+  p.size = 0;
+  e = text::text_extent(s, 0, 2, text::Bidi::kForceLtr, p);
+  CHECK(std::isfinite(e.ascent) && std::isfinite(e.descent));
+  p.size = 10;
+  CHECK_EQ(text::text_extent(s, 0, 2, text::Bidi::kForceLtr, p), (text::Extent{-8, 2}));
 }
 
 TEST(text_cursor_and_offsets_follow_minikin) {
