@@ -129,6 +129,7 @@ void usage() {
       "        after-frames N (attend N images publiées), tap X Y, press X Y MS (appui long),\n"
       "        swipe X1 Y1 X2 Y2 [MS] (glissement), key NOM|CODE, text <caractères>,\n"
       "        keys [SHIFT+|CTRL+|ALT+|ALTGR+]NOM [MS] (clavier du PC), keyboard <fichier.kcm> (sa disposition),\n"
+      "        copy <caractères> (un autre programme du PC les copie),\n"
       "        sleep MS, settle MS (attend la fin des événements puis MS ms sans nouvelle image),\n"
       "        wait-pixel X Y #RRVVBB MS (attend cette couleur sur l'écran, MS ms au plus),\n"
       "        rotate 0|90|180|270 (tourne l'appareil ; touchers suivants dans l'écran tourné), quit.\n"
@@ -1064,6 +1065,15 @@ int cmd_exec(const Args& a) {
         },
         [](std::u16string typed) { bridge::inject_text(std::move(typed)); },
         [](const std::string& overlay) { bridge::set_host_keyboard(overlay); }});
+  }
+  // One clipboard for the device and the PC: that of Windows with the window, that of the script's `copy` steps.
+  if (input_steps && std::any_of(input_steps->begin(), input_steps->end(), [](const backend::InputStep& s) {
+        return s.kind == backend::InputStep::Kind::kCopy;
+      })) {
+    backend::share_script_clipboard(
+        [](const std::u16string& copied) { err("presse-papiers du PC : « " + text::utf16_to_utf8(copied) + " »"); });
+  } else if (screen) {
+    bridge::set_host_clipboard(screen->share_clipboard(bridge::host_clipboard_changed));
   }
   // Notifications shown by Windows: with the window, or asked for (--host-notifications).
   bridge::enable_host_notifications(screen != nullptr || a.has("--host-notifications"));

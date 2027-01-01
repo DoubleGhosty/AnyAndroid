@@ -6,6 +6,7 @@ import android.content.IOnPrimaryClipChangedListener;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.PersistableBundle;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
 
@@ -40,14 +41,21 @@ import android.os.RemoteException;
  * (checkDataOwner, addActiveOwnerLocked: content URIs are passed as they are, without
  * permission granted to the reader), the "pasted from your clipboard" toast, the text
  * classification of the clip, its statistics, and the keyguard (no lock screen: never locked).
- * The access-notification setting is kept in memory, not in Settings.Secure. The Windows
- * clipboard is not mirrored.
+ * The access-notification setting is kept in memory, not in Settings.Secure.
+ *
+ * <p>The PC's clipboard (bridge.h, HostClipboard), when there is one, is the device's, as the emulator's is
+ * (EmulatorClipboardMonitor: a "host clipboard" clip set by the system): what is copied on one side is pasted on the
+ * other. Unlike there, its text is read only once an application that may read the clipboard asks, and only while the
+ * window has the keyboard; with its formatting (HTML), and whether it is a secret (EXTRA_IS_SENSITIVE). No auto-clear
+ * then: the clip is the PC's.
  */
 public final class ClipboardService extends android.content.IClipboard.Stub {
   /** ClipboardService.DEFAULT_CLIPBOARD_TIMEOUT_MILLIS. */
   private static final long DEFAULT_CLIPBOARD_TIMEOUT_MILLIS = 3600000;
   private static final int PER_USER_RANGE = 100000;  // UserHandle.PER_USER_RANGE
   private static final int NOBODY_UID = 9999;        // Process.NOBODY_UID
+  private static final int SYSTEM_UID = 1000;        // Process.SYSTEM_UID
+  private static final String EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE";  // ClipDescription
   private static final int PERMISSION_GRANTED = 0;
   /** ClipboardService.ACCESS_NOTIFICATION_SUPPRESSION_TIMEOUT_MILLIS. */
   private static final long ACCESS_NOTIFICATION_SUPPRESSION_TIMEOUT_MILLIS = 1000;
@@ -69,6 +77,11 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
   private Handler worker;
   private final Runnable autoClear = this::autoClear;
 
+  /** The service, for hostClipboardChanged. */
+  private static volatile ClipboardService instance;
+  /** The number of the PC's clipboard that primaryClip matches. */
+  private int hostSequence;
+
   /** ListenerInfo: who registered a listener. */
   private static final class ListenerInfo {
     final int uid;
@@ -83,6 +96,64 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
   public ClipboardService(PackageService packages) {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
+    instance = this;
+  }
+
+  // --- The PC's clipboard --------------------------------------------------------------------
+
+  /** Whether the window has the keyboard (true without a window). */
+  private static native boolean nativeHostFocused();
+
+  /** Another number after each change of the PC's clipboard; 0 without one. */
+  private static native int nativeHostSequence();
+
+  /** Its text ("" without one), its HTML or null, "" when it is a secret or null; null while a program keeps it. */
+  private static native String[] nativeReadHostClip();
+
+  /** The clipboard's number after this change, 0 when the PC refused it. */
+  private static native int nativeWriteHostClip(String text, String html, boolean sensitive);
+
+  /** From the host: another program changed the PC's clipboard, or the window got the keyboard back. */
+  private static void hostClipboardChanged() {
+    ClipboardService service = instance;
+    if (service == null) return;
+    synchronized (service.lock) {
+      if (service.listeners.getRegisteredCallbackCount() > 0) service.syncFromHostLocked();
+    }
+  }
+
+  /** The device's clip is the PC's, when it changed since. */
+  private void syncFromHostLocked() {
+    int sequence = nativeHostSequence();
+    if (sequence == 0 || sequence == hostSequence || !nativeHostFocused()) return;
+    String[] host = nativeReadHostClip();
+    if (host == null) return;
+    hostSequence = sequence;
+    ClipData clip = null;
+    if (!host[0].isEmpty()) {
+      clip = host[1] == null ? new ClipData("host clipboard", new String[] {"text/plain"}, new ClipData.Item(host[0]))
+          : new ClipData("host clipboard", new String[] {"text/html"}, new ClipData.Item(host[0], host[1]));
+      PersistableBundle extras = new PersistableBundle();
+      extras.putBoolean("com.android.systemui.SUPPRESS_CLIPBOARD_OVERLAY", true);
+      if (host[2] != null) extras.putBoolean(EXTRA_IS_SENSITIVE, true);
+      clip.getDescription().setExtras(extras);
+    }
+    setPrimaryClipLocked(clip, SYSTEM_UID, null);
+  }
+
+  /** EmulatorClipboardMonitor.accept: the text of the first item, "" without one. */
+  private void writeToHostLocked(ClipData clip) {
+    int sequence = nativeHostSequence();
+    if (sequence == 0) return;
+    // What was copied on the PC since is not the application's to clear.
+    if (clip == null && sequence != hostSequence) return;
+    ClipData.Item item = clip == null ? null : clip.getItemAt(0);
+    CharSequence text = item == null ? null : item.getText();
+    PersistableBundle extras = clip == null || clip.getDescription() == null ? null : clip.getDescription().getExtras();
+    int written = nativeWriteHostClip(text == null ? "" : text.toString(), item == null ? null : item.getHtmlText(),
+        extras != null && extras.getBoolean(EXTRA_IS_SENSITIVE));
+    // Refused (another program keeps the clipboard): the device's clip stays until the PC's next change.
+    hostSequence = written != 0 ? written : sequence;
   }
 
   /**
@@ -110,6 +181,7 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
     if (!accessAllowed(false, callingPackage, uid)) return;
     synchronized (lock) {
       if (worker != null) worker.removeCallbacks(autoClear);
+      writeToHostLocked(null);
       setPrimaryClipLocked(null, uid, callingPackage);
     }
   }
@@ -118,6 +190,7 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
     int uid = intendingUid();
     if (!accessAllowed(true, pkg, uid)) return null;
     synchronized (lock) {
+      syncFromHostLocked();
       if (primaryClip != null) scheduleAutoClearLocked();
       return primaryClip;
     }
@@ -127,6 +200,7 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
       int deviceId) {
     if (!accessAllowed(true, callingPackage, intendingUid())) return null;
     synchronized (lock) {
+      syncFromHostLocked();
       return primaryClip != null ? primaryClip.getDescription() : null;
     }
   }
@@ -134,6 +208,7 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
   public boolean hasPrimaryClip(String callingPackage, String attributionTag, int userId, int deviceId) {
     if (!accessAllowed(true, callingPackage, intendingUid())) return false;
     synchronized (lock) {
+      syncFromHostLocked();
       return primaryClip != null;
     }
   }
@@ -156,6 +231,7 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
   public boolean hasClipboardText(String callingPackage, String attributionTag, int userId, int deviceId) {
     if (!accessAllowed(true, callingPackage, intendingUid())) return false;
     synchronized (lock) {
+      syncFromHostLocked();
       if (primaryClip == null) return false;
       CharSequence text = primaryClip.getItemAt(0).getText();
       return text != null && text.length() > 0;
@@ -166,6 +242,7 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
     enforceSetClipSource();
     if (!accessAllowed(true, callingPackage, intendingUid())) return null;
     synchronized (lock) {
+      syncFromHostLocked();
       return primaryClip != null ? primaryClipPackage : null;
     }
   }
@@ -207,6 +284,7 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
     if (!accessAllowed(false, callingPackage, uid)) return;
     synchronized (lock) {
       scheduleAutoClearLocked();
+      writeToHostLocked(clip);
       setPrimaryClipLocked(clip, uid, sourcePackage);
     }
   }
@@ -246,6 +324,7 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
 
   /** scheduleAutoClear: the clip is cleared an hour after its last write or read. */
   private void scheduleAutoClearLocked() {
+    if (nativeHostSequence() != 0) return;
     if (worker == null) {
       HandlerThread thread = new HandlerThread("ClipboardService");
       thread.start();

@@ -253,7 +253,8 @@ par une liaison, importance réelle des processus (`getUidProcessState` et `UidO
   `wifiscanner` ni Wi-Fi Direct. Priorité basse.
 
 **Intégration Windows.**
-- Presse-papiers : service `clipboard` fait le 22 décembre (e2e `process-clipboard`).
+- Presse-papiers : service `clipboard` fait le 22 décembre (e2e `process-clipboard`), partagé avec Windows (texte et HTML) depuis le
+  1er janvier (`process-clipboard-pc`). Restent les images, les fichiers et le glisser-déposer. *M*.
 - Clavier : celui du PC est un clavier physique d'Android depuis le 1er janvier (raccourcis, touches tenues, accents morts ;
   e2e `process-keyboard`).
 - Souris : un seul doigt, sans clic droit ni survol, ni pincement du pavé tactile, ni stylet. Le répartiteur n'a qu'un

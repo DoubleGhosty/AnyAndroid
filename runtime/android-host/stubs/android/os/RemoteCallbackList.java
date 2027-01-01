@@ -11,6 +11,10 @@ public class RemoteCallbackList<E extends IInterface> {
     throw new RuntimeException("stub");
   }
 
+  public int getRegisteredCallbackCount() {
+    throw new RuntimeException("stub");
+  }
+
   public int beginBroadcast() {
     throw new RuntimeException("stub");
   }

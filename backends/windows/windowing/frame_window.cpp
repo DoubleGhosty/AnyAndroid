@@ -6,6 +6,7 @@
 
 #include "common/text.h"
 #include "windows/windowing/letterbox.h"
+#include "windows/windowing/windows_clipboard.h"
 
 namespace aa::backend {
 
@@ -345,9 +346,17 @@ LRESULT FrameWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CHAR:
       handle_character(wchar_t(wp));
       return 0;
+    case WM_SETFOCUS:
+      focused_ = true;
+      tell_clipboard();
+      break;
     case WM_KILLFOCUS:
+      focused_ = false;
       release_keys();
       break;
+    case WM_CLIPBOARDUPDATE:
+      if (focused_) tell_clipboard();
+      return 0;
     case WM_INPUTLANGCHANGE:
       read_layout(reinterpret_cast<HKL>(lp));
       break;
@@ -385,10 +394,34 @@ LRESULT FrameWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
       DestroyWindow(hwnd_);
       return 0;
     case WM_DESTROY:
+      focused_ = false;
+      RemoveClipboardFormatListener(hwnd_);
       PostQuitMessage(0);
       return 0;
   }
   return DefWindowProcW(hwnd_, msg, wp, lp);
+}
+
+void FrameWindow::tell_clipboard() {
+  std::function<void()> changed;
+  {
+    std::lock_guard<std::mutex> guard(lock_);
+    changed = clipboard_changed_;
+  }
+  if (changed) changed();
+}
+
+bridge::HostClipboard FrameWindow::share_clipboard(std::function<void()> changed) {
+  HWND window;
+  {
+    std::lock_guard<std::mutex> guard(lock_);
+    clipboard_changed_ = std::move(changed);
+    window = hwnd_;
+  }
+  AddClipboardFormatListener(window);
+  return {[this] { return focused_.load(); }, windows_clipboard_sequence,
+          [window] { return read_windows_clipboard(window); },
+          [window](const bridge::HostClip& clip) { return write_windows_clipboard(window, clip); }};
 }
 
 void FrameWindow::paint() {

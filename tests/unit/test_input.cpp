@@ -321,6 +321,9 @@ TEST(input_scripts_are_parsed_up_front) {
   CHECK(fails("keys WIN+A", "modificateur inconnu : WIN"));
   CHECK(fails("keys CTRL+", "touche inconnue"));
   CHECK(fails("keys A longtemps", "durée invalide"));
+  auto copied = backend::parse_input_script("copy Été, à coller", 1080, 1920, &error);
+  CHECK(copied.has_value() && (*copied)[0].kind == Kind::kCopy && (*copied)[0].text == u"Été, à coller");
+  CHECK(fails("copy", "attendu « copy <caractères> »"));
   CHECK(fails("keyboard", "attendu « keyboard FICHIER »"));
   CHECK(fails("keyboard absent.kcm", "fichier illisible"));
   auto pixel = backend::parse_input_script("wait-pixel 700 290 #ffA001 60000", 1080, 1920, &error);

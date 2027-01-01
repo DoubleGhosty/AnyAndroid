@@ -1850,6 +1850,7 @@ void register_framework_surface(rt::NativeRegistry& r) {
 
   register_input_windows(r);
   register_host_notifications(r);
+  register_host_clipboard(r);
 
   const char* sc = "Landroid/view/SurfaceControl;";
   static const int64_t layer_free = register_free_function([](int64_t h) {

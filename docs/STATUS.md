@@ -449,6 +449,21 @@ PC : lettres, accents, `€`, `@`, accent mort, touche tenue, Ctrl+A. Le changem
 dans la vraie fenêtre. Restent : la saisie composée (chinois, japonais, emoji), les
 touches multimédias, et deux caractères par touche (l'arabe « لا » part en texte).
 
+**Un seul presse-papiers pour le PC et l'application** (1er janvier). Celui d'Android restait dans l'application : rien ne passait
+de Windows à elle, ni l'inverse. `ClipboardService` fait maintenant comme celui de l'émulateur d'Android
+(`EmulatorClipboardMonitor` : un clip « host clipboard » posé par le système) : texte dans les deux sens, et sa mise en forme (HTML).
+- L'application ne lit le presse-papiers de Windows que si elle le demande, et seulement pendant que la fenêtre a le clavier : ce qui
+  est copié pendant que l'on travaille ailleurs ne lui est pas montré. Ses écouteurs sont prévenus au retour dans la fenêtre.
+- Un mot de passe (`EXTRA_IS_SENSITIVE`) part avec les marques qui le tiennent hors de l'historique et du nuage de Windows ; un
+  texte que Windows marque ainsi arrive comme sensible.
+- Sans fenêtre, le presse-papiers reste celui de l'appareil ; l'étape de script `copy` en donne un faux. **Aucun test ne touche au
+  presse-papiers de l'utilisateur** : le test unitaire ouvre une station de fenêtres Windows à lui.
+
+Preuves : tests unitaires `clipboard_html_format` et `clipboard_of_windows_is_that_of_the_device` ; e2e `process-clipboard-pc`, trois
+passages, et `process-clipboard` inchangé. À la main, la vraie fenêtre dans une station de fenêtres séparée : Ctrl+C lu dans Windows,
+texte de Windows collé, texte copié pendant que la fenêtre n'a pas le clavier invisible jusqu'à son retour. Restent : images et
+fichiers, glisser-déposer.
+
 **Son : `AudioTrack` et la sortie audio** (10 décembre). Un mélangeur comme le `MixerThread`
 d'AudioFlinger (`framework-bridge/audio_flinger.cpp`) : une sortie principale 48 kHz stéréo,
 mélangée par périodes de 10 ms sur son propre fil (conversion en flottant, rééchantillonnage

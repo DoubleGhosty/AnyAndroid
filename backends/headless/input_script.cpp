@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <thread>
 
 #include "common/text.h"
@@ -157,12 +158,12 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     if (!in) return "fichier illisible : " + std::string(file);
     out.kind = InputStep::Kind::kKeyboard;
     out.layout.assign(std::istreambuf_iterator<char>(in), {});
-  } else if (command == "text") {
+  } else if (command == "text" || command == "copy") {
     std::string_view rest = step.substr(command.size());
     if (rest.empty() || (rest[0] != ' ' && rest[0] != '\t') || rest.find_first_not_of(" \t") == std::string_view::npos) {
-      return "attendu « text <caractères> »";
+      return "attendu « " + std::string(command) + " <caractères> »";
     }
-    out.kind = InputStep::Kind::kText;
+    out.kind = command == "copy" ? InputStep::Kind::kCopy : InputStep::Kind::kText;
     out.text = text::utf8_to_utf16(rest.substr(1));
   } else if (command == "sleep") {
     if (!expect_args(1)) return "attendu « sleep MS »";
@@ -209,7 +210,7 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     out.kind = InputStep::Kind::kQuit;
   } else {
     return "étape inconnue « " + std::string(command) +
-           " » (attendu after-frames, tap, press, swipe, key, keys, keyboard, text, sleep, settle, wait-pixel, rotate ou quit)";
+           " » (attendu after-frames, tap, press, swipe, key, keys, keyboard, copy, text, sleep, settle, wait-pixel, rotate ou quit)";
   }
   return {};
 }
@@ -248,7 +249,40 @@ void send_keys(const InputStep& s) {
   for (auto m = s.modifiers.rbegin(); m != s.modifiers.rend(); ++m) bridge::inject_host_key(*m, 0, false, meta &= ~bits(*m));
 }
 
+struct ScriptClipboard {
+  std::mutex lock;
+  bridge::HostClip clip;
+  uint32_t sequence = 1;
+};
+ScriptClipboard& script_clipboard() {
+  static auto* c = new ScriptClipboard;  // never destroyed: services may outlive main
+  return *c;
+}
+
 }  // namespace
+
+void share_script_clipboard(std::function<void(const std::u16string& text)> written) {
+  bridge::HostClipboard host;
+  host.focused = [] { return true; };
+  host.sequence = [] {
+    ScriptClipboard& c = script_clipboard();
+    std::lock_guard<std::mutex> guard(c.lock);
+    return c.sequence;
+  };
+  host.read = []() -> std::optional<bridge::HostClip> {
+    ScriptClipboard& c = script_clipboard();
+    std::lock_guard<std::mutex> guard(c.lock);
+    return c.clip;
+  };
+  host.write = [written = std::move(written)](const bridge::HostClip& clip) {
+    written(clip.text);
+    ScriptClipboard& c = script_clipboard();
+    std::lock_guard<std::mutex> guard(c.lock);
+    c.clip = clip;
+    return ++c.sequence;
+  };
+  bridge::set_host_clipboard(std::move(host));
+}
 
 std::optional<std::vector<InputStep>> parse_input_script(std::string_view script, int32_t width, int32_t height,
                                                          std::string* error) {
@@ -316,6 +350,16 @@ void run_input_script(const std::vector<InputStep>& steps, const InputScriptHook
       case InputStep::Kind::kKeyboard:
         bridge::set_host_keyboard(s.layout);
         break;
+      case InputStep::Kind::kCopy: {
+        {
+          ScriptClipboard& c = script_clipboard();
+          std::lock_guard<std::mutex> guard(c.lock);
+          c.clip = {s.text, {}, false};
+          c.sequence++;
+        }
+        bridge::host_clipboard_changed();
+        break;
+      }
       case InputStep::Kind::kText:
         bridge::inject_text(s.text);
         break;

@@ -60,6 +60,7 @@ void host_keyboard_changed(rt::Runtime& rt);
 // (registered by register_framework_surface).
 void register_input_windows(rt::NativeRegistry& r);
 void register_host_notifications(rt::NativeRegistry& r);  // host_notifications.cpp
+void register_host_clipboard(rt::NativeRegistry& r);      // host_clipboard.cpp
 
 // Calls `call` on the dispatcher's thread, inside a Runtime::Scope, once the events sent before it are delivered: what
 // the host tells the services. Kept until the first window when the runtime does not run yet.

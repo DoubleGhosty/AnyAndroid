@@ -5,6 +5,14 @@ public final class PersistableBundle {
     throw new RuntimeException("stub");
   }
 
+  public void putBoolean(String key, boolean value) {
+    throw new RuntimeException("stub");
+  }
+
+  public boolean getBoolean(String key) {
+    throw new RuntimeException("stub");
+  }
+
   public void putInt(String key, int value) {
     throw new RuntimeException("stub");
   }

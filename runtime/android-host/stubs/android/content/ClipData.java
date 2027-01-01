@@ -1,6 +1,10 @@
 package android.content;
 
 public class ClipData {
+  public ClipData(CharSequence label, String[] mimeTypes, Item item) {
+    throw new RuntimeException("stub");
+  }
+
   public ClipDescription getDescription() {
     throw new RuntimeException("stub");
   }
@@ -14,6 +18,18 @@ public class ClipData {
   }
 
   public static class Item {
+    public Item(CharSequence text) {
+      throw new RuntimeException("stub");
+    }
+
+    public Item(CharSequence text, String htmlText) {
+      throw new RuntimeException("stub");
+    }
+
+    public String getHtmlText() {
+      throw new RuntimeException("stub");
+    }
+
     public Intent getIntent() {
       throw new RuntimeException("stub");
     }

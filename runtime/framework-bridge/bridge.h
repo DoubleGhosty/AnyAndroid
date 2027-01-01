@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -207,6 +208,26 @@ void set_frame_listener(std::function<void(const PostedFrame&)> listener);
 void enable_host_notifications(bool on);
 // A click on the Windows notification of that key (NotificationRecord key), as the shell reports it.
 void simulate_notification_click(const std::string& key);
+
+// --- The host's clipboard --------------------------------------------------------
+//
+// Text copied on the PC is pasted in the applications, and the reverse: ClipboardService keeps no clip of its own that
+// the host's clipboard does not have. Without a HostClipboard (by default), the device has its own clipboard.
+struct HostClip {
+  std::u16string text;
+  std::u16string html;     // the same with its formatting, or empty
+  bool sensitive = false;  // a password: ClipDescription.EXTRA_IS_SENSITIVE
+};
+// Called from any thread.
+struct HostClipboard {
+  std::function<bool()> focused;                        // the window has the keyboard: else no application reads
+  std::function<uint32_t()> sequence;                   // never 0, another one after each change
+  std::function<std::optional<HostClip>()> read;        // nullopt: another program keeps it; an empty text: no text
+  std::function<uint32_t(const HostClip& clip)> write;  // the sequence after it, 0 when refused
+};
+void set_host_clipboard(HostClipboard clipboard);
+// Another program changed the clipboard, or the window got the keyboard back.
+void host_clipboard_changed();
 
 // --- Input from the host (J8 of ADR-006) --------------------------------------
 //

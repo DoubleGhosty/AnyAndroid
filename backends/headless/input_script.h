@@ -20,6 +20,8 @@ namespace aa::backend {
 //                    a key of the PC's keyboard (bridge.h, inject_host_key) held MS milliseconds (0 without it) with
 //                    the modifiers SHIFT, CTRL, ALT and ALTGR: each one is pressed before it and released after it
 //   keyboard FILE    the user chooses another layout of that keyboard: a .kcm overlay (up to the next ';' or line break)
+//   copy <chars>     another program of the PC copies this text (UTF-8, up to the next ';' or line break): a script
+//                    with this step has a PC's clipboard of its own (share_script_clipboard), never that of Windows
 //   text <chars>     typed text (UTF-8, up to the next ';' or line break)
 //   press X Y MS     a touch held MS milliseconds at (X, Y) (a long press: the shell's
 //                    `input swipe X Y X Y MS`)
@@ -39,7 +41,7 @@ namespace aa::backend {
 //   quit             wait for the events sent to be finished, flush the
 //                    standard streams and end the process (code 0)
 struct InputStep {
-  enum class Kind { kAfterFrames, kTap, kPress, kSwipe, kKey, kKeys, kKeyboard, kText, kSleep, kSettle, kWaitPixel, kRotate, kQuit };
+  enum class Kind { kAfterFrames, kTap, kPress, kSwipe, kKey, kKeys, kKeyboard, kCopy, kText, kSleep, kSettle, kWaitPixel, kRotate, kQuit };
   Kind kind = Kind::kQuit;
   uint64_t count = 0;    // after-frames: frames; press, swipe, keys, sleep, settle, wait-pixel: milliseconds; rotate: Surface.ROTATION_*
   float x = 0, y = 0;    // tap, press, swipe, wait-pixel
@@ -47,7 +49,7 @@ struct InputStep {
   uint32_t rgb = 0;      // wait-pixel: 0xRRGGBB
   int32_t key_code = 0;  // key, keys
   std::vector<int32_t> modifiers;  // keys: their key codes
-  std::u16string text;   // text
+  std::u16string text;   // text, copy
   std::string layout;    // keyboard: the file's contents
   bool operator==(const InputStep&) const = default;
 };
@@ -70,6 +72,9 @@ struct InputScriptHooks {
   // Reports an error of the script's run (French).
   std::function<void(const std::string& message)> error;
 };
+
+// The PC's clipboard of a script's `copy` steps, for the device; `written` gets what the applications copy there.
+void share_script_clipboard(std::function<void(const std::u16string& text)> written);
 
 // Runs the steps on the calling thread; taps, keys and text go to the
 // bridge's inject functions.

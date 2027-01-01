@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -14,6 +15,7 @@
 #endif
 #include <windows.h>
 
+#include "framework-bridge/bridge.h"
 #include "input/pc_keyboard.h"
 
 namespace aa::backend {
@@ -59,6 +61,9 @@ class FrameWindow {
   // left button is a finger, the wheel scrolls, Escape is BACK; what an
   // input method or another program types is text.
   void set_input(FrameInput input);
+  // The clipboard of Windows, for the device while this window has the keyboard; `changed` is called on the window's
+  // thread when another program changed it meanwhile, and when the window gets the keyboard back.
+  bridge::HostClipboard share_clipboard(std::function<void()> changed);
 
  private:
   static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -72,6 +77,7 @@ class FrameWindow {
   bool handle_key(const MSG& message);
   void handle_character(wchar_t c);
   void release_keys();
+  void tell_clipboard();
   void read_layout(HKL layout);
   FrameInput input();
 
@@ -81,7 +87,8 @@ class FrameWindow {
   std::condition_variable ready_cv_;
   bool ready_ = false;
   HWND hwnd_ = nullptr;
-  std::function<void()> on_close_;
+  std::function<void()> on_close_, clipboard_changed_;
+  std::atomic<bool> focused_{false};
   // The frame shown, BGRA for GDI.
   int32_t frame_width_ = 0, frame_height_ = 0;
   std::vector<uint32_t> bgra_;
