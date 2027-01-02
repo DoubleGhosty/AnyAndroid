@@ -750,7 +750,9 @@ void execute(Runtime& rt, const Message& t) {
   int32_t saved_uid = t_remote_uid, saved_pid = t_remote_pid;
   uint64_t saved_chain = t_chain;
   t_remote_uid = t.sender_uid;
-  t_remote_pid = int32_t(t.sender_pid);
+  // 0 in a oneway call, as with the kernel: nobody waits (AttributionSource relies on it). The host's services, which know some
+  // of their callers by their process, still see it.
+  t_remote_pid = oneway && is_child() ? 0 : int32_t(t.sender_pid);
   t_chain = t.chain;
   SavedIdentity saved_identity = begin_transaction_identity();
   int32_t status = kOk;
