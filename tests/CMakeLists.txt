@@ -1597,7 +1597,8 @@ if(AA_LIBCORE_DIR)
       # Packages of one identity (android:sharedUserId): the same signer joins it, another is refused, as is the update
       # without it; one that leaves it keeps it and may not come back; a new package that left it has its own. One uid, one name, one set of
       # permissions, and each uses the other's data directory, a process already running too; nobody else does.
-      aa_e2e(process-shared-user CODE 0 GOLDEN process-shared-user.txt
+      # (A provider answers as soon as it is published, before or after its process says that its Application is created.)
+      aa_e2e(process-shared-user CODE 0 GOLDEN process-shared-user.txt UNORDERED "application : "
         ARGS exec --push ${S}/shared-demo-two.apk=${each}/1-deux.apk --push ${S}/shared-demo-impostor.apk=${each}/2-imposteur.apk
              --push ${S}/shared-demo-two-left.apk=${each}/3-deux-quitte.apk --push ${S}/shared-demo-apart.apk=${each}/4-a-part.apk
              --push ${S}/shared-demo-two-leaving.apk=${each}/5-deux-part.apk --push ${S}/shared-demo-two-back.apk=${each}/6-deux-revient.apk
