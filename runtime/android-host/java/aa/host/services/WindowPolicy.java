@@ -32,6 +32,14 @@ final class WindowPolicy {
   private static final int APPLICATION_MEDIA_SUBLAYER = -2, APPLICATION_MEDIA_OVERLAY_SUBLAYER = -1,
       APPLICATION_PANEL_SUBLAYER = 1, APPLICATION_SUB_PANEL_SUBLAYER = 2, APPLICATION_ABOVE_SUB_PANEL_SUBLAYER = 3;
 
+  /** TYPE_BASE_APPLICATION, the window of an activity itself. */
+  static final int BASE_APPLICATION = 1;
+
+  /** The windows of a layer, one above the other (WindowContainer.assignChildLayers): `order` is less than 2^20. */
+  static int surfaceLayer(int windowLayer, int order) {
+    return (windowLayer << 20) + order;
+  }
+
   static boolean isSubWindow(int type) {
     return type >= FIRST_SUB_WINDOW && type <= LAST_SUB_WINDOW;
   }

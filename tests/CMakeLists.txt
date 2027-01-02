@@ -1496,13 +1496,14 @@ if(AA_LIBCORE_DIR)
       endif()
       # CrossWords (org.eehouse.android.xw4, versionCode 204), a word game whose robot player is
       # libxwjni.so in arm64 (AA_CROSSWORDS_APK): a one-device game started with the defaults,
-      # the board drawn and the robot's first move announced in a dialog. Needs WebView2.
+      # the board drawn and the robot's first move announced in a dialog. Its list of changes, shown
+      # in onCreate, is closed first. Needs WebView2.
       set(AA_CROSSWORDS_APK "" CACHE FILEPATH "CrossWords d'F-Droid (org.eehouse.android.xw4, versionCode 204), moteur ARM seulement")
       if(AA_ARM64 AND AA_WEBVIEW2_LOADER AND AA_CROSSWORDS_APK AND EXISTS ${AA_CROSSWORDS_APK})
         aa_e2e(process-crosswords-arm64 CODE 0 MATCH "cycle : MainActivity.onResume"
           ERROR_MATCH "bibliothèque native chargée : /data/app/org.eehouse.android.xw4/lib/arm64/libxwjni.so"
           FRAME 1080x1920 "90,390,#1C001C" "380,390,#001C1C" "540,1000,#424242" "60,1700,#292918"
-          ARGS exec --log-level debug --input "after-frames 1\nsettle 6000\ntap 540 1730\nsettle 4000\ntap 300 888\nsettle 2000\ntap 835 1270\nsettle 15000\nquit"
+          ARGS exec --log-level debug --input "after-frames 1\nsettle 6000\ntap 894 1797\nsettle 2000\ntap 540 1730\nsettle 4000\ntap 300 888\nsettle 2000\ntap 835 1270\nsettle 15000\nquit"
                --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${AA_CROSSWORDS_APK} aa.host.ProcessLauncher org.eehouse.android.xw4)
         set_tests_properties(e2e-process-crosswords-arm64 PROPERTIES ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER}")

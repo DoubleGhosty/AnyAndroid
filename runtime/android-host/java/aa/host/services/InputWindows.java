@@ -17,7 +17,7 @@ import java.util.Map;
  * the server end of its input channel here, with its type, flags, frame and visibility; the list
  * goes to the bridge's input dispatcher from the topmost window down, the z-order being the
  * policy's layer of the window type (WindowManagerPolicy.getWindowLayerFromTypeLw), then the
- * order of addition, sub-windows next to their parent. The window manager's choices are kept
+ * order that WindowService gives, sub-windows next to their parent. The window manager's choices are kept
  * simple: a touch-modal window (neither FLAG_NOT_TOUCH_MODAL nor FLAG_NOT_FOCUSABLE) takes the
  * touches of the whole display, a window can receive keys when it is visible and focusable.
  */
@@ -51,19 +51,18 @@ public final class InputWindows {
     int flags;
     int visibility;
     final Rect frame = new Rect();
-    long order;
+    int order;
   }
 
   private static final Map<IBinder, Window> windows = new LinkedHashMap<>();
-  private static long nextOrder;
 
   /** WindowManagerService.addWindow: the window and the server end of its input channel. */
   public static synchronized void add(IWindow client, WindowManager.LayoutParams attrs, int visibility,
-      InputChannel serverChannel, Rect frame) {
+      InputChannel serverChannel, Rect frame, int order) {
     Window w = new Window();
     w.client = client.asBinder();
     w.channel = serverChannel;
-    w.order = nextOrder++;
+    w.order = order;
     apply(w, attrs, visibility, frame);
     windows.put(w.client, w);
     publish();
@@ -162,11 +161,11 @@ public final class InputWindows {
         top.add(w);
       }
     }
-    top.sort(Comparator.<Window>comparingInt(w -> layer(w.type)).thenComparingLong(w -> w.order));
+    top.sort(Comparator.<Window>comparingInt(w -> layer(w.type)).thenComparingInt(w -> w.order));
     List<Window> out = new ArrayList<>();
     for (Window w : top) {
       List<Window> kids = children.getOrDefault(w.client, new ArrayList<>());
-      kids.sort(Comparator.<Window>comparingInt(k -> subLayer(k.type)).thenComparingLong(k -> k.order));
+      kids.sort(Comparator.<Window>comparingInt(k -> subLayer(k.type)).thenComparingInt(k -> k.order));
       for (Window k : kids) if (subLayer(k.type) < 0) out.add(k);
       out.add(w);
       for (Window k : kids) if (subLayer(k.type) >= 0) out.add(k);

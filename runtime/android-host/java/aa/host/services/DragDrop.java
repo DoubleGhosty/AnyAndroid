@@ -45,7 +45,7 @@ final class DragDrop {
   private static final float DRAG_SHADOW_ALPHA_TRANSPARENT = .7071f;
   private static final long DRAG_TIMEOUT_MS = 5000;
   private static final long MIN_ANIMATION_DURATION_MS = 195, MAX_ANIMATION_DURATION_MS = 375;
-  private static final int ABOVE_ALL_WINDOWS = 1 << 20;
+  private static final int ABOVE_ALL_WINDOWS = 1 << 30;
   private static final int N = 24;  // Build.VERSION_CODES
 
   private static final Object lock = new Object();

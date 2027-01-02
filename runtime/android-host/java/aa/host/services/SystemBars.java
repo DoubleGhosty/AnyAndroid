@@ -191,7 +191,7 @@ final class SystemBars {
       Rect display = new Rect(0, 0, DisplayService.width(), DisplayService.height());
       SurfaceControl leash = new SurfaceControl.Builder().setContainerLayer()
           .setName("animation-leash of insets_animation").setCallsite("SurfaceAnimator.createAnimationLeash").build();
-      t.setLayer(leash, b.layer);
+      t.setLayer(leash, WindowPolicy.surfaceLayer(b.layer, 0));
       t.setPosition(leash, frame.left, frame.top);
       if (b.clientVisible) t.show(leash);
       Insets hint = b.source(b.type).calculateInsets(display, display, true);

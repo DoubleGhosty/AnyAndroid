@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * The "window" service (ADR-006 J4, J9): what the application side asks the window manager about
@@ -187,6 +188,8 @@ public final class WindowService extends IWindowManager.Stub {
     return getInitialDisplayDensity(displayId);
   }
 
+  private static final AtomicInteger lastOrder = new AtomicInteger();
+
   /**
    * The application's window session (ADR-006 J5, J9): its windows as WindowManagerService keeps
    * them (WindowState), their frames, their layers and their input channels, real pairs whose
@@ -194,6 +197,20 @@ public final class WindowService extends IWindowManager.Stub {
    */
   private static final class WindowSession extends IWindowSession.Stub {
     private final Map<IBinder, WindowRecord> windows = new HashMap<>();
+
+    /**
+     * Where a new window goes among those of its layer: above, except an activity's own window, always below the others of the
+     * activity (ActivityRecord.isFirstChildWindowGreaterThanSecond), as a dialog shown in onCreate, which comes first.
+     */
+    private int order(WindowManager.LayoutParams attrs) {
+      int order = lastOrder.addAndGet(2);
+      if (attrs.type != WindowPolicy.BASE_APPLICATION || attrs.token == null) return order;
+      for (WindowRecord r : windows.values()) {
+        boolean sibling = r.attrs.type <= WindowPolicy.LAST_APPLICATION_WINDOW && attrs.token.equals(r.attrs.token);
+        if (sibling && r.order < order) order = r.order - 1;
+      }
+      return order;
+    }
 
     @Override
     public int addToDisplayAsUser(IWindow window, WindowManager.LayoutParams attrs, int viewVisibility, int displayId,
@@ -206,7 +223,7 @@ public final class WindowService extends IWindowManager.Stub {
           parent = attrs.token != null ? windows.get(attrs.token) : null;
           if (parent == null) return ADD_BAD_SUBWINDOW_TOKEN;
         }
-        rec = new WindowRecord(window, attrs, parent, requestedVisibleTypes);
+        rec = new WindowRecord(window, attrs, parent, requestedVisibleTypes, order(attrs));
         windows.put(window.asBinder(), rec);
       }
       try {
@@ -221,7 +238,7 @@ public final class WindowService extends IWindowManager.Stub {
       if (outInputChannel != null) {
         InputChannel[] pair = InputChannel.openInputChannelPair(String.valueOf(window));
         // Input (J8): the window joins the dispatcher's list with the server end.
-        InputWindows.add(window, attrs, viewVisibility, pair[0], rec.frame);
+        InputWindows.add(window, attrs, viewVisibility, pair[0], rec.frame, rec.order);
         pair[1].copyTo(outInputChannel);
       }
       rec.visible = viewVisibility == VISIBLE;
@@ -406,6 +423,7 @@ public final class WindowService extends IWindowManager.Stub {
     final int uid = android.os.Binder.getCallingUid(), pid = android.os.Binder.getCallingPid();  // Session.mUid, mPid
     final WindowManager.LayoutParams attrs = new WindowManager.LayoutParams();
     final WindowRecord parent;  // a sub-window's: the window of attrs.token
+    final int order;  // among the windows of its layer
     volatile int requestedVisibleTypes;
     volatile boolean visible;
     private int seq;  // of the last insets and controls the window was given
@@ -415,10 +433,11 @@ public final class WindowService extends IWindowManager.Stub {
     SurfaceControl clientSurface;  // WindowStateAnimator.mSurfaceControl, a copy (isClientLocal)
     SurfaceControl dimSurface;     // Dimmer's, while the window dims
 
-    WindowRecord(IWindow window, WindowManager.LayoutParams a, WindowRecord parent, int requestedVisibleTypes) {
+    WindowRecord(IWindow window, WindowManager.LayoutParams a, WindowRecord parent, int requestedVisibleTypes, int order) {
       this.window = window;
       this.attrs.copyFrom(a);
       this.parent = parent;
+      this.order = order;
       this.requestedVisibleTypes = requestedVisibleTypes;
       this.surface = new SurfaceControl.Builder().setContainerLayer().setName(toString())
           .setCallsite("WindowContainer.setInitialSurfaceControlProperties").build();
@@ -499,7 +518,7 @@ public final class WindowService extends IWindowManager.Stub {
         y += parent.attrs.surfaceInsets.top - parent.frame.top;
         t.setLayer(surface, WindowPolicy.subWindowLayer(attrs.type));
       } else {
-        t.setLayer(surface, WindowPolicy.windowLayer(attrs.type, false));
+        t.setLayer(surface, WindowPolicy.surfaceLayer(WindowPolicy.windowLayer(attrs.type, false), order));
       }
       t.setPosition(surface, x, y);
       if (visible) {
