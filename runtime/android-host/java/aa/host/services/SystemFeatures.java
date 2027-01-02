@@ -30,6 +30,7 @@ public final class SystemFeatures {
       names.add("android.hardware.camera.any");
       names.add(aa.host.HostCamera.sensor().front ? "android.hardware.camera.front" : "android.hardware.camera");
     }
+    if (aa.host.HostHello.exists()) names.add("android.software.secure_lock_screen");
     if (HostLocation.exists()) {
       names.add("android.hardware.location");
       names.add("android.hardware.location.gps");

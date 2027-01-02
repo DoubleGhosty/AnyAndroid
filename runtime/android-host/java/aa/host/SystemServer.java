@@ -117,7 +117,8 @@ public final class SystemServer {
     ServiceManager.addService("netstats", new aa.host.services.NetworkStatsService(packages, appOps));
     ServiceManager.addService("netpolicy", new aa.host.services.NetworkPolicyService(packages));
     ServiceManager.addService("app_function", new aa.host.services.AppFunctionService(packages));
-    ServiceManager.addService("auth", new aa.host.services.AuthService(packages));
+    ServiceManager.addService("auth", new aa.host.services.AuthService(packages, appOps));
+    ServiceManager.addService("fingerprint", new aa.host.services.FingerprintService(packages));
     ServiceManager.addService("statusbar", new aa.host.services.StatusBarService(packages));
     ServiceManager.addService("restrictions", new aa.host.services.RestrictionsService(packages));
     ServiceManager.addService("clipboard", new aa.host.services.ClipboardService(packages, activity));

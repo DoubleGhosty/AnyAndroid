@@ -1,20 +1,24 @@
 package aa.host.services;
 
 import android.os.Binder;
+import com.android.internal.widget.ICheckCredentialProgressCallback;
+import com.android.internal.widget.LockscreenCredential;
+import com.android.internal.widget.VerifyCredentialResponse;
 import java.util.HashMap;
 import java.util.Map;
 
 /**
- * The "lock_settings" service (LockSettingsService) of a device whose user has set no screen
- * lock: no credential (CREDENTIAL_TYPE_NONE), no PIN length. Its
+ * The "lock_settings" service (LockSettingsService) of a device whose screen lock is Windows
+ * Hello's PIN (DeviceCredential) or none. Windows alone verifies it, in its own prompt: a
+ * credential typed in an application, even the right one, is refused here. Its
  * key-value database (LockSettingsStorage) starts empty and lives with the process. Reads and
  * the credential's type need ACCESS_KEYGUARD_SECURE_STORAGE, with LockSettingsService's
  * messages.
  */
 public final class LockSettingsService extends com.android.internal.widget.ILockSettings.Stub {
   private static final String SECURE_STORAGE = "android.permission.ACCESS_KEYGUARD_SECURE_STORAGE";
-  /** LockPatternUtils.CREDENTIAL_TYPE_NONE and PIN_LENGTH_UNAVAILABLE. */
-  private static final int CREDENTIAL_TYPE_NONE = -1;
+  /** LockPatternUtils.CREDENTIAL_TYPE_NONE, _PIN and PIN_LENGTH_UNAVAILABLE. */
+  private static final int CREDENTIAL_TYPE_NONE = -1, CREDENTIAL_TYPE_PIN = 3;
   private static final int PIN_LENGTH_UNAVAILABLE = -1;
 
   private final PackageService packages;
@@ -94,7 +98,39 @@ public final class LockSettingsService extends com.android.internal.widget.ILock
 
   public int getCredentialType(int userId) {
     checkHavePermission();
-    return CREDENTIAL_TYPE_NONE;
+    return DeviceCredential.isSet() ? CREDENTIAL_TYPE_PIN : CREDENTIAL_TYPE_NONE;
+  }
+
+  @Override
+  public VerifyCredentialResponse checkCredential(LockscreenCredential credential, int userId,
+      ICheckCredentialProgressCallback progressCallback) {
+    checkHavePermission();
+    return VerifyCredentialResponse.fromError();
+  }
+
+  @Override
+  public VerifyCredentialResponse verifyCredential(LockscreenCredential credential, int userId, int flags) {
+    checkHavePermission();
+    return VerifyCredentialResponse.fromError();
+  }
+
+  @Override
+  public VerifyCredentialResponse verifyTiedProfileChallenge(LockscreenCredential credential, int userId, int flags) {
+    checkHavePermission();
+    return VerifyCredentialResponse.fromError();
+  }
+
+  @Override
+  public VerifyCredentialResponse verifyGatekeeperPasswordHandle(long gatekeeperPasswordHandle, long challenge, int userId) {
+    checkHavePermission();
+    return VerifyCredentialResponse.fromError();
+  }
+
+  /** The credential is changed in the settings of Windows. */
+  @Override
+  public boolean setLockCredential(LockscreenCredential credential, LockscreenCredential savedCredential, int userId) {
+    checkHavePermission();
+    return false;
   }
 
   public int getPinLength(int userId) {
@@ -102,7 +138,7 @@ public final class LockSettingsService extends com.android.internal.widget.ILock
     return PIN_LENGTH_UNAVAILABLE;
   }
 
-  /** No credential: the user's storage is unlocked from boot (isUserKeyUnlocked). */
+  /** Whether the device can have one. The user's storage is unlocked from boot all the same (isUserKeyUnlocked). */
   public boolean hasSecureLockScreen() {
     return true;
   }

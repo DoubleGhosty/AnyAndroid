@@ -106,6 +106,10 @@ public class Intent {
     return null;
   }
 
+  public CharSequence getCharSequenceExtra(String name) {
+    throw new RuntimeException("stub");
+  }
+
   public String getPackage() {
     return null;
   }

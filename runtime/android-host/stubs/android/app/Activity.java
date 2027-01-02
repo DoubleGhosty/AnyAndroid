@@ -30,6 +30,10 @@ public class Activity extends ContextWrapper {
     throw new RuntimeException("stub");
   }
 
+  public String getCallingPackage() {
+    throw new RuntimeException("stub");
+  }
+
   protected void onStop() {}
 
   protected void onDestroy() {}

@@ -1,0 +1,18 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.vault (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+hello : annulée par l'application : erreur 5
+hello : deux à la fois : la première erreur 5, la seconde réussi, type 1
+processus attaché : com.anyandroid.samples.vault:mourant (un autre processus Windows : true)
+hello : après la mort d'une autre : réussi, type 1
+cycle : MainActivity.onPause
+cycle : MainActivity.onStop
+hello : passée derrière : erreur 10
+tâche passée en arrière-plan
+hello : demandée de derrière : erreur 5
+boucle principale quittée

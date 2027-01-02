@@ -1,9 +1,9 @@
 package aa.host.services;
 
 /**
- * The "trust" service (TrustManagerService), which KeyguardManager needs to exist: a device
- * without a lock screen credential (as the lock_settings service reports it) is neither secure
- * nor locked, no trust agent manages it, no active unlock runs. Reports of unlock attempts,
+ * The "trust" service (TrustManagerService), which KeyguardManager needs to exist: the device is
+ * secure when it has a credential (DeviceCredential), but never locked, as it has no lock screen;
+ * no trust agent manages it, no active unlock runs. Reports of unlock attempts,
  * listeners and biometric events change nothing: there is no keyguard to update.
  */
 public final class TrustService extends android.app.trust.ITrustManager.Stub {
@@ -12,7 +12,7 @@ public final class TrustService extends android.app.trust.ITrustManager.Stub {
   }
 
   public boolean isDeviceSecure(int userId, int deviceId) {
-    return false;
+    return DeviceCredential.isSet();
   }
 
   public boolean isDeviceLocked(int userId, int deviceId) {

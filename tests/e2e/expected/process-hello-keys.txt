@@ -1,0 +1,19 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.vault (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+hello : clé biométrique : InvalidAlgorithmParameterException < IllegalStateException
+hello : clé à durée, avant : UserNotAuthenticatedException
+hello : vérification : réussi, type 1
+hello : clé à durée, après : 21 octets
+hello : clé à chaque usage, sans demander : IllegalBlockSizeException < KeyStoreException
+hello : refus : erreur 1, IllegalBlockSizeException < KeyStoreException
+hello : accord : réussi, type 1, avec l'objet, 21 octets
+hello : une autre opération : IllegalBlockSizeException < KeyStoreException
+hello : clé à durée, trop tard : UserNotAuthenticatedException
+hello : clé : authentification true, matérielle false, tenue par le matériel false
+boucle principale quittée

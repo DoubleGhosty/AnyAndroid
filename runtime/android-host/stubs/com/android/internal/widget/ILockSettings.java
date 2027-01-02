@@ -5,6 +5,17 @@ public interface ILockSettings {
     public Stub() {}
   }
 
+  VerifyCredentialResponse checkCredential(LockscreenCredential credential, int userId,
+      ICheckCredentialProgressCallback progressCallback);
+
+  VerifyCredentialResponse verifyCredential(LockscreenCredential credential, int userId, int flags);
+
+  VerifyCredentialResponse verifyTiedProfileChallenge(LockscreenCredential credential, int userId, int flags);
+
+  VerifyCredentialResponse verifyGatekeeperPasswordHandle(long gatekeeperPasswordHandle, long challenge, int userId);
+
+  boolean setLockCredential(LockscreenCredential credential, LockscreenCredential savedCredential, int userId);
+
   int[] getRecoverySecretTypes();
 
   void setRecoverySecretTypes(int[] secretTypes);

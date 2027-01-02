@@ -13,6 +13,7 @@ public final class KeyGenParameterSpec implements java.security.spec.AlgorithmPa
     public Builder setRandomizedEncryptionRequired(boolean required) { throw new RuntimeException("stub"); }
     public Builder setAttestationChallenge(byte[] challenge) { throw new RuntimeException("stub"); }
     public Builder setUserAuthenticationRequired(boolean required) { throw new RuntimeException("stub"); }
+    public Builder setUserAuthenticationParameters(int timeout, int type) { throw new RuntimeException("stub"); }
     public Builder setIsStrongBoxBacked(boolean strongBox) { throw new RuntimeException("stub"); }
     public KeyGenParameterSpec build() { throw new RuntimeException("stub"); }
   }

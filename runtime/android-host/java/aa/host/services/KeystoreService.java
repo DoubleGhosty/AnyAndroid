@@ -13,6 +13,7 @@ import android.system.keystore2.KeyDescriptor;
 import android.system.keystore2.KeyEntryResponse;
 import android.system.keystore2.KeyMetadata;
 import android.system.keystore2.KeyParameters;
+import android.system.keystore2.OperationChallenge;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -77,14 +78,14 @@ import javax.crypto.spec.SecretKeySpec;
  * KeyMint does without an attestation key); the operations of the private and secret keys (AES
  * GCM, CBC, CTR and ECB, HMAC, ECDSA, ECDH, RSA PKCS#1, PSS, OAEP and raw), with the nonce KeyMint
  * makes for an encryption that brings none; the authorization checks of createOperation
- * (purpose, block mode, padding, digest, MAC length, validity dates); certificate entries
+ * (purpose, block mode, padding, digest, MAC length, validity dates, the verification of the
+ * person by the device's credential, for a time or for that operation alone); certificate entries
  * (updateSubcomponent), listing and deletion.
  *
  * <p>The security level asked for (TRUSTED_ENVIRONMENT, the framework's default) is served by
  * this software implementation and every key reports SecurityLevel.SOFTWARE (KeyInfo: not inside
  * secure hardware). Not done: attestation (no attestation key is provisioned:
- * ATTESTATION_KEYS_NOT_PROVISIONED), StrongBox (HARDWARE_TYPE_UNAVAILABLE), keys bound to user
- * authentication (no lock screen credential: KEY_USER_NOT_AUTHENTICATED at use), grants, wrapped
+ * ATTESTATION_KEYS_NOT_PROVISIONED), StrongBox (HARDWARE_TYPE_UNAVAILABLE), grants, wrapped
  * key import, Curve 25519, Triple DES.
  */
 public final class KeystoreService extends IKeystoreService.Stub {
@@ -104,7 +105,7 @@ public final class KeystoreService extends IKeystoreService.Stub {
       KEY_EXPIRED = -25, KEY_USER_NOT_AUTHENTICATED = -26, INVALID_OPERATION_HANDLE = -28, VERIFICATION_FAILED = -30,
       KM_INVALID_ARGUMENT = -38, IMPORT_PARAMETER_MISMATCH = -44, CALLER_NONCE_PROHIBITED = -55,
       MISSING_NONCE = -51, INVALID_NONCE = -52, MISSING_MAC_LENGTH = -53, INVALID_MAC_LENGTH = -57,
-      MISSING_MIN_MAC_LENGTH = -58, UNSUPPORTED_MIN_MAC_LENGTH = -59, UNSUPPORTED_EC_CURVE = -61,
+      MISSING_MIN_MAC_LENGTH = -58, UNSUPPORTED_MIN_MAC_LENGTH = -59, UNSUPPORTED_EC_CURVE = -61, INVALID_KEY_BLOB = -33,
       HARDWARE_TYPE_UNAVAILABLE = -68, ATTESTATION_KEYS_NOT_PROVISIONED = -74, STORAGE_KEY_UNSUPPORTED = -77,
       UNIMPLEMENTED = -100, UNKNOWN_ERROR = -1000;
 
@@ -118,7 +119,8 @@ public final class KeystoreService extends IKeystoreService.Stub {
       EC_CURVE = ENUM | 10, RSA_PUBLIC_EXPONENT = ULONG | 200, INCLUDE_UNIQUE_ID = BOOL | 202,
       RSA_OAEP_MGF_DIGEST = ENUM_REP | 203, ACTIVE_DATETIME = DATE | 400, ORIGINATION_EXPIRE_DATETIME = DATE | 401,
       USAGE_EXPIRE_DATETIME = DATE | 402, USER_ID = UINT | 501, USER_SECURE_ID = ULONG_REP | 502,
-      USER_AUTH_TYPE = ENUM | 504, APPLICATION_ID = BYTES | 601, APPLICATION_DATA = BYTES | 700,
+      NO_AUTH_REQUIRED = BOOL | 503, USER_AUTH_TYPE = ENUM | 504, AUTH_TIMEOUT = UINT | 505,
+      APPLICATION_ID = BYTES | 601, APPLICATION_DATA = BYTES | 700,
       CREATION_DATETIME = DATE | 701, ORIGIN = ENUM | 702, ATTESTATION_CHALLENGE = BYTES | 708,
       ATTESTATION_APPLICATION_ID = BYTES | 709, ASSOCIATED_DATA = BYTES | 1000, NONCE = BYTES | 1001,
       MAC_LENGTH = UINT | 1003, RESET_SINCE_ID_ROTATION = BOOL | 1004, CERTIFICATE_SERIAL = BIGNUM | 1006,
@@ -759,6 +761,28 @@ public final class KeystoreService extends IKeystoreService.Stub {
     return v.intValue();
   }
 
+  /**
+   * The verification of the person the key asks for (Enforcements.authorize_create): null when it asks for none, or when the
+   * last one is recent enough; else the one this operation waits for before it takes any data.
+   */
+  private static DeviceCredential.Approval authorizeUser(List<KeyParameter> key) {
+    List<Long> ids = all(key, USER_SECURE_ID);
+    Long type = first(key, USER_AUTH_TYPE);
+    if (ids.isEmpty() && type == null) return null;
+    if (!ids.isEmpty() && has(key, NO_AUTH_REQUIRED)) throw error(INVALID_KEY_BLOB, "Both NO_AUTH_REQUIRED and USER_SECURE_ID");
+    long id = DeviceCredential.secureUserId();
+    if (ids.isEmpty() || type == null || id == 0 || !ids.contains(id) || (type & DeviceCredential.PASSWORD) == 0) {
+      throw error(KEY_USER_NOT_AUTHENTICATED, "No authenticator of this device can unlock the key");
+    }
+    Long timeout = first(key, AUTH_TIMEOUT);
+    if (timeout == null) return DeviceCredential.expect(id);
+    long verified = DeviceCredential.lastVerified(id);
+    if (verified < 0 || (android.os.SystemClock.elapsedRealtime() - verified) / 1000 > timeout) {
+      throw error(KEY_USER_NOT_AUTHENTICATED, "No verification in the last " + timeout + " s");
+    }
+    return null;
+  }
+
   /** createOperation: the key, its authorizations against the request, then the engine. */
   synchronized CreateOperationResponse begin(KeyDescriptor key, KeyParameter[] params) {
     Entry e = resolve(key);
@@ -769,12 +793,12 @@ public final class KeystoreService extends IKeystoreService.Stub {
     if (purposeValue == null) throw error(UNSUPPORTED_PURPOSE, "No purpose");
     int purpose = purposeValue.intValue();
     if (!hasValue(c, PURPOSE, purpose)) throw error(INCOMPATIBLE_PURPOSE, "Purpose " + purpose + " not authorized");
-    if (has(c, USER_SECURE_ID)) throw error(KEY_USER_NOT_AUTHENTICATED, "No user authentication on this device");
     long now = System.currentTimeMillis();
     Long active = first(c, ACTIVE_DATETIME);
     if (active != null && now < active) throw error(KEY_NOT_YET_VALID, "Key not yet valid");
     Long end = first(c, purpose == ENCRYPT || purpose == SIGN ? ORIGINATION_EXPIRE_DATETIME : USAGE_EXPIRE_DATETIME);
     if (end != null && now > end) throw error(KEY_EXPIRED, "Key expired");
+    DeviceCredential.Approval approval = authorizeUser(c);
     List<KeyParameter> out = new ArrayList<>();
     Engine engine;
     try {
@@ -789,7 +813,11 @@ public final class KeystoreService extends IKeystoreService.Stub {
       throw error(UNKNOWN_ERROR, String.valueOf(ex));
     }
     CreateOperationResponse response = new CreateOperationResponse();
-    response.iOperation = new Operation(engine);
+    response.iOperation = new Operation(engine, approval);
+    if (approval != null) {
+      response.operationChallenge = new OperationChallenge();
+      response.operationChallenge.challenge = approval.challenge;
+    }
     response.parameters = new KeyParameters();
     response.parameters.keyParameter = out.toArray(new KeyParameter[0]);
     return response;
@@ -1048,13 +1076,16 @@ public final class KeystoreService extends IKeystoreService.Stub {
   /** IKeystoreOperation: an engine until finish or abort, then an invalid handle. */
   static final class Operation extends IKeystoreOperation.Stub {
     private Engine engine;
+    private final DeviceCredential.Approval approval;
 
-    Operation(Engine engine) {
+    Operation(Engine engine, DeviceCredential.Approval approval) {
       this.engine = engine;
+      this.approval = approval;
     }
 
     private Engine live() {
       if (engine == null) throw error(INVALID_OPERATION_HANDLE, "Operation finished");
+      if (approval != null && !approval.isGiven()) throw error(KEY_USER_NOT_AUTHENTICATED, "The person was not verified for this operation");
       return engine;
     }
 
@@ -1091,8 +1122,9 @@ public final class KeystoreService extends IKeystoreService.Stub {
     }
 
     public synchronized void abort() {
-      live();
+      if (engine == null) throw error(INVALID_OPERATION_HANDLE, "Operation finished");
       engine = null;
+      if (approval != null) approval.forget();
     }
   }
 
