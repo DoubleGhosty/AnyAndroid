@@ -135,7 +135,7 @@ service : LocationService.getAllProviders
 service : LocationService.hasProvider
 service : LocationService.isLocationEnabledForUser
 service : LocationService.getLastLocation
-position : fournisseurs [passive], passif true, activée false, dernière position SecurityException (uid 10000 does not have android.permission.ACCESS_COARSE_LOCATION or android.permission.ACCESS_FINE_LOCATION.)
+position : fournisseurs [passive, fused], passif true, activée false, dernière position SecurityException (uid 10000 does not have android.permission.ACCESS_COARSE_LOCATION or android.permission.ACCESS_FINE_LOCATION.)
 service : LocalServiceManager.checkService2
 service : DeviceIdleService.isPowerSaveWhitelistApp
 service : DeviceIdleService.getFullPowerWhitelist

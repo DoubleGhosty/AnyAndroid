@@ -48,8 +48,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * {@link LocationProviderManager}s, on the PC's own location service ({@link HostLocation}).
  *
  * <p>With one, the providers of a phone: "network", "fused" and "gps", all three fed by it, each at the pace it is asked
- * and with the fields it declares; disabled while Windows refuses this program its position. Without one, a device that only
- * has "passive". The user's switch is the setting "location_mode". A client's permission and app op are checked when it
+ * and with the fields it declares; disabled while Windows refuses this program its position. Without one, a device that has
+ * "passive" and a "fused" with nothing to fuse, which answers nothing, as the image's own (FusedLocation) on such a device. The user's switch is the setting "location_mode". A client's permission and app op are checked when it
  * registers and at every delivery, so that nothing is given in the background without ACCESS_BACKGROUND_LOCATION. No
  * position is ever written to a log or a file: the last ones are lost with the process.
  *
@@ -132,13 +132,16 @@ public final class LocationService extends android.location.ILocationManager.Stu
     passive = new LocationProviderManager(this, LocationProviderManager.PASSIVE,
         new ProviderProperties.Builder().setPowerUsage(1).setAccuracy(2).build(), true, null);
     managers.add(passive);
-    if (HostLocation.exists()) {
-      boolean allowed = HostLocation.access() == HostLocation.ALLOWED;
+    boolean source = HostLocation.exists(), allowed = !source || HostLocation.access() == HostLocation.ALLOWED;
+    LocationProviderManager fused = new LocationProviderManager(this, LocationProviderManager.FUSED, new ProviderProperties.Builder()
+        .setHasAltitudeSupport(true).setHasSpeedSupport(true).setHasBearingSupport(true).setPowerUsage(1).setAccuracy(1)
+        .build(), allowed, passive);
+    if (!source) {
+      managers.add(fused);
+    } else {
       managers.add(new LocationProviderManager(this, LocationProviderManager.NETWORK, new ProviderProperties.Builder()
           .setHasNetworkRequirement(true).setPowerUsage(1).setAccuracy(2).build(), allowed, passive));
-      managers.add(new LocationProviderManager(this, LocationProviderManager.FUSED, new ProviderProperties.Builder()
-          .setHasAltitudeSupport(true).setHasSpeedSupport(true).setHasBearingSupport(true).setPowerUsage(1).setAccuracy(1)
-          .build(), allowed, passive));
+      managers.add(fused);
       managers.add(new LocationProviderManager(this, LocationProviderManager.GPS, new ProviderProperties.Builder()
           .setHasSatelliteRequirement(true).setHasAltitudeSupport(true).setHasSpeedSupport(true).setHasBearingSupport(true)
           .setPowerUsage(3).setAccuracy(1).build(), allowed, passive));
