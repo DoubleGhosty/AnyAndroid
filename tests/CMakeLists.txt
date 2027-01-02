@@ -1276,6 +1276,10 @@ if(AA_LIBCORE_DIR)
         ERROR_MATCH "« Windows Hello.Ouvrir le coffre.Coffre.Pour voir les notes »" ARGS ${asks} "aa.host.HelloProbe$Confirmation")
       aa_e2e(process-hello-keys CODE 0 GOLDEN process-hello-keys.txt UNORDERED "(cycle : |activité au|tâche passée)"
         ARGS ${asks} "aa.host.HelloProbe$Keys")
+      aa_e2e(process-hello-typed-refused CODE 0 REJECT "accepté|refusé|échec|sans réponse|choisi : true"
+        MATCH "code : genre SecurityException\nhello : un code, vérifié : SecurityException.*hello : rien, choisi : SecurityException\nhello : poignée : SecurityException\nhello : après : genre SecurityException, dernière fois -1"
+        ARGS ${asks} "aa.host.HelloProbe$Typed")
+      set_tests_properties(e2e-process-hello-typed-refused PROPERTIES ENVIRONMENT "AA_HOST_HELLO=ok,ok,ok,ok")
       set_tests_properties(e2e-process-hello PROPERTIES ENVIRONMENT "AA_HOST_HELLO=ok,refus,ok,annule,epuise,occupe")
       set_tests_properties(e2e-process-hello-interrupted PROPERTIES
         ENVIRONMENT "AA_HOST_HELLO=ok@60000,ok@60000,ok,ok@60000,ok,ok@60000,ok")
@@ -2653,6 +2657,14 @@ quit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings
              --probe aa.host.RecoveryProbe)
       set_tests_properties(e2e-process-recovery PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # A PIN typed in a screen of the system (LockPatternUtils): refused to Settings, which may ask, and nothing is asked of the
+      # person; an application is not answered at all.
+      aa_e2e(process-hello-typed CODE 0 REJECT "accepté|échec|sans réponse|choisi : true"
+        MATCH "hello : code : genre 3\nhello : un code, vérifié : refusé\nhello : un code, pour un jeton : refusé\nhello : un code, pour un profil : refusé\nhello : un code, choisi : false\nhello : rien, vérifié : refusé\nhello : rien, pour un jeton : refusé\nhello : rien, pour un profil : refusé\nhello : rien, choisi : false\nhello : poignée : refusé\nhello : après : genre 3, dernière fois -1"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings
+             --probe "aa.host.HelloProbe$Typed")
+      set_tests_properties(e2e-process-hello-typed PROPERTIES FIXTURES_REQUIRED gsi-apps ENVIRONMENT "AA_HOST_HELLO=ok,ok,ok,ok")
       # Settings runs as android.uid.system (its sharedUserId), as on a phone. A tap on Display
       # opens SubSettings with DisplaySettings: the "lock_settings" (no screen lock),
       # "color_display" (no color management), "device_policy" (no admin) and

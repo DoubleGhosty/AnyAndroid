@@ -300,6 +300,48 @@ public final class HelloProbe {
     }
   }
 
+  /**
+   * LockPatternUtils, by which the system checks a PIN typed in one of its own screens: whoever asks, no PIN opens this device
+   * or becomes its credential, and nothing is asked of the person. An application is not even answered.
+   */
+  public static final class Typed {
+    private Typed() {}
+
+    public static Object run(Object app) {
+      new Thread(() -> {
+        try {
+          typed((Context) app);
+        } catch (Throwable t) {
+          say("échec " + t);
+          t.printStackTrace();
+        }
+        ProcessLauncher.endFromProbe();
+      }, "sonde").start();
+      return Boolean.FALSE;
+    }
+
+    private static void typed(Context app) throws Exception {
+      Object lock = Reflect.newInstance(Reflect.type("com.android.internal.widget.LockPatternUtils"), app);
+      Class<?> credential = Reflect.type("com.android.internal.widget.LockscreenCredential");
+      Object pin = Reflect.callStatic(credential, "createPin", "1234"), none = Reflect.callStatic(credential, "createNone");
+      say("code : genre " + attempt(() -> Reflect.call(lock, "getCredentialTypeForUser", 0)));
+      for (Object typed : new Object[] {pin, none}) {
+        String what = typed == pin ? "un code" : "rien";
+        say(what + ", vérifié : " + attempt(() -> matched(Reflect.call(lock, "checkCredential", typed, 0, null))));
+        say(what + ", pour un jeton : " + attempt(() -> matched(Reflect.call(lock, "verifyCredential", typed, 0, 0))));
+        say(what + ", pour un profil : " + attempt(() -> matched(Reflect.call(lock, "verifyTiedProfileChallenge", typed, 0, 0))));
+        say(what + ", choisi : " + attempt(() -> Reflect.call(lock, "setLockCredential", typed, none, 0)));
+      }
+      say("poignée : " + attempt(() -> matched(Reflect.call(lock, "verifyGatekeeperPasswordHandle", 1L, 2L, 0))));
+      say("après : genre " + attempt(() -> Reflect.call(lock, "getCredentialTypeForUser", 0)) + ", dernière fois "
+          + attempt(() -> Reflect.call(Reflect.call(app, "getSystemService", "biometric"), "getLastAuthenticationTime", CREDENTIAL)));
+    }
+
+    private static String matched(Object response) {
+      return response == null ? "sans réponse" : Boolean.TRUE.equals(Reflect.call(response, "isMatched")) ? "accepté" : "refusé";
+    }
+  }
+
   /** On a PC where Windows Hello is not set up: nothing is ever asked. */
   public static final class None {
     private None() {}
