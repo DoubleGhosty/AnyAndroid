@@ -21,14 +21,17 @@ class DnsServer {
  public:
   DnsServer() {
     ::aa::linuxnet::ensure_winsock();
-    for (int tries = 0; tries < 20 && !port_; ++tries) {  // a port that is free for both
+    // A port that is free for both. Windows gives the ports of each protocol in order, and may keep some hundreds in a row
+    // of the other for itself (Hyper-V; netsh int ipv4 show excludedportrange): each chooses in turn.
+    for (int tries = 0; tries < 40 && !port_; ++tries) {
       sockaddr_in at{};
       at.sin_family = AF_INET;
       at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
       int size = sizeof at;
       streams_ = ::socket(AF_INET, SOCK_STREAM, 0), datagrams_ = ::socket(AF_INET, SOCK_DGRAM, 0);
-      if (!::bind(streams_, reinterpret_cast<sockaddr*>(&at), size) && !getsockname(streams_, reinterpret_cast<sockaddr*>(&at), &size) &&
-          !::bind(datagrams_, reinterpret_cast<sockaddr*>(&at), size) && !::listen(streams_, 4)) {
+      const SOCKET first = tries % 2 ? datagrams_ : streams_, second = tries % 2 ? streams_ : datagrams_;
+      if (!::bind(first, reinterpret_cast<sockaddr*>(&at), size) && !getsockname(first, reinterpret_cast<sockaddr*>(&at), &size) &&
+          !::bind(second, reinterpret_cast<sockaddr*>(&at), size) && !::listen(streams_, 4)) {
         port_ = ntohs(at.sin_port);
       } else {
         closesocket(streams_), closesocket(datagrams_);
