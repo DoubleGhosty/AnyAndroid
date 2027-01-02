@@ -32,6 +32,7 @@ enum class EventKind : int32_t {
   kDownload = 14,         // a download the page asked for, refused here; id: its size or -1; a: url; b: Content-Disposition; c: MIME type
   kWebMessage = 15,       // chrome.webview.postMessage; id: the document (post_message); a: its URL; b: "main" or ""; c: JSON
   kDocumentGone = 16,     // id: a document that was replaced or removed
+  kPdf = 17,              // id: what print_pdf was given; a: the document in base64, empty when it failed
 };
 
 struct Event {
@@ -103,6 +104,12 @@ void insert_text(int32_t view, const std::string& text);
 void compose_text(int32_t view, const std::string& text, int32_t caret);
 // A key by its DOM name ("Backspace", "Enter", "Tab", "ArrowLeft"...), down then up.
 void press_key(int32_t view, const std::string& key);
+
+// The page made into a PDF, on a paper in inches; `pages`: "1-3,5", or empty for all. kPdf brings it.
+struct Paper {
+  double width = 0, height = 0, left = 0, top = 0, right = 0, bottom = 0;
+};
+void print_pdf(int32_t view, int64_t request, const Paper& paper, const std::string& pages);
 
 // The last image of the view, ARGB (Java's int layout), row by row. False before the first one.
 bool copy_frame(int32_t view, std::vector<uint32_t>& pixels, int32_t& width, int32_t& height);

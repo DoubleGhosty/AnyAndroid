@@ -9,6 +9,10 @@ public final class PrintAttributes {
     throw new RuntimeException("stub");
   }
 
+  public Margins getMinMargins() {
+    throw new RuntimeException("stub");
+  }
+
   public Resolution getResolution() {
     throw new RuntimeException("stub");
   }
@@ -85,5 +89,21 @@ public final class PrintAttributes {
 
   public static final class Margins {
     public Margins(int leftMils, int topMils, int rightMils, int bottomMils) {}
+
+    public int getLeftMils() {
+      throw new RuntimeException("stub");
+    }
+
+    public int getTopMils() {
+      throw new RuntimeException("stub");
+    }
+
+    public int getRightMils() {
+      throw new RuntimeException("stub");
+    }
+
+    public int getBottomMils() {
+      throw new RuntimeException("stub");
+    }
   }
 }

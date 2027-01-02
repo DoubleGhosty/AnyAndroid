@@ -2402,6 +2402,14 @@ quit"
           MATCH "page : fonctions : \\[WEB_MESSAGE_LISTENER, DOCUMENT_START_SCRIPT:1\\]\npage : refus : jsObjectName canal was already added. . allowedOriginRules exemple.test is invalid . allowedOriginRules https://\\* is invalid . allowedOriginRules https://a.\\*.test is invalid . jsObjectName shouldn't be null or empty string\npage : au début : \"1 object undefined undefined undefined\"\npage : message : « un « texte »\n2 » de http://127.0.0.1:PORT, principale true, vue true, ports 0\npage : réponse : \"réponse .\"1.\"[|]réponse .\"1.\"\"\npage : second : « encore » de http://127.0.0.1:PORT, principale true, vue true, ports 0\npage : même page : true\npage : autre type : \"TypeError\"\npage : origine refusée : true\npage : cadre : « 1 undefined 1 » de http://localhost:PORT, principale false, vue true, ports 0\npage : réponse du cadre : « reçu au cadre » de http://localhost:PORT, principale false, vue true, ports 0\npage : page principale : \"réponse .\"1.\"[|]undefined\"\npage : page suivante : \" object undefined undefined undefined\"\npage : message de b : « page b » de http://127.0.0.1:PORT, principale true, vue true, ports 0\npage : réponses : \"à b\""
           ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/webkit-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.webkit --probe aa.host.WebSupportProbe)
+        # A page printed as Android's guide says: a WebView never shown, whose adapter goes to PrintManager and its dialog. The
+        # colours waited for are those of process-print.
+        aa_e2e(process-webview-print CODE 0 REJECT "plantage : "
+          MATCH "imprimante Bureau : page 1 : #0000FF au coin, #0000FF en haut, #0000FF en bas.*page 2 : #009900 au coin, #009900 en haut, #009900 en bas.*« Page », 2 page.s., Letter, 800 x 1050 points, couleur, 1 exemplaire.*impression : terminé"
+          ARGS ${to_print} --input "after-frames 1\nwait-pixel 540 970 #0000FF 240000\ntap 350 75\nwait-pixel 540 480 #F1F0F6 120000\nsleep 1000\ntap 280 75\nwait-pixel 745 1837 #F1F0F6 60000\nsleep 1000\nwait-pixel 922 1800 #4C5E8B 60000\ntap 922 1837\nsleep 240000\nquit"
+               ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --probe aa.host.WebPrintProbe)
+        set_tests_properties(e2e-process-webview-print PROPERTIES
+          ENVIRONMENT "AA_WEBVIEW2_LOADER=${AA_WEBVIEW2_LOADER};AA_HOST_PRINTERS=Bureau Couloir:gray")
         # navigator.geolocation: the application answers for the origin, LocationManager gives the position (WebGeolocation).
         aa_e2e(process-webview-location CODE 0 GOLDEN process-webview-location.txt IGNORE "WebView : WebView2" UNORDERED "(cycle : |activité au|tâche passée)"
           ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

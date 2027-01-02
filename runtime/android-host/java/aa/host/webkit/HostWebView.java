@@ -7,6 +7,7 @@ import android.graphics.Canvas;
 import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
+import android.print.PrintDocumentAdapter;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ViewGroup;
@@ -36,7 +37,7 @@ import java.util.Map;
  * reports reaches WebViewClient and WebChromeClient on the WebView's thread. The getters (URL,
  * title, history) answer from the last events: no call waits for WebView2.
  *
- * <p>Methods of WebViewProvider left out (find in page, printing, archives, zoom, hit tests)
+ * <p>Methods of WebViewProvider left out (find in page, archives, zoom, hit tests)
  * answer a neutral value, logged once.
  */
 final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate, WebViewProvider.ScrollDelegate {
@@ -66,6 +67,8 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
   private final Map<String, Object> interfaces = new HashMap<>();
   private final Map<Long, ValueCallback<String>> evaluations = new HashMap<>();
   private long nextEvaluation = 1;
+  private final Map<Long, ValueCallback<String>> prints = new HashMap<>();
+  private long nextPrint = 1;
   private final List<Runnable> awaitingFrame = new ArrayList<>();
   private SupportLibrary.Page supportLibrary;
   private final WebGeolocation geolocation = new WebGeolocation(this);
@@ -292,6 +295,27 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
     geolocation.destroy();
     WebViewHost.unregister(id);
     WebViewHost.nativeDestroy(id);
+    List<ValueCallback<String>> unfinished;
+    synchronized (prints) {
+      unfinished = new ArrayList<>(prints.values());
+      prints.clear();
+    }
+    for (ValueCallback<String> done : unfinished) done.onReceiveValue("");
+  }
+
+  public PrintDocumentAdapter createPrintDocumentAdapter(String documentName) {
+    return new PrintedPage(this, documentName);
+  }
+
+  /** The page as a PDF, in base64 and on the thread of this view; "" when there is none. */
+  void print(float[] inches, String pages, ValueCallback<String> done) {
+    long request;
+    synchronized (prints) {
+      request = nextPrint++;
+      if (!destroyed) prints.put(request, done);
+    }
+    if (destroyed) done.onReceiveValue("");
+    else WebViewHost.nativePrintPdf(id, request, inches, pages);
   }
 
   public void setHttpAuthUsernamePassword(String host, String realm, String username, String password) {
@@ -395,6 +419,14 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
           cb = evaluations.remove(arg);
         }
         if (cb != null) cb.onReceiveValue(a);
+        break;
+      }
+      case WebViewHost.PDF: {
+        ValueCallback<String> done;
+        synchronized (prints) {
+          done = prints.remove(arg);
+        }
+        if (done != null) done.onReceiveValue(a);
         break;
       }
       case WebViewHost.FRAME:

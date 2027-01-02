@@ -31,7 +31,7 @@ public final class PrintProbe {
     System.out.println("impression : " + text);
   }
 
-  private static Activity activity() {
+  static Activity activity() {
     Object thread = Reflect.callStatic(Reflect.type("android.app.ActivityThread"), "currentActivityThread");
     Object record = ((java.util.Map<?, ?>) Reflect.get(thread, "mActivities")).values().iterator().next();
     return (Activity) Reflect.get(record, "activity");
@@ -87,7 +87,12 @@ public final class PrintProbe {
     PrintAttributes wanted = OWN.exists() ? new PrintAttributes.Builder().setMediaSize(a4).build()
         : new PrintAttributes.Builder().setMediaSize(a4.asLandscape()).setColorMode(PrintAttributes.COLOR_MODE_MONOCHROME)
             .setDuplexMode(PrintAttributes.DUPLEX_MODE_LONG_EDGE).build();
-    PrintJob job = ((PrintManager) Reflect.call(activity, "getSystemService", "print")).print("Essai", new Pages(), wanted);
+    return print(activity, "Essai", new Pages(), wanted);
+  }
+
+  /** Opens the dialog for that document, and says what becomes of it. */
+  static Object print(Activity activity, String name, PrintDocumentAdapter document, PrintAttributes wanted) {
+    PrintJob job = ((PrintManager) Reflect.call(activity, "getSystemService", "print")).print(name, document, wanted);
     say(job == null ? "aucun travail" : "travail « " + job.getInfo().getLabel() + " », " + state(job.getInfo().getState()));
     new Thread(() -> {
       try {

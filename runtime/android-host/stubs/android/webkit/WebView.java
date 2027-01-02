@@ -15,6 +15,9 @@ public class WebView extends ViewGroup {
     public VisualStateCallback() {}
     public abstract void onComplete(long requestId);
   }
+  public void setWebViewClient(WebViewClient client) {
+    throw new RuntimeException("stub");
+  }
   public WebViewProvider getWebViewProvider() {
     throw new RuntimeException("stub");
   }

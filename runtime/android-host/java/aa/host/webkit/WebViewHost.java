@@ -32,6 +32,7 @@ public final class WebViewHost {
   static final int DOWNLOAD = 14;
   static final int WEB_MESSAGE = 15;
   static final int DOCUMENT_GONE = 16;
+  static final int PDF = 17;
 
   private static final Map<Integer, HostWebView> views = new HashMap<>();
   private static boolean checked;
@@ -194,6 +195,7 @@ public final class WebViewHost {
   static native void nativeInsertText(int view, String text);
   static native void nativeComposeText(int view, String text, int caret);
   static native void nativePressKey(int view, String key);
+  static native void nativePrintPdf(int view, long request, float[] inches, String pages);
   static native int[] nativeCopyFrame(int view, int[] size);
   static native String nativeGetCookies(String url);
   static native void nativeSetCookie(String url, String cookie);

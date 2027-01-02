@@ -189,6 +189,13 @@ void register_android_webkit(rt::NativeRegistry& r) {
     webview::press_key(a.i32(0), utf8(rt, a.h(1)));
     return 0;
   });
+  // (view, number of the request, {width, height, left, top, right, bottom} in inches, pages): an event PDF.
+  r.bind(c, "nativePrintPdf", "(IJ[FLjava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    float n[6] = {};
+    std::memcpy(n, rt.array(a.h(3), "float[]").data.data(), sizeof n);
+    webview::print_pdf(a.i32(0), a.i64(1), {n[0], n[1], n[2], n[3], n[4], n[5]}, utf8(rt, a.h(4)));
+    return 0;
+  });
   // The last image: its ARGB pixels, its size in size[0] and size[1]; null before the first.
   r.bind(c, "nativeCopyFrame", "(I[I)[I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     std::vector<uint32_t> pixels;

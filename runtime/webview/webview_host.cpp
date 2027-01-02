@@ -27,6 +27,9 @@
 
 #include <atomic>
 #include <cstdio>
+#include <locale>
+#include <sstream>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -118,6 +121,7 @@ void mouse(int32_t, const MouseEvent&) {}
 void insert_text(int32_t, const std::string&) {}
 void compose_text(int32_t, const std::string&, int32_t) {}
 void press_key(int32_t, const std::string&) {}
+void print_pdf(int32_t, int64_t, const Paper&, const std::string&) {}
 bool copy_frame(int32_t, std::vector<uint32_t>&, int32_t&, int32_t&) { return false; }
 std::string get_cookies(const std::string&, int32_t) { return {}; }
 void set_cookie(const std::string&, const std::string&) {}
@@ -1489,6 +1493,33 @@ void press_key(int32_t view, const std::string& key) {
     std::string text = key == "Enter" ? ",\"text\":\"\\r\"" : "";
     devtools(v, "Input.dispatchKeyEvent", "{\"type\":\"keyDown\"," + common + text + "}");
     devtools(v, "Input.dispatchKeyEvent", "{\"type\":\"keyUp\"," + common + "}");
+  });
+}
+
+void print_pdf(int32_t view, int64_t request, const Paper& paper, const std::string& pages) {
+  std::ostringstream params;
+  params.imbue(std::locale::classic());
+  params << "{\"printBackground\":true,\"paperWidth\":" << paper.width << ",\"paperHeight\":" << paper.height << ",\"marginLeft\":" << paper.left
+         << ",\"marginTop\":" << paper.top << ",\"marginRight\":" << paper.right << ",\"marginBottom\":" << paper.bottom
+         << ",\"pageRanges\":" << json_quote(pages) << "}";
+  on_view(view, [request, text = params.str()](View& v) {
+    const int32_t id = v.id;
+    const auto done = [id, request](HRESULT r, LPCWSTR json) -> HRESULT {
+      std::string data;
+      if (SUCCEEDED(r) && json) {
+        data = narrow(json);
+        constexpr std::string_view kBefore = "\"data\":\"";
+        const size_t from = data.find(kBefore);
+        const size_t to = from == data.npos ? from : data.find('"', from + kBefore.size());
+        data = to == data.npos ? std::string() : data.substr(from + kBefore.size(), to - from - kBefore.size());
+      }
+      push_event(id, EventKind::kPdf, request, std::move(data));
+      return S_OK;
+    };
+    if (FAILED(v.web->CallDevToolsProtocolMethod(L"Page.printToPDF", widen(text).c_str(),
+            handler<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, HRESULT, LPCWSTR>(done)))) {
+      done(E_FAIL, nullptr);
+    }
   });
 }
 
