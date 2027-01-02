@@ -151,6 +151,7 @@ add_library(aa_bridge STATIC
   host_location_windows.cpp
   host_sensors.cpp
   host_sensors_windows.cpp
+  host_hello_windows.cpp
   host_recognizers.cpp
   host_recognizers_windows.cpp
   host_voices.cpp
@@ -181,7 +182,7 @@ foreach(dir IN LISTS AA_OPENCORE_AMR_INCLUDES)
 endforeach()
 set_source_files_properties(media_amr_decoder.cpp media_amr_encoder.cpp PROPERTIES COMPILE_OPTIONS "${aa_amr_options}")
 if(WIN32)
-  target_link_libraries(aa_bridge PRIVATE ws2_32 iphlpapi winmm windowscodecs ole32 runtimeobject shcore shell32 opengl32 gdi32 winspool)  # runtimeobject: host_location_windows.cpp, host_sensors_windows.cpp, host_voices_windows.cpp; winmm: waveOut (audio_flinger.cpp)  # sockets and interfaces of libcore (libcore_net.cpp)
+  target_link_libraries(aa_bridge PRIVATE ws2_32 iphlpapi winmm windowscodecs ole32 runtimeobject shcore shell32 opengl32 gdi32 winspool)  # runtimeobject: host_hello_windows.cpp, host_location_windows.cpp, host_sensors_windows.cpp, host_voices_windows.cpp; winmm: waveOut (audio_flinger.cpp)  # sockets and interfaces of libcore (libcore_net.cpp)
   # Media Foundation's GUIDs (media_codec_mf.cpp); mfplat.dll itself is loaded at run time.
   target_link_libraries(aa_bridge PRIVATE mfuuid)
 endif()
