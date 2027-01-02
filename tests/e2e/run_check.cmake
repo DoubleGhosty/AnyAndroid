@@ -35,6 +35,10 @@ endif()
 if(NOT DEFINED ENV{AA_HOST_SENSORS})
   set(ENV{AA_HOST_SENSORS} none)
 endif()
+# Nor does any use its voices: none, unless the test makes some up (host_voices.h).
+if(NOT DEFINED ENV{AA_HOST_VOICES})
+  set(ENV{AA_HOST_VOICES} none)
+endif()
 # Programs on AOSP's real libcore (FRESH_DIR set) load the framework from the
 # system image: allow them more time, especially under a parallel ctest.
 if(DEFINED FRESH_DIR)

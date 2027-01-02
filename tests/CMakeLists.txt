@@ -47,6 +47,7 @@ add_executable(aa_unit_tests
   unit/test_host_location.cpp
   unit/test_host_sensors.cpp
   unit/test_native_sensors.cpp
+  unit/test_host_voices.cpp
   unit/test_host_network.cpp
   unit/test_image_animation.cpp
   unit/test_mediandk.cpp
@@ -76,12 +77,12 @@ if(AA_ARM64)
 endif()
 add_test(NAME unit COMMAND aa_unit_tests)
 # No test opens the host's microphone (audio_capture.h) or webcam (host_camera.h), nor reads its position
-# (host_location.h) or its sensors (host_sensors.h); run_check.cmake says the same to the others.
-set_tests_properties(unit PROPERTIES ENVIRONMENT "AA_HOST_MICROPHONE=none;AA_HOST_LOCATION=none;AA_HOST_CAMERA=none;AA_HOST_SENSORS=none")
+# (host_location.h), its sensors (host_sensors.h) or its voices (host_voices.h); run_check.cmake says the same to the others.
+set_tests_properties(unit PROPERTIES ENVIRONMENT "AA_HOST_MICROPHONE=none;AA_HOST_LOCATION=none;AA_HOST_CAMERA=none;AA_HOST_SENSORS=none;AA_HOST_VOICES=none")
 # The same pictures on a processor without AVX2, and by libvpx's C code alone (vpx_ports/x86.h: MMX to SSE4.1, nothing).
 foreach(caps 0x3f 0)
   add_test(NAME unit-video-${caps} COMMAND aa_unit_tests media_video)
-  set_tests_properties(unit-video-${caps} PROPERTIES ENVIRONMENT "AA_HOST_MICROPHONE=none;AA_HOST_LOCATION=none;AA_HOST_CAMERA=none;AA_HOST_SENSORS=none;VPX_SIMD_CAPS=${caps}")
+  set_tests_properties(unit-video-${caps} PROPERTIES ENVIRONMENT "AA_HOST_MICROPHONE=none;AA_HOST_LOCATION=none;AA_HOST_CAMERA=none;AA_HOST_SENSORS=none;AA_HOST_VOICES=none;VPX_SIMD_CAPS=${caps}")
 endforeach()
 # Every HandleTable has its own kind tag (framework-bridge/handles.h).
 add_test(NAME handle-kinds COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}

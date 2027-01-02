@@ -446,6 +446,8 @@ void register_framework_jar(rt::NativeRegistry& r);
 void register_framework_drm(rt::NativeRegistry& r);
 // SystemSensorManager on the sensors of the host (framework_sensors.cpp).
 void register_framework_sensors(rt::NativeRegistry& r);
+// The voices of the PC, for the speech engine (framework_voices.cpp).
+void register_framework_voices(rt::NativeRegistry& r);
 // What SensorService allows `package`, of this process; from then on, it also says when the process is out of sight.
 sensors::Limits sensor_limits(rt::Runtime& rt, const std::string& package);
 // MotionEvent (framework_motion_event.cpp), registered by register_framework_natives.
