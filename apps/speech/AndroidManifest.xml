@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The speech engine of the device, a system application: android.speech.tts on the voices of Windows. PackageService
+     announces it when the PC has a voice; without one, the device has no engine, as a phone without any. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.anyandroid.tts"
+    android:versionCode="1"
+    android:versionName="1.0">
+  <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="37"/>
+  <application android:label="@string/app_name" android:supportsRtl="true">
+    <service android:name=".SpeechService" android:label="@string/app_name" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.TTS_SERVICE"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+      </intent-filter>
+      <meta-data android:name="android.speech.tts" android:resource="@xml/tts_engine"/>
+    </service>
+    <!-- Which voices are there. None can be added from here (INSTALL_TTS_DATA): Windows installs its own. -->
+    <activity android:name=".CheckVoicesActivity" android:exported="true" android:excludeFromRecents="true"
+        android:theme="@android:style/Theme.NoDisplay">
+      <intent-filter>
+        <action android:name="android.speech.tts.engine.CHECK_TTS_DATA"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>

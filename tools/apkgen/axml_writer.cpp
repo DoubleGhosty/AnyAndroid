@@ -160,6 +160,10 @@ Attr make_attr(const std::map<std::string, std::string>& ns_by_prefix, const std
   } else if (value == "@null") {
     a.typed = {apk::kResReference, 0};
   } else if (!value.empty() && value[0] == '@') {
+    if (value == "@android:style/Theme.NoDisplay") {  // the one public resource of the platform that an application here uses
+      a.typed = {apk::kResReference, 0x01030055};
+      return a;
+    }
     if (!options.resolve) throw std::runtime_error("références de ressources non prises en charge ici : " + value);
     auto id = options.resolve(value);
     if (!id) throw std::runtime_error("ressource inconnue : " + value);

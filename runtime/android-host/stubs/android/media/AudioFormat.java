@@ -1,6 +1,15 @@
 package android.media;
 
 public final class AudioFormat {
+  public static final int ENCODING_PCM_16BIT = integer();
+  public static final int ENCODING_PCM_8BIT = integer();
+  public static final int ENCODING_PCM_FLOAT = integer();
+
+  /** Not a constant javac could copy into the host code. */
+  private static int integer() {
+    throw new RuntimeException("stub");
+  }
+
   public static class Builder {
     public Builder() {}
 

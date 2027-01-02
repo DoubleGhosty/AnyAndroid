@@ -26,6 +26,18 @@ public class Intent {
     throw new RuntimeException("stub");
   }
 
+  public Intent putStringArrayListExtra(String name, java.util.ArrayList<String> value) {
+    throw new RuntimeException("stub");
+  }
+
+  public java.util.ArrayList<String> getStringArrayListExtra(String name) {
+    throw new RuntimeException("stub");
+  }
+
+  public Intent setDataAndType(Uri data, String type) {
+    throw new RuntimeException("stub");
+  }
+
   public Intent putExtras(android.os.Bundle extras) {
     throw new RuntimeException("stub");
   }
@@ -107,6 +119,10 @@ public class Intent {
   }
 
   public boolean hasCategory(String category) {
+    throw new RuntimeException("stub");
+  }
+
+  public Intent setAction(String action) {
     throw new RuntimeException("stub");
   }
 

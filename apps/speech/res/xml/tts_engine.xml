@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- No settings activity: the voices are set in Windows. -->
+<tts-engine xmlns:android="http://schemas.android.com/apk/res/android"/>
