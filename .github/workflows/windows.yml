@@ -9,6 +9,12 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      # What was compiled from the same text by the same compiler is taken from the run before (ccache). By the compiler's own
+      # bytes: MSYS2 gives a new one without changing its name.
+      CCACHE_DIR: ${{ github.workspace }}\.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 600M
     defaults:
       run:
         shell: msys2 {0}
@@ -25,10 +31,19 @@ jobs:
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-clang
             mingw-w64-ucrt-x86_64-lld
+            mingw-w64-ucrt-x86_64-ccache
+      - uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-windows-${{ github.sha }}
+          restore-keys: ccache-windows-
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DAA_WARNINGS_AS_ERRORS=ON -DAA_ARM64=ON
+        run: cmake -S . -B build -G Ninja -DAA_WARNINGS_AS_ERRORS=ON -DAA_ARM64=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
-        run: cmake --build build
+        run: |
+          ccache --zero-stats
+          cmake --build build
+          ccache --show-stats
       - name: Test
         run: ctest --test-dir build --output-on-failure
       - name: Crash
