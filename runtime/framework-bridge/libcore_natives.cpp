@@ -73,6 +73,29 @@ void* direct_buffer_bytes(rt::Runtime& rt, rt::Handle buffer, int64_t* capacity)
 jint libconscrypt_JNI_OnLoad(JavaVM* vm, void* reserved);
 namespace aa::bridge {
 
+// The NDK's libraries an application's namespace reaches by name, in the list of the image: names, comments, and
+// "64"/"nopreload" options after a name.
+bool public_library(const std::string& name) {
+  static const std::set<std::string> names = [] {
+    std::set<std::string> out;
+    std::string text;
+    try {
+      auto bytes = libcore_vfs().read_file("/system/etc/public.libraries.txt", 1 << 20);
+      text.assign(bytes.begin(), bytes.end());
+    } catch (const std::exception&) {  // no list: the libraries the shims stand for
+    }
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);) {
+      std::istringstream words(line);
+      std::string first;
+      if (words >> first && first[0] != '#') out.insert(first);
+    }
+    for (const char* lib : {"libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "libandroid.so"}) out.insert(lib);
+    return out;
+  }();
+  return names.count(name) != 0;
+}
+
 // System.loadLibrary("javacrypto"): conscrypt's JNI_OnLoad, once per process (its NativeCrypto
 // natives registered through RegisterNatives, its classes and fields looked up).
 bool load_javacrypto(rt::Runtime& rt) {
@@ -428,28 +451,6 @@ void register_system(rt::NativeRegistry& r) {
   r.bind(ver, "getJvmVersionInfo", "()Z", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
   r.bind(ver, "getJdkVersionInfo", "()V", [](Runtime&, NativeArgs&) -> uint64_t { return 0; });
 
-  // The NDK's libraries an application's namespace reaches by name (/system/etc/public.libraries.txt
-  // of the image: names, comments, and "64"/"nopreload" options after a name).
-  static const auto public_library = [](const std::string& name) {
-    static const std::set<std::string> names = [] {
-      std::set<std::string> out;
-      std::string text;
-      try {
-        auto bytes = libcore_vfs().read_file("/system/etc/public.libraries.txt", 1 << 20);
-        text.assign(bytes.begin(), bytes.end());
-      } catch (const std::exception&) {  // no list: the libraries the shims stand for
-      }
-      std::istringstream lines(text);
-      for (std::string line; std::getline(lines, line);) {
-        std::istringstream words(line);
-        std::string first;
-        if (words >> first && first[0] != '#') out.insert(first);
-      }
-      for (const char* lib : {"libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "libandroid.so"}) out.insert(lib);
-      return out;
-    }();
-    return names.count(name) != 0;
-  };
   // Whether `path` is that of a library of the platform: <partition>/lib64/... or /apex/<module>/lib64/...
   static const auto platform_library = [](std::string_view path) {
     if (path.starts_with("/apex/")) {
@@ -493,7 +494,8 @@ void register_system(rt::NativeRegistry& r) {
              return rt.new_string_utf8("dlopen failed: library \"" + name + "\" not found");
            }
            const bool platform = name.find('/') == std::string::npos || platform_library(name);
-           const std::string error = platform ? load_platform_library(rt, name) : load_native_library(rt, name);
+           log::debug("jni", "nativeLoad " + name + (boot ? " (classes de base)" : platform ? " (plateforme)" : ""));
+           const std::string error = platform ? load_platform_library(rt, name, !boot) : load_native_library(rt, name);
            return error.empty() ? kNull : rt.new_string_utf8(error);
          }, S::kPartial, "bibliothèques x86_64 sur les shims bionic (G4) ; un seul espace de noms par application");
   r.bind(run, "freeMemory", "()J", [](Runtime& rt, NativeArgs&) -> uint64_t {

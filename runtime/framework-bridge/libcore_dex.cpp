@@ -546,13 +546,15 @@ void register_dex_file(rt::NativeRegistry& r) {
   r.bind("Ldalvik/system/BaseDexClassLoader;", "computeClassLoaderContextsNative", "()[Ljava/lang/String;",
          [](Runtime& rt, NativeArgs&) -> uint64_t { return string_array(rt, {}); }, S::kPartial,
          "pas de dexopt : aucun contexte à signaler");
-  // The linker namespace of an application's native libraries (G4): none yet,
-  // which is a success (null).
+  // The linker namespace of an application's native libraries: one for the process, which learns here where the system's
+  // libraries are when the application is the image's. Null: a success.
   r.bind("Lcom/android/internal/os/ClassLoaderFactory;", "createClassloaderNamespace",
          "(Ljava/lang/ClassLoader;ILjava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;)"
          "Ljava/lang/String;",
-         [](Runtime&, NativeArgs&) -> uint64_t { return kNull; }, S::kPartial,
-         "pas encore d'espace de noms du lieur (bibliothèques natives : G4)");
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           if (a.h(2) != kNull && a.h(3) != kNull) open_library_namespace(rt.string_utf8(a.h(2)), rt.string_utf8(a.h(3)));
+           return kNull;
+         }, S::kPartial, "un seul espace de noms par processus");
   r.bind(df, "verifyInBackgroundNative", "(Ljava/lang/Object;Ljava/lang/ClassLoader;)V",
          [](Runtime& rt, NativeArgs& a) -> uint64_t {
            dex_set(rt, a.h(0));

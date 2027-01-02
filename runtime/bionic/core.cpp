@@ -143,6 +143,7 @@ bool is_system_library(std::string_view name) {
   // imports from it must be among the shims.
   for (const char* lib : {"libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "libstdc++.so", "libandroid.so", "libnativewindow.so",
                           "libjnigraphics.so", "libEGL.so", "libGLESv1_CM.so", "libGLESv2.so", "libGLESv3.so", "libmediandk.so", "libcamera2ndk.so", "libOpenSLES.so", "libaaudio.so",
+                          "libnativehelper.so",
                           "libstatssocket.so"}) {  // the statsd APEX's: events dropped (log.cpp)
     if (base == lib) return true;
   }

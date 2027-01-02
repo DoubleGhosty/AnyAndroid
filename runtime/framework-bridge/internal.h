@@ -495,8 +495,14 @@ vfs::Vfs& libcore_vfs();
 // path) and its dependencies on the bionic shims, runs JNI_OnLoad; "" or the error ART reports.
 // `module`: that of a library of the system image, which runs in its namespace.
 std::string load_native_library(rt::Runtime& rt, const std::string& path, const std::string& module = {});
-// Runtime.nativeLoad of one of the platform's: without effect when its natives are the bridge's.
-std::string load_platform_library(rt::Runtime& rt, const std::string& name);
+// Runtime.nativeLoad of one of the platform's: without effect when its natives are the bridge's. `application`: asked by a class of
+// an application, which may be one of the image that has its library there.
+std::string load_platform_library(rt::Runtime& rt, const std::string& name, bool application);
+// ClassLoaderFactory.createClassloaderNamespace: the directories where an application's libraries are searched, and those it
+// may load from, separated by colons.
+void open_library_namespace(const std::string& search, const std::string& permitted);
+// Whether an application reaches this library of the system by name (/system/etc/public.libraries.txt; libcore_natives.cpp).
+bool public_library(const std::string& name);
 // A function of a library of /system/lib64 of the image, run as it is, for the bridge to call; nullptr if there is none.
 void* image_symbol(rt::Runtime& rt, const std::string& library, const std::string& symbol);
 // dlopen and dlsym for NativeActivity, which does not call JNI_OnLoad: the function, or null with

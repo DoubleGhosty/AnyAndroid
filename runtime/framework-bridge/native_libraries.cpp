@@ -58,6 +58,7 @@ struct OnLoad {
 struct Libraries {
   std::unique_ptr<elf::Linker> linker;
   std::vector<std::string> dirs;          // where DT_NEEDED names are searched
+  std::vector<std::string> platform_dirs;  // then there, for an application of the image
   std::map<std::string, elf::Namespace*> modules;  // by the name of the module
   const elf::Library* icu = nullptr;  // libicuuc.so, once it runs
   std::map<std::string, OnLoad> on_load;  // by path; under the GIL, the entries never removed
@@ -122,7 +123,15 @@ elf::LibraryFile library_at(const std::string& path) {
 // A library of an application: a path of the VFS, or a DT_NEEDED name searched in the known directories.
 elf::LibraryFile open_library(const std::string& name) {
   if (name.find('/') != std::string::npos) return library_at(name);
-  for (const std::string& d : libraries().dirs) {
+  const Libraries& l = libraries();
+  for (const std::string& d : l.dirs) {
+    elf::LibraryFile file = library_at(d + "/" + name);
+    if (file.read) return file;
+  }
+  // A public one is the system's own: when the shims have none (libvulkan.so, libbinder_ndk.so), the image's would look for
+  // drivers this device does not have.
+  if (public_library(name)) return {};
+  for (const std::string& d : l.platform_dirs) {
     elf::LibraryFile file = library_at(d + "/" + name);
     if (file.read) return file;
   }
@@ -322,7 +331,8 @@ elf::Library& load_library(rt::Runtime& rt, const std::string& path, const std::
   Libraries& l = libraries();
   std::string dir = dir_of(path);
   bool added_dir = false;
-  if (module.empty() && !dir.empty() && std::find(l.dirs.begin(), l.dirs.end(), dir) == l.dirs.end()) {
+  if (module.empty() && !dir.empty() && std::find(l.dirs.begin(), l.dirs.end(), dir) == l.dirs.end() &&
+      std::find(l.platform_dirs.begin(), l.platform_dirs.end(), dir) == l.platform_dirs.end()) {
     l.dirs.push_back(dir);
     added_dir = true;
   }
@@ -376,7 +386,7 @@ bool with_native_runtime(const std::function<void(rt::Runtime&)>& work) {
 void* platform_symbol(std::string_view name) {
   for (auto* library : {&graphics_symbol, &hardware_buffer_symbol, &surface_texture_symbol, &activity_symbol,
                         &media_symbol, &image_reader_symbol, &camera_symbol, &opensles_symbol, &aaudio_symbol, &font_symbol,
-                        &family_symbol, &service_symbol, &sensor_symbol, &surface_control_symbol}) {
+                        &family_symbol, &service_symbol, &sensor_symbol, &surface_control_symbol, &helper_symbol}) {
     if (void* symbol = library(name)) return symbol;
   }
   return nullptr;
@@ -418,11 +428,32 @@ void* image_symbol(rt::Runtime& rt, const std::string& library, const std::strin
   return lib ? lib->symbol(symbol) : nullptr;
 }
 
-std::string load_platform_library(rt::Runtime& rt, const std::string& name) {
+void open_library_namespace(const std::string& search, const std::string& permitted) {
+  // LoadedApk.makePaths and createOrUpdateClassLoaderLocked: an application of the image may use what the system's
+  // directories have, which its paths then name.
+  std::vector<std::string>& dirs = libraries().platform_dirs;
+  for (size_t from = 0; from <= search.size();) {
+    const size_t to = std::min(search.find(':', from), search.size());
+    const std::string dir = search.substr(from, to - from);
+    from = to + 1;
+    if (dir.ends_with("/lib64") && (":" + permitted + ":").find(":" + dir + ":") != std::string::npos &&
+        std::find(dirs.begin(), dirs.end(), dir) == dirs.end()) {
+      dirs.push_back(dir);
+    }
+  }
+}
+
+std::string load_platform_library(rt::Runtime& rt, const std::string& name, bool application) {
   // Those whose natives are not the bridge's, and their module.
   static const std::map<std::string, std::string> as_they_are{{"libpdfclient.so", "com.android.mediaprovider"}};
-  const auto library = as_they_are.find(name.substr(name.rfind('/') + 1));
-  if (library == as_they_are.end()) return {};
+  const std::string file = name.substr(name.rfind('/') + 1);
+  const auto library = as_they_are.find(file);
+  if (library == as_they_are.end()) {
+    // That of an application of the image (PrintSpooler, Camera2, Gallery2...), which AOSP installs with the system's.
+    const std::vector<std::string>& dirs = libraries().platform_dirs;
+    const bool own = application && std::find(dirs.begin(), dirs.end(), dir_of(name)) != dirs.end() && !public_library(file);
+    return own && library_at(name).read ? load_native_library(rt, name) : std::string();
+  }
   const std::string path = "/apex/" + library->second + "/lib64/" + library->first;
   if (!library_at(path).read) return {};  // no system image: as before, its natives are missing
   return load_native_library(rt, path, library->second);

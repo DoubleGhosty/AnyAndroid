@@ -44,6 +44,11 @@ extern const char* ARunningAppProcessInfo_getProcessName(const void*);
 extern const char* const* ARunningAppProcessInfo_getPackageList(const void*, size_t*);
 extern int ASharedMemory_dupFromJava(JNIEnv*, jobject);
 extern size_t ASharedMemory_getSize(int);
+// libnativehelper, the NDK's from Android 12 on.
+extern jobject AFileDescriptor_create(JNIEnv*);
+extern int AFileDescriptor_getFd(JNIEnv*, jobject);
+extern void AFileDescriptor_setFd(JNIEnv*, jobject, int);
+extern int32_t JNI_GetCreatedJavaVMs(void**, int32_t, int32_t*), JNI_GetDefaultJavaVMInitArgs(void*);
 extern void *AStorageManager_new(void), AStorageManager_delete(void*);
 extern void AStorageManager_mountObb(void*, const char*, const char*, void (*)(const char*, int32_t, void*), void*);
 extern int AStorageManager_isObbMounted(void*, const char*);
@@ -234,6 +239,16 @@ uint8_t Java_com_anyandroid_samples_nativesystem_MainActivity_check(JNIEnv* env,
       ASharedMemory_dupFromJava(env, obbs));
   if (mapped) munmap(shared, 5000);
   close(fd);
+
+  jobject descriptor = AFileDescriptor_create(env);
+  const int none = AFileDescriptor_getFd(env, descriptor);
+  AFileDescriptor_setFd(env, descriptor, 42);
+  void *machine = 0, *mine = 0;
+  int32_t machines = 0;
+  const int32_t created = JNI_GetCreatedJavaVMs(&machine, 1, &machines);
+  ((int32_t(*)(JNIEnv*, void**))(*env)[219 /* GetJavaVM */])(env, &mine);
+  LOG("libnativehelper : descripteur %d puis %d, machines %d %d, la mienne %d, arguments %d", none, AFileDescriptor_getFd(env, descriptor), created,
+      machines, machine && machine == mine, JNI_GetDefaultJavaVMInitArgs(0));
 
   const char* folder = FN(GetChars, 169)(env, obbs, 0);
   storage(folder);

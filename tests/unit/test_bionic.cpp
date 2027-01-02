@@ -143,7 +143,7 @@ TEST(bionic_loads_an_ndk_library_against_the_shims) {
   CHECK_EQ(f.linker.libraries().size(), size_t(1));
   CHECK_EQ(lib.needed().size(), size_t(4));
   // The shims' libraries and the NDK's platform libraries; an application's own is not one.
-  for (const char* name : {"libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "libandroid.so", "libEGL.so"}) {
+  for (const char* name : {"libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "libandroid.so", "libEGL.so", "libnativehelper.so"}) {
     CHECK(bionic::is_system_library(name));
     CHECK(bionic::is_system_library(std::string("/system/lib64/") + name));
   }

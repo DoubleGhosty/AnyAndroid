@@ -158,6 +158,7 @@ add_library(aa_bridge STATIC
   native_families.cpp
   native_surface_control.cpp
   native_fonts.cpp
+  native_helper.cpp
   native_image_decoder.cpp
   native_libraries.cpp
   native_memory.cpp
