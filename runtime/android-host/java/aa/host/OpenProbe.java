@@ -4,7 +4,6 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.net.Uri;
 import java.io.File;
-import java.lang.reflect.Method;
 import java.util.Collections;
 
 /**
@@ -25,17 +24,7 @@ public final class OpenProbe {
   public static Object run(Object app) throws Exception {
     ShareProbe.writePictures(app);
     InstallProbe.install(app, Collections.singletonList(new File("/sdcard/share-target.apk")), null);
-    Object pm = Reflect.call(app, "getPackageManager");
-    Method packageInfo = pm.getClass().getMethod("getPackageInfo", String.class, int.class);
-    for (int i = 0; ; i++) {  // commit() does not wait for the installation
-      try {
-        packageInfo.invoke(pm, "com.anyandroid.samples.share.target", 0);
-        break;
-      } catch (java.lang.reflect.InvocationTargetException notYet) {
-        if (i == 600) throw notYet;
-        Thread.sleep(50);
-      }
-    }
+    InstallProbe.await(app, "com.anyandroid.samples.share.target");
     start(3);
     return Boolean.FALSE;
   }

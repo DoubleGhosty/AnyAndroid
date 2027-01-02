@@ -26,5 +26,7 @@
     </activity>
     <provider android:name="aa.host.SharedPictures" android:authorities="com.anyandroid.samples.share.pictures"
         android:exported="false" android:grantUriPermissions="true"/>
+    <!-- Never run: JobUidProbe's jobs wait for an hour. -->
+    <service android:name=".Job" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false"/>
   </application>
 </manifest>

@@ -121,6 +121,10 @@ public final class ShareProbe {
   /** ReceiveActivity.onCreate, in the process of share-target. */
   public static void received(Activity activity) {
     Intent intent = activity.getIntent();
+    if (JobUidProbe.ACTION.equals(intent.getAction())) {
+      JobUidProbe.other(activity);
+      return;
+    }
     String text = intent.getStringExtra("android.intent.extra.TEXT");
     Uri picture = intent.getData() != null ? intent.getData() : intent.getParcelableExtra("android.intent.extra.STREAM", Uri.class);
     System.out.println("reçu : " + intent.getType() + (text == null ? "" : ", « " + text + " »")

@@ -26,8 +26,9 @@ import java.util.Objects;
  *
  * <p>Store: enforceValidJobRequest (the job service must exist in the caller's package and
  * require BIND_JOB_SERVICE, a persisted job needs RECEIVE_BOOT_COMPLETED), the namespaces, the
- * limit of 150 jobs per application, a job replacing the one of the same id and namespace (a
- * running one is stopped), cancel, cancelAll, the pending jobs and their reason.
+ * limit of 150 jobs per application, a job replacing the application's one of the same id and
+ * namespace (a running one is stopped), cancel, cancelAll, the pending jobs and their reason. Each
+ * uid has its jobs (JobStore.JobSet): WorkManager numbers them from 0 in every application.
  *
  * <p>Running (JobStatus, JobServiceContext): a job's run times as JobStatus.createFromJobInfo
  * sets them (minimum latency; override deadline; a periodic job in the window [latest - flex,
@@ -70,8 +71,8 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
 
   private final PackageService packages;
   private final ActivityService activity;
-  /** namespace (null for the default one) to job id to job. */
-  private final Map<String, Map<Integer, JobRecord>> jobs = new LinkedHashMap<>();
+  /** uid to namespace (null for the default one) to job id to job. */
+  private final Map<Integer, Map<String, Map<Integer, JobRecord>>> jobs = new LinkedHashMap<>();
   private final Object lock = new Object();
 
   /** JobStatus: the job, where it came from, its run times and failures, its work. */
@@ -105,6 +106,18 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
     t.setDaemon(true);
     t.start();
     SystemBroadcasts.onBatteryChanged = this::wake;
+  }
+
+  /** The jobs of an application, by namespace; `lock` held. */
+  private Map<String, Map<Integer, JobRecord>> jobsOf(int uid) {
+    return jobs.computeIfAbsent(uid, k -> new LinkedHashMap<>());
+  }
+
+  /** Every application's; `lock` held. */
+  private List<JobRecord> allJobs() {
+    List<JobRecord> out = new ArrayList<>();
+    for (Map<String, Map<Integer, JobRecord>> app : jobs.values()) for (Map<Integer, JobRecord> m : app.values()) out.addAll(m.values());
+    return out;
   }
 
   private static long now() {
@@ -164,10 +177,10 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
     String ns = validateNamespace(namespace);
     JobContext toStop = null;
     synchronized (lock) {
-      Map<Integer, JobRecord> inNamespace = jobs.computeIfAbsent(ns, k -> new LinkedHashMap<>());
+      Map<Integer, JobRecord> inNamespace = jobsOf(uid).computeIfAbsent(ns, k -> new LinkedHashMap<>());
       JobRecord old = inNamespace.get(job.getId());
       int count = 0;
-      for (Map<Integer, JobRecord> m : jobs.values()) count += m.size();
+      for (Map<Integer, JobRecord> m : jobsOf(uid).values()) count += m.size();
       if (old == null && count >= MAX_JOBS_PER_APP) {
         throw new IllegalStateException("Apps may not schedule more than " + MAX_JOBS_PER_APP + " distinct jobs");
       }
@@ -218,48 +231,56 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
   }
 
   public void cancel(String namespace, int jobId) {
+    int uid = Binder.getCallingUid();
     String ns = validateNamespace(namespace);
     List<JobRecord> removed = new ArrayList<>();
     synchronized (lock) {
-      Map<Integer, JobRecord> inNamespace = jobs.get(ns);
+      Map<Integer, JobRecord> inNamespace = jobsOf(uid).get(ns);
       if (inNamespace != null && inNamespace.containsKey(jobId)) removed.add(inNamespace.remove(jobId));
     }
     cancelRecords(removed);
   }
 
   public void cancelAll() {
+    cancelAllOf(Binder.getCallingUid());
+  }
+
+  private void cancelAllOf(int uid) {
     List<JobRecord> removed = new ArrayList<>();
     synchronized (lock) {
-      for (Map<Integer, JobRecord> m : jobs.values()) removed.addAll(m.values());
-      jobs.clear();
+      for (Map<Integer, JobRecord> m : jobsOf(uid).values()) removed.addAll(m.values());
+      jobs.remove(uid);
     }
     cancelRecords(removed);
   }
 
   public void cancelAllInNamespace(String namespace) {
+    int uid = Binder.getCallingUid();
     String ns = validateNamespace(namespace);
     List<JobRecord> removed = new ArrayList<>();
     synchronized (lock) {
-      Map<Integer, JobRecord> m = jobs.remove(ns);
+      Map<Integer, JobRecord> m = jobsOf(uid).remove(ns);
       if (m != null) removed.addAll(m.values());
     }
     cancelRecords(removed);
   }
 
   public ParceledListSlice getAllPendingJobsInNamespace(String namespace) {
+    int uid = Binder.getCallingUid();
     String ns = validateNamespace(namespace);
     List<JobInfo> out = new ArrayList<>();
     synchronized (lock) {
-      Map<Integer, JobRecord> inNamespace = jobs.get(ns);
+      Map<Integer, JobRecord> inNamespace = jobsOf(uid).get(ns);
       if (inNamespace != null) for (JobRecord r : inNamespace.values()) out.add(r.job);
     }
     return new ParceledListSlice<>(out);
   }
 
   public Map getAllPendingJobs() {
+    int uid = Binder.getCallingUid();
     Map<String, ParceledListSlice> out = new HashMap<>();
     synchronized (lock) {
-      for (Map.Entry<String, Map<Integer, JobRecord>> e : jobs.entrySet()) {
+      for (Map.Entry<String, Map<Integer, JobRecord>> e : jobsOf(uid).entrySet()) {
         if (e.getValue().isEmpty()) continue;
         List<JobInfo> list = new ArrayList<>();
         for (JobRecord r : e.getValue().values()) list.add(r.job);
@@ -270,9 +291,10 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
   }
 
   public JobInfo getPendingJob(String namespace, int jobId) {
+    int uid = Binder.getCallingUid();
     String ns = validateNamespace(namespace);
     synchronized (lock) {
-      Map<Integer, JobRecord> inNamespace = jobs.get(ns);
+      Map<Integer, JobRecord> inNamespace = jobsOf(uid).get(ns);
       JobRecord r = inNamespace == null ? null : inNamespace.get(jobId);
       return r == null ? null : r.job;
     }
@@ -280,9 +302,10 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
 
   /** getPendingJobReason: executing, else the first constraint that holds it back. */
   public int getPendingJobReason(String namespace, int jobId) {
+    int uid = Binder.getCallingUid();
     String ns = validateNamespace(namespace);
     synchronized (lock) {
-      Map<Integer, JobRecord> inNamespace = jobs.get(ns);
+      Map<Integer, JobRecord> inNamespace = jobsOf(uid).get(ns);
       JobRecord r = inNamespace == null ? null : inNamespace.get(jobId);
       if (r == null) return PENDING_INVALID_JOB_ID;
       if (r.running != null) return PENDING_EXECUTING;
@@ -341,10 +364,8 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
   private void networkChanged() {
     List<JobContext> toStop = new ArrayList<>();
     synchronized (lock) {
-      for (Map<Integer, JobRecord> m : jobs.values()) {
-        for (JobRecord r : m.values()) {
-          if (r.running != null && blockingReason(r, now()) == PENDING_CONNECTIVITY) toStop.add(r.running);
-        }
+      for (JobRecord r : allJobs()) {
+        if (r.running != null && blockingReason(r, now()) == PENDING_CONNECTIVITY) toStop.add(r.running);
       }
     }
     for (JobContext c : toStop) {
@@ -366,16 +387,14 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
       synchronized (lock) {
         long now = now();
         long next = NO_LATEST;
-        for (Map<Integer, JobRecord> m : jobs.values()) {
-          for (JobRecord r : m.values()) {
-            if (r.running != null) continue;
-            if (blockingReason(r, now) == PENDING_UNDEFINED) {
-              ready.add(r);
-              continue;
-            }
-            if (r.earliest != NO_EARLIEST && r.earliest > now) next = Math.min(next, r.earliest);
-            if (!r.job.isPeriodic() && r.latest != NO_LATEST && r.latest > now) next = Math.min(next, r.latest);
+        for (JobRecord r : allJobs()) {
+          if (r.running != null) continue;
+          if (blockingReason(r, now) == PENDING_UNDEFINED) {
+            ready.add(r);
+            continue;
           }
+          if (r.earliest != NO_EARLIEST && r.earliest > now) next = Math.min(next, r.earliest);
+          if (!r.job.isPeriodic() && r.latest != NO_LATEST && r.latest > now) next = Math.min(next, r.latest);
         }
         for (JobRecord r : ready) r.running = new JobContext(r);
         if (ready.isEmpty()) {
@@ -561,7 +580,7 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
       // Work items delivered and not completed go back to the queue.
       for (int i = rec.executingWork.size() - 1; i >= 0; i--) rec.pendingWork.addFirst(rec.executingWork.get(i));
       rec.executingWork.clear();
-      Map<Integer, JobRecord> inNamespace = jobs.get(rec.namespace);
+      Map<Integer, JobRecord> inNamespace = jobsOf(rec.uid).get(rec.namespace);
       boolean stillStored = inNamespace != null && inNamespace.get(rec.job.getId()) == rec;
       if (!stillStored) {
         lock.notifyAll();

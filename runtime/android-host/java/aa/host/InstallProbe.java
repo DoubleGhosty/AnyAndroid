@@ -146,6 +146,21 @@ public final class InstallProbe {
     System.out.println("installation : validée");
   }
 
+  /** Until the package is installed: the session's commit does not wait for it. */
+  static void await(Object app, String packageName) throws Exception {
+    Object pm = Reflect.call(app, "getPackageManager");
+    Method packageInfo = pm.getClass().getMethod("getPackageInfo", String.class, int.class);
+    for (int i = 0; ; i++) {
+      try {
+        packageInfo.invoke(pm, packageName, 0);
+        return;
+      } catch (java.lang.reflect.InvocationTargetException notYet) {
+        if (i == 600) throw notYet;
+        Thread.sleep(50);
+      }
+    }
+  }
+
   /** The commit's status (PackageInstaller.EXTRA_*), then the installed application started. */
   private static void status(Object app, android.content.Intent intent) throws Exception {
     int status = (Integer) Reflect.call(intent, "getIntExtra", "android.content.pm.extra.STATUS", -100);

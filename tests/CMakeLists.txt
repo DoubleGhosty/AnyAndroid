@@ -1273,6 +1273,10 @@ if(AA_LIBCORE_DIR)
       aa_e2e(process-share-only CODE 0 MATCH "ShareIntentActivity.onResume" REJECT "plantage : |ChooserActivityLauncher.onResume"
         FRAME 1080x1920 "540,640,#FFFFFF" "336,790,#D4D4D4" "540,1500,#262627"
         ARGS ${to_share} --input "after-frames 1\nwait-pixel 336 790 #D4D4D4 120000\nsettle 500\nquit" ${sharing} "aa.host.ShareProbe$Only")
+      # Two applications, each with a job 0 (WorkManager numbers them so): neither sees, replaces nor cancels the other's.
+      aa_e2e(process-job-uids CODE 0 REJECT "plantage : "
+        MATCH "tâches de com.anyandroid.samples.share : 0 com.anyandroid.samples.share/.Job\n.*tâches de com.anyandroid.samples.share.target : aucune\n.*tâches de com.anyandroid.samples.share.target : 0 com.anyandroid.samples.share.target/.Job\n.*tâches de com.anyandroid.samples.share.target : aucune\n.*tâches de com.anyandroid.samples.share : 0 com.anyandroid.samples.share/.Job\n"
+        ARGS ${to_share} --push ${S}/share-target.apk=/sdcard/share-target.apk ${sharing} aa.host.JobUidProbe)
       # "Open with", the platform's ResolverActivity in its own process (system:ui), between the image's Gallery and an application
       # just installed: "Just once", then the last one chosen is offered first, "Always", then nothing is asked; the device
       # restarted, still nothing, until a third application opens pictures; "Always" among the three stands once that one is gone.
