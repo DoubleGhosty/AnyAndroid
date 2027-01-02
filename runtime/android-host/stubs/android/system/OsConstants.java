@@ -29,8 +29,13 @@ public final class OsConstants {
   public static final int SOCK_SEQPACKET = Stubs.integer();
   public static final int SOL_SOCKET = Stubs.integer();
   public static final int O_RDONLY = Stubs.integer();
+  public static final int R_OK = Stubs.integer();
   public static final int W_OK = Stubs.integer();
   public static final int O_WRONLY = Stubs.integer();
+
+  public static String errnoName(int errno) {
+    throw new RuntimeException("stub");
+  }
 
   public static boolean S_ISLNK(int mode) {
     throw new RuntimeException("stub");

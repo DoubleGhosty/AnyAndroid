@@ -590,6 +590,11 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-platform CODE 0 GOLDEN host-platform.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.PlatformProbe)
+      # /proc and /sys by Java (ProcProbe): each file agrees with what the framework says another way; what SELinux keeps
+      # from an application is refused; no number of the machine's.
+      aa_e2e(process-proc CODE 0 GOLDEN process-proc.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.ProcProbe)
       # The PC's network, made up so that the tests do not depend on it (host_network.cpp).
       set(aa_test_network "AA_HOST_NETWORK=interface eth0 1500 1|hint 3 1 0|address 10.0.2.15/24|gateway4 10.0.2.2|dns 10.0.2.3")
       set_tests_properties(e2e-host-platform PROPERTIES ENVIRONMENT "${aa_test_network}")
@@ -1592,6 +1597,20 @@ if(AA_LIBCORE_DIR)
           ARGS exec --input "wait-pixel 500 900 #00FF00 60000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
                --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativesystem)
+      endforeach()
+      # /proc and /sys by native code (samples/native-proc): the processors as cpu_features counts them, the threads, the
+      # mappings, the descriptors, the refusals. Green: all agrees with what the system says another way.
+      set(native_proc_apks native-proc)
+      if(AA_ARM64)
+        list(APPEND native_proc_apks native-proc-arm64)
+      endif()
+      foreach(apk ${native_proc_apks})
+        aa_e2e(process-${apk} CODE 0 MATCH "activité au premier plan"
+          ERROR_MATCH "I/native-proc: processeurs : cpu_features 1, cpuinfo 1, répertoires 1, Java 1, jeu d'instructions 1.*I/native-proc: processus : cmdline 1, comm ples.nativeproc.*I/native-proc: processus : exe /system/bin/app_process64, tid de Java 1.*I/native-proc: fil : nom 1, dans task 1, disparu 1.*I/native-proc: auxv : AT_HWCAP 1.*I/native-proc: maps : code r-xp 1, sans chemin de l'hôte 1.*I/native-proc: maps : données rw-p 1, zéros rw-p .anon:.bss..*I/native-proc: maps : pile rw-p .stack..*I/native-proc: memfd : lien /memfd:essai .deleted., maps rw-s /memfd:essai .deleted..*I/native-proc: memfd : rouvert 1, défait 1.*I/native-proc: memfd : lien fermé 1.*I/native-proc: descripteurs : le répertoire lui-même 1, tous nommés 1.*I/native-proc: refus : version 13, stat 13, net/tcp 13, autre processus 2, /sys 13 . cpuinfo 0.*I/native-proc: tout concorde : 1"
+          FRAME 1080x1920 "500,900,#00FF00"
+          ARGS exec --input "wait-pixel 500 900 #00FF00 60000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+               --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativeproc)
       endforeach()
       # android.app.NativeActivity (GL3; samples/native-activity): an application without Java
       # code, whose own thread polls its looper (ALooper_pollOnce) for the commands of the

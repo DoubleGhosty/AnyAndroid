@@ -1,0 +1,28 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+processeurs : cpuinfo true, répertoires true, possible true, present true, fréquences true
+mémoire : total true, libre true
+processus : nom amples.platform, pid true, uid true, cmdline com.anyandroid.samples.platform|, stat 52 champs true, fils true, score 0
+liens : self true, Files true, exe /system/bin/app_process64, root /, cwd /
+fils : Écrivain, .example.Worker, dehors, listé true, absent de /proc true, stat true, fini true
+maps : ordonné true, sans chemin de l'hôte true, pile true
+descripteurs : position 1, même fichier true, effacé true, relu contenu
+tables : mounts true, Max open files 32768 32768 files, environ true
+accès : /proc/stat EACCES EACCES illisible
+accès : /proc/version EACCES EACCES illisible
+accès : /proc/uptime EACCES EACCES illisible
+accès : /proc/mounts EACCES EACCES illisible
+accès : /proc/net/tcp EACCES EACCES illisible
+accès : /proc/1 ENOENT ENOENT illisible
+accès : /proc/1/cmdline ENOENT ENOENT illisible
+accès : /proc/self/net EACCES EACCES illisible
+accès : /sys EACCES EACCES illisible
+accès : /sys/class/net EACCES EACCES illisible
+accès : /proc/cpuinfo ouvert accordé lisible
+boucle principale quittée

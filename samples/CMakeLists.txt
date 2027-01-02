@@ -173,6 +173,10 @@ aa_sample(native-images DEPENDS ${images_so} EXTRA_ARGS --asset ${images_so}=lib
 set(system_native SOURCE native-system/jni/nativesystem.c LIBS c log android)
 aa_native_library(libnativesystem OUT system_so ABI x86_64 ${system_native})
 aa_sample(native-system DEPENDS ${system_so} EXTRA_ARGS --asset ${system_so}=lib/x86_64/libnativesystem.so)
+# native-proc: /proc and /sys as native libraries read them.
+set(proc_native SOURCE native-proc/jni/nativeproc.c LIBS c log)
+aa_native_library(libnativeproc OUT proc_so ABI x86_64 ${proc_native})
+aa_sample(native-proc DEPENDS ${proc_so} EXTRA_ARGS --asset ${proc_so}=lib/x86_64/libnativeproc.so)
 # native-video: a video in the window of a NativeActivity, by AMediaCodec.
 set(quadrants ${CMAKE_SOURCE_DIR}/tests/e2e/data/media/quadrants-96x64.h264)
 set(video_native SOURCE native-video/jni/nativevideo.c LIBS c log android mediandk)
@@ -213,6 +217,9 @@ if(AA_ARM64)
   aa_native_library(libnativesystem OUT system_arm_so ABI arm64-v8a ${system_native})
   aa_sample(native-system-arm64 DIR native-system DEPENDS ${system_arm_so} EXTRA_ARGS
     --asset ${system_arm_so}=lib/arm64-v8a/libnativesystem.so)
+  aa_native_library(libnativeproc OUT proc_arm_so ABI arm64-v8a ${proc_native})
+  aa_sample(native-proc-arm64 DIR native-proc DEPENDS ${proc_arm_so} EXTRA_ARGS
+    --asset ${proc_arm_so}=lib/arm64-v8a/libnativeproc.so)
   aa_native_library(libnativevideo OUT video_arm_so ABI arm64-v8a ${video_native})
   aa_sample(native-video-arm64 DIR native-video DEPENDS ${video_arm_so} ${quadrants} EXTRA_ARGS
     --asset ${video_arm_so}=lib/arm64-v8a/libnativevideo.so --asset ${quadrants}=assets/clip.h264)
