@@ -1273,6 +1273,30 @@ if(AA_LIBCORE_DIR)
       aa_e2e(process-share-only CODE 0 MATCH "ShareIntentActivity.onResume" REJECT "plantage : |ChooserActivityLauncher.onResume"
         FRAME 1080x1920 "540,640,#FFFFFF" "336,790,#D4D4D4" "540,1500,#262627"
         ARGS ${to_share} --input "after-frames 1\nwait-pixel 336 790 #D4D4D4 120000\nsettle 500\nquit" ${sharing} "aa.host.ShareProbe$Only")
+      # "Open with", the platform's ResolverActivity in its own process (system:ui), between the image's Gallery and an application
+      # just installed: "Just once", then the last one chosen is offered first, "Always", then nothing is asked; the device
+      # restarted, still nothing, until a third application opens pictures; "Always" among the three stands once that one is gone.
+      # The colour: the icon of Gallery, where each screen has it.
+      set(asked "ouvrir : android/com.android.internal.app.ResolverActivity")
+      set(direct "ouvrir : com.anyandroid.samples.share.target/.ReceiveActivity")
+      set(opened "reçu : image/png, image 300 x 200 juste, de android-app://com.anyandroid.samples.share, la feuille effacée.*reçu : une autre image refusée : SecurityException")
+      aa_e2e(process-open-with CODE 0 REJECT "plantage : "
+        MATCH "${asked}.*${opened}.*${asked}.*${opened}.*${direct}.*${opened}.*${direct}.*ouvrir : fini"
+        ARGS ${to_share} --push ${S}/share-target.apk=/sdcard/share-target.apk
+             --input "after-frames 1\nwait-pixel 90 1632 #4C8BF4 120000\nsleep 1000\ntap 400 1512\nsleep 1000\ntap 740 1830\nwait-pixel 90 1816 #4C8BF4 60000\nsleep 1000\ntap 943 1508\nsleep 120000\nquit"
+             ${sharing} aa.host.OpenProbe)
+      set_tests_properties(e2e-process-open-with PROPERTIES FIXTURES_SETUP open-with)
+      aa_e2e(process-open-with-again CODE 0 DATA_OF process-open-with REJECT "plantage : "
+        MATCH "${direct}.*${opened}.*${asked}.*${opened}.*${direct}.*ouvrir : fini"
+        ARGS ${to_share} --input "after-frames 1\nwait-pixel 90 1668 #4C8BF4 120000\nsleep 1000\ntap 943 1360\nsleep 120000\nquit"
+             ${sharing} "aa.host.OpenProbe$Again")
+      set_tests_properties(e2e-process-open-with-again PROPERTIES FIXTURES_REQUIRED open-with)
+      # The same picture opened with the image's Gallery, drawn with OpenGL in its own process: its two halves, its title bar.
+      aa_e2e(process-open-with-gallery CODE 0 REJECT "plantage : " MATCH "${asked}.*processus attaché : com.android.gallery3d"
+        FRAME 1080x1920 "270,960,#CC0000" "810,960,#0000CC" "540,400,#1A1A1A" "540,1500,#1A1A1A" "1006,62,#838383" "54,44,#F6F6F6"
+        ARGS ${to_share} --push ${S}/share-target.apk=/sdcard/share-target.apk
+             --input "after-frames 1\nwait-pixel 90 1632 #4C8BF4 120000\nsleep 1000\ntap 400 1660\nsleep 1000\ntap 740 1830\nwait-pixel 270 960 #CC0000 120000\nsettle 2000\nquit"
+             ${sharing} aa.host.OpenProbe)
       # No vibrator: none is announced, to vibrate has no effect; refused, as on a phone, without the permission VIBRATE.
       aa_e2e(process-vibrator CODE 0 GOLDEN process-vibrator.txt UNORDERED "(cycle : |activité au|tâche passée)"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

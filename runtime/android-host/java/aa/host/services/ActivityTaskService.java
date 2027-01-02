@@ -305,6 +305,9 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       // Instrumentation.checkStartActivityResult turns both into ActivityNotFoundException.
       return intent.getComponent() != null ? START_CLASS_NOT_FOUND : START_INTENT_NOT_RESOLVED;
     }
+    // ActivityTaskSupervisor.resolveActivity: the target found is stored in the intent, it is not looked for again.
+    intent = new Intent(intent);
+    intent.setComponent(new android.content.ComponentName(info.applicationInfo.packageName, info.name));
     // An activity of another package (a system application's): it runs in this process, on
     // the main thread, with its package's Application, uid and data, as its providers do.
     // In its own process (ADR-012 M2d), it is prepared there by bindApplication.
@@ -995,9 +998,9 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       return false;
     }
     if (!as.ownsPackage(info.packageName)) {
-      // Another package's activity runs in that package's process (M2d), started with its APK
-      // and uid, as its services do; the platform's (ResolverActivity…) stays in system_server.
-      return !"android".equals(info.packageName) && !"system".equals(info.processName);
+      // Another package's activity runs in that package's process (M2d), started with its APK and uid, as its services
+      // do: "system:ui" for the platform's (ResolverActivity).
+      return !"system".equals(info.processName);
     }
     // With a system_server of its own (M2e), the main process is a child like the others.
     return aa.host.Processes.systemServer() || !info.processName.equals(info.applicationInfo.processName);

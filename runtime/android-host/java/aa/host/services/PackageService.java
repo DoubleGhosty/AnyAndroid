@@ -4,6 +4,7 @@ import aa.host.Reflect;
 import aa.host.SystemServer;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.IPackageManager;
@@ -1120,6 +1121,9 @@ public final class PackageService extends IPackageManager.Stub {
 
   @Override
   public ActivityInfo getActivityInfo(ComponentName className, long flags, int userId) {
+    if (className != null && className.getPackageName().equals("android") && className.getClassName().equals(RESOLVER)) {
+      return resolverActivity();
+    }
     // The application's components, or a system package's (its providers and services run here).
     PackageParser.Package owner = className == null ? null : anyPackage(className.getPackageName());
     if (owner == null) return null;
@@ -1550,8 +1554,144 @@ public final class PackageService extends IPackageManager.Stub {
 
   @Override
   public ResolveInfo resolveIntent(Intent intent, String resolvedType, long flags, int userId) {
-    List<ResolveInfo> found = activitiesFor(intent, resolvedType, flags, userId);
-    return found.isEmpty() ? null : found.get(0);
+    boolean mayBeFiltered = android.os.Binder.getCallingUid() % 100000 >= SystemServer.APP_UID;
+    return chooseBestActivity(intent, resolvedType, flags, activitiesFor(intent, resolvedType, flags, userId), false,
+        mayBeFiltered, userId);
+  }
+
+  // --- "Open with" (ResolveIntentHelper, PreferredActivityHelper) ---
+
+  /** Intent.FLAG_ACTIVITY_REQUIRE_DEFAULT, FLAG_ACTIVITY_REQUIRE_NON_BROWSER. */
+  private static final int FLAG_ACTIVITY_REQUIRE_DEFAULT = 0x200, FLAG_ACTIVITY_REQUIRE_NON_BROWSER = 0x400;
+  /** The platform's activity that asks the user which one to open. */
+  static final String RESOLVER = "com.android.internal.app.ResolverActivity";
+
+  private final PreferredActivities preferred = new PreferredActivities(this);
+
+  /**
+   * chooseBestActivity: one activity above the others is taken, then the one the user chose for good; else
+   * ResolverActivity asks. A web link whose domain an application declares without proof is asked about too: no
+   * application is approved here, as domain verification is not done (Android would then open the browser).
+   */
+  private ResolveInfo chooseBestActivity(Intent intent, String resolvedType, long flags, List<ResolveInfo> query,
+      boolean nonResolverOnly, boolean mayBeFiltered, int userId) {
+    if (query.size() <= 1) return query.isEmpty() ? null : query.get(0);
+    ResolveInfo r0 = query.get(0), r1 = query.get(1);
+    if (r0.priority != r1.priority || r0.preferredOrder != r1.preferredOrder || r0.isDefault != r1.isDefault) return r0;
+    String type = resolvedType != null ? resolvedType : intent.getType();
+    ResolveInfo ri = preferred.find(intent, type, (flags & MATCH_DEFAULT_ONLY) != 0, query, true, false, mayBeFiltered);
+    if (ri != null) return ri;
+    if (nonResolverOnly) return null;
+    boolean browsers = true, samePackage = intent.getPackage() != null;
+    for (ResolveInfo r : query) {
+      browsers &= r.handleAllWebDataURI;
+      samePackage &= r.activityInfo.packageName.equals(intent.getPackage());
+    }
+    ri = new ResolveInfo();
+    ri.activityInfo = resolverActivity();
+    ri.handleAllWebDataURI = browsers;
+    ri.activityInfo.labelRes =
+        (Integer) Reflect.callStatic(Reflect.type(RESOLVER), "getLabelRes", intent.getAction());
+    ri.userHandle = UserHandle.of(userId);
+    if (samePackage) {
+      ApplicationInfo app = r0.activityInfo.applicationInfo;
+      Reflect.set(ri, "resolvePackageName", intent.getPackage());
+      ri.icon = ri.iconResourceId = app.icon;
+      ri.labelRes = app.labelRes;
+    }
+    ri.activityInfo.metaData = new android.os.Bundle();
+    ri.activityInfo.metaData.putBoolean("android.dock_home", true);
+    return ri;
+  }
+
+  /** mResolveActivity (PackageManagerService.setPlatformPackage): it is in no manifest. */
+  private static ActivityInfo resolverActivity() {
+    ActivityInfo a = new ActivityInfo();
+    a.applicationInfo = platformApplicationInfo();
+    a.name = RESOLVER;
+    a.packageName = "android";
+    a.processName = "system:ui";
+    // FLAG_EXCLUDE_FROM_RECENTS, _RELINQUISH_TASK_IDENTITY, _CAN_DISPLAY_ON_REMOTE_DEVICES, _HARDWARE_ACCELERATED.
+    a.flags = 0x20 | 0x1000 | 0x10000 | 0x200;
+    Reflect.set(a, "documentLaunchMode", 3);  // DOCUMENT_LAUNCH_NEVER
+    Reflect.set(a, "theme", Reflect.getStatic(Reflect.type("android.R$style"), "Theme_Material_Dialog_Alert"));
+    a.exported = true;
+    Reflect.set(a, "enabled", true);
+    Reflect.set(a, "resizeMode", 2);  // RESIZE_MODE_RESIZEABLE
+    // CONFIG_KEYBOARD, _KEYBOARD_HIDDEN, _ORIENTATION, _SCREEN_LAYOUT, _SCREEN_SIZE, _SMALLEST_SCREEN_SIZE.
+    Reflect.set(a, "configChanges", 0x10 | 0x20 | 0x80 | 0x100 | 0x400 | 0x800);
+    return a;
+  }
+
+  private void enforceSetPreferred(String what) {
+    int uid = android.os.Binder.getCallingUid();
+    if (uid % 100000 != 0 && uid % 100000 != 1000
+        && checkUidPermission("android.permission.SET_PREFERRED_APPLICATIONS", uid) != 0) {
+      throw new SecurityException(what + ": uid " + uid + " does not have android.permission.SET_PREFERRED_APPLICATIONS");
+    }
+  }
+
+  /** BroadcastHelper.sendPreferredActivityChangedBroadcast. */
+  private static void tellPreferredChanged() {
+    ActivityService am = PackageInstallerService.activity;
+    if (am == null) return;
+    Intent changed = new Intent("android.intent.action.ACTION_PREFERRED_ACTIVITY_CHANGED");
+    changed.putExtra("android.intent.extra.user_handle", 0);
+    changed.addFlags(0x20000000);  // FLAG_RECEIVER_REPLACE_PENDING
+    am.sendSystemBroadcast(changed);
+  }
+
+  public void addPreferredActivity(IntentFilter filter, int match, ComponentName[] set, ComponentName activity, int userId,
+      boolean removeExisting) {
+    enforceSetPreferred("addPreferredActivity");
+    preferred.add(filter, match, set, activity, true, removeExisting);
+    tellPreferredChanged();
+  }
+
+  public void replacePreferredActivity(IntentFilter filter, int match, ComponentName[] set, ComponentName activity, int userId) {
+    if (filter.countActions() != 1) {
+      throw new IllegalArgumentException("replacePreferredActivity expects filter to have only 1 action.");
+    }
+    if (count(filter, "Authorities") != 0 || count(filter, "Paths") != 0 || count(filter, "Schemes") > 1 || count(filter, "Types") != 0) {
+      throw new IllegalArgumentException("replacePreferredActivity expects filter to have no data authorities, paths, or types;"
+          + " and at most one scheme.");
+    }
+    enforceSetPreferred("replacePreferredActivity");
+    if (!preferred.removeToReplace(filter, match, set, activity)) return;
+    preferred.add(filter, match, set, activity, true, false);
+    tellPreferredChanged();
+  }
+
+  private static int count(IntentFilter filter, String data) {
+    return (Integer) Reflect.call(filter, "countData" + data);
+  }
+
+  public void clearPackagePreferredActivities(String packageName) {
+    int uid = android.os.Binder.getCallingUid();
+    if (!java.util.Arrays.asList(namesOfUid(uid)).contains(packageName)) enforceSetPreferred("clearPackagePreferredActivities");
+    if (preferred.clear(packageName)) tellPreferredChanged();
+  }
+
+  public int getPreferredActivities(List outFilters, List outActivities, String packageName) {
+    int uid = android.os.Binder.getCallingUid();
+    return preferred.list(outFilters, outActivities, packageName, owner -> uidSees(uid, owner));
+  }
+
+  public ResolveInfo getLastChosenActivity(Intent intent, String resolvedType, int flags) {
+    boolean mayBeFiltered = android.os.Binder.getCallingUid() % 100000 >= SystemServer.APP_UID;
+    return preferred.find(intent, resolvedType, (flags & MATCH_DEFAULT_ONLY) != 0, activitiesFor(intent, resolvedType, flags, 0),
+        false, false, mayBeFiltered);
+  }
+
+  public void setLastChosenActivity(Intent intent, String resolvedType, int flags, IntentFilter filter, int match,
+      ComponentName activity) {
+    enforceSetPreferred("setLastChosenActivity");
+    intent.setComponent(null);
+    boolean mayBeFiltered = android.os.Binder.getCallingUid() % 100000 >= SystemServer.APP_UID;
+    preferred.find(intent, resolvedType, (flags & MATCH_DEFAULT_ONLY) != 0, activitiesFor(intent, resolvedType, flags, 0), false,
+        true, mayBeFiltered);
+    preferred.add(filter, match, null, activity, false, false);
+    tellPreferredChanged();
   }
 
   /**
@@ -1562,11 +1702,19 @@ public final class PackageService extends IPackageManager.Stub {
     long identity = android.os.Binder.clearCallingIdentity();
     try {
       if (intent.getComponent() != null) return getActivityInfo(intent.getComponent(), 0, 0);
+      List<ResolveInfo> query = new ArrayList<>();
       for (ResolveInfo ri : activitiesFor(intent, resolvedType, MATCH_DEFAULT_ONLY, 0)) {
         ActivityInfo a = ri.activityInfo;
-        if (a.exported || ours(a.packageName) || a.applicationInfo.uid == caller || caller % 100000 < 10000) return a;
+        if (a.exported || ours(a.packageName) || a.applicationInfo.uid == caller || caller % 100000 < 10000) query.add(ri);
       }
-      return null;
+      int flags = intent.getFlags();
+      ResolveInfo best = chooseBestActivity(intent, resolvedType, MATCH_DEFAULT_ONLY, query,
+          (flags & FLAG_ACTIVITY_REQUIRE_DEFAULT) != 0, false, 0);
+      if (best != null && best.handleAllWebDataURI && (flags & FLAG_ACTIVITY_REQUIRE_NON_BROWSER) != 0
+          && (Boolean) Reflect.call(intent, "isWebIntent")) {
+        return null;
+      }
+      return best == null ? null : best.activityInfo;
     } finally {
       android.os.Binder.restoreCallingIdentity(identity);
     }

@@ -22,11 +22,13 @@ public final class ShareProbe {
   private ShareProbe() {}
 
   private static final String CHOSEN = "aa.host.SHARE_CHOSEN";
-  private static final String PICTURES = "content://com.anyandroid.samples.share.pictures/";
+  static final String PICTURES = "content://com.anyandroid.samples.share.pictures/";
   private static final int RED = 0xFFCC0000, BLUE = 0xFF0000CC;
 
-  private static Activity sender;
-  private static boolean started, only;
+  static Activity sender;
+  /** What to do next, each time the application is back in front; null before the probe runs. */
+  static Runnable step;
+  private static boolean only;
   private static int shared;
   /** The application the user chose, as the sheet tells the one that shares. */
   private static String chosen;
@@ -41,16 +43,9 @@ public final class ShareProbe {
     };
     Context.class.getMethod("registerReceiver", BroadcastReceiver.class, Class.forName("android.content.IntentFilter"), int.class)
         .invoke(app, choice, Reflect.newInstance(Class.forName("android.content.IntentFilter"), CHOSEN), 4 /* NOT_EXPORTED */);
-    File files = (File) Reflect.call(app, "getFilesDir");
-    for (String name : new String[] {"image.png", "secret.png"}) {
-      int[] pixels = new int[300 * 200];
-      for (int i = 0; i < pixels.length; i++) pixels[i] = i % 300 < 150 ? RED : BLUE;
-      try (FileOutputStream out = new FileOutputStream(new File(files, name))) {
-        Bitmap.createBitmap(pixels, 300, 200, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, out);
-      }
-    }
-    started = true;
-    Reflect.call(sender, "runOnUiThread", (Runnable) ShareProbe::next);
+    writePictures(app);
+    step = ShareProbe::next;
+    Reflect.call(sender, "runOnUiThread", step);
     new Thread(() -> {
       try {
         Thread.sleep(8000);  // the sheet is open, with the image's applications
@@ -60,6 +55,18 @@ public final class ShareProbe {
       }
     }, "ShareProbe").start();
     return Boolean.FALSE;
+  }
+
+  /** The pictures of the provider (SharedPictures). */
+  static void writePictures(Object app) throws Exception {
+    File files = (File) Reflect.call(app, "getFilesDir");
+    for (String name : new String[] {"image.png", "secret.png"}) {
+      int[] pixels = new int[300 * 200];
+      for (int i = 0; i < pixels.length; i++) pixels[i] = i % 300 < 150 ? RED : BLUE;
+      try (FileOutputStream out = new FileOutputStream(new File(files, name))) {
+        Bitmap.createBitmap(pixels, 300, 200, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, out);
+      }
+    }
   }
 
   /**
@@ -78,7 +85,7 @@ public final class ShareProbe {
   /** MainActivity.onResume: at its start, then after each share. */
   public static void resumed(Activity activity) {
     sender = activity;
-    if (started) next();
+    if (step != null) step.run();
   }
 
   private static void next() {
@@ -115,7 +122,7 @@ public final class ShareProbe {
   public static void received(Activity activity) {
     Intent intent = activity.getIntent();
     String text = intent.getStringExtra("android.intent.extra.TEXT");
-    Uri picture = intent.getParcelableExtra("android.intent.extra.STREAM", Uri.class);
+    Uri picture = intent.getData() != null ? intent.getData() : intent.getParcelableExtra("android.intent.extra.STREAM", Uri.class);
     System.out.println("reçu : " + intent.getType() + (text == null ? "" : ", « " + text + " »")
         + (picture == null ? "" : ", image " + read(activity, picture)) + ", de " + Reflect.call(activity, "getReferrer")
         + ", la feuille " + (Reflect.call(activity, "getCallingActivity") == null ? "effacée" : "visible"));
