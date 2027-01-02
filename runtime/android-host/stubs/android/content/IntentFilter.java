@@ -20,6 +20,11 @@ public class IntentFilter {
     throw new RuntimeException("stub");
   }
 
+  public final int match(String action, String type, String scheme, Uri data, Set<String> categories, String logTag,
+      boolean supportWildcards, java.util.Collection<String> ignoreActions) {
+    throw new RuntimeException("stub");
+  }
+
   public final int match(String action, String type, String scheme, Uri data, Set<String> categories, String logTag) {
     return 0;
   }

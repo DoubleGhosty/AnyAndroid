@@ -1,6 +1,26 @@
 package android.net;
 
 public abstract class Uri {
+  public static final class Builder {
+    public Builder() {}
+
+    public Builder scheme(String scheme) {
+      throw new RuntimeException("stub");
+    }
+
+    public Builder authority(String authority) {
+      throw new RuntimeException("stub");
+    }
+
+    public Builder path(String path) {
+      throw new RuntimeException("stub");
+    }
+
+    public Uri build() {
+      throw new RuntimeException("stub");
+    }
+  }
+
   public static Uri parse(String uriString) {
     throw new RuntimeException("stub");
   }

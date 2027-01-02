@@ -193,12 +193,56 @@ public final class PackageService extends IPackageManager.Stub {
   private synchronized String[][] systemIndex() {
     if (systemIndex == null) {
       String[] lines = nativeSystemPackages();
-      List<String> installed = readInstalled();
+      List<String> installed = new ArrayList<>(readInstalled());
+      if (hasSpeechEngine(lines)) installed.add(SPEECH_ENGINE_LINE);  // the last: no uid changes with it
       systemIndex = new String[lines.length + installed.size()][];
       for (int i = 0; i < lines.length; i++) systemIndex[i] = lines[i].split("\t", -1);
       for (int i = 0; i < installed.size(); i++) systemIndex[lines.length + i] = installed.get(i).split("\t", -1);
     }
     return systemIndex;
+  }
+
+  // --- The speech engine (apps/speech) -------------------------------------------------------------
+
+  /** Its package, its uid, which depends neither on the image nor on the applications installed, and its APK (the CLI's mount). */
+  private static final String SPEECH_ENGINE = "com.anyandroid.tts";
+  private static final int SPEECH_ENGINE_UID = 19990;
+  private static final String SPEECH_ENGINE_APK = "/vendor/app/SpeechEngine/SpeechEngine.apk";
+  private static final String SPEECH_ENGINE_LINE = SPEECH_ENGINE + "\t" + SPEECH_ENGINE_APK
+      + "\t\tandroid.speech.tts.engine.CHECK_TTS_DATA\tandroid.intent.action.TTS_SERVICE\t";
+
+  /** With a voice on the PC when the device starts, and a process for it; none without, as on a phone without an engine. */
+  private static boolean hasSpeechEngine(String[] image) {
+    for (String line : image) if (line.startsWith(SPEECH_ENGINE + "\t")) return false;
+    return aa.host.Processes.enabled() && new File(SPEECH_ENGINE_APK).isFile() && aa.host.HostVoices.list().length > 0;
+  }
+
+  private boolean isSpeechEngine(int i) {
+    return systemIndex()[i][1].equals(SPEECH_ENGINE_APK);
+  }
+
+  private final PackageVisibility visibility = new PackageVisibility(this::isProtectedBroadcast);
+
+  /**
+   * AppsFilter.shouldFilterApplication: whether the caller does not see that package. Only asked of the speech engine and, in an
+   * implicit queryIntentServices, of the applications installed at run time; the other packages are seen by all.
+   */
+  private boolean isHidden(PackageParser.Package target) {
+    int caller = android.os.Binder.getCallingUid() % 100000;
+    if (caller < SystemServer.APP_UID || caller == target.applicationInfo.uid % 100000) return false;
+    for (PackageParser.Package p : packagesOfUid(caller)) if (visibility.sees(p, target)) return false;
+    return true;
+  }
+
+  private boolean isHidden(String packageName) {
+    if (!SPEECH_ENGINE.equals(packageName) || ours(packageName)) return false;
+    PackageParser.Package p = systemPackage(packageName);
+    return p != null && isHidden(p);
+  }
+
+  /** systemPackage as the caller sees it. */
+  private PackageParser.Package visiblePackage(String packageName) {
+    return isHidden(packageName) ? null : systemPackage(packageName);
   }
 
   // --- Applications installed at run time (PackageInstallerService) ------------------------
@@ -562,6 +606,7 @@ public final class PackageService extends IPackageManager.Stub {
 
   /** The uid of the index's package `i`: that of its shared user, whose first package gives it, or its own. */
   private int uidAt(int i) {
+    if (isSpeechEngine(i)) return SPEECH_ENGINE_UID;
     String shared = sharedUserAt(i);
     if (shared == null) return FIRST_SYSTEM_PACKAGE_UID + i;
     int known = sharedUid(shared);
@@ -662,6 +707,12 @@ public final class PackageService extends IPackageManager.Stub {
     }
   }
 
+  /** The index's package that gives its uid, or -1. */
+  private int indexOfUid(int appId) {
+    int i = appId == SPEECH_ENGINE_UID ? systemIndexOf(SPEECH_ENGINE) : appId - FIRST_SYSTEM_PACKAGE_UID;
+    return i < systemIndex().length ? i : -1;
+  }
+
   /** The packages of a uid, by name: "android" first for the system's; none for a uid without package. */
   private synchronized List<String> namesOfUid(int uid) {
     int appId = uid % 100000;
@@ -673,8 +724,8 @@ public final class PackageService extends IPackageManager.Stub {
       out.add(packageName());
       shared = launchedSharedUser();
     } else if (appId >= FIRST_SYSTEM_PACKAGE_UID) {
-      int i = appId - FIRST_SYSTEM_PACKAGE_UID;
-      if (i >= index.length || ours(index[i][0]) || uidAt(i) != appId) return out;
+      int i = indexOfUid(appId);
+      if (i < 0 || ours(index[i][0]) || uidAt(i) != appId) return out;
       shared = sharedUserAt(i);
       if (shared == null) out.add(index[i][0]);
     } else {
@@ -770,9 +821,9 @@ public final class PackageService extends IPackageManager.Stub {
     return null;
   }
 
-  /** The parsed package of that name: the application's or one of the image (null if unknown). */
+  /** The parsed package of that name: the application's or one of the image (null if unknown, or hidden from the caller). */
   private PackageParser.Package anyPackage(String packageName) {
-    return ours(packageName) ? pkg() : systemPackage(packageName);
+    return ours(packageName) ? pkg() : visiblePackage(packageName);
   }
 
   /** The package name of the one installed application. */
@@ -795,7 +846,7 @@ public final class PackageService extends IPackageManager.Stub {
     if (component != null) return getServiceInfo(component, flags, 0);
     // Another package's exported services (ADR-012), with its processes of its own.
     PackageParser.Package owner = ours(intent.getPackage()) ? pkg()
-        : aa.host.Processes.enabled() ? systemPackage(intent.getPackage()) : null;
+        : aa.host.Processes.enabled() ? visiblePackage(intent.getPackage()) : null;
     if (owner == null) return null;
     // ComputerEngine: another uid sees only the exported services (the package's own processes,
     // and the system, see them all).
@@ -1252,7 +1303,7 @@ public final class PackageService extends IPackageManager.Stub {
     // Implicit broadcasts reach the application's own only here: those exempted from the
     // background limits (BOOT_COMPLETED…) would start a process for each of the image's packages.
     if (receivers && intent.getPackage() != null && !ours(intent.getPackage())) {
-      PackageParser.Package p = systemPackage(intent.getPackage());
+      PackageParser.Package p = visiblePackage(intent.getPackage());
       if (p != null) {
         int caller = android.os.Binder.getCallingUid() % 100000;
         boolean exportedOnly = caller != p.applicationInfo.uid % 100000 && caller != 1000 && caller != 0;
@@ -1269,7 +1320,7 @@ public final class PackageService extends IPackageManager.Stub {
         if (e.length < 4 || e[3].isEmpty() || ours(e[0])) continue;
         if (intent.getPackage() != null && !intent.getPackage().equals(e[0])) continue;
         if (!java.util.Arrays.asList(e[3].split(";")).contains(action)) continue;
-        PackageParser.Package p = systemPackage(e[0]);
+        PackageParser.Package p = visiblePackage(e[0]);
         if (p == null) continue;
         // ComputerEngine: another uid sees only the exported activities; the package itself (GmsCore
         // resolving its own PRE_ADD_ACCOUNT) and the system see them all.
@@ -1291,8 +1342,9 @@ public final class PackageService extends IPackageManager.Stub {
   }
 
   /**
-   * queryIntentServices: the service of an explicit intent, else the services of the
-   * application, then the exported ones of the system's packages, whose filters match.
+   * queryIntentServices: the service of an explicit intent, else those of the package the intent names, or of the
+   * application, then the exported ones of the applications installed at run time and of the speech engine, which the
+   * caller sees. Not done: those of the image's packages for an intent without a package.
    */
   public ParceledListSlice queryIntentServices(Intent intent, String resolvedType, long flags, int userId) {
     List<ResolveInfo> out = new ArrayList<>();
@@ -1310,8 +1362,18 @@ public final class PackageService extends IPackageManager.Stub {
     String type = resolvedType != null ? resolvedType : intent.getType();
     if (intent.getPackage() == null || ours(intent.getPackage())) matchServices(pkg(), intent, type, flags, userId, false, out);
     if (intent.getPackage() != null && !ours(intent.getPackage())) {
-      PackageParser.Package p = systemPackage(intent.getPackage());
+      PackageParser.Package p = visiblePackage(intent.getPackage());
       if (p != null) matchServices(p, intent, type, flags, userId, true, out);
+    }
+    if (intent.getPackage() == null && intent.getAction() != null && aa.host.Processes.enabled()) {
+      String[][] index = systemIndex();
+      for (int i = 0; i < index.length; i++) {
+        String[] e = index[i];
+        if (ours(e[0]) || !(isSpeechEngine(i) || e[1].startsWith("/data/app/")) || e.length < 5) continue;
+        if (!java.util.Arrays.asList(e[4].split(";")).contains(intent.getAction())) continue;
+        PackageParser.Package p = systemPackage(e[0]);
+        if (p != null && !isHidden(p)) matchServices(p, intent, type, flags, userId, true, out);
+      }
     }
     return new ParceledListSlice<>(out);
   }
@@ -1659,12 +1721,13 @@ public final class PackageService extends IPackageManager.Stub {
 
   @Override
   public int getPackageUid(String packageName, long flags, int userId) {
-    return ours(packageName) ? SystemServer.APP_UID : systemPackageUid(packageName);
+    return ours(packageName) ? SystemServer.APP_UID : isHidden(packageName) ? -1 : systemPackageUid(packageName);
   }
 
   @Override
   public String[] getPackagesForUid(int uid) {
     List<String> names = namesOfUid(uid);
+    names.removeIf(this::isHidden);
     return names.isEmpty() ? null : names.toArray(new String[0]);
   }
 
@@ -1673,9 +1736,9 @@ public final class PackageService extends IPackageManager.Stub {
   public synchronized String getNameForUid(int uid) {
     int appId = uid % 100000;
     List<String> names = namesOfUid(uid);
-    if (names.isEmpty()) return null;
+    if (names.isEmpty() || isHidden(names.get(0))) return null;
     String shared = appId == SystemServer.APP_UID ? launchedSharedUser()
-        : appId >= FIRST_SYSTEM_PACKAGE_UID ? sharedUserAt(appId - FIRST_SYSTEM_PACKAGE_UID) : sharedUserOf(appId);
+        : appId >= FIRST_SYSTEM_PACKAGE_UID ? sharedUserAt(indexOfUid(appId)) : sharedUserOf(appId);
     return shared == null ? names.get(0) : shared + ":" + appId;
   }
 
@@ -1731,9 +1794,9 @@ public final class PackageService extends IPackageManager.Stub {
     return runtime.test(permName);
   }
 
-  /** The parsed package of that name (the application's or one of the image's), or null. */
+  /** The parsed package of that name (the application's or one of the image's), whoever asks, or null. */
   PackageParser.Package parsedPackage(String packageName) {
-    return anyPackage(packageName);
+    return ours(packageName) ? pkg() : systemPackage(packageName);
   }
 
   /**
@@ -1832,7 +1895,7 @@ public final class PackageService extends IPackageManager.Stub {
 
   @Override
   public boolean isPackageAvailable(String packageName, int userId) {
-    return ours(packageName) || systemPackageUid(packageName) != -1;
+    return getPackageUid(packageName, 0, userId) != -1;
   }
 
   /**

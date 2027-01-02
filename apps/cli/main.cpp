@@ -745,10 +745,21 @@ std::shared_ptr<const image::ApexCache> apex_cache(const Args& a) {
   return image::ApexCache::open(apex_cache_root(a), path_from_utf8(a.get("--system-image")));
 }
 
+fs::path host_dex_file(const Args& a);
+
+// The speech engine (apps/speech), a system application that is not in the image: where the device has it (PackageService
+// knows it there), and its file beside the host's DEX, which not every build makes (empty then).
+constexpr char kSpeechEngineDir[] = "/vendor/app/SpeechEngine", kSpeechEngineFile[] = "SpeechEngine.apk";
+fs::path speech_engine(const Args& a) {
+  const fs::path dex = host_dex_file(a), apk = dex.parent_path() / "anyandroid-speech.apk";
+  return !dex.empty() && fs::exists(apk) ? apk : fs::path();
+}
+
 // The bytes of the APK an exec names: a file of the host, "image:<device path>" (a system
 // application of --system-image, ADR-012) or "data:/data/app/..." (an application installed at
 // run time, in the shared /data/app of --data-dir). Throws.
 std::vector<uint8_t> read_app_file(const Args& a, const std::string& file) {
+  if (file == "image:" + std::string(kSpeechEngineDir) + "/" + kSpeechEngineFile) return read_file(speech_engine(a), 64u << 20);
   if (text::starts_with(file, "image:")) {
     if (!a.has("--system-image")) throw std::runtime_error("image: demande --system-image");
     image::OpenedImage img = image::open_image(path_from_utf8(a.get("--system-image")));
@@ -1199,6 +1210,9 @@ int cmd_exec(const Args& a) {
         application_layout();
         v = vfs::make_android_vfs(lo);
         log::info("vfs", "données de l'application : " + path_utf8(lo.data_root));
+      }
+      if (const fs::path engine = speech_engine(a); !engine.empty()) {
+        v->mount(kSpeechEngineDir, vfs::host_files_mount({{kSpeechEngineFile, engine}}));
       }
       // --push <host file>=<device path>: a file put on the device before the start, as
       // `adb push` (a document for the application to open, in /sdcard).
