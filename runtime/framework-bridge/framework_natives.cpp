@@ -516,7 +516,11 @@ PropertyStore& properties() {
         {"ro.serialno", "unknown"}, {"ro.build.characteristics", "default"},
         // PackageInstaller.Session writes into the descriptor openWrite returns (as with
         // fw.revocable_fd), not through a FileBridge socket: see PackageInstallerService.
-        {"fw.revocable_fd", "true"}};
+        {"fw.revocable_fd", "true"},
+        // What the vendor of a phone with 6 GB or more says (phone-xhdpi-6144-dalvik-heap.mk): ActivityManager.getMemoryClass,
+        // from which applications size their caches, is 16 MB without.
+        {"dalvik.vm.heapstartsize", "16m"}, {"dalvik.vm.heapgrowthlimit", "256m"}, {"dalvik.vm.heapsize", "512m"},
+        {"dalvik.vm.heaptargetutilization", "0.5"}, {"dalvik.vm.heapminfree", "8m"}, {"dalvik.vm.heapmaxfree", "32m"}};
     for (const auto& [k, v] : device) store.values[k] = v;  // the device is AnyAndroid, whatever the image says
     // The display's density, as a device's vendor properties give it (DisplayMetrics.DENSITY_DEVICE).
     store.values["ro.sf.lcd_density"] = std::to_string(kDisplayDensityDpi);
