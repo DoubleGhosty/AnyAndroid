@@ -93,6 +93,11 @@ class OpenFile {
   // The Windows socket behind this open file (a socket, or a pipe end made of one), -1 for any
   // other file: what the bionic shims send to and receive from.
   virtual intptr_t host_socket() const { return -1; }
+  // When that Windows socket never blocks although the descriptor does, how long a transfer may wait: microseconds, -1 without
+  // limit. 0: the Windows socket does what the descriptor says.
+  virtual int64_t host_socket_wait([[maybe_unused]] bool sending) const { return 0; }
+  // O_NONBLOCK put on the descriptor of such a socket, or taken away; false for any other file, whose Windows socket is to be told.
+  virtual bool host_socket_nonblocking([[maybe_unused]] bool on) { return false; }
   // What a socket was made with, Linux's numbers (0: the protocol of its type); none for any other
   // file, the pipes and event descriptors that have a Windows socket behind them included.
   struct SocketKind {

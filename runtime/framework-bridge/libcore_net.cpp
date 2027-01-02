@@ -127,6 +127,15 @@ class NetSocket final : public vfs::OpenFile {
 
   SOCKET handle() const { return handle_; }
   intptr_t host_socket() const override { return intptr_t(handle_); }
+  int64_t host_socket_wait(bool sending) const override {
+    if (nonblocking) return 0;
+    const int64_t limit = sending ? sndtimeo_us : rcvtimeo_us;
+    return limit > 0 ? limit : -1;
+  }
+  bool host_socket_nonblocking(bool on) override {
+    nonblocking = on;
+    return true;
+  }
   std::optional<SocketKind> socket_kind() const override {
     return pipe == Pipe::kNone ? std::optional(SocketKind{family, type, protocol}) : std::nullopt;
   }

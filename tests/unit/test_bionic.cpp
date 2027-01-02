@@ -18,9 +18,12 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "bionic/bionic.h"
@@ -932,6 +935,102 @@ TEST(bionic_posix_threads_mappings_sockets) {
   CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "threads")(), 0);
   CHECK_EQ(fn<int(AA_SYSV*)(const char*)>(lib, "mappings")("/data"), 0);
   CHECK_EQ(fn<int(AA_SYSV*)()>(lib, "sockets")(), 0);
+}
+
+namespace {
+// An end of a pipe as the libcore makes it: its Windows socket never blocks, its descriptor does.
+struct JavaPipe final : vfs::OpenFile {
+  SOCKET socket;
+  int64_t wait = -1;
+  explicit JavaPipe(SOCKET s) : socket(s) {
+    u_long on = 1;
+    ioctlsocket(s, FIONBIO, &on);
+  }
+  ~JavaPipe() override { closesocket(socket); }
+  vfs::VStat stat() override {
+    vfs::VStat st;
+    st.type = vfs::NodeType::kFifo;
+    return st;
+  }
+  size_t read(uint64_t, std::span<uint8_t>) override { return 0; }
+  size_t write(uint64_t, std::span<const uint8_t>) override { return 0; }
+  void truncate(uint64_t) override {}
+  bool seekable() const override { return false; }
+  intptr_t host_socket() const override { return intptr_t(socket); }
+  int64_t host_socket_wait(bool) const override { return wait; }
+  bool host_socket_nonblocking(bool on) override {
+    wait = on ? 0 : -1;
+    return true;
+  }
+};
+}  // namespace
+
+// What a native library reads and writes of a pipe that Java made (the PrintSpooler's pages): it waits as the descriptor does.
+TEST(bionic_waits_on_a_pipe_of_java) {
+  Fixture f;
+  WSADATA data;
+  CHECK_EQ(WSAStartup(MAKEWORD(2, 2), &data), 0);
+  const SOCKET listener = ::socket(AF_INET, SOCK_STREAM, 0), one = ::socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in here{};
+  here.sin_family = AF_INET;
+  here.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int length = sizeof here;
+  CHECK(!::bind(listener, reinterpret_cast<sockaddr*>(&here), length) && !::listen(listener, 1));
+  CHECK_EQ(getsockname(listener, reinterpret_cast<sockaddr*>(&here), &length), 0);
+  CHECK_EQ(::connect(one, reinterpret_cast<sockaddr*>(&here), length), 0);
+  const auto in = std::make_shared<JavaPipe>(::accept(listener, nullptr, nullptr)), out = std::make_shared<JavaPipe>(one);
+  closesocket(listener);
+  const int from = f.vfs.install(in, vfs::kO_RDONLY, "pipe:"), to = f.vfs.install(out, vfs::kO_WRONLY, "pipe:");
+  const auto read = shim<int64_t(AA_SYSV*)(int, void*, size_t)>("read");
+  const auto write = shim<int64_t(AA_SYSV*)(int, const void*, size_t)>("write");
+  const auto error = [] { return *shim<int*(AA_SYSV*)()>("__errno")(); };
+
+  char got[8] = {};
+  std::thread late([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    ::send(out->socket, "abc", 3, 0);
+  });
+  CHECK_EQ(read(from, got, sizeof got), int64_t(3));
+  CHECK_EQ(std::string(got), std::string("abc"));
+  late.join();
+  in->wait = 30000;  // SO_RCVTIMEO
+  CHECK(read(from, got, sizeof got) == -1 && error() == 11);
+  CHECK(shim<int64_t(AA_SYSV*)(int, void*, size_t, int)>("recv")(from, got, sizeof got, 0x40 /* MSG_DONTWAIT */) == -1 && error() == 11);
+  in->wait = -1;
+  const auto fcntl = shim<int(AA_SYSV*)(int, int, ...)>("fcntl");
+  CHECK_EQ(fcntl(from, 4 /* F_SETFL */, 04000 /* O_NONBLOCK */), 0);  // as a native TLS library does, which reads under a lock
+  CHECK(read(from, got, sizeof got) == -1 && error() == 11);
+  CHECK_EQ(fcntl(from, 4, 0), 0);
+  CHECK_EQ(in->wait, int64_t(-1));
+  u_long waiting = 1;  // the Windows socket still never blocks: Java waits by itself
+  CHECK(::recv(in->socket, got, sizeof got, 0) == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK);
+  CHECK(ioctlsocket(in->socket, FIONREAD, &waiting) == 0 && waiting == 0);
+
+  const std::vector<char> page(8 << 20, 'p');
+  size_t taken = 0;
+  std::thread reader([&] {
+    in->wait = -1;
+    std::vector<char> part(1 << 16);
+    while (taken < page.size()) {
+      const int64_t n = read(from, part.data(), part.size());
+      if (n <= 0) break;
+      taken += size_t(n);
+    }
+  });
+  CHECK_EQ(write(to, page.data(), page.size()), int64_t(page.size()));
+  reader.join();
+  CHECK_EQ(taken, page.size());
+  shutdown(in->socket, SD_BOTH);
+  f.vfs.close(from);
+  closesocket(std::exchange(in->socket, INVALID_SOCKET));
+  int64_t last = 0;
+  for (int i = 0; i < 100 && last >= 0; ++i) {  // Windows hears of it after a first write
+    last = write(to, "x", 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(last == -1 && error() == 32);  // EPIPE
+  f.vfs.close(to);
+  WSACleanup();
 }
 
 namespace {

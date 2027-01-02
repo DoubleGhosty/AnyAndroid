@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -114,7 +115,45 @@ int transfer_fail(const Held& h, int e, bool sending) {
     if (e == WSAECONNRESET) return fail(lx::kECONNREFUSED);
     if (e == WSAENOTCONN && sending) return fail(89);  // EDESTADDRREQ
   }
+  if (sending && (e == WSAECONNRESET || e == WSAECONNABORTED || e == WSAESHUTDOWN) && h.file->stat().type == vfs::NodeType::kFifo) {
+    return fail(lx::kEPIPE);  // a pipe nobody reads any more
+  }
   return fail(linux_errno(e, sending));
+}
+
+// A Winsock call on the socket of a descriptor. One that Java made never blocks for Windows, whatever its descriptor does:
+// the wait is then here.
+template <typename Call>
+auto transfer(const Held& h, int flags, bool sending, Call call) {
+  using Clock = std::chrono::steady_clock;
+  const int64_t limit = (flags & lx::kMsgDontwait) ? 0 : h.file->host_socket_wait(sending);
+  const Clock::time_point end = Clock::now() + std::chrono::microseconds(std::max<int64_t>(limit, 0));
+  for (;;) {
+    const auto r = call();
+    if (r != decltype(r)(SOCKET_ERROR) || limit == 0 || WSAGetLastError() != WSAEWOULDBLOCK) return r;
+    int wait = -1;
+    if (limit > 0) {
+      wait = int(std::chrono::ceil<std::chrono::milliseconds>(end - Clock::now()).count());
+      if (wait <= 0) {
+        WSASetLastError(WSAEWOULDBLOCK);
+        return r;
+      }
+    }
+    WSAPOLLFD p{h.s, SHORT(sending ? POLLWRNORM : POLLRDNORM), 0};
+    WSAPoll(&p, 1, wait);
+  }
+}
+
+// send(2): a call that may wait ends once everything is sent.
+int64_t send_bytes(const Held& h, const void* buf, size_t n, int flags, int windows_flags) {
+  const bool waits = !(flags & lx::kMsgDontwait) && h.file->host_socket_wait(true) != 0;
+  size_t done = 0;
+  do {
+    const int r = transfer(h, flags, true, [&] { return ::send(h.s, static_cast<const char*>(buf) + done, int(n - done), windows_flags); });
+    if (r == SOCKET_ERROR) return done ? int64_t(done) : transfer_fail(h, WSAGetLastError(), true);
+    done += size_t(r);
+  } while (waits && done < n);
+  return int64_t(done);
 }
 
 int install(std::shared_ptr<Socket> sock, int flags) {
@@ -264,7 +303,7 @@ int AA_SYSV bi_accept4(int fd, void* addr, uint32_t* len, int flags) {
   if (!hold(fd, h)) return -1;
   sockaddr_storage ss{};
   int n = sizeof ss;
-  SOCKET c = ::accept(h.s, reinterpret_cast<sockaddr*>(&ss), &n);
+  SOCKET c = transfer(h, 0, false, [&] { return ::accept(h.s, reinterpret_cast<sockaddr*>(&ss), &n); });
   if (c == INVALID_SOCKET) return wsa_fail();
   // A socket accepted from a non-blocking one is non-blocking on Windows, not on Linux.
   u_long off = 0;
@@ -275,12 +314,12 @@ int AA_SYSV bi_accept4(int fd, void* addr, uint32_t* len, int flags) {
 }
 int AA_SYSV bi_accept(int fd, void* addr, uint32_t* len) { return bi_accept4(fd, addr, len, 0); }
 
-// MSG_DONTWAIT on a blocking socket: non-blocking for this call.
+// MSG_DONTWAIT on a blocking socket: non-blocking for this call. One of Java's always is.
 struct DontWait {
   SOCKET s;
   bool active = false;
   DontWait(SOCKET sock, int flags, const Held& h) : s(sock) {
-    if ((flags & lx::kMsgDontwait) && !(h.ours && h.ours->nonblocking)) {
+    if ((flags & lx::kMsgDontwait) && h.ours && !h.ours->nonblocking) {
       u_long on = 1;
       active = ioctlsocket(s, FIONBIO, &on) == 0;
     }
@@ -309,8 +348,10 @@ int64_t AA_SYSV bi_sendto(int fd, const void* buf, size_t n, int flags, const vo
   int sl = 0;
   if (addr && !to_win(addr, len, ss, sl)) return fail(lx::kEAFNOSUPPORT);
   if (addr) this_machine(ss);
-  int r = addr ? ::sendto(h.s, static_cast<const char*>(buf), int(n), win_flags(flags), reinterpret_cast<sockaddr*>(&ss), sl)
-               : ::send(h.s, static_cast<const char*>(buf), int(n), win_flags(flags));
+  if (!addr) return send_bytes(h, buf, n, flags, win_flags(flags));
+  const int r = transfer(h, flags, true, [&] {
+    return ::sendto(h.s, static_cast<const char*>(buf), int(n), win_flags(flags), reinterpret_cast<sockaddr*>(&ss), sl);
+  });
   return r == SOCKET_ERROR ? transfer_fail(h, WSAGetLastError(), true) : r;
 }
 int64_t AA_SYSV bi_send(int fd, const void* buf, size_t n, int flags) { return bi_sendto(fd, buf, n, flags, nullptr, 0); }
@@ -327,8 +368,10 @@ int64_t AA_SYSV bi_recvfrom(int fd, void* buf, size_t n, int flags, void* addr, 
   DontWait dw(h.s, flags, h);
   sockaddr_storage ss{};
   int sl = sizeof ss;
-  int r = ::recvfrom(h.s, static_cast<char*>(buf), int(n), win_flags(flags), addr ? reinterpret_cast<sockaddr*>(&ss) : nullptr,
-                     addr ? &sl : nullptr);
+  const int r = transfer(h, flags, false, [&] {
+    return ::recvfrom(h.s, static_cast<char*>(buf), int(n), win_flags(flags), addr ? reinterpret_cast<sockaddr*>(&ss) : nullptr,
+                      addr ? &sl : nullptr);
+  });
   if (r == SOCKET_ERROR) {
     int e = WSAGetLastError();
     if (e == WSAEMSGSIZE) return int64_t(n);  // a datagram cut to the buffer, as Linux returns it
@@ -403,8 +446,10 @@ int64_t AA_SYSV bi_sendmsg(int fd, const Msghdr* m, int flags) {
   if (m->name && !to_win(m->name, m->namelen, ss, sl)) return fail(lx::kEAFNOSUPPORT);
   if (m->name) this_machine(ss);
   DWORD sent = 0;
-  if (WSASendTo(h.s, b.data(), DWORD(b.size()), &sent, DWORD(win_flags(flags)), m->name ? reinterpret_cast<sockaddr*>(&ss) : nullptr,
-                sl, nullptr, nullptr) == SOCKET_ERROR) {
+  if (transfer(h, flags, true, [&] {
+        return WSASendTo(h.s, b.data(), DWORD(b.size()), &sent, DWORD(win_flags(flags)),
+                         m->name ? reinterpret_cast<sockaddr*>(&ss) : nullptr, sl, nullptr, nullptr);
+      }) == SOCKET_ERROR) {
     return transfer_fail(h, WSAGetLastError(), true);
   }
   return int64_t(sent);
@@ -452,8 +497,10 @@ int64_t AA_SYSV bi_recvmsg(int fd, Msghdr* m, int flags) {
   int sl = sizeof ss;
   DWORD got = 0, wflags = DWORD(win_flags(flags));
   m->flags = 0;
-  if (WSARecvFrom(h.s, b.data(), DWORD(b.size()), &got, &wflags, m->name ? reinterpret_cast<sockaddr*>(&ss) : nullptr,
-                  m->name ? &sl : nullptr, nullptr, nullptr) == SOCKET_ERROR) {
+  if (transfer(h, flags, false, [&] {
+        return WSARecvFrom(h.s, b.data(), DWORD(b.size()), &got, &wflags, m->name ? reinterpret_cast<sockaddr*>(&ss) : nullptr,
+                           m->name ? &sl : nullptr, nullptr, nullptr);
+      }) == SOCKET_ERROR) {
     int e = WSAGetLastError();
     if (e != WSAEMSGSIZE) return transfer_fail(h, e, false);
     m->flags |= kMsgTrunc;
@@ -1922,6 +1969,7 @@ void socket_status_flags(int fd, int flags) {
     return;
   }
   u_long on = (flags & kONonblock) ? 1 : 0;
+  if (h.file->host_socket_nonblocking(on != 0)) return;  // one that Java made
   ioctlsocket(h.s, FIONBIO, &on);
   if (h.ours) h.ours->nonblocking = on != 0;
 }
@@ -1950,7 +1998,7 @@ int64_t socket_read(int fd, void* buf, size_t n) {
     }
   }
   if (is_unix_fd(fd)) return bi_recv(fd, buf, n, 0);  // records and datagrams whole
-  int r = ::recv(h.s, static_cast<char*>(buf), int(n), 0);
+  const int r = transfer(h, 0, false, [&] { return ::recv(h.s, static_cast<char*>(buf), int(n), 0); });
   return r == SOCKET_ERROR ? transfer_fail(h, WSAGetLastError(), false) : r;
 }
 int64_t socket_write(int fd, const void* buf, size_t n) {
@@ -1968,8 +2016,7 @@ int64_t socket_write(int fd, const void* buf, size_t n) {
     }
   }
   if (is_unix_fd(fd)) return bi_send(fd, buf, n, 0);
-  int r = ::send(h.s, static_cast<const char*>(buf), int(n), 0);
-  return r == SOCKET_ERROR ? transfer_fail(h, WSAGetLastError(), true) : r;
+  return send_bytes(h, buf, n, 0, 0);
 }
 
 // readv and writev of a socket: one message, -2 when `fd` is no socket (or a counter).
