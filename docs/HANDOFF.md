@@ -247,7 +247,9 @@ Pièges connus :
 - **Interfaces COM absentes de l'en-tête de MinGW** : ne jamais les déclarer dans un espace de noms anonyme. GCC n'y voit aucune
   classe qui les implémente et supprime leurs appels, souvent sans avertissement.
 - **Aucun test ne touche au presse-papiers de l'utilisateur** : station de fenêtres Windows à part (`test_clipboard.cpp`) ou étape
-  `copy` d'un script. Un essai de la vraie fenêtre se fait de la même façon, sans gêner l'utilisateur.
+  `copy`, `copy-file`, `copy-image` d'un script. Un essai de la vraie fenêtre se fait de la même façon, sans gêner l'utilisateur.
+- **Glisser-déposer** : `drag X1 Y1 X2 Y2 [MS]` et `drop-file X Y FICHIER` dans un script. `DoDragDrop` de Windows ne rend jamais la
+  main sur une station de fenêtres à part (`GetCursorPos` y échoue) : un test appelle l'`IDropTarget` lui-même.
 - **Clavier du PC** : avec `--window`, la disposition de Windows ; sans fenêtre, aucun, ou celui de `AA_HOST_KEYBOARD=<fichier.kcm>`
   (exemples dans `tests/e2e/data/keyboards`). Dans un script, `keys KEYCODE_2` est la touche 2 ; `keys 2` est le code 2.
 - **`aa.launcher`** (les `…FromProbe` de `ProcessLauncher`) ne répond qu'à un lancement avec `--probe` : toute
@@ -348,7 +350,7 @@ test automatique.
 | OpenGL ES (ADR-014) | EGL10, EGL14, GLES 2.0 et 3.0, `GLUtils`, `SurfaceView` ; `libEGL`, `libGLESv2`, `ANativeWindow` natifs | e2e `process-gl-triangle`, `-texture`, `-egl14`, `-native`, `-native-arm64` |
 | `NativeActivity` | application sans code Java : fenêtre, `AInputQueue`, `ALooper_pollOnce`, `AAssetManager`, `AConfiguration`, état gardé à la rotation | e2e `process-native-activity`, `-arm64` |
 | Affichage | matrices des couches (`SurfaceView.setFixedSize`), activité visible sous une activité translucide, région transparente, images dans l'ordre, couches et images d'une fenêtre fermée rendues | e2e `process-permission-dialog`, `process-gl-*`, `process-nav-layers` |
-| Windows | fenêtre, souris, clavier, presse-papiers, notifications affichées | e2e `process-input`, `process-mouse`, `process-webview-mouse`, `process-keyboard`, `process-clipboard`, `process-clipboard-pc`, `process-deskclock-windows-notification` |
+| Windows | fenêtre, souris, clavier, presse-papiers (texte, images, fichiers), glisser-déposer, notifications affichées | e2e `process-input`, `process-mouse`, `process-webview-mouse`, `process-keyboard`, `process-clipboard`, `process-clipboard-pc`, `process-clipboard-files`, `process-clipboard-uri`, `process-drag`, `process-drag-between`, `process-deskclock-windows-notification` |
 
 ### 8.2 État exact des tests
 

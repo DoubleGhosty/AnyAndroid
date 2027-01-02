@@ -481,8 +481,31 @@ de Windows à elle, ni l'inverse. `ClipboardService` fait maintenant comme celui
 
 Preuves : tests unitaires `clipboard_html_format` et `clipboard_of_windows_is_that_of_the_device` ; e2e `process-clipboard-pc`, trois
 passages, et `process-clipboard` inchangé. À la main, la vraie fenêtre dans une station de fenêtres séparée : Ctrl+C lu dans Windows,
-texte de Windows collé, texte copié pendant que la fenêtre n'a pas le clavier invisible jusqu'à son retour. Restent : images et
-fichiers, glisser-déposer.
+texte de Windows collé, texte copié pendant que la fenêtre n'a pas le clavier invisible jusqu'à son retour.
+
+**Images et fichiers copiés** (2 janvier). Entre applications, une adresse `content://` passait sans la permission de la lire : une
+image copiée dans l'une ne se collait pas dans une autre. Comme `ClipboardService` d'Android 17 (`checkDataOwner`,
+`addActiveOwnerLocked`, `revokeUris`), seul celui qui peut donner l'adresse la copie, et celui qui lit le presse-papiers peut la lire
+tant qu'elle y est. Avec Windows, sans texte : les fichiers copiés dans l'Explorateur, ou l'image d'un autre programme (« PNG », sinon
+CF_DIB ou CF_DIBV5), sont des adresses de `HostFiles`, un fournisseur en lecture seule du shell. L'application en sait le nom, la
+taille et le type, jamais le chemin sur le PC. Une image copiée par une application va sur le presse-papiers de Windows.
+Preuves : e2e `process-clipboard-uri` et `process-clipboard-files`, tests unitaires `clipboard_*`, trois passages chacun. Restent : un
+fichier autre qu'une image copié par une application, qui ne va pas à Windows ; les fichiers virtuels (pièces jointes d'Outlook).
+
+**Le glisser-déposer** (2 janvier). `View.startDragAndDrop` rendait `false`. `DragDrop` suit `DragDropController`, `DragState` et
+`DragAndDropPermissionsHandler` d'Android 17 : le geste est retiré à la vue qui commence le glissement, les fenêtres qui peuvent
+recevoir l'apprennent, l'ombre suit le doigt ou la souris et revient à sa place si personne ne prend, et celui qui reçoit obtient la
+permission de lire ce qui est donné. Un fichier, une image ou un texte glissé d'un autre programme de Windows sur la fenêtre (OLE) est
+un glissement du shell.
+Preuves, trois passages : e2e `process-drag` (d'une vue à l'autre, dans un champ de texte, depuis le PC) et `process-drag-between` (un
+fichier privé de Contacts glissé dans une autre application, lisible le temps de la permission et lui seul) ; test unitaire de
+l'`IDropTarget` avec un vrai `IDataObject`.
+**Non essayé** : un vrai glissement depuis l'Explorateur, que Windows ne permet pas sur un bureau privé et que le propriétaire doit
+faire à la main. Non fait : glisser d'une application vers Windows, ou d'une fenêtre d'AnyAndroid à une autre.
+
+**Les types de fichiers** (2 janvier). `RuntimeInit.preForkInit` n'était appelé nulle part : `MimeTypeMap` et `URLConnection` n'avaient
+que la petite table de libcore, et un `.png` donnait `application/octet-stream` dans toutes les applications. Il l'est maintenant avant
+tout `main`, comme par zygote (e2e `process-region`, `process-region-default`).
 
 **Son : `AudioTrack` et la sortie audio** (10 décembre). Un mélangeur comme le `MixerThread`
 d'AudioFlinger (`framework-bridge/audio_flinger.cpp`) : une sortie principale 48 kHz stéréo,

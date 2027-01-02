@@ -255,7 +255,10 @@ par une liaison, importance réelle des processus (`getUidProcessState` et `UidO
 
 **Intégration Windows.**
 - Presse-papiers : service `clipboard` fait le 22 décembre (e2e `process-clipboard`), partagé avec Windows (texte et HTML) depuis le
-  1er janvier (`process-clipboard-pc`). Restent les images, les fichiers et le glisser-déposer. *M*.
+  1er janvier (`process-clipboard-pc`), images et fichiers depuis le 2 janvier (`process-clipboard-files`, `process-clipboard-uri`).
+  Reste un fichier autre qu'une image copié par une application, à donner à Windows. *S*.
+- Glisser-déposer : entre vues, entre applications et depuis Windows depuis le 2 janvier (`process-drag`, `process-drag-between`).
+  *Utilisateur* : glisser un fichier de l'Explorateur sur la fenêtre. *S*. Reste glisser d'une application vers Windows. *M*.
 - Clavier : celui du PC est un clavier physique d'Android depuis le 1er janvier (raccourcis, touches tenues, accents morts ;
   e2e `process-keyboard`).
 - Souris : clic droit, survol, molette, pincement et plusieurs doigts faits le 2 janvier (e2e `process-mouse`,
