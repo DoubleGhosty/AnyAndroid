@@ -19,7 +19,7 @@ qu'il doit accepter, ou une décision qui lui revient.
 | G2 libcore AOSP | 100 % | fait (0 native manquante) |
 | G3 framework.jar, application AOSP | 100 % | fait (DeskClock, Calendar, Settings…) |
 | G4 Couche native ELF | 95 % | le reste de `libandroid` et de `libmediandk`, un vrai `dlclose`, un espace de noms par chargeur de classes |
-| G5 microG puis GApps | 75 % | critère de l'ADR-002 rempli le 28 décembre (**notification FCM reçue**) ; restent la solidité (Gemini, Maps et YouTube avec un compte, mises à jour et désinstallation), les services incomplets, les écarts entre processus |
+| G5 microG puis GApps | 76 % | critère de l'ADR-002 rempli le 28 décembre (**notification FCM reçue**) ; restent la solidité (Gemini, Maps et YouTube avec un compte, mises à jour et désinstallation), les services incomplets, les écarts entre processus |
 | **Total pondéré** | **≈ 93 %** | |
 
 Le but (README, STATUS) : un APK s'ouvre comme un programme Windows ordinaire, dans sa fenêtre,
@@ -142,7 +142,7 @@ périmètre.
 **Performance de la traduction** : de l'ordre de ×2 à ×5 (ADR-013). Rien n'a été mesuré ni
 optimisé. *Effort* : L.
 
-### 2.2 G5 : services Google (66 %)
+### 2.2 G5 : services Google (76 %)
 
 **Le Play Store installe des applications.**
 - *État* : connecté à un compte le 22 décembre, à la main (M3 de l'ADR-012). Le 27 décembre, avec le
@@ -216,11 +216,10 @@ Heure et fuseau : seulement ceux de Windows. `blob_store` absent. *Effort* : M.
 
 ### 2.3 Hors des étapes, mais nécessaire à l'objectif
 
-**Créer un PDF, imprimer.** Lire et modifier un PDF marche depuis le 2 janvier (`PdfRenderer`, `PdfEditor`). `PdfDocument`, « exporter
+**Créer un PDF.** Lire et modifier un PDF marche depuis le 2 janvier (`PdfRenderer`, `PdfEditor`), imprimer aussi. `PdfDocument`, « exporter
 en PDF », lève `UnsatisfiedLinkError`. *Comment* : reprendre `src/pdf` de Skia à l'étiquette du dépôt (48 fichiers, 450 Ko, même
-licence) ; `SkPicture` enregistre déjà chaque page. Impression : le service `print` d'AOSP (`UserState`, `RemotePrintSpooler`,
-`RemotePrintService`), le vrai `PrintSpooler` de l'image pour l'écran et l'aperçu, et une application système qui annonce les
-imprimantes de Windows. *Effort* : S pour `PdfDocument`, L pour l'impression. *Utilisateur* : accepter l'ajout de ces sources de Skia.
+licence) ; `SkPicture` enregistre déjà chaque page. Une application qui imprime ce qu'elle dessine elle-même (`PrintedPdfDocument`) en a
+besoin aussi : les photos, et « Print » dans la feuille de partage (`com.android.bips`, essayé le 2 janvier). *Effort* : S. *Utilisateur* : accepter l'ajout de ces sources de Skia, et imprimer un courriel depuis Gmail.
 
 **OpenGL ES, EGL, Vulkan.** Depuis le 23 décembre, GLES tourne sur l'OpenGL du pilote
 ([ADR-014](adr/ADR-014-opengl-es.md)) : EGL10, EGL14, EGL15, EGLExt, GLES 1.x à 3.0, `GLUtils`, `SurfaceView` (e2e
@@ -245,6 +244,16 @@ VP8, VP9, AV1, HEVC, MPEG-4 et H.263 sont décodés depuis le 28 décembre par l
 côté l'assembleur de libvpx (nasm : toutes les fonctions rapides de VP8, la prédiction interne et les copies de VP9 en
 8 bits), la sortie P010 et les métadonnées HDR. *Effort* : S pour nasm, M pour P010 et HDR. *Utilisateur* : accepter
 nasm comme outil de construction.
+
+**Partager et ouvrir avec.** La feuille de partage de l'image marche depuis le 2 janvier (e2e `process-share*`). Restent : « Ouvrir
+avec » (`ResolveIntentHelper.chooseBestActivity`, la `ResolverActivity` du paquet `android`, dont `PackageService` ne lit pas les
+activités, les choix retenus et la vérification des domaines pour les liens web), *M* ; partager vers les applications de Windows,
+*M* ; les contacts suggérés (`ShortcutManager` rend une liste vide), *S* ; dire qu'un composant a changé (`ACTION_PACKAGE_CHANGED`), *S*.
+
+**Reconnaître la parole.** Fait le 2 janvier sur les reconnaisseurs de Windows (`com.anyandroid.stt`), jamais avec un vrai micro.
+Restent : sessions segmentées, mots favorisés et détection de la langue si une application les demande (*M*) ; passer par le Binder
+reçu dans les services de l'hôte qui reconnaissent un processus à `getCallingPid()` dans un appel `oneway` (`finishReceiver`…), puis
+mettre ce pid à 0 dans le premier processus aussi (`process_ipc.cpp`, *M*). *Utilisateur* : dicter dans une vraie application. *S*.
 
 **Microphone.** Essayer le vrai micro du PC (à la main, avec le propriétaire), puis une application d'appel ou un
 dictaphone. Effets de capture, historique partagé, direction du micro. *Effort* : S pour l'essai, M pour le reste.

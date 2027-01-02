@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j6                               # 330 suites, environ 25 min ; rien d'autre sur la machine
+ctest -j6                               # 343 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -247,7 +247,32 @@ Pièges connus :
 - **Aucun test ne prend les vraies voix.** `AA_HOST_VOICES` vaut `none` pour `unit` et par défaut dans les e2e, ou des voix
   `LANGUE:NOM[@MS]` séparées par des espaces (`host_voices.h`). **Absent, c'est Windows** : le mettre dans tout lancement à la main.
   Un e2e qui fait parler prend `--audio-summary`, que les processus enfants reçoivent aussi. Seul `tools/dev/try-voices.sh` les prend.
-- **Applications système de l'hôte** : `com.anyandroid.tts` (`apps/speech`), montée en `/vendor/app`, a l'uid réservé 19990.
+- **Aucun test n'imprime sur une vraie imprimante.** `AA_HOST_PRINTERS` vaut `none` pour `unit` et par défaut dans les e2e, ou des
+  imprimantes simulées `NOM[:gray]` séparées par des espaces, qui disent sur la sortie ce qu'elles reçoivent (`host_printers.h`).
+  **Absent, c'est Windows** : le mettre dans tout lancement à la main. `windows:NOM|FICHIER` n'en laisse voir qu'une, et donne un
+  fichier de sortie à un pilote qui en écrit un (`windows:Microsoft Print to PDF|C:/…/essai.pdf`, la voie d'essai du vrai pilote).
+  Choisie sans ce fichier, « Microsoft Print to PDF » ouvre le dialogue « Enregistrer » de Windows. `tools/dev/try-printers.sh` lit
+  les noms et n'imprime que sur elle.
+- **Applications système de l'hôte** (`apps/host_app.cmake`, `kHostApps`, `HostApps.java`), montées en `/vendor/app`, uid réservés :
+  `com.anyandroid.tts` (`apps/speech`) 19990, `com.anyandroid.print` (`apps/print`) 19991, `com.anyandroid.stt` (`apps/recognition`)
+  19992.
+- **Aucun test ne se sert des vrais reconnaisseurs.** `AA_HOST_RECOGNIZERS` vaut `none` pour `unit` et par défaut dans les e2e, ou des
+  reconnaisseurs `LANGUE:PHRASE[|AUTRE...]` séparés par des virgules (`host_recognizers.h`) ; phrase vide : rien de compris ; `!` : en
+  panne. **Absent, c'est Windows** : le mettre dans tout lancement à la main. Seul `tools/dev/try-recognition.sh` s'en sert, sans micro
+  ni haut-parleur.
+- **`getCallingPid()` vaut 0 dans un appel `oneway` reçu par une application**, comme sur Android. Les services de l'hôte voient encore
+  l'émetteur : un nouveau service ne doit pas compter dessus. `RecognitionService` appelle `onStartListening` avant de vérifier la
+  permission de l'appelant : n'y rien ouvrir.
+- **Une application d'essai ne dit que ce qu'`apkgen` sait écrire.** Le framework lit les attributs du manifeste par leur numéro
+  (`kAndroidAttrs`, `axml.cpp`) ; depuis le 2 janvier un attribut `android:` inconnu arrête la construction au lieu d'être perdu.
+  Le numéro se lit dans le jar : `jarapi.py … fields 'android.R$attr'`.
+- **Qui voit qui** : `PackageService.uidSees`, qui compte aussi ce qu'une activité lancée pour un résultat ou un droit sur un Uri rend
+  visible (`grantImplicitAccess`, perdu au redémarrage). Un service qui nomme un paquet à une application doit le demander.
+- **Une socket de Java ne bloque jamais côté Windows** ; c'est le descripteur qui attend (`OpenFile::host_socket_wait`). Une
+  bibliothèque native qui pose `O_NONBLOCK` doit le dire au descripteur (`host_socket_nonblocking`) : oublié, la bibliothèque TLS de
+  GmsCore attendait en tenant son verrou et la connexion des messages poussés n'aboutissait plus (e2e `net-gmscore-fcm`).
+- **Où toucher dans une application de l'image** : `--probe aa.host.ViewsProbe` écrit ses vues, leur place et leur texte, huit
+  secondes après son passage au premier plan.
 - **Interfaces COM absentes de l'en-tête de MinGW** : ne jamais les déclarer dans un espace de noms anonyme. GCC n'y voit aucune
   classe qui les implémente et supprime leurs appels, souvent sans avertissement.
 - **Aucun test ne touche au presse-papiers de l'utilisateur** : station de fenêtres Windows à part (`test_clipboard.cpp`) ou étape
@@ -372,10 +397,10 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **330 suites** en configuration complète (322 e2e) et **618 tests unitaires**. La CI
+- `main` compte **343 suites** en configuration complète (335 e2e) et **629 tests unitaires**. La CI
   Windows en voit **34** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
   Quand un test y plante, son étape « Crash » (`tools/ci-crash.sh`) nomme les fonctions de la pile.
-- **Dernière campagne** (`ctest -j6`) : 330 sur 330 le 2 janvier 2027, 1399,91 s. Avant : 327 sur 327 le même jour, 1400,09 s. Avant : 326 sur 326 le même jour, 1555,49 s. Avant : 321 sur 323 le même jour, 1502,75 s (deux références de test, corrigées et rejouées : la liste des services de `e2e-host-probe`, et le port de `DnsServer`, `tests/unit/network_process.h` : Windows réserve des blocs de ports par protocole, `netsh int ipv4 show excludedportrange`). Avant : 311 sur 313 le même jour, 1320,15 s (`process-job-network`, référence corrigée ; `process-gmscore-add-account-single-process`, voir plus bas). Avant : 303 sur 303 le 29 décembre, et le même jour 300 sur 300, 281 sur 281, 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
+- **Dernière campagne** (`ctest -j6`) : 341 sur 343 le 2 janvier 2027, 1318,21 s ; les deux échecs venaient des tests : `e2e-process-shared-user`, qui supposait l'ordre des lignes de deux processus, et `e2e-gaps-gms-profile`, dont la référence donnait la taille d'un exemple que `apkgen` écrit maintenant en entier (corrigés, trois passages chacun). Avant : 340 sur 341 le même jour (1386,62 s) : `e2e-net-gmscore-fcm`, un vrai défaut, arrivé avec l'attente sur les tubes de Java (une bibliothèque native qui demandait à ne pas attendre attendait quand même ; corrigé, trois passages). Avant : 330 sur 330 le même jour, 1399,91 s. Avant : 327 sur 327 le même jour, 1400,09 s. Avant : 326 sur 326 le même jour, 1555,49 s. Avant : 321 sur 323 le même jour, 1502,75 s (deux références de test, corrigées et rejouées : la liste des services de `e2e-host-probe`, et le port de `DnsServer`, `tests/unit/network_process.h` : Windows réserve des blocs de ports par protocole, `netsh int ipv4 show excludedportrange`). Avant : 311 sur 313 le même jour, 1320,15 s (`process-job-network`, référence corrigée ; `process-gmscore-add-account-single-process`, voir plus bas). Avant : 303 sur 303 le 29 décembre, et le même jour 300 sur 300, 281 sur 281, 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
   références : `host-services`, `host-platform` s'il y est sondé, et `host-probe`, qui les liste tous.
 - `net-gmscore-fcm` (vrai serveur de Google) échoue parfois : 2 fois sur 17 le 28 décembre, « No service » au lieu de
   « Server: Connected ». Dans l'échec dont la trace est gardée, le processus principal de GmsCore plante quatre fois, une
@@ -566,7 +591,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 
 ### 8.6 Relevé antérieur (octobre à mi-décembre) et étiquettes
 
-Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x115D**.
+Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x115E**.
 
 - G0-G2 : runtime Dalvik complet, threads, GC, JNI, libcore d'AOSP réelle, VFS, images.
 - G3/J0-J2 : DEX d'hôte (javac + D8), `ServiceManager` local, vrais `PathClassLoader`.
@@ -645,7 +670,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 UnixNativeDispatcher), 0x112D interpolateurs natifs de HWUI (`NativeInterpolatorFactory`), 0x112E
 ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`, 0x1130 connexions SQLite, 0x1131 instructions SQLite, 0x1132
 `CursorWindow`, 0x1133 `VelocityTracker`, 0x1134 `MediaPlayer`, 0x1135 analyseurs Expat (`ExpatParser`), 0x1136 jeux d'attributs Expat. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
-(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL, 0x1141 `BitmapRegionDecoder`, 0x1142 `SurfaceTexture`, 0x1143 `AnimatedImageDrawable`, 0x1144 `Movie`, 0x1145 `Picture`, 0x1146 `PathIterator`, 0x1147 `RenderEffect`, 0x1148 `RenderNodeAnimator`, 0x1149 axes des polices variables, 0x114A archives de `StrictJarFile`, 0x114B leurs parcours, 0x114C `HardwareBuffer`, 0x114D `EGLImage`, 0x114E `MediaMetadataRetriever`, 0x114F `ToneGenerator`, 0x1150 `ImageReader`, 0x1151 ses images, 0x1152 `ImageWriter`, 0x1153 ses images, 0x1154 `MediaMuxer`, 0x1155 `AudioRecord`, 0x1156 `MediaRecorder`, 0x1157 `CameraMetadataNative`, 0x1158 images de la caméra, 0x1159 leurs sorties, 0x115A appareils de `libcamera2ndk`. 0x115B `SensorManager` (un par paquet), 0x115C ses files d'événements. **Suivante : 0x115D.**
+(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL, 0x1141 `BitmapRegionDecoder`, 0x1142 `SurfaceTexture`, 0x1143 `AnimatedImageDrawable`, 0x1144 `Movie`, 0x1145 `Picture`, 0x1146 `PathIterator`, 0x1147 `RenderEffect`, 0x1148 `RenderNodeAnimator`, 0x1149 axes des polices variables, 0x114A archives de `StrictJarFile`, 0x114B leurs parcours, 0x114C `HardwareBuffer`, 0x114D `EGLImage`, 0x114E `MediaMetadataRetriever`, 0x114F `ToneGenerator`, 0x1150 `ImageReader`, 0x1151 ses images, 0x1152 `ImageWriter`, 0x1153 ses images, 0x1154 `MediaMuxer`, 0x1155 `AudioRecord`, 0x1156 `MediaRecorder`, 0x1157 `CameraMetadataNative`, 0x1158 images de la caméra, 0x1159 leurs sorties, 0x115A appareils de `libcamera2ndk`. 0x115B `SensorManager` (un par paquet), 0x115C ses files d'événements, 0x115D `HostPrinters.Document`. **Suivante : 0x115E.**
 
 ## 9. Prochaines étapes, dans l'ordre
 
@@ -685,7 +710,7 @@ compte. Le message FCM, critère de sortie de G5, est reçu depuis le 28 décemb
 **Décisions du propriétaire** : licence du projet, lanceur et installateur, isolation par AppContainer,
 rendu matériel des vues (`TextureView`), ARM 32 bits, téléchargement d'ANGLE.
 
-Pourcentages : G0 à G3 100 %, G4 95 %, G5 75 %, total ≈ 93 % (93,75 calculés, arrondis vers le bas). OpenGL, le média et la vitesse ne comptent dans
+Pourcentages : G0 à G3 100 %, G4 95 %, G5 76 %, total ≈ 93 % (93,95 calculés, arrondis vers le bas). OpenGL, le média et la vitesse ne comptent dans
 aucune étape.
 
 ### 9.1 Historique détaillé des étapes (jusqu'au 23 décembre)
