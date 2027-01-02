@@ -635,6 +635,7 @@ void register_framework_graphics(rt::NativeRegistry& r) {
   register_framework_text(r);
   register_framework_path(r);
   register_framework_matrix(r);
+  register_framework_pdf(r);
   register_framework_images(r);
   register_framework_effects(r);
   register_framework_canvas(r);

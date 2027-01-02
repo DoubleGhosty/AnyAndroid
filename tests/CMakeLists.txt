@@ -489,6 +489,11 @@ if(AA_LIBCORE_DIR)
       aa_e2e(host-picture CODE 0 GOLDEN host-picture.txt
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/hello-dex.apk aa.host.PictureProbe)
+      # android.graphics.pdf.PdfRenderer on the PDF engine of the image, which runs as it is, in the namespace of its module:
+      # pages drawn at several sizes, text, search, link, a form filled in, the document written and read again.
+      aa_e2e(host-pdf CODE 0 GOLDEN host-pdf.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/hello-dex.apk aa.host.PdfProbe)
       # The drawing functions the Play Store and Gmail call: Path.addPath and PathIterator, regions,
       # outlines of text, bitmaps of every Config, render effects, variable fonts, the end of a
       # RenderNodeAnimator.

@@ -26,6 +26,7 @@ add_library(aa_bridge STATIC
   framework_sensors.cpp
   framework_interpolator.cpp
   framework_matrix.cpp
+  framework_pdf.cpp
   framework_motion_event.cpp
   framework_paint.cpp
   framework_path.cpp
