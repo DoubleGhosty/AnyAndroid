@@ -18,7 +18,7 @@ mkdir -p "$out"
 unset AA_HOST_PRINTERS  # Windows' own
 run() {
   (cd "$out" && MSYS2_ARG_CONV_EXCL='*' AA_HOST_MICROPHONE=none AA_HOST_LOCATION=none AA_HOST_CAMERA=none AA_HOST_SENSORS=none \
-    AA_HOST_VOICES=none "$build/apps/cli/anyandroid.exe" exec --single-process \
+    AA_HOST_VOICES=none AA_HOST_RECOGNIZERS=none "$build/apps/cli/anyandroid.exe" exec --single-process \
     --bootclasspath "$inputs/libcore17" --system-image "$inputs/aosp17/system.img" \
     --host-dex "$build/apps/cli/anyandroid-host.dex" --data-dir "$(cygpath -m "$data")/$1" "${@:2}" \
     "$build/samples/basic-activity.apk" aa.host.ProcessLauncher com.anyandroid.samples.basic --probe aa.host.PrintersProbe)

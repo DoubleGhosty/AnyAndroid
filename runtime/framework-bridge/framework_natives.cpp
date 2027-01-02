@@ -1345,6 +1345,7 @@ void register_framework_natives(rt::NativeRegistry& r) {
   register_framework_sensors(r);
   register_framework_voices(r);
   register_framework_printers(r);
+  register_framework_recognizers(r);
   register_framework_motion_event(r);
   register_resource_natives(r);
   register_framework_sqlite(r);

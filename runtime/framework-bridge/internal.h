@@ -451,6 +451,8 @@ void register_framework_sensors(rt::NativeRegistry& r);
 void register_framework_voices(rt::NativeRegistry& r);
 // The printers of the PC, for the print service (framework_printers.cpp).
 void register_framework_printers(rt::NativeRegistry& r);
+// The recognizers of the PC, for the recognition service (framework_recognizers.cpp).
+void register_framework_recognizers(rt::NativeRegistry& r);
 // What SensorService allows `package`, of this process; from then on, it also says when the process is out of sight.
 sensors::Limits sensor_limits(rt::Runtime& rt, const std::string& package);
 // MotionEvent (framework_motion_event.cpp), registered by register_framework_natives.

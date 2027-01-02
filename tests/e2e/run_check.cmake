@@ -43,6 +43,10 @@ endif()
 if(NOT DEFINED ENV{AA_HOST_PRINTERS})
   set(ENV{AA_HOST_PRINTERS} none)
 endif()
+# Nor its recognizers (host_recognizers.h).
+if(NOT DEFINED ENV{AA_HOST_RECOGNIZERS})
+  set(ENV{AA_HOST_RECOGNIZERS} none)
+endif()
 # Programs on AOSP's real libcore (FRESH_DIR set) load the framework from the
 # system image: allow them more time, especially under a parallel ctest.
 if(DEFINED FRESH_DIR)

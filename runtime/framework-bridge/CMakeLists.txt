@@ -24,6 +24,7 @@ add_library(aa_bridge STATIC
   framework_input.cpp
   framework_packages.cpp
   framework_sensors.cpp
+  framework_recognizers.cpp
   framework_voices.cpp
   framework_printers.cpp
   framework_interpolator.cpp
@@ -150,6 +151,7 @@ add_library(aa_bridge STATIC
   host_location_windows.cpp
   host_sensors.cpp
   host_sensors_windows.cpp
+  host_recognizers.cpp
   host_recognizers_windows.cpp
   host_voices.cpp
   host_voices_windows.cpp
