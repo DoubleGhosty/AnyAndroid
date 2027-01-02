@@ -173,7 +173,7 @@ set(images_native SOURCE native-images/jni/nativeimages.c LIBS c log android jni
 aa_native_library(libnativeimages OUT images_so ABI x86_64 ${images_native})
 aa_sample(native-images DEPENDS ${images_so} EXTRA_ARGS --asset ${images_so}=lib/x86_64/libnativeimages.so)
 # native-system: the fonts and the services of libandroid, compared with what Java sees.
-set(system_native SOURCE native-system/jni/nativesystem.c LIBS c log android)
+set(system_native SOURCE native-system/jni/nativesystem.c LIBS c dl log android icu)
 aa_native_library(libnativesystem OUT system_so ABI x86_64 ${system_native})
 aa_sample(native-system DEPENDS ${system_so} EXTRA_ARGS --asset ${system_so}=lib/x86_64/libnativesystem.so)
 # native-proc: /proc and /sys as native libraries read them.

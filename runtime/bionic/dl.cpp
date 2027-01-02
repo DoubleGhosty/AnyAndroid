@@ -88,6 +88,19 @@ bool is_handle(void* h) {
   return false;
 }
 
+// Who calls: the library of the code (null: none), and whether this code is translated.
+struct Caller {
+  const elf::Library* library = nullptr;
+  bool aarch64 = false;
+};
+Caller caller_at(uintptr_t return_address) {
+  elf::Linker* l = process().linker;
+  if (!l) return {};
+  if (const elf::Library* lib = l->library_at(return_address)) return {lib, false};
+  const uintptr_t translated = aarch64_return_address();
+  return {translated ? l->library_at(translated) : nullptr, translated != 0};
+}
+
 // Reads an open file from `offset` on, up to what a library may be.
 std::vector<uint8_t> read_from(vfs::OpenFile& file, uint64_t offset) {
   constexpr uint64_t kLargest = 256u << 20;
@@ -180,7 +193,8 @@ elf::Linker::Options options_of(int flags, const ExtInfo* info) {
   return o;
 }
 
-void* dlopen_locked(const char* name, int flags, const ExtInfo* info) {
+void* dlopen_locked(const char* name, int flags, const ExtInfo* info, uintptr_t return_address) {
+  const Caller caller = caller_at(return_address);
   try {
     if (flags & ~(kRtldNow | kRtldLazy | kRtldGlobal | kRtldNoDelete | kRtldNoLoad)) {
       refuse(text("invalid flags to dlopen: %x", unsigned(flags)));
@@ -204,24 +218,13 @@ void* dlopen_locked(const char* name, int flags, const ExtInfo* info) {
     }
     elf::Linker* l = process().linker;
     if (!l) refuse(std::string("library \"") + name + "\" not found");
-    return &l->load(name, options_of(flags, info));
+    elf::Linker::Options options = options_of(flags, info);
+    if (caller.library) options.in = caller.library->space();
+    return &l->load(name, options);
   } catch (const std::exception& e) {
     set_error(std::string("dlopen failed: ") + e.what());
   }
   return nullptr;
-}
-
-// Who calls: the library of the code (null: none), and whether this code is translated.
-struct Caller {
-  const elf::Library* library = nullptr;
-  bool aarch64 = false;
-};
-Caller caller_at(uintptr_t return_address) {
-  elf::Linker* l = process().linker;
-  if (!l) return {};
-  if (const elf::Library* lib = l->library_at(return_address)) return {lib, false};
-  const uintptr_t translated = aarch64_return_address();
-  return {translated ? l->library_at(translated) : nullptr, translated != 0};
 }
 
 // A symbol of the shims. AArch64 code gets the address its imports of that name are bound to, whose calls follow the
@@ -254,16 +257,22 @@ void* dlsym_locked(void* handle, const char* name, const char* version, uintptr_
   } else {
     p = l->symbol(*static_cast<elf::Library*>(handle), name, version);
   }
+  // AArch64 code calls a function of an x86_64 library (one of the system image) as it does the shims'.
+  if (const elf::Library* from = p && caller.aarch64 && l ? l->library_at(reinterpret_cast<uintptr_t>(p)) : nullptr; from && !from->aarch64()) {
+    p = reinterpret_cast<void*>(elf::aarch64_translator()->import(reinterpret_cast<uintptr_t>(p), name));
+  }
   if (!p) set_error(std::string("undefined symbol: ") + name + (version ? std::string(", version ") + version : std::string()));
   return p;
 }
 
 // The Linker and the VFS it reads are the process's: libdl works under its lock.
 void* AA_SYSV bi_dlopen(const char* name, int flags) {
-  return under_lock([&] { return dlopen_locked(name, flags, nullptr); });
+  const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+  return under_lock([&] { return dlopen_locked(name, flags, nullptr, caller); });
 }
 void* AA_SYSV bi_android_dlopen_ext(const char* name, int flags, const ExtInfo* info) {
-  return under_lock([&] { return dlopen_locked(name, flags, info); });
+  const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+  return under_lock([&] { return dlopen_locked(name, flags, info, caller); });
 }
 void* AA_SYSV bi_dlsym(void* handle, const char* name) {
   const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));

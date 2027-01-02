@@ -4,9 +4,11 @@
 // .so's Java_ symbol on its first call. After ART at android-17.0.0_r1
 // (runtime/jni/java_vm_ext.cc: LoadNativeLibrary, FindNativeMethod; libdexfile's MangleForJni):
 // same symbol names, same JNI_OnLoad checks, same messages.
-// Simplified: one namespace for the process (ART keeps one per class loader, and looks a method up
+// Simplified: one namespace for the application's libraries (ART keeps one per class loader, and looks a method up
 // only in its loader's libraries); a DT_NEEDED is searched in the directories of the libraries
 // already loaded (the application's lib/<abi>), not among /system's libraries.
+// Some libraries of the system image run as they are, each in the namespace of its module, as linkerconfig lays them out:
+// the PDF engine of android.graphics.pdf, and ICU (libicu.so, which the NDK offers).
 
 #include <algorithm>
 #include <atomic>
@@ -43,6 +45,8 @@ namespace aa::bridge {
 namespace {
 
 std::atomic<rt::Runtime*> g_runtime{nullptr};  // of with_native_runtime
+constexpr const char* kI18n = "com.android.i18n";
+constexpr const char* kPlatform = "system";  // not a module: /system/lib64
 
 // ART's SharedLibrary: the result of a library's JNI_OnLoad, kPending on `thread` until it returns.
 struct OnLoad {
@@ -54,6 +58,8 @@ struct OnLoad {
 struct Libraries {
   std::unique_ptr<elf::Linker> linker;
   std::vector<std::string> dirs;          // where DT_NEEDED names are searched
+  std::map<std::string, elf::Namespace*> modules;  // by the name of the module
+  const elf::Library* icu = nullptr;  // libicuuc.so, once it runs
   std::map<std::string, OnLoad> on_load;  // by path; under the GIL, the entries never removed
   std::mutex on_load_lock;
   std::condition_variable on_load_done;
@@ -102,24 +108,53 @@ elf::LibraryFile library_in_zip(vfs::Vfs& v, const std::string& path) {
   return library;
 }
 
-// A library: a path of the VFS, or a DT_NEEDED name searched in the known directories.
-elf::LibraryFile open_library(const std::string& name) {
+elf::LibraryFile library_at(const std::string& path) {
   vfs::Vfs& v = libcore_vfs();
-  auto read = [&](const std::string& path) -> elf::LibraryFile {
-    try {
-      return path.find("!/") != std::string::npos ? library_in_zip(v, path) : bionic::library_file(v, path);
-    } catch (const vfs::VfsError&) {  // absent: the next directory, then "library not found"
-      return {};
-    } catch (const std::exception&) {
-      return {};
-    }
-  };
-  if (name.find('/') != std::string::npos) return read(name);
+  try {
+    return path.find("!/") != std::string::npos ? library_in_zip(v, path) : bionic::library_file(v, path);
+  } catch (const vfs::VfsError&) {  // absent: the next directory, then "library not found"
+    return {};
+  } catch (const std::exception&) {
+    return {};
+  }
+}
+
+// A library of an application: a path of the VFS, or a DT_NEEDED name searched in the known directories.
+elf::LibraryFile open_library(const std::string& name) {
+  if (name.find('/') != std::string::npos) return library_at(name);
   for (const std::string& d : libraries().dirs) {
-    elf::LibraryFile file = read(d + "/" + name);
+    elf::LibraryFile file = library_at(d + "/" + name);
     if (file.read) return file;
   }
   return {};
+}
+
+// The namespace of a module of the system image (an APEX), or that of the platform's own libraries.
+elf::Namespace& module_namespace(elf::Linker& linker, const std::string& module) {
+  elf::Namespace*& space = libraries().modules[module];
+  if (!space) {
+    std::string name = module;
+    std::replace(name.begin(), name.end(), '.', '_');
+    const std::string directory = module == kPlatform ? "/system/lib64/" : "/apex/" + module + "/lib64/";
+    space = &linker.add_namespace(name, [dir = directory](const std::string& library) {
+      return library_at(library.find('/') == std::string::npos ? dir + library : library);
+    });
+    if (module != kI18n) space->links.push_back({&module_namespace(linker, kI18n), {"libicu.so"}});
+  }
+  return *space;
+}
+
+// What ICU's module does as the zygote starts (libicu_jni): its data registered by android_icu_init, and libcore's locale.
+void start_icu(rt::Runtime& rt, const elf::Library& icu) {
+  auto* init = reinterpret_cast<void(AA_SYSV*)()>(icu.symbol("_Z16android_icu_initv"));
+  if (init) {
+    rt.run_blocking([&] {
+      elf::attach_thread();
+      init();
+    });
+  }
+  libraries().icu = &icu;
+  update_native_icu_locale(rt);
 }
 
 #ifdef AA_HAVE_ARM64
@@ -155,6 +190,11 @@ elf::Linker& linker(rt::Runtime& rt) {
 #endif
     l.linker = std::make_unique<elf::Linker>(&open_library, [](std::string_view sym) { return bionic::lookup(sym); },
                                              [](std::string_view name) { return bionic::is_system_library(name); });
+    elf::Namespace& i18n = module_namespace(*l.linker, kI18n);
+    i18n.constructed = [&rt](const elf::Library& lib) {
+      if (lib.soname() == "libicuuc.so") start_icu(rt, lib);
+    };
+    l.linker->default_namespace().links.push_back({&i18n, {"libicu.so"}});
     bionic::Process p;
     p.vfs = &libcore_vfs();
     attach_device(p);
@@ -257,7 +297,10 @@ void* find_native_method(rt::Runtime&, rt::Method* m, std::string& detail) {
   std::string long_name = short_name + "__" + mangle(params);
   Libraries& l = libraries();
   if (l.linker) {
+    // A class of the platform has its natives in the platform's libraries, an application's in its own.
+    const elf::Namespace* own = &l.linker->default_namespace();
     for (const auto& lib : l.linker->libraries()) {
+      if ((lib->space() == own) == m->owner->boot) continue;
       if (void* p = lib->symbol(short_name)) return p;
       if (void* p = lib->symbol(long_name)) return p;
     }
@@ -267,9 +310,9 @@ void* find_native_method(rt::Runtime&, rt::Method* m, std::string& detail) {
   return nullptr;
 }
 
-// The library at `path` loaded, its directory searched for its dependencies from then on; throws
-// with dlerror's message.
-elf::Library& load_library(rt::Runtime& rt, const std::string& path) {
+// The library at `path` loaded, its directory searched for its dependencies from then on, or in the namespace of
+// `module`; throws with dlerror's message.
+elf::Library& load_library(rt::Runtime& rt, const std::string& path, const std::string& module = {}) {
   static bool resolver_set = false;
   if (!resolver_set) {
     rt.set_native_method_resolver(&find_native_method);
@@ -279,12 +322,15 @@ elf::Library& load_library(rt::Runtime& rt, const std::string& path) {
   Libraries& l = libraries();
   std::string dir = dir_of(path);
   bool added_dir = false;
-  if (!dir.empty() && std::find(l.dirs.begin(), l.dirs.end(), dir) == l.dirs.end()) {
+  if (module.empty() && !dir.empty() && std::find(l.dirs.begin(), l.dirs.end(), dir) == l.dirs.end()) {
     l.dirs.push_back(dir);
     added_dir = true;
   }
   try {
-    elf::Library& lib = linker(rt).load(path);
+    elf::Linker& namespaces = linker(rt);
+    elf::Linker::Options options;
+    if (!module.empty()) options.in = &module_namespace(namespaces, module);
+    elf::Library& lib = namespaces.load(path, options);
     allow_host_addresses(true);  // its functions may return pointers to its memory
     log::debug("jni", "bibliothèque native chargée : " + path);
     return lib;
@@ -346,7 +392,43 @@ void* native_library_symbol(rt::Runtime& rt, const std::string& path, const std:
   return nullptr;
 }
 
-std::string load_native_library(rt::Runtime& rt, const std::string& path) {
+void update_native_icu_locale(rt::Runtime& rt) {
+  const elf::Library* icu = libraries().icu;
+  if (!icu) return;
+  void* set = nullptr;  // uloc_setDefault_78: the version of ICU is in its names
+  for (int version = 70; version < 120 && !set; ++version) set = icu->symbol("uloc_setDefault_" + std::to_string(version));
+  if (!set) return;
+  rt.run_blocking([&, locale = icu_default_locale()] {
+    elf::attach_thread();
+    int32_t error = 0;
+    reinterpret_cast<void(AA_SYSV*)(const char*, int32_t*)>(set)(locale.c_str(), &error);
+  });
+}
+
+void* image_symbol(rt::Runtime& rt, const std::string& library, const std::string& symbol) {
+  const std::string path = "/system/lib64/" + library;
+  const Libraries& l = libraries();
+  const auto platform = l.modules.find(kPlatform);
+  const elf::Library* lib = platform != l.modules.end() ? l.linker->find_loaded(path, platform->second) : nullptr;
+  try {
+    if (!lib && library_at(path).read) lib = &load_library(rt, path, kPlatform);
+  } catch (const std::exception& e) {
+    log::error("jni", "bibliothèque de l'image système non chargée : " + std::string(e.what()));
+  }
+  return lib ? lib->symbol(symbol) : nullptr;
+}
+
+std::string load_platform_library(rt::Runtime& rt, const std::string& name) {
+  // Those whose natives are not the bridge's, and their module.
+  static const std::map<std::string, std::string> as_they_are{{"libpdfclient.so", "com.android.mediaprovider"}};
+  const auto library = as_they_are.find(name.substr(name.rfind('/') + 1));
+  if (library == as_they_are.end()) return {};
+  const std::string path = "/apex/" + library->second + "/lib64/" + library->first;
+  if (!library_at(path).read) return {};  // no system image: as before, its natives are missing
+  return load_native_library(rt, path, library->second);
+}
+
+std::string load_native_library(rt::Runtime& rt, const std::string& path, const std::string& module) {
   Libraries& l = libraries();
   if (auto it = l.on_load.find(path); it != l.on_load.end()) {
     return on_load_succeeded(rt, it->second) ? std::string()
@@ -354,7 +436,7 @@ std::string load_native_library(rt::Runtime& rt, const std::string& path) {
   }
   elf::Library* lib = nullptr;
   try {
-    lib = &load_library(rt, path);
+    lib = &load_library(rt, path, module);
   } catch (const std::exception& e) {
     return std::string("dlopen failed: ") + e.what();
   }

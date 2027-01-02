@@ -48,6 +48,7 @@ struct LinkedGroup {
     check_scopes();
     check_versions();
     check_files();
+    check_namespaces();
   }
 
   void check_circle() const {
@@ -147,6 +148,38 @@ struct LinkedGroup {
     CHECK_EQ(opened, 4);
     CHECK_EQ(linker.libraries().size(), size_t(2));
     CHECK(linker.find_loaded("/three/" + file("counter")) == nullptr);
+  }
+
+  // A namespace has libraries of its own, whatever those of another are called, and those that another shares with it.
+  void check_namespaces() const {
+    const auto without_provider = [&](const std::string& name) { return name == file("provider") ? std::vector<uint8_t>() : read(name); };
+    elf::Linker linker(without_provider, nullptr);
+    elf::Namespace& module = linker.add_namespace("com_android_test", read);
+    std::vector<std::string> constructed;
+    module.constructed = [&](const elf::Library& lib) { constructed.push_back(lib.soname()); };
+    const elf::Library& ours = linker.load(file("counter"));
+    const elf::Library& theirs = linker.load(file("counter"), {.in = &module});
+    CHECK(&ours != &theirs && ours.space() == &linker.default_namespace() && theirs.space() == &module);
+    CHECK_EQ(call(ours, "add_one") * 10 + call(ours, "add_one"), 12);
+    CHECK_EQ(call(theirs, "add_one"), 1);
+    CHECK_EQ(linker.find_loaded(file("counter")), &ours);
+    CHECK_EQ(linker.find_loaded(file("counter"), &module), &theirs);
+
+    CHECK_EQ(refusal(linker, file("user_old")),
+             "library \"" + file("provider") + "\" not found: needed by " + file("user_old") + " in namespace (default)");
+    linker.default_namespace().links = {{&module, {file("counter")}}};  // not this one
+    CHECK(refusal(linker, file("user_old")) != "chargée");
+    linker.default_namespace().links = {{&module, {file("provider")}}};
+    CHECK_EQ(call(linker.load(file("user_old")), "user_answer"), 1);
+    CHECK(linker.find_loaded(file("provider")) == nullptr);
+    const elf::Library* provider = linker.find_loaded(file("provider"), &module);
+    CHECK(provider != nullptr);
+    CHECK_EQ(call(linker.load(file("user_new")), "user_answer"), 2);  // the same one, which is there
+    CHECK_EQ(linker.find_loaded(file("provider"), &module), provider);
+    CHECK(constructed == std::vector<std::string>({file("counter"), file("provider")}));  // once, by name or as a dependency
+    // dlsym(RTLD_DEFAULT): each in its namespace.
+    CHECK(linker.symbol(nullptr, false, true, "answer") == nullptr && linker.symbol(nullptr, false, true, "add_one") == ours.symbol("add_one"));
+    CHECK(linker.symbol(&theirs, false, true, "add_one") == theirs.symbol("add_one"));
   }
 };
 

@@ -1277,16 +1277,18 @@ uint64_t Runtime::invoke(Method* m, const uint32_t* args, uint32_t nargs) {
   if (m->jni_fn) return invoke_jni(m, args, nargs);
   if (m->access & dex::kAccNative) {
     std::string api = m->pretty();
-    if (m->owner->boot) {
-      if (unsupported_.insert(api).second) log::error("libcore", "méthode native de la plateforme non implémentée : " + api, api);
-      throw_new("Ljava/lang/UnsatisfiedLinkError;", "[AnyAndroid] méthode native de la plateforme non implémentée : " + api);
-    }
+    std::string detail;
     if (native_resolver_) {  // the loaded .so files (G4), as ART binds a native method on first call
-      std::string detail;
       if (void* fn = native_resolver_(*this, m, detail)) {
         m->jni_fn = fn;
         return invoke_jni(m, args, nargs);
       }
+    }
+    if (m->owner->boot) {
+      if (unsupported_.insert(api).second) log::error("libcore", "méthode native de la plateforme non implémentée : " + api, api);
+      throw_new("Ljava/lang/UnsatisfiedLinkError;", "[AnyAndroid] méthode native de la plateforme non implémentée : " + api);
+    }
+    if (native_resolver_) {
       if (!detail.empty()) {
         if (unsupported_.insert(api).second) log::error("bridge", detail, api);
         throw_new("Ljava/lang/UnsatisfiedLinkError;", detail);

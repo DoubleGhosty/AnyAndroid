@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstring>
 #include <iterator>
+#include <map>
 #include <set>
 #include <utility>
 
@@ -892,10 +893,10 @@ Linker::~Linker() {
   }
 }
 
-Library* Linker::find_loaded(std::string_view name) const {
+Library* Linker::find_loaded(std::string_view name, const Namespace* in) const {
   const bool path = name.find('/') != std::string_view::npos;
   for (const auto& l : libraries_) {
-    if ((path ? l->name() : l->soname()) == name) return l.get();
+    if (l->space_ == (in ? in : &default_) && (path ? l->name() : l->soname()) == name) return l.get();
   }
   return nullptr;
 }
@@ -911,6 +912,7 @@ std::vector<Library*> Linker::breadth_first(Library& root) {
   std::vector<Library*> order{&root};
   std::set<Library*> seen{&root};
   for (size_t i = 0; i < order.size(); ++i) {
+    if (order[i]->space_ != root.space_) continue;
     for (Library* d : order[i]->children_) {
       if (seen.insert(d).second) order.push_back(d);
     }
@@ -927,8 +929,10 @@ void* Linker::symbol(Library& lib, std::string_view name, const char* version) {
 
 void* Linker::symbol(const Library* caller, bool next, bool all, std::string_view name, const char* version) {
   if (next && !caller) return nullptr;
+  const Namespace* space = caller ? caller->space_ : &default_;
   bool skip = next;
   for (const auto& l : libraries_) {
+    if (l->space_ != space) continue;
     if (skip) {
       skip = l.get() != caller;
     } else if (all || l->rtld_global()) {
@@ -953,19 +957,31 @@ Library& Linker::map_all(const std::string& name, const Options& options) {
     std::string name;
     Library* needed_by;
   };
+  const Namespace* const first = options.in ? options.in : &default_;
   std::vector<Task> tasks{{name, nullptr}};
   Library* root = nullptr;
-  ReservedSpace space = options.space;
+  ReservedSpace reserved = options.space;
   for (size_t i = 0; i < tasks.size(); ++i) {
     const Task task = tasks[i];
     // By its DT_SONAME; a path is always opened, as what is there may have changed.
-    Library* lib = task.name.find('/') == std::string::npos ? find_loaded(task.name) : nullptr;
+    const bool by_name = task.name.find('/') == std::string::npos;
+    const Namespace* space = task.needed_by ? task.needed_by->space_ : first;
+    Library* lib = by_name ? find_loaded(task.name, space) : nullptr;
     if (!lib) {
-      LibraryFile file = task.needed_by || !options.open ? open_(task.name) : options.open(task.name);
+      LibraryFile file = task.needed_by || !options.open ? space->open(task.name) : options.open(task.name);
+      const auto found = [&] { return lib || !file.bytes.empty() || file.read; };
+      for (const Namespace::Link& link : space->links) {  // find_library_in_linked_namespace
+        if (!by_name || found()) break;
+        if (std::find(link.shared.begin(), link.shared.end(), task.name) == link.shared.end()) continue;
+        lib = find_loaded(task.name, link.to);
+        if (!lib) file = link.to->open(task.name);
+        if (found()) space = link.to;
+      }
       if (file.path.empty()) file.path = task.name;
       if (file.id.empty()) file.id = file.path;
-      if (task.needed_by || !options.force) {
-        const auto same = std::find_if(libraries_.begin(), libraries_.end(), [&](const auto& l) { return l->id_ == file.id; });
+      if (!lib && (task.needed_by || !options.force)) {
+        const auto same = std::find_if(libraries_.begin(), libraries_.end(),
+                                       [&](const auto& l) { return l->space_ == space && l->id_ == file.id; });
         if (same != libraries_.end()) lib = same->get();
       }
       if (!lib && file.bytes.empty() && file.read) file.bytes = file.read();
@@ -974,14 +990,16 @@ Library& Linker::map_all(const std::string& name, const Options& options) {
         if (task.needed_by && options.program && task.needed_by == root) {
           what += ": needed by main executable";
         } else if (task.needed_by) {
-          what += ": needed by " + task.needed_by->name() + " in namespace (default)";
+          what += ": needed by " + task.needed_by->name() + " in namespace " + space->name;
         }
         refuse(what);
       }
       if (!lib) {
         if (options.loaded_only) refuse("library \"" + name + "\" wasn't loaded and RTLD_NOLOAD prevented it");
-        libraries_.push_back(Library::map(file.bytes, file.path, options.recursive || !task.needed_by ? &space : nullptr));
+        libraries_.push_back(Library::map(file.bytes, file.path, options.recursive || !task.needed_by ? &reserved : nullptr));
         lib = libraries_.back().get();
+        lib->space_ = space;
+        lib->root_ = task.needed_by && task.needed_by->space_ == space ? task.needed_by->root_ : lib;
         lib->id_ = std::move(file.id);
         if (options.global || options.program) lib->rtld_global_ = true;
         if (options.program && !task.needed_by) lib->global_ = true;
@@ -1005,6 +1023,7 @@ void Linker::construct(Library& lib) {
   for (Library* d : lib.children_) construct(*d);
   lib.run_initializers();
   constructed_.push_back(&lib);
+  if (lib.space_->constructed) lib.space_->constructed(lib);
 }
 
 Library& Linker::load(const std::string& name, const Options& options) {
@@ -1012,15 +1031,20 @@ Library& Linker::load(const std::string& name, const Options& options) {
   Library* root = nullptr;
   try {
     root = &map_all(name, options);
-    std::vector<Library*> scope;
-    for (const auto& l : libraries_) {
-      if (l->global()) scope.push_back(l.get());
-    }
-    const std::vector<Library*> group = breadth_first(*root);
-    std::copy_if(group.begin(), group.end(), std::back_inserter(scope), [](const Library* l) { return !l->global(); });
-    for (Library* l : group) {
-      if (!l->unlinked_) continue;
-      l->root_ = root;
+    // Where the symbols of those loaded together are looked up: the global libraries of their namespace, then the group.
+    std::map<const Library*, std::vector<Library*>> scopes;
+    for (size_t i = before; i < libraries_.size(); ++i) {
+      Library* l = libraries_[i].get();
+      std::vector<Library*>& scope = scopes[l->root_];
+      if (scope.empty()) {
+        for (const auto& other : libraries_) {
+          if (other->global() && other->space_ == l->space_) scope.push_back(other.get());
+        }
+        const std::vector<Library*> group = breadth_first(*l->root_);
+        std::copy_if(group.begin(), group.end(), std::back_inserter(scope), [&](const Library* other) {
+          return !other->global() || other->space_ != l->space_;
+        });
+      }
       l->link(scope, host_);
       if (options.linked && (options.recursive || l == root)) options.linked(*l);
     }

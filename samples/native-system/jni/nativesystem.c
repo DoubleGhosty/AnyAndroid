@@ -13,7 +13,7 @@ extern int __android_log_print(int, const char*, const char*, ...);
 extern int snprintf(char*, size_t, const char*, ...), strcmp(const char*, const char*);
 extern void *memset(void*, int, size_t), *memcpy(void*, const void*, size_t);
 extern size_t strlen(const char*);
-extern char* strrchr(const char*, int);
+extern char *strrchr(const char*, int), *strncpy(char*, const char*, size_t);
 extern int open(const char*, int, ...), close(int), unlink(const char*), usleep(unsigned), getpid(void), gettid(void);
 extern unsigned getuid(void);
 extern long read(int, void*, size_t), write(int, const void*, size_t);
@@ -48,6 +48,11 @@ extern void *AStorageManager_new(void), AStorageManager_delete(void*);
 extern void AStorageManager_mountObb(void*, const char*, const char*, void (*)(const char*, int32_t, void*), void*);
 extern int AStorageManager_isObbMounted(void*, const char*);
 extern const char* AStorageManager_getMountedObbPath(void*, const char*);
+// ICU, as the NDK offers it from Android 12 on (libicu.so, <unicode/*.h>).
+extern int32_t u_toupper(int32_t), u_strToUpper(uint16_t*, int32_t, const uint16_t*, int32_t, const char*, int32_t*),
+    ucol_strcoll(const void*, const uint16_t*, int32_t, const uint16_t*, int32_t);
+extern void *ucol_open(const char*, int32_t*), ucol_close(void*), *dlopen(const char*, int), *dlsym(void*, const char*);
+extern const char* uloc_getDefault(void);
 extern void *AObbScanner_getObbInfo(const char*), AObbInfo_delete(void*);
 extern const char* AObbInfo_getPackageName(void*);
 extern int32_t AObbInfo_getVersion(void*);
@@ -233,5 +238,29 @@ uint8_t Java_com_anyandroid_samples_nativesystem_MainActivity_check(JNIEnv* env,
   const char* folder = FN(GetChars, 169)(env, obbs, 0);
   storage(folder);
   FN(ReleaseChars, 170)(env, obbs, folder);
+  // Unicode's tables, those of a language, and a function found by its name.
+  int32_t error = 0, other = 0;
+  static const uint16_t istanbul[] = {'i', 's', 't'}, ae[] = {0xE4}, z[] = {'z'};
+  uint16_t upper[8] = {0};
+  const int32_t length = u_strToUpper(upper, 8, istanbul, 3, "tr", &error);
+  void *swedish = ucol_open("sv", &error), *german = ucol_open("de", &error);
+  const int32_t after = ucol_strcoll(swedish, ae, 1, z, 1), before = ucol_strcoll(german, ae, 1, z, 1);
+  ucol_close(swedish);
+  ucol_close(german);
+  int32_t (*name_of)(int32_t, int, char*, int32_t, int32_t*) = dlsym(dlopen("libicu.so", 2), "u_charName");
+  char name[64] = "";
+  if (name_of) name_of(0xE9, 0, name, sizeof name, &other);
+  // Its default locale is Java's.
+  char first_locale[32] = "";
+  strncpy(first_locale, uloc_getDefault(), sizeof first_locale - 1);
+  void* locale = ((void* (*)(JNIEnv*, const char*))(*env)[6 /* FindClass */])(env, "java/util/Locale");
+  typedef void* (*GetStatic)(JNIEnv*, void*, const char*, const char*);
+  void* of_tag = FN(GetStatic, 113)(env, locale, "forLanguageTag", "(Ljava/lang/String;)Ljava/util/Locale;");
+  void* set_default = FN(GetStatic, 113)(env, locale, "setDefault", "(Ljava/util/Locale;)V");
+  jobject tag = ((jobject(*)(JNIEnv*, const char*))(*env)[167 /* NewStringUTF */])(env, "pt-BR");
+  jobject brazil = ((jobject(*)(JNIEnv*, void*, void*, ...))(*env)[114 /* CallStaticObjectMethod */])(env, locale, of_tag, tag);
+  ((void (*)(JNIEnv*, void*, void*, ...))(*env)[141 /* CallStaticVoidMethod */])(env, locale, set_default, brazil);
+  LOG("ICU : U+%04X, %d U+%04X, suédois %d, allemand %d, erreurs %d %d, %s, %s puis %s", u_toupper(0x3C9), length, upper[0], after, before, error,
+      other, name, first_locale, uloc_getDefault());
   return good;
 }

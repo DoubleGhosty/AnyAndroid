@@ -34,9 +34,10 @@
 //    finalizers and IFUNC resolvers run through the translator; their imports of host functions
 //    go through its trampolines; their code ranges are given to it (the host calling a function
 //    of theirs faults there); their TLS relocations are AArch64's, TLSDESC included.
-// Not yet: namespaces (every library is in the same one).
+//  - Namespaces (Namespace): an application's libraries, those of a module of the system image.
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -102,6 +103,8 @@ struct ReservedSpace {
   bool required = false;  // when it is too small: refuse the library rather than put it elsewhere
 };
 
+struct Namespace;
+
 class Library {
  public:
   // Maps `file` (its bytes are copied); `name` is its path, used in messages. Nothing of it can be used before link().
@@ -129,6 +132,8 @@ class Library {
   // DT_SONAME, else the name of the file.
   const std::string& soname() const { return soname_; }
   const std::vector<std::string>& needed() const { return needed_; }
+  // The namespace of the Linker that loaded it; null: none did.
+  const Namespace* space() const { return space_; }
   uintptr_t base() const { return base_; }
   uintptr_t start() const { return base_ + min_vaddr_; }  // the mapping's first address
   // Whether the library is AArch64 code (run by the translator).
@@ -193,7 +198,9 @@ class Library {
   std::vector<uint8_t> phdr_copy_;  // when no segment maps them
   std::vector<std::pair<uintptr_t, uintptr_t>> code_;  // executable ranges registered for %fs
   std::unique_ptr<Unlinked> unlinked_;                 // until link() is done
-  // The Linker's: the dependencies it loaded, the library whose dlopen loaded this one, whether construct() has seen it.
+  // The Linker's: its namespace, the dependencies it loaded, the library whose dlopen loaded this one (or the first of its
+  // namespace that one of another needed), whether construct() has seen it.
+  const Namespace* space_ = nullptr;
   std::vector<Library*> children_;
   Library* root_ = nullptr;
   bool constructed_ = false;
@@ -217,25 +224,48 @@ struct LibraryFile {
   std::string id;                              // id_of; none: the path
 };
 
-// The libraries of a process (one of bionic's linker namespaces): loads a library and its DT_NEEDED dependencies (found
-// by `open`), each once, and links them together.
+// One of bionic's linker namespaces (linker/linker_namespaces.h): its libraries see each other, whatever those of another
+// are called, and the libraries that another shares with it.
+struct Namespace {
+  using Opener = std::function<LibraryFile(const std::string& name)>;
+  std::string name;  // in messages
+  Opener open;       // finds a library by its DT_NEEDED name or path
+  struct Link {
+    const Namespace* to;
+    std::vector<std::string> shared;  // by DT_SONAME
+  };
+  std::vector<Link> links;  // searched in order, for what it does not have itself
+  std::function<void(Library&)> constructed;  // called when the constructors of one of its libraries have run
+};
+
+// The libraries of a process: loads a library and its DT_NEEDED dependencies, each once in its namespace, and links them
+// together.
 class Linker {
  public:
   // A library by its DT_NEEDED name or path.
-  using Opener = std::function<LibraryFile(const std::string& name)>;
+  using Opener = Namespace::Opener;
   // Whether a DT_NEEDED name is a library the host itself stands for (bionic's libc.so, libm.so,
   // libdl.so, liblog.so: runtime/bionic): such a dependency is not opened, its symbols are the
   // host's exports.
   using HostLibrary = std::function<bool(std::string_view name)>;
 
+  // `open`: of the default namespace, an application's.
   Linker(Opener open, ImportResolver host, HostLibrary host_library = {})
-      : open_(std::move(open)), host_(std::move(host)), host_library_(std::move(host_library)) {}
+      : default_{"(default)", std::move(open), {}, {}}, host_(std::move(host)), host_library_(std::move(host_library)) {}
   ~Linker();
+  Linker(const Linker&) = delete;
+  Linker& operator=(const Linker&) = delete;
+
+  Namespace& default_namespace() { return default_; }
+  Namespace& add_namespace(std::string name, Opener open) {
+    return namespaces_.emplace_back(Namespace{std::move(name), std::move(open), {}, {}});
+  }
 
   struct Options {
     bool global = false;       // RTLD_GLOBAL: also for the dependencies loaded with it
     bool loaded_only = false;  // RTLD_NOLOAD
     bool program = false;      // the program itself, whose symbols every library sees
+    const Namespace* in = nullptr;  // where it is searched and loaded; none: the default one
     // android_dlopen_ext's, for the library itself; `recursive`: `space` and `linked` also for those loaded with it.
     Opener open;               // in place of the Linker's
     bool force = false;        // even if its file is loaded already
@@ -252,18 +282,20 @@ class Linker {
   // dlsym(RTLD_DEFAULT), or RTLD_NEXT with `next`, for code of the library `caller` (null: of none): the libraries loaded
   // with RTLD_GLOBAL (`all`: every one, for old applications), then the group that the caller was loaded with.
   void* symbol(const Library* caller, bool next, bool all, std::string_view name, const char* version = nullptr);
-  // The library loaded under this DT_SONAME, or from this path when there is a '/' in it.
-  Library* find_loaded(std::string_view name) const;
+  // The library of the namespace (none: the default one) loaded under this DT_SONAME, or from this path when there is a '/' in it.
+  Library* find_loaded(std::string_view name, const Namespace* in = nullptr) const;
   // The library mapping `address` (dladdr), or nullptr.
   Library* library_at(uintptr_t address) const;
   const std::vector<std::unique_ptr<Library>>& libraries() const { return libraries_; }
 
  private:
+  // A library and what it needs; of what another namespace shares, not what that needs in its turn.
   static std::vector<Library*> breadth_first(Library& root);
   Library& map_all(const std::string& name, const Options& options);
   void construct(Library& lib);
 
-  Opener open_;
+  Namespace default_;
+  std::deque<Namespace> namespaces_;  // the others; they never move
   ImportResolver host_;
   HostLibrary host_library_;
   std::vector<std::unique_ptr<Library>> libraries_;  // in load order

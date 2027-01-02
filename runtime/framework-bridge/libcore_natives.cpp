@@ -136,8 +136,11 @@ FreeFunctions& free_functions() {
   return f;
 }
 
+std::string g_icu_locale;  // none yet: the device's
+
 }  // namespace
 
+std::string icu_default_locale() { return g_icu_locale.empty() ? device_locale() : g_icu_locale; }
 
 int64_t register_free_function(std::function<void(int64_t)> fn) {
   FreeFunctions& f = free_functions();
@@ -472,7 +475,8 @@ void register_system(rt::NativeRegistry& r) {
   // /system/priv-app...) is loaded by the ELF Linker on the bionic shims (G4,
   // native_libraries.cpp). The platform's own libraries (libstats_jni, libandroid_runtime...: in
   // the lib64 of a partition or of an APEX, or a bare name loaded for the boot class path) have
-  // their natives in the bridge and succeed without effect. A bare name for an application's class
+  // their natives in the bridge and succeed without effect, but for a few that run as they are
+  // (load_platform_library). A bare name for an application's class
   // loader comes from Runtime.loadLibrary0 when findLibrary found nothing: dlopen then only
   // reaches the public libraries of /system/etc/public.libraries.txt (the NDK's, which the bionic
   // shims and the bridge serve), and fails for any other ("library not found"). The result is
@@ -488,10 +492,10 @@ void register_system(rt::NativeRegistry& r) {
            if (!boot && !name.empty() && name.find('/') == std::string::npos && !public_library(name)) {
              return rt.new_string_utf8("dlopen failed: library \"" + name + "\" not found");
            }
-           if (name.find('/') == std::string::npos || platform_library(name)) return kNull;
-           std::string error = load_native_library(rt, name);
+           const bool platform = name.find('/') == std::string::npos || platform_library(name);
+           const std::string error = platform ? load_platform_library(rt, name) : load_native_library(rt, name);
            return error.empty() ? kNull : rt.new_string_utf8(error);
-         }, S::kPartial, "bibliothèques x86_64 sur les shims bionic (G4) ; un seul espace de noms");
+         }, S::kPartial, "bibliothèques x86_64 sur les shims bionic (G4) ; un seul espace de noms par application");
   r.bind(run, "freeMemory", "()J", [](Runtime& rt, NativeArgs&) -> uint64_t {
     return rt::ret_long(int64_t(rt.options().max_objects - std::min(rt.options().max_objects, rt.object_count())) * 64);
   }, S::kPartial, "estimation à partir du plafond d'objets");
@@ -697,13 +701,13 @@ void register_strings(rt::NativeRegistry& r) {
 
   // ICU4C's default locale (uloc_setDefault), which Locale.setDefault gives. The other ICU and
   // Character natives are in libcore_icu.cpp.
-  static std::string icu_locale;
   r.bind("Llibcore/icu/ICU;", "getDefaultLocale", "()Ljava/lang/String;", [](Runtime& rt, NativeArgs&) -> uint64_t {
-    return rt.new_string_utf8(icu_locale.empty() ? device_locale() : icu_locale);
+    return rt.new_string_utf8(icu_default_locale());
   });
   r.bind("Lcom/android/icu/util/LocaleNative;", "setDefaultNative", "(Ljava/lang/String;)V",
          [](Runtime& rt, NativeArgs& a) -> uint64_t {
-           icu_locale = rt.string_utf8(a.raw(0));
+           g_icu_locale = rt.string_utf8(a.raw(0));
+           update_native_icu_locale(rt);
            return 0;
          });
 }
