@@ -18,4 +18,11 @@ public class LinearLayout extends ViewGroup {
       super(width, height);
     }
   }
+
+  public static final int VERTICAL = integer();
+
+  /** Not a constant javac could copy into the host code. */
+  private static int integer() {
+    throw new RuntimeException("stub");
+  }
 }

@@ -11,6 +11,14 @@ public abstract class ViewGroup extends View {
   }
 
   public static class LayoutParams {
+    public static final int MATCH_PARENT = integer();
+    public static final int WRAP_CONTENT = integer();
+
+    /** Not a constant javac could copy into the host code. */
+    private static int integer() {
+      throw new RuntimeException("stub");
+    }
+
     public int width;
     public int height;
   }

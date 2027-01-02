@@ -123,4 +123,13 @@ public class MediaRecorder {
   public interface OnErrorListener {
     void onError(MediaRecorder mr, int what, int extra);
   }
+
+  public static final class AudioSource {
+    public static final int VOICE_RECOGNITION = integer();
+
+    /** Not a constant javac could copy into the host code. */
+    private static int integer() {
+      throw new RuntimeException("stub");
+    }
+  }
 }

@@ -33,4 +33,6 @@ public final class AudioFormat {
       throw new RuntimeException("stub");
     }
   }
+
+  public static final int CHANNEL_IN_MONO = integer();
 }

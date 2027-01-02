@@ -63,6 +63,8 @@ final class ActiveServices {
 
   /** Context.BIND_AUTO_CREATE. */
   private static final long BIND_AUTO_CREATE = 0x1;
+  /** Context.BIND_INCLUDE_CAPABILITIES: the service may do what its client may. */
+  private static final long BIND_INCLUDE_CAPABILITIES = 0x1000;
 
   /** IntentBindRecord: the binding of one intent of a service; its token is the record itself. */
   static final class IntentBindRecord extends Binder {
@@ -86,6 +88,8 @@ final class ActiveServices {
     final IntentBindRecord binding;
     final Client client;
     final long flags;
+    /** The client's. */
+    final int uid = Binder.getCallingUid();
 
     ConnectionRecord(IntentBindRecord binding, Client client, long flags) {
       this.binding = binding;
@@ -586,6 +590,7 @@ final class ActiveServices {
       ConnectionRecord c = new ConnectionRecord(b, client, flags);
       b.connections.add(c);
       client.connections.add(c);
+      if ((flags & BIND_INCLUDE_CAPABILITIES) != 0) ForegroundUids.changed();
       if (r.created && b.received) {
         after.tell(c, b.binder, false);
         if (b.connections.size() == 1 && b.doRebind) requestServiceBinding(b, true);
@@ -637,6 +642,7 @@ final class ActiveServices {
       for (ConnectionRecord c : client.connections) {
         IntentBindRecord b = c.binding;
         b.connections.remove(c);
+        if ((c.flags & BIND_INCLUDE_CAPABILITIES) != 0) ForegroundUids.changed();
         if (b.connections.isEmpty() && b.hasBound && b.service.created) {
           b.hasBound = false;
           b.doRebind = false;
@@ -737,6 +743,27 @@ final class ActiveServices {
         boolean typed = r.serviceInfo.applicationInfo.targetSdkVersion >= 30;
         if (!typed || (r.foregroundServiceType & TYPE_CAMERA) != 0) out |= ForegroundUids.CAMERA;
         if (!typed || (r.foregroundServiceType & TYPE_MICROPHONE) != 0) out |= ForegroundUids.MICROPHONE;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The uids bound to the services of `uid` with BIND_INCLUDE_CAPABILITIES, which also have what these may do
+   * (OomAdjusterImpl.computeServiceHostOomAdjLSP).
+   */
+  static java.util.Set<Integer> sharingClients(int uid) {
+    java.util.Set<Integer> out = new java.util.HashSet<>();
+    ActiveServices services = instance;
+    if (services == null) return out;
+    synchronized (services.byName) {
+      for (ServiceRecord r : services.byName.values()) {
+        if (r.serviceInfo.applicationInfo.uid != uid) continue;
+        for (IntentBindRecord b : r.bindings) {
+          for (ConnectionRecord c : b.connections) {
+            if ((c.flags & BIND_INCLUDE_CAPABILITIES) != 0 && c.uid != uid) out.add(c.uid);
+          }
+        }
       }
     }
     return out;

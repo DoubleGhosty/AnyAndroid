@@ -223,4 +223,8 @@ public final class Os {
   public static long sysconf(int name) {
     throw new RuntimeException("stub");
   }
+
+  public static int poll(StructPollfd[] fds, int timeoutMs) throws ErrnoException {
+    throw new RuntimeException("stub");
+  }
 }

@@ -615,6 +615,12 @@ public final class ActivityService extends IActivityManager.Stub {
     return settingsProvider();
   }
 
+  /** The recognizer of the setting, or null. */
+  ComponentName chosenRecognizer() {
+    settingsProvider();
+    return settingsProvider.recognizer();
+  }
+
   private synchronized ContentProviderHolder settingsProvider() {
     if (settings == null) {
       ProviderInfo info = new ProviderInfo();
@@ -631,6 +637,12 @@ public final class ActivityService extends IActivityManager.Stub {
       // As ActivityThread.installProvider: a context, the authority, then onCreate. The provider
       // of system_server runs with the system context (ContentProvider.Transport reads its user).
       provider.attachInfo(android.app.ActivityThread.currentSystemContext(), info);
+      long identity = Binder.clearCallingIdentity();
+      try {
+        provider.chooseRecognizer(packages);
+      } finally {
+        Binder.restoreCallingIdentity(identity);
+      }
       holder.provider = provider.getIContentProvider();
       holder.noReleaseNeeded = true;  // never unbound: no reference counting with this service
       settings = holder;

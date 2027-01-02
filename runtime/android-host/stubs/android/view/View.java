@@ -56,4 +56,27 @@ public class View {
   public final boolean requestFocus() {
     throw new RuntimeException("stub");
   }
+
+  public static final int VISIBLE = integer();
+
+  public static final int INVISIBLE = integer();
+
+  public static final int GONE = integer();
+
+  /** Not a constant javac could copy into the host code. */
+  private static int integer() {
+    throw new RuntimeException("stub");
+  }
+
+  public void setPadding(int left, int top, int right, int bottom) {
+    throw new RuntimeException("stub");
+  }
+
+  public void setOnClickListener(OnClickListener l) {
+    throw new RuntimeException("stub");
+  }
+
+  public interface OnClickListener {
+    void onClick(View v);
+  }
 }

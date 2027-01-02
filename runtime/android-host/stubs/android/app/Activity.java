@@ -20,4 +20,21 @@ public class Activity extends ContextWrapper {
   public String getLocalClassName() {
     return null;
   }
+
+  public static final int RESULT_CANCELED = integer();
+
+  public static final int RESULT_OK = integer();
+
+  /** Not a constant javac could copy into the host code. */
+  private static int integer() {
+    throw new RuntimeException("stub");
+  }
+
+  protected void onStop() {}
+
+  protected void onDestroy() {}
+
+  public boolean isFinishing() {
+    throw new RuntimeException("stub");
+  }
 }

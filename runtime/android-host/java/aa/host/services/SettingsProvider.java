@@ -1,7 +1,11 @@
 package aa.host.services;
 
+import android.content.ComponentName;
 import android.content.ContentProvider;
 import android.content.ContentValues;
+import android.content.Intent;
+import android.content.pm.ResolveInfo;
+import android.content.pm.ServiceInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
@@ -43,6 +47,35 @@ public final class SettingsProvider extends ContentProvider {
     String boots = tables.get("global").get("boot_count");
     tables.get("global").put("boot_count", boots == null ? "1" : String.valueOf(Integer.parseInt(boots) + 1));
     save("global");
+  }
+
+  /** Settings.Secure.VOICE_RECOGNITION_SERVICE. */
+  private static final String RECOGNIZER = "voice_recognition_service";
+
+  ComponentName recognizer() {
+    String name;
+    synchronized (tables) {
+      name = tables.get("secure").get(RECOGNIZER);
+    }
+    return name == null ? null : ComponentName.unflattenFromString(name);
+  }
+
+  /**
+   * The recognizer of applications that name none (VoiceInteractionManagerService.initForUser): the one of the setting while
+   * it exists, otherwise the first of the system.
+   */
+  void chooseRecognizer(PackageService packages) {
+    ComponentName chosen = recognizer();
+    if (chosen != null && packages.getServiceInfo(chosen, 0, 0) != null) return;
+    for (Object found : packages.queryIntentServices(new Intent("android.speech.RecognitionService"), null, 0, 0).getList()) {
+      ServiceInfo info = ((ResolveInfo) found).serviceInfo;
+      if ((info.applicationInfo.flags & 1) == 0) continue;  // FLAG_SYSTEM
+      synchronized (tables) {
+        tables.get("secure").put(RECOGNIZER, new ComponentName(info.packageName, info.name).flattenToShortString());
+        save("secure");
+      }
+      return;
+    }
   }
 
   /**

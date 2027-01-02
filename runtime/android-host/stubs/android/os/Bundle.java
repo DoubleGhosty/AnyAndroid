@@ -68,4 +68,16 @@ public final class Bundle {
   public boolean containsKey(String key) {
     throw new RuntimeException("stub");
   }
+
+  public java.util.ArrayList<String> getStringArrayList(String key) {
+    throw new RuntimeException("stub");
+  }
+
+  public void putStringArrayList(String key, java.util.ArrayList<String> value) {}
+
+  public float[] getFloatArray(String key) {
+    throw new RuntimeException("stub");
+  }
+
+  public void putFloatArray(String key, float[] value) {}
 }

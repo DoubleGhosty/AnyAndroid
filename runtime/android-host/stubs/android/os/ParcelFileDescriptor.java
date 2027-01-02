@@ -26,4 +26,8 @@ public class ParcelFileDescriptor {
       throw new RuntimeException("stub");
     }
   }
+
+  public java.io.FileDescriptor getFileDescriptor() {
+    throw new RuntimeException("stub");
+  }
 }

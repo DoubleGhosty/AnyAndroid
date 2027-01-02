@@ -141,4 +141,28 @@ public class Intent {
   public Intent setComponent(ComponentName component) {
     return this;
   }
+
+  public String getStringExtra(String name) {
+    throw new RuntimeException("stub");
+  }
+
+  public int getIntExtra(String name, int defaultValue) {
+    throw new RuntimeException("stub");
+  }
+
+  public boolean getBooleanExtra(String name, boolean defaultValue) {
+    throw new RuntimeException("stub");
+  }
+
+  public android.os.Bundle getBundleExtra(String name) {
+    throw new RuntimeException("stub");
+  }
+
+  public <T> T getParcelableExtra(String name, Class<T> clazz) {
+    throw new RuntimeException("stub");
+  }
+
+  public Intent putExtra(String name, float[] value) {
+    throw new RuntimeException("stub");
+  }
 }

@@ -32,4 +32,8 @@ public class Resources {
   public String getString(int id) {
     throw new RuntimeException("stub");
   }
+
+  public android.util.DisplayMetrics getDisplayMetrics() {
+    throw new RuntimeException("stub");
+  }
 }

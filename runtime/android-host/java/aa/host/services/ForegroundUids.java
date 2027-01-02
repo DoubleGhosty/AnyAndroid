@@ -3,8 +3,10 @@ package aa.host.services;
 import android.os.SystemClock;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.IntConsumer;
 
@@ -15,7 +17,9 @@ import java.util.function.IntConsumer;
  * gained counts at once, what is lost after five seconds: a recording goes on while the user passes to another application
  * and back.
  *
- * <p>Not done: the capabilities that come through a binding, a widget on the home screen, the instrumentation.
+ * <p>A service also has those of a client bound with BIND_INCLUDE_CAPABILITIES (the speech recognizer, of the system).
+ *
+ * <p>Not done: a widget on the home screen, the instrumentation.
  * ActivityManager still tells every process in front (UidObservers).
  */
 final class ForegroundUids {
@@ -53,7 +57,7 @@ final class ForegroundUids {
 
   /** At most IMPORTANCE_FOREGROUND_SERVICE: an activity in front or a foreground service, at once. */
   static boolean important(int uid) {
-    return top(uid) || (ActiveServices.foregroundCapabilities(uid) & FOREGROUND) != 0;
+    return (now(uid, new HashSet<>()) & FOREGROUND) != 0;
   }
 
   /** Whether the uid has an activity in front, at once (PROCESS_STATE_TOP). */
@@ -61,10 +65,19 @@ final class ForegroundUids {
     return uid % 100000 < FIRST_APPLICATION_UID || ActivityTaskService.inFront(uid);
   }
 
+  /** Without the delay. `seen`: the uids on the way here, as two services can be bound to each other. */
+  private static int now(int uid, Set<Integer> seen) {
+    if (top(uid)) return ALL;
+    int out = ActiveServices.foregroundCapabilities(uid);
+    if (!seen.add(uid)) return out;
+    for (int client : ActiveServices.sharingClients(uid)) out |= now(client, seen);
+    return out;
+  }
+
   /** The capabilities of the uid, among those above. */
   static int of(int uid) {
     if (uid % 100000 < FIRST_APPLICATION_UID) return ALL;
-    int now = ActivityTaskService.inFront(uid) ? ALL : ActiveServices.foregroundCapabilities(uid);
+    int now = now(uid, new HashSet<>());
     int before, after;
     synchronized (states) {
       State s = states.get(uid);

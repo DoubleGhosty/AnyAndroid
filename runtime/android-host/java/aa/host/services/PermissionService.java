@@ -1,13 +1,17 @@
 package aa.host.services;
 
 import aa.host.Reflect;
-import android.os.Binder;
+import android.content.AttributionSource;
+import android.content.AttributionSourceState;
 import android.content.pm.PermissionInfo;
+import android.os.Binder;
+import android.os.IBinder;
 import android.permission.IPermissionManager;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
  * The "permissionmgr" service (ADR-006 J3). Permission state is the package service's: the
@@ -310,6 +314,55 @@ public final class PermissionService extends IPermissionManager.Stub {
     int uid = Binder.getCallingUid();
     for (String p : permissions) if (holds(uid, p)) return;
     throw new SecurityException(method + " requires " + String.join(" or ", permissions));
+  }
+
+  /** AttributionSourceRegistry: the chains made by the application at their head, by their token. */
+  private final Map<IBinder, AttributionSource> attributions = new WeakHashMap<>();
+
+  /**
+   * registerAttributionSource: the caller puts its own node at the head of a chain, which it was given or which is one
+   * application. Answers the token that will prove it.
+   */
+  @Override
+  public IBinder registerAttributionSource(AttributionSourceState state) {
+    IBinder token = new Binder();
+    AttributionSource source = new AttributionSource(state).withToken(token);
+    int caller = Binder.getCallingUid();
+    if (source.getUid() != caller && !holds(caller, "android.permission.UPDATE_APP_OPS_STATS")) {
+      throw new SecurityException("Cannot register attribution source for uid:" + source.getUid() + " from uid:" + caller);
+    }
+    int owner;
+    long identity = Binder.clearCallingIdentity();
+    try {
+      owner = packages.getPackageUid(source.getPackageName(), 0, source.getUid() / 100000);
+    } finally {
+      Binder.restoreCallingIdentity(identity);
+    }
+    if (owner != source.getUid()) {
+      throw new SecurityException("Cannot register attribution source for package:" + source.getPackageName()
+          + " from uid:" + caller);
+    }
+    AttributionSource next = source.getNext();
+    if (next != null && next.getNext() != null && !isRegistered(next)) {
+      throw new SecurityException("Cannot register forged attribution source:" + source);
+    }
+    // Not with its token, which the map would then keep.
+    synchronized (attributions) {
+      attributions.put(token, source.withDefaultToken());
+    }
+    return token;
+  }
+
+  @Override
+  public boolean isRegisteredAttributionSource(AttributionSourceState state) {
+    return isRegistered(new AttributionSource(state));
+  }
+
+  private boolean isRegistered(AttributionSource source) {
+    synchronized (attributions) {
+      AttributionSource known = attributions.get(source.getToken());
+      return known != null && known.equalsExceptToken(source);
+    }
   }
 
   @Override

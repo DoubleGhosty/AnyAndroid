@@ -749,15 +749,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
    * ActivityStarter passes it to PackageManagerService.resolveIntent).
    */
   private ActivityInfo resolveActivity(Intent intent, String resolvedType) {
-    ComponentName cn = intent.getComponent();
-    if (cn != null && sPackageService != null) {
-      return sPackageService.getActivityInfo(cn, 0, 0);
-    }
-    if (sPackageService != null) {
-      android.content.pm.ResolveInfo ri = sPackageService.resolveIntent(intent, resolvedType, 0, 0);
-      if (ri != null) return ri.activityInfo;
-    }
-    return null;
+    return sPackageService == null ? null : sPackageService.activityToStart(intent, resolvedType);
   }
 
   void onActivityPaused(IBinder token) {

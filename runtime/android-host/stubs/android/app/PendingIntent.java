@@ -32,4 +32,10 @@ public final class PendingIntent {
   public interface CancelListener {
     void onCanceled(PendingIntent intent);
   }
+
+  public void send(android.content.Context context, int code, Intent intent) throws CanceledException {
+    throw new RuntimeException("stub");
+  }
+
+  public static class CanceledException extends android.util.AndroidException {}
 }

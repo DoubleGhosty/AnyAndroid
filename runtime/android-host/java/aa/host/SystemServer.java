@@ -130,6 +130,7 @@ public final class SystemServer {
     ServiceManager.addService("advanced_protection", new aa.host.services.AdvancedProtectionService(packages));
     ServiceManager.addService("domain_verification", new aa.host.services.DomainVerificationService(packages));
     ServiceManager.addService("texttospeech", new aa.host.services.TextToSpeechService(activity));
+    ServiceManager.addService("speech_recognition", new aa.host.services.SpeechRecognitionService(activity, packages, permissionService));
     aa.host.services.JobSchedulerService jobs = new aa.host.services.JobSchedulerService(packages, activity);
     ServiceManager.addService("jobscheduler", jobs);
     aa.host.services.ConnectivityService.start(connectivity, aa.host.services.JobSchedulerService.networkListener(jobs));

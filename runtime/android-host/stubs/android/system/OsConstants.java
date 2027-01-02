@@ -7,6 +7,7 @@ public final class OsConstants {
   public static final int O_CREAT = Stubs.integer();
   public static final int O_TRUNC = Stubs.integer();
   public static final int SEEK_SET = Stubs.integer();
+  public static final int POLLIN = Stubs.integer();
   public static final int F_GETFD = Stubs.integer();
   public static final int FD_CLOEXEC = Stubs.integer();
   public static final int FIONREAD = Stubs.integer();

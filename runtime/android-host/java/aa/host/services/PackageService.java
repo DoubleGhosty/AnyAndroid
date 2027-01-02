@@ -1495,6 +1495,25 @@ public final class PackageService extends IPackageManager.Stub {
     return found.isEmpty() ? null : found.get(0);
   }
 
+  /**
+   * The activity `intent` starts (ComputerEngine.resolveIntentInternal, resolveForStart): an application also starts those of
+   * a package it does not see, if they are exported.
+   */
+  ActivityInfo activityToStart(Intent intent, String resolvedType) {
+    int caller = android.os.Binder.getCallingUid();
+    long identity = android.os.Binder.clearCallingIdentity();
+    try {
+      if (intent.getComponent() != null) return getActivityInfo(intent.getComponent(), 0, 0);
+      for (ResolveInfo ri : activitiesFor(intent, resolvedType, 0, 0)) {
+        ActivityInfo a = ri.activityInfo;
+        if (a.exported || ours(a.packageName) || a.applicationInfo.uid == caller || caller % 100000 < 10000) return a;
+      }
+      return null;
+    } finally {
+      android.os.Binder.restoreCallingIdentity(identity);
+    }
+  }
+
   @Override
   public ParceledListSlice queryIntentActivities(Intent intent, String resolvedType, long flags, int userId) {
     return new ParceledListSlice<>(activitiesFor(intent, resolvedType, flags, userId));

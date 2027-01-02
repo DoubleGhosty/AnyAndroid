@@ -18,6 +18,10 @@ public interface IPermissionManager extends IInterface {
 
   int checkUidPermission(int uid, String permissionName, int deviceId) throws RemoteException;
 
+  IBinder registerAttributionSource(android.content.AttributionSourceState source);
+
+  boolean isRegisteredAttributionSource(android.content.AttributionSourceState source);
+
   abstract class Stub extends Binder implements IPermissionManager {
     public Stub(PermissionEnforcer enforcer) {}
 
