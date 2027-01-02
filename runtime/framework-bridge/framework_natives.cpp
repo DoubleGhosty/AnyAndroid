@@ -646,7 +646,8 @@ int32_t app_uid() { return libcore_config().uid; }
 // thread's own identity outside a transaction). clearCallingIdentity sets the thread's identity
 // to that code's own uid until restoreCallingIdentity, for the frames of that transaction only:
 // a boundary crossed later (above the depth of the clear) starts again from its caller, as a
-// new transaction does.
+// new transaction does. Not in system_server alone (ADR-012): its services call each other there,
+// without a transaction, and the host code that cleared the identity stays the system.
 // The Looper of the thread that is a system package's main thread (never freed: those threads
 // live as long as the process).
 thread_local rt::GlobalRef* t_process_main_looper = nullptr;
@@ -655,6 +656,25 @@ std::map<Handle, int32_t> g_code_uids;  // class loader -> uid
 std::vector<rt::GlobalRef>* g_code_loaders = nullptr;
 thread_local int32_t t_cleared_uid = -1;  // -1: not cleared
 thread_local uint32_t t_cleared_depth = 0;  // frames on the stack when it was cleared
+// What clearCallingIdentity replaced, for restoreCallingIdentity in the same method: one cleared inside another gives back the
+// outer one, whose frames go on.
+struct Replaced {
+  int32_t uid;
+  uint32_t depth;
+  int64_t token;
+  uint32_t cleared_at;  // frames on the stack then
+};
+thread_local std::vector<Replaced> t_replaced;
+thread_local size_t t_replaced_first = 0;  // the earlier ones are those of an interrupted transaction
+
+// Forgets what methods that have returned cleared and never restored.
+void settle_identity(size_t frames) {
+  while (t_replaced.size() > t_replaced_first && t_replaced.back().cleared_at > frames) {
+    t_cleared_uid = t_replaced.back().uid;
+    t_cleared_depth = t_replaced.back().depth;
+    t_replaced.pop_back();
+  }
+}
 
 int32_t frame_owner(const rt::Frame& f) {
   const rt::Class* c = f.method ? f.method->owner : nullptr;
@@ -673,15 +693,22 @@ bool frame_is_boundary(const rt::Frame& f) {
 
 // The uid of the code running at the top of the stack (`from` frames down); below all of it, on
 // a binder thread of this process executing a transaction of another process (ADR-011), its
-// sender; otherwise the application's. `own` asks for this process's identity instead (as
-// clearCallingIdentity sets it).
+// sender; otherwise this process's: the system's in system_server alone, else the application's.
+// `own` asks for that one whatever the thread executes (as clearCallingIdentity sets it).
+bool is_system_server() { return libcore_config().is_system_server; }
+
 int32_t running_uid(const std::vector<rt::Frame>& frames, size_t from, bool own = false) {
   for (size_t i = from; i-- > 0;) {
     int32_t owner = frame_owner(frames[i]);
     if (owner >= 0) return owner;
   }
   if (!own && remote_calling_uid() >= 0) return remote_calling_uid();
-  return app_uid();
+  return is_system_server() ? 1000 /* Process.SYSTEM_UID */ : app_uid();
+}
+
+// Whether only the host's and the framework's code runs above the `depth` first frames.
+bool only_system_above(const std::vector<rt::Frame>& frames, size_t depth) {
+  return std::none_of(frames.begin() + std::ptrdiff_t(depth), frames.end(), [](const rt::Frame& f) { return frame_owner(f) >= 0; });
 }
 
 // The uid a transaction sent to another process carries (ADR-011): the sender process's, as the
@@ -703,6 +730,7 @@ int32_t calling_uid(Runtime& rt) {
   rt::VmThread* t = rt.current_thread();
   if (!t) return t_cleared_uid >= 0 ? t_cleared_uid : app_uid();
   const std::vector<rt::Frame>& frames = t->frames;
+  settle_identity(frames.size());
   size_t boundary = frames.size();
   for (size_t i = frames.size(); i-- > 0;) {
     if (frame_is_boundary(frames[i])) {
@@ -712,7 +740,8 @@ int32_t calling_uid(Runtime& rt) {
   }
   bool in_transaction = boundary < frames.size();
   // A cleared identity holds in the frames of the one that cleared it, below any later boundary.
-  if (t_cleared_uid >= 0 && frames.size() >= t_cleared_depth && (!in_transaction || boundary < t_cleared_depth)) {
+  if (t_cleared_uid >= 0 && frames.size() >= t_cleared_depth &&
+      (!in_transaction || boundary < t_cleared_depth || (is_system_server() && only_system_above(frames, t_cleared_depth)))) {
     return t_cleared_uid;
   }
   // On a binder thread executing another process's transaction (ADR-011), the caller is its
@@ -946,16 +975,36 @@ void register_process_binder(rt::NativeRegistry& r) {
   // without a change gives the same token (Looper compares them). restoreCallingIdentity puts
   // that identity back for the frames of its caller.
   r.bind(binder, "clearCallingIdentity", "()J", [](Runtime& rt, NativeArgs&) -> uint64_t {
-    int64_t token = (int64_t(calling_uid(rt)) << 32) | int64_t(GetCurrentProcessId());
+    const int32_t before = calling_uid(rt);
+    const int64_t token = (int64_t(before) << 32) | int64_t(GetCurrentProcessId());
     rt::VmThread* t = rt.current_thread();
-    t_cleared_uid = t ? running_uid(t->frames, t->frames.size(), true) : app_uid();
-    t_cleared_depth = t ? uint32_t(t->frames.size()) : 0;
+    const int32_t uid = t ? running_uid(t->frames, t->frames.size(), true) : app_uid();
+    const uint32_t depth = t ? uint32_t(t->frames.size()) : 0;
+    // Nothing to do when it already is (Looper.loop, after each message).
+    if (t_cleared_uid != uid || before != uid || t_cleared_depth > depth) {
+      t_replaced.push_back({t_cleared_uid, t_cleared_depth, token, depth});
+      t_cleared_uid = uid;
+      t_cleared_depth = depth;
+    }
     return rt::ret_long(token);
   });
   r.bind(binder, "restoreCallingIdentity", "(J)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     rt::VmThread* t = rt.current_thread();
-    t_cleared_uid = int32_t(uint64_t(a.i64(0)) >> 32);
-    t_cleared_depth = t ? uint32_t(t->frames.size()) : 0;
+    const uint32_t depth = t ? uint32_t(t->frames.size()) : 0;
+    const int64_t token = a.i64(0);
+    const int32_t uid = int32_t(uint64_t(token) >> 32);
+    settle_identity(depth);
+    for (size_t i = t_replaced.size(); i-- > t_replaced_first && t_replaced[i].cleared_at == depth;) {
+      if (t_replaced[i].token != token) continue;
+      t_cleared_uid = t_replaced[i].uid;
+      t_cleared_depth = t_replaced[i].depth;
+      t_replaced.resize(i);
+      return 0;
+    }
+    if (calling_uid(rt) != uid) {  // that of another method, or one made up
+      t_cleared_uid = uid;
+      t_cleared_depth = depth;
+    }
     return 0;
   });
   // Diagnostics of the host's launcher: AA_STACKS_AFTER_MS of the host's environment (an
@@ -1330,13 +1379,16 @@ int32_t outgoing_uid(Runtime& rt) { return outgoing_uid_of(rt); }
 // earlier one on this thread cleared or restored (clearCallingIdentity, restoreCallingIdentity);
 // the thread's own identity comes back after it.
 SavedIdentity begin_transaction_identity() {
-  SavedIdentity saved{t_cleared_uid, t_cleared_depth};
+  SavedIdentity saved{t_cleared_uid, t_cleared_depth, t_replaced_first};
+  t_replaced_first = t_replaced.size();
   t_cleared_uid = -1;
   t_cleared_depth = 0;
   return saved;
 }
 
 void end_transaction_identity(const SavedIdentity& saved) {
+  t_replaced.resize(t_replaced_first);
+  t_replaced_first = saved.first;
   t_cleared_uid = saved.uid;
   t_cleared_depth = saved.depth;
 }

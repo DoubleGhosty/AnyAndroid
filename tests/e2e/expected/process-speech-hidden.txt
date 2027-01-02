@@ -10,6 +10,8 @@ parole : paquet : inconnu
 parole : services : 0, dans son paquet 0
 parole : onInit : ERROR
 parole : moteurs : [], par défaut null
-parole : session de la plateforme, moteur com.anyandroid.tts : [erreur « Failed creating TTS session »]
+processus attaché : com.anyandroid.tts (un autre processus Windows : true)
+application : android.app.Application
+parole : session de la plateforme, moteur com.anyandroid.tts : [liée true, déliée]
 parole : session de la plateforme, moteur null : [erreur « Engine cannot be null »]
 boucle principale quittée

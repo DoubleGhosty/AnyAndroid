@@ -419,6 +419,7 @@ int32_t outgoing_uid(rt::Runtime& rt);
 struct SavedIdentity {
   int32_t uid;
   uint32_t depth;
+  size_t first;  // of this transaction's, among those put aside by clearCallingIdentity
 };
 SavedIdentity begin_transaction_identity();
 void end_transaction_identity(const SavedIdentity& saved);

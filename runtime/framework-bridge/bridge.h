@@ -145,6 +145,8 @@ struct LibcoreConfig {
   // exec --system-server (ADR-012 M2e): the first process is system_server alone, the
   // application's main process one of the others (started, and restarted, as they are).
   bool system_server = false;
+  // This process is system_server alone: none of the application's code runs in it.
+  bool is_system_server = false;
 };
 // A process prepared in advance (ADR-011), as Android's "unspecialized application process"
 // (Zygote.usapMain): it has its boot class path, its libcore and what every application uses

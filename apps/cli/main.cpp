@@ -997,6 +997,9 @@ int cmd_exec(const Args& a) {
   }
   const std::string file = prepared ? std::string() : a.positional[0];
   const std::string cls = a.positional[prepared ? 0 : 1];
+  // ADR-012 M2e: the application's code runs in other processes, and this one is the system.
+  const bool is_system_server = cls == "aa.host.ProcessLauncher" && !a.has("--binder-pipe") && !a.has("--single-process") &&
+                                !a.has("--app-in-system-server");
   if (a.has("--wall-clock")) {
     int64_t at = 0;
     if (!aa::clock::parse_utc(a.get("--wall-clock").c_str(), at)) {
@@ -1018,8 +1021,7 @@ int cmd_exec(const Args& a) {
       return kUsage;
     }
     // The application's main process, which this one, system_server, will ask for in a moment.
-    if (cls == "aa.host.ProcessLauncher" && !a.has("--binder-pipe") && !a.has("--single-process") &&
-        !a.has("--app-in-system-server") && !a.has("--no-prepared") && !host_dex_file(a).empty()) {
+    if (is_system_server && !a.has("--no-prepared") && !host_dex_file(a).empty()) {
       bridge::prepare_process();
     }
   }
@@ -1190,9 +1192,7 @@ int cmd_exec(const Args& a) {
     // it is system_server only, and the providers of that storage.
     static const std::set<std::string> kStorageProviders = {
         "com.android.providers.media.module", "com.google.android.providers.media.module", "com.android.externalstorage"};
-    lo.all_app_storage = kStorageProviders.count(app.package) > 0 ||
-                         (cls == "aa.host.ProcessLauncher" && !a.has("--binder-pipe") && !a.has("--single-process") &&
-                          !a.has("--app-in-system-server"));
+    lo.all_app_storage = is_system_server || kStorageProviders.count(app.package) > 0;
   };
   if (!boot.dex.empty()) {
     std::string bcp;
@@ -1254,6 +1254,7 @@ int cmd_exec(const Args& a) {
         return kUsage;
       }
       cfg.system_server = cfg.processes && !a.has("--app-in-system-server");
+      cfg.is_system_server = is_system_server;
       cfg.binder_pipe = a.get("--binder-pipe");
     } catch (const std::exception& e) {
       err("système de fichiers de l'application : " + std::string(e.what()));
