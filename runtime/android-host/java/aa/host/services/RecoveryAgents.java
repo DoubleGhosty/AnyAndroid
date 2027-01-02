@@ -13,9 +13,9 @@ import java.util.Map;
 /**
  * The recovery agents of the lock settings service (RecoverableKeyStoreManager,
  * android-17.0.0_r1), which back up the keys of a device under its screen lock: what each uid
- * registered (RecoverableKeyStoreDb), kept with the process. The user has no screen lock, so no
- * snapshot of the keys is ever made (it takes lockScreenSecretAvailable): the intent that would
- * announce one is kept and never sent. Not done: the recoverable keys (generateKey, importKey) and
+ * registered (RecoverableKeyStoreDb), kept with the process. The host never learns the secret of the
+ * screen lock (Windows Hello keeps it), so no snapshot of the keys is ever made (it takes
+ * lockScreenSecretAvailable): the intent that would announce one is kept and never sent. Not done: the recoverable keys (generateKey, importKey) and
  * the recovery sessions.
  */
 final class RecoveryAgents {
