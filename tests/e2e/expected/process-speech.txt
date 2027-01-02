@@ -1,0 +1,42 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.speech (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+parole : paquet : système true, uid 19990, noms [com.anyandroid.tts]
+parole : services : 1, dans son paquet 1
+processus attaché : com.anyandroid.tts (un autre processus Windows : true)
+application : android.app.Application
+parole : onInit : SUCCESS
+parole : moteurs : [com.anyandroid.tts « Windows voices »], par défaut com.anyandroid.tts
+cycle : MainActivity.onPause
+cycle : CheckVoicesActivity.onCreate
+cycle : MainActivity.onResume
+parole : données : oui, [eng-USA, fra-FRA]
+activité au premier plan
+cycle : CheckVoicesActivity.onDestroy
+parole : langues : [en-US, fr-FR]
+parole : voix : [en-US-x-test (en-US), fr-FR-x-essai (fr-FR)]
+parole : disponibles : fr-FR 1, fr-CA 0, en 0, de -2
+parole : allemand : -2
+parole : français : 1, voix fr-FR-x-essai
+parole : lire : a commence, a [0, 2[ à 0, a [3, 8[ à 2560, a [9, 12[ à 8000, a [13, 17[ à 11520, a fini
+parole : à la suite : a commence, a [0, 2[ à 0, a fini, b commence, b [0, 4[ à 0, b fini
+parole : à la place : a commence, a interrompu, b retiré, c commence, c [0, 2[ à 0, c fini
+parole : parle : true
+parole : arrêt : a commence, a interrompu, b retiré, parle false
+parole : fichier, débit 1.0, hauteur 1.0 : RIFF, format 1, 1 voie, 16000 Hz, 16 bits, 1000 ms, entier true, 168 ondes
+parole :   f commence, f [0, 0[ à 2, f [2560, 3[ à 8, f [8000, 9[ à 12, f [11520, 13[ à 17, f fini
+parole : fichier, débit 2.0, hauteur 1.0 : RIFF, format 1, 1 voie, 16000 Hz, 16 bits, 500 ms, entier true, 84 ondes
+parole :   f commence, f [0, 0[ à 2, f [1280, 3[ à 8, f [4000, 9[ à 12, f [5760, 13[ à 17, f fini
+parole : fichier, débit 1.0, hauteur 2.0 : RIFF, format 1, 1 voie, 16000 Hz, 16 bits, 1000 ms, entier true, 252 ondes
+parole :   f commence, f [0, 0[ à 2, f [2560, 3[ à 8, f [8000, 9[ à 12, f [11520, 13[ à 17, f fini
+parole : autre voix : en-US-x-test
+parole : arrêt avant le son : a interrompu
+parole : puis : b commence, b [0, 2[ à 0, b fini
+parole : session de la plateforme, moteur com.anyandroid.tts : [liée true, déliée]
+parole : session de la plateforme, moteur null : [erreur « Engine cannot be null »]
+boucle principale quittée

@@ -1,0 +1,15 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+parole : paquet : inconnu
+parole : services : 0, dans son paquet 0
+parole : onInit : ERROR
+parole : moteurs : [], par défaut null
+parole : session de la plateforme, moteur com.anyandroid.tts : [erreur « Failed creating TTS session »]
+parole : session de la plateforme, moteur null : [erreur « Engine cannot be null »]
+boucle principale quittée

@@ -1184,6 +1184,20 @@ if(AA_LIBCORE_DIR)
       aa_e2e(process-sensors-none CODE 0 GOLDEN process-sensors-none.txt UNORDERED "(cycle : |activité au|tâche passée)"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.SensorsProbe)
+      # G5: a text read aloud, by voices always made up (AA_HOST_VOICES, never the PC's own) and without a sound
+      # (--audio-summary, which the engine's process has too): the engine, its languages and its voices, the queues, a stop, a
+      # file; on a PC without voices; then for an application that does not say it looks for engines (<queries>).
+      foreach(speech process-speech process-speech-none)
+        aa_e2e(${speech} CODE 0 GOLDEN ${speech}.txt UNORDERED "(cycle : Main|activité au|tâche passée)"
+          IGNORE "cycle : CheckVoices"  # the engine's own process: at its own moment
+          ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX} --audio-summary
+               ${S}/speech-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.speech --probe aa.host.SpeechProbe)
+      endforeach()
+      aa_e2e(process-speech-hidden CODE 0 GOLDEN process-speech-hidden.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX} --audio-summary
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.SpeechProbe)
+      set_tests_properties(e2e-process-speech e2e-process-speech-hidden PROPERTIES
+        ENVIRONMENT "AA_HOST_VOICES=fr-FR:Essai en-US:Test@20000")
       # No vibrator: none is announced, to vibrate has no effect; refused, as on a phone, without the permission VIBRATE.
       aa_e2e(process-vibrator CODE 0 GOLDEN process-vibrator.txt UNORDERED "(cycle : |activité au|tâche passée)"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
