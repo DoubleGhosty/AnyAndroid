@@ -215,7 +215,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   }
 
   private Resolved resolve(Intent intent, String resolvedType, int callingUid) {
-    ActivityInfo info = resolveActivity(intent, resolvedType);
+    ActivityInfo info = resolveActivity(intent, resolvedType, callingUid);
     UriGrants.Needed grants = info == null || sActivityService == null ? null
         : sActivityService.uriGrants().checkGrantFromIntent(intent, callingUid, info.packageName);
     return new Resolved(info, callingUid, grants);
@@ -254,6 +254,40 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     if (intent == null) return START_INTENT_NOT_RESOLVED;
     return startResolved(callingPackage, intent, resolve(intent, resolvedType, Binder.getCallingUid()), resultTo,
         resultWho, requestCode);
+  }
+
+  /**
+   * ActivityTaskManagerService.startActivityAsCaller: an activity that stands between two others (the share sheet, "Open with")
+   * starts the one chosen on behalf of the application that started it, which gives it its own rights on a Uri.
+   */
+  @Override
+  public int startActivityAsCaller(IApplicationThread caller, String callingPackage, Intent intent, String resolvedType,
+      IBinder resultTo, String resultWho, int requestCode, int flags, ProfilerInfo profilerInfo, Bundle options,
+      boolean ignoreTargetSecurity, int userId) {
+    if (resultTo == null) throw new SecurityException("Must be called from an activity");
+    int uid = Binder.getCallingUid();
+    String targetPackage;
+    int targetUid;
+    synchronized (this) {
+      ActivityRecord source = activities.get(resultTo);
+      if (source == null) throw new SecurityException("Called with bad activity token: " + resultTo);
+      if (sPackageService.checkUidPermission("android.permission.START_ACTIVITY_AS_CALLER", uid) != 0) {
+        if (!"android".equals(source.info.packageName)) {
+          throw new SecurityException("Must be called from an activity that is declared in the android package");
+        }
+        if (uid % 100000 != 1000 && uid != source.launchedFromUid) {
+          throw new SecurityException("Calling activity in uid " + uid + " must be system uid or original calling uid "
+              + source.launchedFromUid);
+        }
+      }
+      targetPackage = source.launchedFromPackage;
+      targetUid = source.launchedFromUid;
+    }
+    if (ignoreTargetSecurity) {
+      if (intent.getComponent() == null) throw new SecurityException("Component must be specified with ignoreTargetSecurity");
+      if (intent.getSelector() != null) throw new SecurityException("Selector not allowed with ignoreTargetSecurity");
+    }
+    return startResolved(targetPackage, intent, resolve(intent, resolvedType, targetUid), resultTo, resultWho, requestCode);
   }
 
   private synchronized int startResolved(
@@ -632,6 +666,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     next.task = task;
     next.noHistory = (launchFlags & FLAG_ACTIVITY_NO_HISTORY) != 0 || (info.flags & INFO_FLAG_NO_HISTORY) != 0;
     if (resultTo != null) {
+      sPackageService.grantImplicitAccess(info.applicationInfo.uid, resultTo.info.applicationInfo.uid);
       next.resultTo = resultTo;
       next.resultWho = resultWho;
       next.requestCode = requestCode;
@@ -701,6 +736,11 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     addResult(to, who, requestCode, resultCode, data);
   }
 
+  /** ActivityRecord.getFilteredReferrer: who it comes from, unless the activity does not see that package. */
+  private static String filteredReferrer(ActivityRecord rec, String referrer) {
+    return referrer != null && sPackageService.uidSees(rec.info.applicationInfo.uid, referrer) ? referrer : null;
+  }
+
   /**
    * ActivityRecord.deliverNewIntentLocked: onNewIntent at once for a resumed or paused activity
    * (resumed again after it), otherwise kept for its next resume.
@@ -708,7 +748,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
   private void deliverNewIntent(ActivityRecord rec, Intent intent, String referrer, UriGrants.Needed grants) {
     grantTo(rec, grants);
     Object ri = Reflect.newInstance(Reflect.type("com.android.internal.content.ReferrerIntent"), new Intent(intent),
-        referrer);
+        filteredReferrer(rec, referrer));
     if ((rec.state == STATE_RESUMED || rec.state == STATE_PAUSED) && threadOf(rec) != null) {
       java.util.List<Object> list = new java.util.ArrayList<>();
       list.add(ri);
@@ -748,8 +788,8 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
    * type (resolvedType, computed by Instrumentation through the content provider of its data, as
    * ActivityStarter passes it to PackageManagerService.resolveIntent).
    */
-  private ActivityInfo resolveActivity(Intent intent, String resolvedType) {
-    return sPackageService == null ? null : sPackageService.activityToStart(intent, resolvedType);
+  private ActivityInfo resolveActivity(Intent intent, String resolvedType, int callingUid) {
+    return sPackageService == null ? null : sPackageService.activityToStart(intent, resolvedType, callingUid);
   }
 
   void onActivityPaused(IBinder token) {
@@ -1142,7 +1182,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       Object launch = Reflect.newInstance(Reflect.type("android.app.servertransaction.LaunchActivityItem"),
           rec.token, rec.intent, 0, rec.info, rec.lastConfig,
           Reflect.newInstance(Reflect.type("android.content.res.Configuration")),
-          0, null, null, PROCESS_STATE_TOP, rec.savedState, rec.persistentState, results, newIntents, null, true, null,
+          0, filteredReferrer(rec, rec.launchedFromPackage), null, PROCESS_STATE_TOP, rec.savedState, rec.persistentState, results, newIntents, null, true, null,
           new Binder(), clientController, new Binder(), false, null, new Binder(),
           Reflect.newInstance(Reflect.type("android.window.ActivityWindowInfo")), 0);
       Object resume = Reflect.newInstance(Reflect.type("android.app.servertransaction.ResumeActivityItem"),
@@ -1611,8 +1651,8 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
 
     /**
      * getLaunchedFromPackage, getLaunchedFromUid (ActivityClientController): who started the
-     * activity, for the system or for the uid that started it (canGetLaunchedFromLocked; identity
-     * sharing by ActivityOptions is not kept).
+     * activity, for the system, for a package of its signature (isInternalCallerGetLaunchedFrom) or for the uid that
+     * started it (canGetLaunchedFromLocked; identity sharing by ActivityOptions is not kept).
      */
     public String getLaunchedFromPackage(IBinder token) {
       ActivityRecord r = launchedFrom(token);
@@ -1626,9 +1666,10 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
 
     private ActivityRecord launchedFrom(IBinder token) {
       int uid = Binder.getCallingUid();
+      boolean internal = uid == 1000 || uid == 0 || sPackageService.isSignedWithPlatformKey(uid);
       synchronized (service) {
         ActivityRecord r = service.activities.get(token);
-        if (r == null || (uid != 1000 && uid != 0 && uid != r.launchedFromUid)) return null;
+        if (r == null || (!internal && uid != r.launchedFromUid)) return null;
         return r;
       }
     }

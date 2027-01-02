@@ -8,6 +8,14 @@ public class IntentFilter {
     throw new RuntimeException("stub");
   }
 
+  public final boolean hasCategory(String category) {
+    throw new RuntimeException("stub");
+  }
+
+  public final boolean handleAllWebDataURI() {
+    throw new RuntimeException("stub");
+  }
+
   public final int countActions() {
     throw new RuntimeException("stub");
   }

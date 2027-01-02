@@ -165,6 +165,14 @@ public final class ActivityService extends IActivityManager.Stub {
     appOps = service;
   }
 
+  public IBinder refreshIntentCreatorToken(Intent intent) {
+    int uid = Binder.getCallingUid();
+    if (uid != 0 && uid != SYSTEM_UID && packages.checkUidPermission("android.permission.INTERACT_ACROSS_USERS_FULL", uid) != 0) {
+      throw new SecurityException("Access denied, requires: android.permission.INTERACT_ACROSS_USERS_FULL");
+    }
+    return null;  // what AOSP answers for an intent without a token: addCreatorToken is not done here, no intent has one
+  }
+
   /** hasUsageStatsPermission, else enforceCallingPermission(PACKAGE_USAGE_STATS). */
   private void enforceUsageStats(String callingPackage) {
     int uid = Binder.getCallingUid();

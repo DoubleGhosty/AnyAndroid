@@ -64,7 +64,12 @@ public class PackageParser {
     }
   }
 
-  public abstract static class IntentInfo extends IntentFilter {}
+  public abstract static class IntentInfo extends IntentFilter {
+    public boolean hasDefault;
+    public int labelRes;
+    public CharSequence nonLocalizedLabel;
+    public int icon;
+  }
 
   public static final class ActivityIntentInfo extends IntentInfo {}
 

@@ -21,6 +21,10 @@ public interface IActivityTaskManager {
 
   void moveTaskToFront(IApplicationThread caller, String callingPackage, int taskId, int flags, Bundle options);
 
+  int startActivityAsCaller(IApplicationThread caller, String callingPackage, Intent intent, String resolvedType,
+      IBinder resultTo, String resultWho, int requestCode, int flags, ProfilerInfo profilerInfo, Bundle options,
+      boolean ignoreTargetSecurity, int userId);
+
   int startActivities(IApplicationThread caller, String callingPackage, String callingFeatureId, Intent[] intents,
       String[] resolvedTypes, IBinder resultTo, Bundle options, int userId);
 

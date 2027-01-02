@@ -15,9 +15,11 @@ import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.content.pm.pkg.FrameworkPackageUserState;
+import android.os.UserHandle;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -184,6 +186,8 @@ public final class PackageService extends IPackageManager.Stub {
 
   /** ApplicationInfo.FLAG_SYSTEM, FLAG_UPDATED_SYSTEM_APP, PRIVATE_FLAG_PRIVILEGED. */
   private static final int FLAG_SYSTEM = 0x1, FLAG_UPDATED_SYSTEM_APP = 0x80, PRIVATE_FLAG_PRIVILEGED = 1 << 3;
+  /** PackageManager.MATCH_DEFAULT_ONLY. */
+  private static final long MATCH_DEFAULT_ONLY = 0x00010000;
   /** The first uid given to a system package (FIRST_APPLICATION_UID is the application's). */
   private static final int FIRST_SYSTEM_PACKAGE_UID = 10001;
 
@@ -217,9 +221,39 @@ public final class PackageService extends IPackageManager.Stub {
    */
   private boolean isHidden(PackageParser.Package target) {
     int caller = android.os.Binder.getCallingUid() % 100000;
-    if (caller < SystemServer.APP_UID || caller == target.applicationInfo.uid % 100000) return false;
-    for (PackageParser.Package p : packagesOfUid(caller)) if (visibility.sees(p, target)) return false;
-    return true;
+    return !uidSees(caller, target);
+  }
+
+  private boolean uidSees(int uid, PackageParser.Package target) {
+    int seen = target.applicationInfo.uid % 100000;
+    if (uid < SystemServer.APP_UID || uid == seen || visibility.hasImplicitAccess(uid, seen)) return true;
+    for (PackageParser.Package p : packagesOfUid(uid)) if (visibility.sees(p, target)) return true;
+    return false;
+  }
+
+  /** PackageManagerInternal.filterAppAccess, the other way round. */
+  boolean uidSees(int uid, String packageName) {
+    PackageParser.Package target = ours(packageName) ? pkg() : systemPackage(packageName);  // whoever calls
+    return target != null && uidSees(uid % 100000, target);
+  }
+
+  /** PackageManagerInternal.grantImplicitAccess. */
+  void grantImplicitAccess(int recipientUid, int visibleUid) {
+    visibility.grantImplicitAccess(recipientUid % 100000, visibleUid % 100000);
+  }
+
+  final PackageMonitorCallbacks monitorCallbacks = new PackageMonitorCallbacks(this);
+
+  public void registerPackageMonitorCallback(android.os.IRemoteCallback callback, int userId) {
+    int uid = android.os.Binder.getCallingUid();
+    if (userId > 0 && uid != 0 && uid != 1000 && checkUidPermission("android.permission.INTERACT_ACROSS_USERS_FULL", uid) != 0) {
+      throw new SecurityException("registerPackageMonitorCallback: uid " + uid + " may not ask for user " + userId);
+    }
+    monitorCallbacks.register(callback, uid);
+  }
+
+  public void unregisterPackageMonitorCallback(android.os.IRemoteCallback callback) {
+    monitorCallbacks.unregister(callback);
   }
 
   private boolean isHidden(String packageName) {
@@ -1350,7 +1384,23 @@ public final class PackageService extends IPackageManager.Stub {
         matchComponents(p, intent, type, flags, userId, false, exportedOnly, out);
       }
     }
+    if (!receivers) out.sort(RESOLVE_PRIORITY_SORTER);
     return out;
+  }
+
+  /** ComponentResolver.RESOLVE_PRIORITY_SORTER, for activities. */
+  private static final Comparator<ResolveInfo> RESOLVE_PRIORITY_SORTER = Comparator.<ResolveInfo>comparingInt(r -> -r.priority)
+      .thenComparingInt(r -> -r.preferredOrder).thenComparing(r -> !r.isDefault).thenComparingInt(r -> -r.match)
+      .thenComparing(r -> !r.system).thenComparing(r -> r.activityInfo.packageName);
+
+  /**
+   * ComponentResolver.adjustPriority: only a privileged application has activities of a high priority. Not done: a privileged
+   * one has none for the protected actions.
+   */
+  private static int activityPriority(ActivityInfo info, int priority) {
+    boolean privileged = "android".equals(info.packageName)
+        || ((Integer) Reflect.get(info.applicationInfo, "privateFlags") & PRIVATE_FLAG_PRIVILEGED) != 0;
+    return priority > 0 && !privileged ? 0 : priority;
   }
 
   /**
@@ -1430,14 +1480,23 @@ public final class PackageService extends IPackageManager.Stub {
         int match = filter.match(
             intent.getAction(), type, intent.getScheme(), intent.getData(), intent.getCategories(), "AnyAndroid");
         if (match < 0) continue;
+        if (!receivers && (flags & MATCH_DEFAULT_ONLY) != 0 && !filter.hasDefault) continue;
         ActivityInfo info = visible(PackageParser.generateActivityInfo(a, (int) flags,
             FrameworkPackageUserState.DEFAULT, userId), a.className, flags);
         if (info == null) break;
-        ResolveInfo ri = new ResolveInfo();
+        // ActivityIntentResolver.newResult.
+        ResolveInfo ri = new ResolveInfo(filter.hasCategory("android.intent.category.BROWSABLE"));
         ri.activityInfo = info;
         ri.filter = filter;
         ri.match = match;
-        ri.priority = filter.getPriority();
+        ri.priority = receivers ? filter.getPriority() : activityPriority(info, filter.getPriority());
+        ri.isDefault = filter.hasDefault;
+        ri.handleAllWebDataURI = filter.handleAllWebDataURI();
+        ri.labelRes = filter.labelRes;
+        ri.nonLocalizedLabel = filter.nonLocalizedLabel;
+        ri.icon = ri.iconResourceId = filter.icon;
+        ri.system = (info.applicationInfo.flags & FLAG_SYSTEM) != 0;
+        ri.userHandle = UserHandle.of(userId);
         out.add(ri);
         break;
       }
@@ -1497,14 +1556,13 @@ public final class PackageService extends IPackageManager.Stub {
 
   /**
    * The activity `intent` starts (ComputerEngine.resolveIntentInternal, resolveForStart): an application also starts those of
-   * a package it does not see, if they are exported.
+   * a package it does not see, if they are exported. `caller`: on whose behalf.
    */
-  ActivityInfo activityToStart(Intent intent, String resolvedType) {
-    int caller = android.os.Binder.getCallingUid();
+  ActivityInfo activityToStart(Intent intent, String resolvedType, int caller) {
     long identity = android.os.Binder.clearCallingIdentity();
     try {
       if (intent.getComponent() != null) return getActivityInfo(intent.getComponent(), 0, 0);
-      for (ResolveInfo ri : activitiesFor(intent, resolvedType, 0, 0)) {
+      for (ResolveInfo ri : activitiesFor(intent, resolvedType, MATCH_DEFAULT_ONLY, 0)) {
         ActivityInfo a = ri.activityInfo;
         if (a.exported || ours(a.packageName) || a.applicationInfo.uid == caller || caller % 100000 < 10000) return a;
       }
@@ -1697,6 +1755,21 @@ public final class PackageService extends IPackageManager.Stub {
     if (s1.length != s2.length) return SIGNATURE_NO_MATCH;
     return new java.util.HashSet<>(java.util.Arrays.asList(s1)).equals(new java.util.HashSet<>(java.util.Arrays.asList(s2)))
         ? SIGNATURE_MATCH : SIGNATURE_NO_MATCH;
+  }
+
+  /** AndroidPackage.isSignedWithPlatformKey, of the package of that uid. */
+  boolean isSignedWithPlatformKey(int uid) {
+    for (String name : namesOfUid(uid)) if (checkSignatures("android", name, 0) == 0 /* SIGNATURE_MATCH */) return true;
+    return false;
+  }
+
+  /** mAppPredictionServicePackage: the package of config_defaultAppPredictionService, null when there is none. */
+  public String getAppPredictionServicePackageName() {
+    Object system = Reflect.callStatic(Reflect.type("android.content.res.Resources"), "getSystem");
+    int id = (Integer) Reflect.call(system, "getIdentifier", "config_defaultAppPredictionService", "string", "android");
+    String service = id == 0 ? null : (String) Reflect.call(system, "getString", id);
+    ComponentName component = service == null || service.isEmpty() ? null : ComponentName.unflattenFromString(service);
+    return component == null ? null : component.getPackageName();
   }
 
   /** getSignatures, or the oldest signer of a rotated key (checkSignaturesInternal's second try). */

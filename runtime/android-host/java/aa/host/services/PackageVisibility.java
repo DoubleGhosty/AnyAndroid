@@ -15,9 +15,9 @@ import org.xmlpull.v1.XmlPullParser;
 
 /**
  * Whether a package sees another (AppsFilterBase.shouldFilterApplicationInternal, AppsFilterUtils): one that targets Android 11
- * or more only sees those its manifest names in &lt;queries&gt;, unless it holds QUERY_ALL_PACKAGES. Not done: what an
- * interaction makes visible, the installer, the libraries and the permissions of another, instrumentation, and a
- * &lt;queries&gt; value given as a resource.
+ * or more only sees those its manifest names in &lt;queries&gt;, unless it holds QUERY_ALL_PACKAGES, and those an interaction
+ * made visible to it (grantImplicitAccess): of these, only who started it for a result and who gave it a Uri. Not done: the
+ * installer, the libraries and the permissions of another, instrumentation, and a &lt;queries&gt; value given as a resource.
  */
 final class PackageVisibility {
   private static final int R = 30;
@@ -35,11 +35,24 @@ final class PackageVisibility {
   }
 
   private final Map<PackageParser.Package, Queries> read = new IdentityHashMap<>();
+  /** mImplicitlyQueryable: the uid that sees, then the one seen. */
+  private final Map<Integer, Set<Integer>> implicit = new java.util.concurrent.ConcurrentHashMap<>();
   /** Of the package manager: those only the system sends are not a way to see their receivers. */
   private final java.util.function.Predicate<String> isProtected;
 
   PackageVisibility(java.util.function.Predicate<String> isProtected) {
     this.isProtected = isProtected;
+  }
+
+  /** AppsFilterImpl.grantImplicitAccess: until the next start. */
+  void grantImplicitAccess(int recipientUid, int visibleUid) {
+    if (recipientUid == visibleUid) return;
+    implicit.computeIfAbsent(recipientUid, uid -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(visibleUid);
+  }
+
+  boolean hasImplicitAccess(int uid, int visibleUid) {
+    Set<Integer> seen = implicit.get(uid);
+    return seen != null && seen.contains(visibleUid);
   }
 
   boolean sees(PackageParser.Package querying, PackageParser.Package target) {

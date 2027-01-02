@@ -1257,6 +1257,22 @@ if(AA_LIBCORE_DIR)
         ENVIRONMENT "AA_HOST_RECOGNIZERS=fr-FR:bonjour le monde|bonjour tout le monde|bonsoir,en-US:,de-DE:!;AA_HOST_MICROPHONE=tone 1000")
       set_tests_properties(e2e-process-recognition-silence PROPERTIES
         ENVIRONMENT "AA_HOST_RECOGNIZERS=fr-FR:bonjour le monde;AA_HOST_MICROPHONE=tone 0")
+      # G5: to share, by the image's own sheet (IntentResolver). A text; an application installed while the sheet is open comes into
+      # its list, is chosen and given the text; then a picture of a provider that is not exported, which the sheet shows and the
+      # one chosen reads, that picture only. An application hears who gave it a Uri, not who gave it a text (<queries>). The
+      # colours: the icon of Messaging, second in the list once the new one is there; the picture.
+      set(to_share exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX})
+      set(sharing ${S}/share-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.share --probe)
+      set(chosen "choisie com.anyandroid.samples.share.target")
+      aa_e2e(process-share CODE 0 REJECT "plantage : "
+        MATCH "partage : text/plain.*reçu : text/plain, « Un texte à partager », de null, la feuille effacée.*partage : image/png, ${chosen}.*reçu : image/png, image 300 x 200 juste, de android-app://com.anyandroid.samples.share, la feuille effacée.*reçu : une autre image refusée : SecurityException.*partage : fini, ${chosen}"
+        ARGS ${to_share} --push ${S}/share-target.apk=/sdcard/share-target.apk
+             --input "after-frames 1\nwait-pixel 316 1740 #91C653 120000\nsleep 1000\ntap 107 1730\nwait-pixel 300 900 #CC0000 120000\nwait-pixel 316 1740 #91C653 60000\nsleep 1000\ntap 107 1730\nsleep 120000\nquit"
+             ${sharing} aa.host.ShareProbe)
+      # One application only takes a text: it is opened at once, here the image's Messaging and its choice of a conversation.
+      aa_e2e(process-share-only CODE 0 MATCH "ShareIntentActivity.onResume" REJECT "plantage : |ChooserActivityLauncher.onResume"
+        FRAME 1080x1920 "540,640,#FFFFFF" "336,790,#D4D4D4" "540,1500,#262627"
+        ARGS ${to_share} --input "after-frames 1\nwait-pixel 336 790 #D4D4D4 120000\nsettle 500\nquit" ${sharing} "aa.host.ShareProbe$Only")
       # No vibrator: none is announced, to vibrate has no effect; refused, as on a phone, without the permission VIBRATE.
       aa_e2e(process-vibrator CODE 0 GOLDEN process-vibrator.txt UNORDERED "(cycle : |activité au|tâche passée)"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

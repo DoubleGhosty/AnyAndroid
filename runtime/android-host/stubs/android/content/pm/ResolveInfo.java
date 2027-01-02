@@ -9,6 +9,17 @@ public class ResolveInfo {
   public IntentFilter filter;
   public int match;
   public int priority;
+  public int preferredOrder;
+  public boolean isDefault;
+  public boolean handleAllWebDataURI;
+  public int labelRes;
+  public CharSequence nonLocalizedLabel;
+  public int icon;
+  public int iconResourceId;
+  public boolean system;
+  public android.os.UserHandle userHandle;
 
   public ResolveInfo() {}
+
+  public ResolveInfo(boolean autoResolutionAllowed) {}
 }

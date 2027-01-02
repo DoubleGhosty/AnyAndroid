@@ -488,6 +488,7 @@ final class UriGrants {
           continue;
         }
         permission(pi.packageName, needed.targetPkg, needed.targetUid, uri).grantModes(needed.flags, owner);
+        packages.grantImplicitAccess(needed.targetUid, pi.applicationInfo.uid);
       }
     }
   }
@@ -642,6 +643,7 @@ final class UriGrants {
       Permission p = permission(e.sourcePkg, e.targetPkg, targetUid, uri);
       p.persistableModeFlags = p.persistedModeFlags = e.modeFlags & (READ | WRITE);  // initPersistedModes
       p.persistedCreateTime = e.createdTime;
+      packages.grantImplicitAccess(targetUid, pi.applicationInfo.uid);
     }
   }
 

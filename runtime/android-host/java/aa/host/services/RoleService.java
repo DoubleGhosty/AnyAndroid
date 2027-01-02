@@ -72,6 +72,12 @@ public final class RoleService extends IRoleManager.Stub {
     return null;
   }
 
+  /** getSmsRoleHolder: nobody holds ROLE_SMS. */
+  public String getSmsRoleHolder(int userId) {
+    if (userId != 0) enforce("android.permission.INTERACT_ACROSS_USERS_FULL", "getSmsRoleHolder");
+    return null;
+  }
+
   /** IRoleManager.getRoleHoldersAsUser: nobody holds a role. */
   public List<String> getRoleHoldersAsUser(String roleName, int userId) {
     return new ArrayList<>();

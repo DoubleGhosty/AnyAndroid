@@ -557,11 +557,14 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
       if (am != null) am.shareData(installed.applicationInfo.uid, installed.packageName);
       finish(STATUS_SUCCESS, INSTALL_SUCCEEDED, "INSTALL_SUCCEEDED", installed.packageName);
       if (am != null) {
+        android.os.Bundle extras = new android.os.Bundle();
+        extras.putInt("android.intent.extra.UID", installed.applicationInfo.uid);
+        if (update) extras.putBoolean("android.intent.extra.REPLACING", true);
         Intent added = new Intent("android.intent.action.PACKAGE_ADDED");
         aa.host.Reflect.call(added, "setData", android.net.Uri.parse("package:" + installed.packageName));
-        added.putExtra("android.intent.extra.UID", installed.applicationInfo.uid);
-        if (update) added.putExtra("android.intent.extra.REPLACING", true);
+        added.putExtras(extras);
         am.sendSystemBroadcast(added);
+        packages.monitorCallbacks.packageAdded(installed.packageName, extras);
       }
     }
 
