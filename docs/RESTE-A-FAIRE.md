@@ -95,7 +95,7 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 - *Mesure* : `tools/dev/ndk_coverage.py` compare les symboles des vraies bibliothèques de l'image aux
   nôtres (une bibliothèque dont un symbole manque ne se charge pas). Le 28 décembre : `libm` 286/286,
   `libaaudio` 89/89, `libOpenSLES` 56/56, `libc` 1454/1454, `libz` 97/99, `liblog` 19/56, `libdl` 12/12,
-  `libjnigraphics` 39/39, `libandroid` 400/459, `libmediandk` 273/379, `libEGL` 54/79, GLES 2/3 409/846 ; le 29, `libcamera2ndk` au complet ; rien pour `libvulkan`, `libbinder_ndk`,
+  `libjnigraphics` 39/39, `libandroid` 400/459 (443 le 2 janvier), `libmediandk` 273/379, `libEGL` 54/79, GLES 2/3 409/846 ; le 29, `libcamera2ndk` au complet ; rien pour `libvulkan`, `libbinder_ndk`,
   `libamidi` et `libsync`. L'image exporte aussi des symboles que le NDK n'offre pas aux
   applications (marqués `systemapi` ou `llndk` dans les fichiers `.map.txt` d'AOSP) : les deux qui manquent à `libz`
   et les 37 qui manquent à `liblog`.
@@ -109,7 +109,9 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
   `Bitmap` HARDWARE. `AStorageManager` ne monte aucun OBB (`StorageService.mountObb`). `libandroid` a
   `ALooper`, `ANativeWindow`, `ANativeActivity`, `AInputQueue`, `AAssetManager`, `AConfiguration`,
   `AChoreographer` et `ASensorManager` (les capteurs depuis le 1er janvier) depuis le 24 décembre ; les
-  polices, `AHardwareBuffer` et les petites familles depuis le 28 ; il lui manque surtout `ASurfaceControl`. `libmediandk` a
+  polices, `AHardwareBuffer` et les petites familles depuis le 28, `ASurfaceControl` depuis le 2 janvier ; il lui manque les entrées
+  d'une fenêtre imbriquée (`AInputReceiver`, `AInputTransferToken`) et `AMemoryBudgetManager`. Des couches : la région abîmée, le HDR,
+  la cadence et l'heure d'affichage demandées sont sans effet, et aucune barrière n'est rendue. `libmediandk` a
   `AMediaFormat`, `AMediaCodec` et `AMediaExtractor` depuis le même jour, et la sortie vers une `Surface` depuis le
   25 décembre ; `AImageReader` et `AMediaMuxer` depuis le 28 ; les encodeurs depuis le 29 ; il lui manque `AMediaCrypto` et `AMediaDrm`. Relevé du
   24 décembre : CameraX, Mapbox, OpenCV et WebRTC se chargent ; il manque `libdataloader.so` à une

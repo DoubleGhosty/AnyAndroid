@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j6                               # 323 suites, environ 25 min ; rien d'autre sur la machine
+ctest -j6                               # 326 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -306,7 +306,7 @@ des preuves est dans [STATUS.md](STATUS.md), la liste longue de ce qui manque da
 
 **Pour reprendre**, dans cet ordre :
 1. **Finir les bibliothèques NDK** : `libc`, `libm`, `libdl`, `liblog`, `libz` et `libjnigraphics` ont tout ce que le NDK
-   offre ; restent `libandroid` (59 symboles, dont `ASurfaceControl`), `libmediandk` (106), et un vrai `dlclose`. Modèles : `runtime/bionic/calendar.cpp` (code d'après la source de bionic) et
+   offre ; restent `libandroid` (16 symboles : `AInputReceiver`, `AInputTransferToken`, `AMemoryBudgetManager`), `libmediandk` (105), et un vrai `dlclose`. Modèles : `runtime/bionic/calendar.cpp` (code d'après la source de bionic) et
    `tests/native/elf/ndk_time.c` (test compilé pour les deux architectures). Mesure : `tools/dev/ndk_coverage.py`.
 2. **Fin des plantages** : dialogue d'une application qui plante sans cesse, processus « mauvais » (`AppErrors`).
 3. Les points 6, 8, 9 et 10 du §9.
@@ -334,6 +334,7 @@ test automatique.
 | Code natif ARM64 (ADR-013) | traduction par dynarmic ; MuPDF, Vanilla, Square Chess, CrossWords, GoDroid jouables | e2e `process-*-arm64` |
 | Exécutables natifs | `ProcessBuilder` lance un ELF de l'application (GnuGo dans GoDroid) | e2e `host-exec`, `host-exec-arm64` |
 | Mémoire partagée | `SharedMemory`, `memfd`, `ASharedMemory`, grands blobs de `Parcel` | e2e `host-processes`, test `bionic_shared_memory` |
+| Couches d'une application | `ASurfaceControl`, `ASurfaceTransaction`, `SurfaceControl.Transaction` (`framework_surface.cpp`, `native_surface_control.cpp`, `surface_layers.h`) | test `surface_compositor_walks_the_layer_tree`, e2e `process-native-surface*` |
 | Images partagées | `AHardwareBuffer`, `HardwareBuffer`, `EGLImage`, `AImageReader`, `ASurfaceTexture` | tests `native_buffers_*`, e2e `process-gl-native`, `-arm64` |
 | `libjnigraphics`, polices | `AImageDecoder`, tous les formats de `Bitmap` ; `AFont`, `ASystemFontIterator` | e2e `process-native-images`, `process-native-system`, `-arm64` |
 | Descripteurs surveillés | `MessageQueue.addOnFileDescriptorEventListener` (sockets, tubes) | e2e `host-fd-events` |
@@ -361,10 +362,10 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **323 suites** en configuration complète (315 e2e) et **613 tests unitaires**. La CI
+- `main` compte **326 suites** en configuration complète (318 e2e) et **613 tests unitaires**. La CI
   Windows en voit **34** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
   Quand un test y plante, son étape « Crash » (`tools/ci-crash.sh`) nomme les fonctions de la pile.
-- **Dernière campagne** (`ctest -j6`) : 321 sur 323 le 2 janvier 2027, 1502,75 s (deux références de test, corrigées et rejouées : la liste des services de `e2e-host-probe`, et le port de `DnsServer`, `tests/unit/network_process.h` : Windows réserve des blocs de ports par protocole, `netsh int ipv4 show excludedportrange`). Avant : 311 sur 313 le même jour, 1320,15 s (`process-job-network`, référence corrigée ; `process-gmscore-add-account-single-process`, voir plus bas). Avant : 303 sur 303 le 29 décembre, et le même jour 300 sur 300, 281 sur 281, 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
+- **Dernière campagne** (`ctest -j6`) : 326 sur 326 le 2 janvier 2027, 1555,49 s. Avant : 321 sur 323 le même jour, 1502,75 s (deux références de test, corrigées et rejouées : la liste des services de `e2e-host-probe`, et le port de `DnsServer`, `tests/unit/network_process.h` : Windows réserve des blocs de ports par protocole, `netsh int ipv4 show excludedportrange`). Avant : 311 sur 313 le même jour, 1320,15 s (`process-job-network`, référence corrigée ; `process-gmscore-add-account-single-process`, voir plus bas). Avant : 303 sur 303 le 29 décembre, et le même jour 300 sur 300, 281 sur 281, 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
   références : `host-services`, `host-platform` s'il y est sondé, et `host-probe`, qui les liste tous.
 - `net-gmscore-fcm` (vrai serveur de Google) échoue parfois : 2 fois sur 17 le 28 décembre, « No service » au lieu de
   « Server: Connected ». Dans l'échec dont la trace est gardée, le processus principal de GmsCore plante quatre fois, une
