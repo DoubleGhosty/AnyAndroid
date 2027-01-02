@@ -14,7 +14,7 @@ inputs=$(cygpath -m "${AA_INPUTS:?AA_INPUTS: dossier produit par tools/fetch-and
 data=$(mktemp -d)
 trap 'rm -rf "$data"' EXIT
 unset AA_HOST_SENSORS  # Windows' own
-AA_HOST_MICROPHONE=none AA_HOST_LOCATION=none AA_HOST_CAMERA=none AA_HOST_VOICES=none "$build/apps/cli/anyandroid.exe" exec \
+AA_HOST_MICROPHONE=none AA_HOST_LOCATION=none AA_HOST_CAMERA=none AA_HOST_VOICES=none AA_HOST_PRINTERS=none "$build/apps/cli/anyandroid.exe" exec \
   --bootclasspath "$inputs/libcore17" --system-image "$inputs/aosp17/system.img" \
   --host-dex "$build/apps/cli/anyandroid-host.dex" --data-dir "$(cygpath -m "$data")" \
   "$build/samples/platform-demo.apk" aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.SensorsProbe

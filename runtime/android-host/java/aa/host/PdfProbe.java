@@ -49,6 +49,21 @@ public final class PdfProbe {
     return out.toByteArray();
   }
 
+  /** One page of that size for each colour ("0 0 1"), which fills it but for a white border of 36 points. */
+  static byte[] pages(int width, int height, String... colors) throws Exception {
+    String[] objects = new String[2 + 2 * colors.length];
+    StringBuilder kids = new StringBuilder();
+    for (int i = 0; i < colors.length; i++) {
+      kids.append(3 + 2 * i).append(" 0 R ");
+      objects[2 + 2 * i] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + width + " " + height + "] /Contents " + (4 + 2 * i)
+          + " 0 R /Resources << >> >>";
+      objects[3 + 2 * i] = stream(colors[i] + " rg 36 36 " + (width - 72) + " " + (height - 72) + " re f");
+    }
+    objects[0] = "<< /Type /Catalog /Pages 2 0 R >>";
+    objects[1] = "<< /Type /Pages /Kids [" + kids + "] /Count " + colors.length + " >>";
+    return document(objects);
+  }
+
   private static byte[] sample() throws Exception {
     return document(
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [9 0 R] /DR << /Font << /F1 7 0 R >> >> /DA (/F1 10 Tf 0 g) >> >>",

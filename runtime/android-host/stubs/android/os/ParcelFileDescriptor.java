@@ -10,6 +10,14 @@ public class ParcelFileDescriptor {
     throw new RuntimeException("stub");
   }
 
+  public void close() throws java.io.IOException {}
+
+  public static class AutoCloseOutputStream extends java.io.FileOutputStream {
+    public AutoCloseOutputStream(ParcelFileDescriptor pfd) {
+      super(new java.io.FileDescriptor());
+    }
+  }
+
   public static class AutoCloseInputStream extends java.io.InputStream {
     public AutoCloseInputStream(ParcelFileDescriptor pfd) {}
 

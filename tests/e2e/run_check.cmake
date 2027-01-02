@@ -39,6 +39,10 @@ endif()
 if(NOT DEFINED ENV{AA_HOST_VOICES})
   set(ENV{AA_HOST_VOICES} none)
 endif()
+# Nor does any use its printers: none, unless the test makes some up (host_printers.h).
+if(NOT DEFINED ENV{AA_HOST_PRINTERS})
+  set(ENV{AA_HOST_PRINTERS} none)
+endif()
 # Programs on AOSP's real libcore (FRESH_DIR set) load the framework from the
 # system image: allow them more time, especially under a parallel ctest.
 if(DEFINED FRESH_DIR)
