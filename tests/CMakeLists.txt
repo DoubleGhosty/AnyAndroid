@@ -2294,7 +2294,7 @@ quit"
         aa_e2e(process-webview-input-method CODE 0 GOLDEN process-webview-input-method.txt
           IGNORE "(WebView : WebView2|cycle : |activité au|tâche passée|processus attaché|application)"
           ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-               --input "after-frames 1\nsettle 5000\ntap 200 230\nsettle 4000\ncompose に\nsettle 1500\ncompose 日^本\nsettle 1500\ncommit 日本\nsettle 1500\ncommit é😀\nsettle 1500\ncompose x\nsettle 1500\ncompose\nsettle 2500\nquit"
+               --input "after-frames 1\nsettle 5000\ntap 200 230\nsleep 4000\ncompose に\nsleep 1500\ncompose 日^本\nsleep 1500\ncommit 日本\nsleep 1500\ncommit é😀\nsleep 1500\ncompose x\nsleep 1500\ncompose\nsleep 2500\nquit"
                ${browser2}
                --data "data:text/html,<body style='margin:0'><input id=i style='font-size:30px%3Bwidth:300px%3Bdisplay:block'><script>for(const t of ['compositionstart','compositionupdate','compositionend','input'])i.addEventListener(t,e=>console.log(t+' '+e.data+' ('+i.value+')'))</script></body>")
         # The PC's mouse on a page: it hovers, the wheel scrolls (64 pixels of the page for a notch, as Android's WebView),
