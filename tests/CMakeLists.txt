@@ -56,6 +56,7 @@ add_executable(aa_unit_tests
   unit/test_native_families.cpp
   unit/test_keyboard.cpp
   unit/test_clipboard.cpp
+  unit/test_input_method.cpp
   unit/test_elf.cpp
   unit/test_elf_tls.cpp
   unit/test_bionic.cpp)
@@ -1057,6 +1058,16 @@ if(AA_LIBCORE_DIR)
              --input "after-frames 1\nwait-pixel 540 1700 #F9A825 60000\nsleep 500\ndrag 540 300 540 1100 400\nsettle 300\nmouse 540 300 left\nsleep 1000\nmouse 540 700 left\nmouse 540 1800 left\nwait-pixel 540 1700 #1565C0 20000\nmouse 540 500 left\nmouse 540 500\nwait-pixel 540 1700 #F9A825 20000\nsettle 300\nmouse 540 300 left\nsleep 1000\nmouse 540 700 left\nmouse 540 1800 left\nmouse 540 1800\nsettle 500\ndrop-file 540 1800 ${CMAKE_CURRENT_SOURCE_DIR}/e2e/data/clipboard/liste d'été.txt\nsleep 1000\nsettle 500\ndrop-file 540 300 ${CMAKE_CURRENT_SOURCE_DIR}/e2e/data/clipboard/image.png\nsettle 500\nquit"
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.DragProbe)
       set_tests_properties(e2e-process-drag PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # The PC's input method (InputMethodProbe): a text given for good, one composed, its caret, its converted clause, the
+      # same given for good then given up, in the order of the keys; the application that changes its text meanwhile; an
+      # editor that knows nothing but its input connection; a password; and a view without editor, which gets keys.
+      aa_e2e(process-input-method CODE 0 GOLDEN process-input-method.txt
+        IGNORE "(processus attaché|application|cycle|activité au)"
+        ERROR_MATCH "méthode d'entrée : éditeur, curseur "
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nwait-pixel 540 1700 #F9A825 60000\nsettle 500\ncommit Été \nsettle 400\ncompose に\nsettle 400\ncompose にほ^んご\nsettle 400\ncompose 日[本語]\nsettle 400\ncommit 日本語\nsettle 400\ncompose ab\nsettle 400\ncompose\nsettle 400\ncommit 😀b\nkey DEL\ncommit c\nkey DPAD_LEFT\ncommit d\nsettle 400\ncompose zz\nsettle 400\ncompose w\nsettle 400\ntap 540 700\nsettle 400\ncommit 😀\ncompose か\ncompose 花\ncommit 花\nkey A\nsettle 400\ntap 540 1200\nsettle 400\ncommit été\nsettle 400\ntap 540 1700\nsettle 400\ncompose か\ncommit q😀\nsettle 400\nquit"
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.InputMethodProbe)
+      set_tests_properties(e2e-process-input-method PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # Between two applications (DragBetweenProbe): the file of one may be read by the other, while it keeps the drop.
       aa_e2e(process-drag-between CODE 0 GOLDEN process-drag-between.txt
         IGNORE "(processus attaché|application|cycle|activité au)"
@@ -2349,6 +2360,17 @@ quit"
              --input "after-frames 1\nsettle 6000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings)
       set_tests_properties(e2e-process-settings PROPERTIES FIXTURES_REQUIRED gsi-apps)
+      # Its list of applications is made with Jetpack Compose, whose text fields know nothing but their input connection: a
+      # text given for good by the PC's input method ("Sé"), then one being composed, underlined, with the caret inside. The
+      # caret of a field blinks: no `settle` there. Probes: the underline, none under "é", and "No matching apps".
+      aa_e2e(process-settings-compose-field CODE 0 MATCH "cycle : spa\\.SpaActivity\\.onResume"
+        ERROR_MATCH "méthode d'entrée : éditeur, curseur 322,[0-9]+ 322,[0-9]+ . 279,[0-9]+ 322,[0-9]+ . 322,[0-9]+ 364,[0-9]+"
+        FRAME 1080x1920 "300,96,#30323A" "345,96,#30323A" "268,96,#EDEDF6" "540,925,#30323A"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nsettle 8000\ntap 880 74\nsleep 4000\ncommit Sé\nsleep 2000\ncompose 花^子\nsleep 3000\nquit"
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk aa.host.ProcessLauncher com.android.settings
+             --action android.settings.MANAGE_ALL_APPLICATIONS_SETTINGS)
+      set_tests_properties(e2e-process-settings-compose-field PROPERTIES FIXTURES_REQUIRED gsi-apps)
       # Its Location screen, and the location switched off there: the knob of "Use location" goes left and grey, and the list
       # of recent accesses goes away ("App location permissions" takes its place, "Location is off").
       aa_e2e(process-settings-location CODE 0 MATCH "cycle : Settings.LocationSettingsActivity.onResume"

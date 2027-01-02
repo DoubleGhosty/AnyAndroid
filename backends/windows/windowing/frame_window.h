@@ -18,6 +18,7 @@
 #include "framework-bridge/bridge.h"
 #include "input/fingers.h"
 #include "input/pc_keyboard.h"
+#include "windows/windowing/input_method.h"
 
 namespace aa::backend {
 
@@ -46,6 +47,7 @@ class FrameWindow {
     std::function<void(float x, float y, float horizontal, float vertical, int32_t meta_state)> scroll;
     std::function<void(const KeyStroke& key, int32_t meta_state)> key;
     std::function<void(std::u16string text)> text;
+    std::function<void(Composition composition)> compose;
     std::function<void(const std::string& overlay)> layout;
     std::function<void(bridge::HostDrag step, float x, float y, bridge::HostClip clip)> drag;  // from another program
   };
@@ -67,10 +69,13 @@ class FrameWindow {
   // The receivers of the user's input; none by default (input ignored). The
   // left button is a finger, the other ones and the hover are those of a mouse, the wheel scrolls (with Ctrl, and for
   // a touchpad's pinch, it zooms), Escape and the mouse's Back button are BACK; what an
-  // input method or another program types is text.
+  // input method or another program types is text, and what the input method composes goes to the editor (set_editor).
   void set_input(FrameInput input);
   // The pointer's shape over the image: PointerIcon.TYPE_*. Any thread.
   void set_pointer_icon(int32_t type);
+  // The editor of the device that has the keyboard: the input methods of Windows work only for one that takes their
+  // composed text, and show their candidates by its caret. Any thread.
+  void set_editor(bridge::HostEditor editor);
   // The clipboard of Windows, for the device while this window has the keyboard; `changed` is called on the window's
   // thread when another program changed it meanwhile, and when the window gets the keyboard back.
   bridge::HostClipboard share_clipboard(std::function<void()> changed);
@@ -92,6 +97,14 @@ class FrameWindow {
   // A key message before its translation into characters; false when Windows keeps it.
   bool handle_key(const MSG& message);
   void handle_character(wchar_t c);
+  // The messages of an input method; false for those that Windows keeps.
+  bool handle_ime(UINT msg, WPARAM wp, LPARAM lp, LRESULT* result);
+  void follow_editor();
+  void place_caret();
+  // What is being composed stays in the editor as it is (the user touches elsewhere), or is forgotten.
+  void end_composition(bool keep);
+  // The caret and the composed characters in client pixels; false when the caret is unknown.
+  bool editor_areas(RECT* caret, std::vector<RECT>* composed);
   void release_keys();
   void tell_clipboard();
   // drop_target.h: false over the bands around the image, where the drag is out of the display.
@@ -126,6 +139,12 @@ class FrameWindow {
   std::string layout_overlay_;
   bool altgr_control_ = false;
   wchar_t high_surrogate_ = 0;
+  // The editor (under the lock), then the one the input method works for (window thread only), whether it has an input
+  // context, and the size of the window's caret, which programs such as the emoji panel look for.
+  bridge::HostEditor editor_;
+  uint32_t editor_turn_ = 0;
+  bool ime_enabled_ = true, composing_ = false;
+  SIZE caret_{};
 };
 
 }  // namespace aa::backend

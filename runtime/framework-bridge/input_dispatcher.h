@@ -61,6 +61,10 @@ void host_keyboard_changed(rt::Runtime& rt);
 void register_input_windows(rt::NativeRegistry& r);
 void register_host_notifications(rt::NativeRegistry& r);  // host_notifications.cpp
 void register_host_clipboard(rt::NativeRegistry& r);      // host_clipboard.cpp
+void register_host_input_method(rt::NativeRegistry& r);   // host_input_method.cpp
+
+// The application has made the change that InputMethodService.hostText sent with `token`: the keys may follow.
+void input_method_text_done(uint32_t token);
 
 // Calls `call` on the dispatcher's thread, inside a Runtime::Scope, once the events sent before it are delivered: what
 // the host tells the services. Kept until the first window when the runtime does not run yet.

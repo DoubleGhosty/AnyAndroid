@@ -37,6 +37,7 @@
 // mode events.
 #include "framework-bridge/input_dispatcher.h"
 
+#include <algorithm>
 #include <bit>
 #include <chrono>
 #include <condition_variable>
@@ -70,6 +71,8 @@ using Type = InputEventInfo::Type;
 
 // InputDispatcher's KEY_WAITING_FOR_EVENTS_TIMEOUT.
 constexpr int64_t kKeyWaitingForEventsTimeout = 500'000'000;  // ns
+// How long an application may take to write what the input method sent (RemoteInputConnection.MAX_WAIT_TIME_MILLIS).
+constexpr int64_t kInputMethodTimeout = 2'000'000'000;  // ns
 
 constexpr int32_t kVirtualKeyboard = -1;  // KeyCharacterMap.VIRTUAL_KEYBOARD
 constexpr uint8_t kClassificationPinch = 5;  // MotionEvent.CLASSIFICATION_PINCH
@@ -81,13 +84,15 @@ constexpr int32_t kKeyActionDown = 0, kKeyActionUp = 1, kKeyActionMultiple = 2;
 constexpr int32_t kKeyFlagFromSystem = 0x8;
 
 // An event of the inbound queue (InputDispatcher's EventEntry): an injected
-// event, text still to be typed, a focus change, or a call to the services (a new layout of the PC's keyboard).
+// event, text still to be typed, what the input method does, a focus change, or a call to the services (a new layout of
+// the PC's keyboard).
 struct Entry {
-  enum class Kind { kMotion, kKey, kText, kFocus, kCall } kind = Kind::kKey;
+  enum class Kind { kMotion, kKey, kText, kCommit, kCompose, kFocus, kCall } kind = Kind::kKey;
   InputEventInfo info;
   int64_t event_time = 0, down_time = 0;  // monotonic nanoseconds
   uint64_t connection = 0;                // focus: the window's connection
   bool has_focus = false;
+  int32_t caret = 0, target_start = 0, target_end = 0;  // kCompose
   std::function<void(Runtime&)> call;
 };
 
@@ -168,6 +173,8 @@ struct Dispatcher {
   float pinch_separation = 0;  // between the two fingers of a pinch; 0 without one
   std::map<std::pair<int32_t, int32_t>, int64_t> key_down_times;  // by keyboard and key code
   std::vector<Entry> early_calls;  // before there was a runtime to make them
+  uint32_t texts_sent = 0, texts_done = 0;  // by the input method to an editor, and written there
+  int64_t text_time = 0;                    // of the last one sent
   std::shared_ptr<std::function<void(const InputFinished&)>> listener;
 };
 
@@ -859,9 +866,35 @@ std::vector<Entry> typed_entries(const KeyCharacterMap* map, const Entry& text) 
   return out;
 }
 
-bool is_key(const Entry& e) { return e.kind == Entry::Kind::kKey || e.kind == Entry::Kind::kText; }
+bool is_key(const Entry& e) {
+  return e.kind == Entry::Kind::kKey || e.kind == Entry::Kind::kText || e.kind == Entry::Kind::kCommit ||
+         e.kind == Entry::Kind::kCompose;
+}
+
+// The editor's input connection gets what the input method does (InputMethodService.edit); false without one.
+bool send_to_editor(Runtime& rt, const Entry& e) {
+  Dispatcher& d = dispatcher();
+  uint32_t token;
+  {
+    std::lock_guard<std::mutex> guard(d.lock);
+    token = ++d.texts_sent;
+    d.text_time = clock::monotonic_nanos();
+  }
+  bool sent = false;
+  try {
+    rt::GlobalRef text(rt, rt.new_string(e.info.characters));
+    sent = rt.call_static("Laa/host/services/InputMethodService;", "hostText", "(ZLjava/lang/String;IIII)Z",
+                          {e.kind == Entry::Kind::kCommit, text.get(), uint32_t(e.caret), uint32_t(e.target_start),
+                           uint32_t(e.target_end), token}) != 0;
+  } catch (const rt::JavaThrow&) {
+    log::warn("input", "exception Java pendant l'envoi d'un texte de la méthode d'entrée");
+  }
+  if (!sent) input_method_text_done(token);
+  return sent;
+}
 
 bool any_unfinished_locked(const Dispatcher& d) {
+  if (d.texts_sent != d.texts_done && clock::monotonic_nanos() < d.text_time + kInputMethodTimeout) return true;
   for (const auto& [id, c] : d.connections) {
     if (!c->wait_queue.empty()) return true;
   }
@@ -925,6 +958,8 @@ void run_dispatcher() {
         }
         break;
       case Entry::Kind::kText:
+      case Entry::Kind::kCommit:
+      case Entry::Kind::kCompose:
         if (d.focused == 0 || !d.runtime) {
           reports.push_back(dropped(e.info, 0, {}, "aucune fenêtre n'a le focus"));
         } else {
@@ -949,6 +984,16 @@ void run_dispatcher() {
         Runtime::Scope scope(*rt, "InputDispatcher");
         post_reads(*rt, posts);
         if (call) call(*rt);
+        if (text && text->kind != Entry::Kind::kText) {
+          const bool sent = send_to_editor(*rt, *text);
+          if (sent || text->kind == Entry::Kind::kCompose) {
+            InputFinished report = dropped(text->info, 0, {}, "aucun éditeur");
+            report.dropped = !sent;
+            report.handled = sent;
+            reports.push_back(std::move(report));
+            text.reset();
+          }
+        }
         if (text) {
           // Typed text becomes key events at the head of the queue.
           std::vector<Entry> typed = typed_entries(virtual_key_character_map(*rt).get(), *text);
@@ -1622,10 +1667,9 @@ void run_on_dispatcher(std::function<void(Runtime&)> call) {
   notify_input(d);
 }
 
-void inject_text(std::u16string text) {
-  if (text.empty()) return;
-  Entry e;
-  e.kind = Entry::Kind::kText;
+namespace {
+
+void enqueue_text(Entry e, std::u16string text) {
   e.info.type = Type::kCharacters;
   e.info.action = kKeyActionMultiple;
   e.info.characters = std::move(text);
@@ -1636,6 +1680,41 @@ void inject_text(std::u16string text) {
     enqueue_locked(d, std::move(e));
   }
   notify_input(d);
+}
+
+}  // namespace
+
+void inject_text(std::u16string text) {
+  if (text.empty()) return;
+  Entry e;
+  e.kind = Entry::Kind::kText;
+  enqueue_text(std::move(e), std::move(text));
+}
+
+void commit_text(std::u16string text) {
+  if (text.empty()) return;
+  Entry e;
+  e.kind = Entry::Kind::kCommit;
+  enqueue_text(std::move(e), std::move(text));
+}
+
+void compose_text(std::u16string text, int32_t caret, int32_t target_start, int32_t target_end) {
+  const int32_t length = int32_t(text.size());
+  Entry e;
+  e.kind = Entry::Kind::kCompose;
+  e.caret = std::clamp(caret, 0, length);
+  e.target_start = std::clamp(target_start, 0, length);
+  e.target_end = std::clamp(target_end, e.target_start, length);
+  enqueue_text(std::move(e), std::move(text));
+}
+
+void input_method_text_done(uint32_t token) {
+  Dispatcher& d = dispatcher();
+  {
+    std::lock_guard<std::mutex> guard(d.lock);
+    if (int32_t(token - d.texts_done) > 0) d.texts_done = token;
+  }
+  d.changed.notify_all();
 }
 
 void inject_scroll(float x, float y, float horizontal, float vertical, int32_t meta_state) {

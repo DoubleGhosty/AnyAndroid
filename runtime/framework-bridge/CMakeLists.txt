@@ -45,7 +45,7 @@ add_library(aa_bridge STATIC
   framework_image_writer.cpp
   image_planes.cpp
   shared_frames.cpp
-  host_notifications.cpp host_clipboard.cpp
+  host_notifications.cpp host_clipboard.cpp host_input_method.cpp
   egl_core.cpp
   gl_host.cpp
   gles_host.cpp

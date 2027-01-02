@@ -31,6 +31,10 @@ namespace aa::backend {
 //   wait-copy MS     wait until an application has copied something to the PC since the script's last copy, at most MS
 //                    milliseconds (then the script fails)
 //   text <chars>     typed text (UTF-8, up to the next ';' or line break)
+//   commit <chars>   the PC's input method writes this text (UTF-8, up to the next ';' or line break): bridge.h, commit_text
+//   compose [<chars>]
+//                    the text it is composing takes the place of the one before (nothing: given up), with the caret at
+//                    the '^' (without one, at the end) and the clause being converted between '[' and ']'
 //   press X Y MS     a touch held MS milliseconds at (X, Y) (a long press: the shell's
 //                    `input swipe X Y X Y MS`)
 //   swipe X1 Y1 X2 Y2 [MS]
@@ -61,7 +65,7 @@ namespace aa::backend {
 //   quit             wait for the events sent to be finished, flush the
 //                    standard streams and end the process (code 0)
 struct InputStep {
-  enum class Kind { kAfterFrames, kTap, kPress, kSwipe, kDrag, kKey, kKeys, kKeyboard, kCopy, kWaitCopy, kDropFile, kText, kPinch, kMouse, kMouseLeave, kWheel, kZoom, kSleep, kSettle, kWaitPixel, kRotate, kQuit };
+  enum class Kind { kAfterFrames, kTap, kPress, kSwipe, kDrag, kKey, kKeys, kKeyboard, kCopy, kWaitCopy, kDropFile, kText, kCommit, kCompose, kPinch, kMouse, kMouseLeave, kWheel, kZoom, kSleep, kSettle, kWaitPixel, kRotate, kQuit };
   Kind kind = Kind::kQuit;
   uint64_t count = 0;    // after-frames: frames; press, swipe, drag, pinch, keys, sleep, settle, wait-pixel, wait-copy: milliseconds; rotate: Surface.ROTATION_*
   float x = 0, y = 0;    // tap, press, swipe, drag, pinch, mouse, wheel, zoom, drop-file, wait-pixel
@@ -70,7 +74,8 @@ struct InputStep {
   uint32_t rgb = 0;      // wait-pixel: 0xRRGGBB
   int32_t key_code = 0;  // key, keys
   std::vector<int32_t> modifiers;  // keys: their key codes
-  std::u16string text;   // text, copy
+  std::u16string text;   // text, commit, compose, copy
+  int32_t caret = 0, target_start = 0, target_end = 0;  // compose
   std::string layout;    // keyboard: the file's contents
   std::vector<bridge::HostClipFile> files;  // copy-file, copy-image, drop-file
   bool operator==(const InputStep&) const = default;

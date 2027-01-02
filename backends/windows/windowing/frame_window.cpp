@@ -21,6 +21,7 @@ namespace {
 constexpr UINT kFrameMsg = WM_APP + 1;   // a new frame: repaint
 constexpr UINT kCloseMsg = WM_APP + 2;   // the owner goes away: destroy the window
 constexpr UINT kPointerIconMsg = WM_APP + 3;  // another shape for the pointer
+constexpr UINT kEditorMsg = WM_APP + 4;       // another editor, or its caret moved
 constexpr UINT_PTR kPinchTimer = 1;
 constexpr UINT kPinchEndMs = 250;  // without the wheel: the fingers are lifted
 constexpr wchar_t kClass[] = L"AnyAndroidScreen";
@@ -165,6 +166,7 @@ bool FrameWindow::handle_mouse(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: {
       auto p = window_to_image(box_of(image), w, h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
       if (!p || !in.touch || mouse_buttons_ != 0) return true;
+      end_composition(true);
       leave_mouse(in);
       SetCapture(hwnd_);
       finger_down_ = true;
@@ -307,6 +309,7 @@ bool FrameWindow::handle_pointer(UINT msg, WPARAM wp) {
     const ImagePoint p = window_to_image_clamped(image, w, h, at.x, at.y);
     if (msg == WM_POINTERDOWN) {
       if (!window_to_image(image, w, h, at.x, at.y)) return true;  // in the bands around the image
+      end_composition(true);
       leave_mouse(in);
       event = fingers_.down(id, p.x, p.y);
     } else if (msg == WM_POINTERUP) {
@@ -417,6 +420,122 @@ void FrameWindow::handle_character(wchar_t c) {
   high_surrogate_ = 0;
   if (text.empty()) return;
   if (FrameInput in = input(); in.text) in.text(std::move(text));
+}
+
+void FrameWindow::set_editor(bridge::HostEditor editor) {
+  HWND hwnd;
+  {
+    std::lock_guard<std::mutex> guard(lock_);
+    editor_ = std::move(editor);
+    hwnd = hwnd_;
+  }
+  if (hwnd) PostMessageW(hwnd, kEditorMsg, 0, 0);
+}
+
+void FrameWindow::follow_editor() {
+  bool composes;
+  uint32_t turn;
+  {
+    std::lock_guard<std::mutex> guard(lock_);
+    composes = editor_.active && editor_.composes;
+    turn = editor_.turn;
+  }
+  if (turn != editor_turn_) {
+    editor_turn_ = turn;
+    end_composition(false);
+  }
+  // Without an input context, the keys come as they are.
+  if (composes != ime_enabled_) {
+    ImmAssociateContextEx(hwnd_, nullptr, composes ? IACE_DEFAULT : 0);
+    ime_enabled_ = composes;
+  }
+  place_caret();
+}
+
+bool FrameWindow::editor_areas(RECT* caret, std::vector<RECT>* composed) {
+  int32_t w = 0, h = 0;
+  const Box image = box_of(image_rect(&w, &h));
+  const auto in_window = [&](const bridge::HostEditor::Area& a) {
+    const Box b = image_to_window(image, w, h, a.left, a.top, a.right, a.bottom);
+    return RECT{b.left, b.top, b.right, b.bottom};
+  };
+  std::lock_guard<std::mutex> guard(lock_);
+  if (!editor_.active || !editor_.caret) return false;
+  *caret = in_window(*editor_.caret);
+  for (const bridge::HostEditor::Area& a : editor_.composed) composed->push_back(in_window(a));
+  return true;
+}
+
+// The caret of the window is never shown: the application draws its own.
+void FrameWindow::place_caret() {
+  RECT at{};
+  std::vector<RECT> composed;
+  if (!focused_ || !editor_areas(&at, &composed)) {
+    if (caret_.cy != 0) DestroyCaret();
+    caret_ = {};
+    return;
+  }
+  const SIZE size{std::max<LONG>(at.right - at.left, 1), std::max<LONG>(at.bottom - at.top, 1)};
+  if (size.cx != caret_.cx || size.cy != caret_.cy) {
+    CreateCaret(hwnd_, nullptr, size.cx, size.cy);  // in the place of the one before
+    caret_ = size;
+  }
+  SetCaretPos(at.left, at.top);
+  if (ime_enabled_) place_ime(hwnd_, at);
+}
+
+void FrameWindow::end_composition(bool keep) {
+  if (!composing_) return;
+  // Kept: the input method gives its text for good, at once.
+  if (!keep) composing_ = false;
+  if (const HIMC context = ImmGetContext(hwnd_)) {
+    ImmNotifyIME(context, NI_COMPOSITIONSTR, keep ? CPS_COMPLETE : CPS_CANCEL, 0);
+    ImmReleaseContext(hwnd_, context);
+  }
+  composing_ = false;
+}
+
+bool FrameWindow::handle_ime(UINT msg, WPARAM wp, LPARAM lp, LRESULT* result) {
+  *result = 0;
+  switch (msg) {
+    case WM_IME_SETCONTEXT:  // the editor shows the composed text itself
+      *result = DefWindowProcW(hwnd_, msg, wp, lp & ~LPARAM(ISC_SHOWUICOMPOSITIONWINDOW));
+      return true;
+    case WM_IME_STARTCOMPOSITION:
+      place_caret();
+      return true;
+    case WM_IME_COMPOSITION: {
+      const HIMC context = ImmGetContext(hwnd_);
+      if (!context) return false;
+      ImeChange change = read_ime_change(context, lp);
+      ImmReleaseContext(hwnd_, context);
+      FrameInput in = input();
+      if (change.result) {
+        composing_ = false;
+        if (!change.result->empty() && in.text) in.text(std::move(*change.result));
+      }
+      if (change.composition) {
+        const bool given_up = change.composition->text.empty();
+        if ((composing_ || !given_up) && in.compose) in.compose(std::move(*change.composition));
+        composing_ = !given_up;
+      }
+      return true;
+    }
+    case WM_IME_ENDCOMPOSITION:
+      if (composing_) {
+        composing_ = false;
+        if (FrameInput in = input(); in.compose) in.compose({});
+      }
+      return true;
+    case WM_IME_REQUEST: {
+      RECT caret{};
+      std::vector<RECT> composed;
+      if (wp != IMR_QUERYCHARPOSITION || !editor_areas(&caret, &composed)) return false;
+      *result = tell_character_position(hwnd_, caret, composed, reinterpret_cast<IMECHARPOSITION*>(lp));
+      return true;
+    }
+  }
+  return false;
 }
 
 void FrameWindow::release_keys() {
@@ -546,6 +665,7 @@ LRESULT CALLBACK FrameWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 LRESULT FrameWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
   if (handle_mouse(msg, wp, lp)) return msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP ? TRUE : 0;
+  if (LRESULT result; handle_ime(msg, wp, lp, &result)) return result;
   switch (msg) {
     case WM_POINTERDOWN:
     case WM_POINTERUPDATE:
@@ -561,16 +681,21 @@ LRESULT FrameWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
       if (GetCursorPos(&at) && WindowFromPoint(at) == hwnd_) show_pointer_icon();
       return 0;
     }
+    case kEditorMsg:
+      follow_editor();
+      return 0;
     case WM_CHAR:
       handle_character(wchar_t(wp));
       return 0;
     case WM_SETFOCUS:
       focused_ = true;
       tell_clipboard();
+      place_caret();
       break;
     case WM_KILLFOCUS:
       focused_ = false;
       release_keys();
+      place_caret();
       break;
     case WM_CLIPBOARDUPDATE:
       if (focused_) tell_clipboard();
@@ -585,6 +710,7 @@ LRESULT FrameWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
       return 1;
     case WM_SIZE:
       InvalidateRect(hwnd_, nullptr, FALSE);
+      place_caret();
       return 0;
     case WM_PAINT:
       paint();

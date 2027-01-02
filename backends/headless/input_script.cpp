@@ -225,12 +225,34 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     }
     out.kind = InputStep::Kind::kCopy;
     out.files.push_back(std::move(copied));
-  } else if (command == "text" || command == "copy") {
+  } else if (command == "compose") {
+    out.kind = InputStep::Kind::kCompose;
+    std::u16string marked = text::utf8_to_utf16(step.substr(std::min(step.size(), command.size() + 1)));
+    std::optional<int32_t> caret, start, end;
+    for (char16_t c : marked) {
+      const int32_t at = int32_t(out.text.size());
+      if (c == u'^' && !caret) {
+        caret = at;
+      } else if (c == u'[' && !start) {
+        start = at;
+      } else if (c == u']' && start && !end) {
+        end = at;
+      } else {
+        out.text.push_back(c);
+      }
+    }
+    if (start && !end) return "« [ » sans « ] »";
+    out.caret = caret.value_or(int32_t(out.text.size()));
+    out.target_start = start.value_or(0);
+    out.target_end = end.value_or(0);
+  } else if (command == "text" || command == "commit" || command == "copy") {
     std::string_view rest = step.substr(command.size());
     if (rest.empty() || (rest[0] != ' ' && rest[0] != '\t') || rest.find_first_not_of(" \t") == std::string_view::npos) {
       return "attendu « " + std::string(command) + " <caractères> »";
     }
-    out.kind = command == "copy" ? InputStep::Kind::kCopy : InputStep::Kind::kText;
+    out.kind = command == "copy"   ? InputStep::Kind::kCopy
+               : command == "commit" ? InputStep::Kind::kCommit
+                                     : InputStep::Kind::kText;
     out.text = text::utf8_to_utf16(rest.substr(1));
   } else if (command == "drop-file") {
     if (w.size() < 4) return "attendu « drop-file X Y FICHIER »";
@@ -514,6 +536,12 @@ void run_input_script(const std::vector<InputStep>& steps, const InputScriptHook
       }
       case InputStep::Kind::kText:
         bridge::inject_text(s.text);
+        break;
+      case InputStep::Kind::kCommit:
+        bridge::commit_text(s.text);
+        break;
+      case InputStep::Kind::kCompose:
+        bridge::compose_text(s.text, s.caret, s.target_start, s.target_end);
         break;
       case InputStep::Kind::kSleep:
         std::this_thread::sleep_for(std::chrono::milliseconds(s.count));

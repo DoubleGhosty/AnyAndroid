@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <cstdio>
@@ -1078,15 +1079,33 @@ int cmd_exec(const Args& a) {
         [](const backend::KeyStroke& k, int32_t meta) {
           bridge::inject_host_key(k.key_code, k.scan_code, k.down, meta, k.repeat);
         },
-        [](std::u16string typed) { bridge::inject_text(std::move(typed)); },
+        [](std::u16string typed) { bridge::commit_text(std::move(typed)); },
+        [](backend::Composition c) { bridge::compose_text(std::move(c.text), c.caret, c.target_start, c.target_end); },
         [](const std::string& overlay) { bridge::set_host_keyboard(overlay); },
         [](bridge::HostDrag step, float x, float y, bridge::HostClip clip) { bridge::host_drag(step, x, y, std::move(clip)); }});
     bridge::set_host_mouse([weak = std::weak_ptr(screen)](int32_t icon) {
       if (auto window = weak.lock()) window->set_pointer_icon(icon);
     });
+    bridge::set_host_input_method([weak = std::weak_ptr(screen)](const bridge::HostEditor& editor) {
+      if (auto window = weak.lock()) window->set_editor(editor);
+    });
   }
   if (input_steps && !screen && backend::uses_mouse(*input_steps)) {
     bridge::set_host_mouse([](int32_t icon) { err("pointeur de la souris : " + std::to_string(icon)); });
+  }
+  if (input_steps && !screen && std::any_of(input_steps->begin(), input_steps->end(), [](const backend::InputStep& s) {
+        return s.kind == backend::InputStep::Kind::kCommit || s.kind == backend::InputStep::Kind::kCompose;
+      })) {
+    bridge::set_host_input_method([](const bridge::HostEditor& editor) {
+      const auto area = [](const bridge::HostEditor::Area& at) {
+        return std::to_string(std::lround(at.left)) + "," + std::to_string(std::lround(at.top)) + " " +
+               std::to_string(std::lround(at.right)) + "," + std::to_string(std::lround(at.bottom));
+      };
+      std::string line = !editor.active ? "aucun éditeur" : editor.composes ? "éditeur" : "éditeur sans composition";
+      if (editor.caret) line += ", curseur " + area(*editor.caret);
+      for (const auto& c : editor.composed) line += " ; " + area(c);
+      err("méthode d'entrée : " + line);
+    });
   }
   // One clipboard for the device and the PC: that of Windows with the window, that of the script's `copy` steps.
   if (input_steps && std::any_of(input_steps->begin(), input_steps->end(), [](const backend::InputStep& s) {

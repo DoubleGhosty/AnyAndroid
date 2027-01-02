@@ -6,6 +6,8 @@ public class Matrix {
 
   public void setScale(float sx, float sy) {}
 
+  public void mapPoints(float[] pts) {}
+
   public boolean postTranslate(float dx, float dy) {
     throw new RuntimeException("stub");
   }

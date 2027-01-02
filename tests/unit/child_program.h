@@ -48,8 +48,11 @@ inline void* start_child_program(const bionic::Program& program, int& error) {
   return started.hProcess;
 }
 
+int run_input_method_child();  // test_input_method.cpp
+
 // What the executable does with --as-child <name>.
 inline int run_as_child(const std::string& name) {
+  if (name == "input-method") return run_input_method_child();
   if (name == "stay") return Sleep(60000), 0;
   char buffer[4096];
   DWORD got = 0, written = 0;

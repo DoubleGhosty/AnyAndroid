@@ -1,0 +1,31 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+saisie : mot de passe « | »
+saisie : texte « Été| »
+saisie : texte « Été{に}| »
+saisie : texte « Été{にほ|んご} »
+saisie : texte « Été{日[本語]}| »
+saisie : texte « Été日本語| »
+saisie : texte « Été日本語{ab}| »
+saisie : texte « Été日本語| »
+saisie : texte, touche KEYCODE_DEL
+saisie : texte, touche KEYCODE_DPAD_LEFT
+saisie : texte « Été日本語😀d|c »
+saisie : texte « |remplacé »
+saisie : texte « {w}|remplacé »
+saisie : éditeur, connexion ouverte
+saisie : éditeur, commitText « 😀 » 1
+saisie : éditeur, setComposingText « か » 1
+saisie : éditeur, setComposingText « 花 » 1
+saisie : éditeur, commitText « 花 » 1
+saisie : éditeur, finishComposingText
+saisie : éditeur, finishComposingText
+saisie : mot de passe « été| »
+saisie : vue, touche KEYCODE_Q
+saisie : vue, touche KEYCODE_UNKNOWN « 😀 »

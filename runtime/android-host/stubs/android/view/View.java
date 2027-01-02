@@ -46,6 +46,13 @@ public class View {
   public void setFocusableInTouchMode(boolean focusableInTouchMode) {
     throw new RuntimeException("stub");
   }
+  public boolean onCheckIsTextEditor() {
+    throw new RuntimeException("stub");
+  }
+  public android.view.inputmethod.InputConnection onCreateInputConnection(
+      android.view.inputmethod.EditorInfo outAttrs) {
+    throw new RuntimeException("stub");
+  }
   public final boolean requestFocus() {
     throw new RuntimeException("stub");
   }

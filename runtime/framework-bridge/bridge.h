@@ -299,6 +299,25 @@ void inject_host_key(int32_t key_code, int32_t scan_code, bool down, int32_t met
 // character map (Virtual.kcm); characters no key types arrive as a KeyEvent
 // ACTION_MULTIPLE with KEYCODE_UNKNOWN and the characters, as Android does.
 void inject_text(std::u16string text);
+// What the PC's input method does (an IME, the emoji panel): a text for good, or the one being composed, which takes the
+// place of the one before (empty: given up), with the caret in it and the clause being converted. They go to the editor
+// by its input connection, as those of an input method of Android, in the order of the keys. Where no editor takes them,
+// a text for good is typed (inject_text).
+void commit_text(std::u16string text);
+void compose_text(std::u16string text, int32_t caret, int32_t target_start = 0, int32_t target_end = 0);
+// The editor they go to, for that input method.
+struct HostEditor {
+  struct Area {  // display pixels
+    float left = 0, top = 0, right = 0, bottom = 0;
+  };
+  bool active = false;    // there is one
+  bool composes = false;  // it takes a text being composed: not a password, nor a number
+  uint32_t turn = 0;      // another one when the editor changes, or the application its text: what was composed is over
+  std::optional<Area> caret;
+  std::vector<Area> composed;  // the characters of the text being composed
+};
+// `changed` is called from any thread, and must not call the bridge back. Before the framework starts.
+void set_host_input_method(std::function<void(const HostEditor& editor)> changed);
 // A mouse wheel at (x, y): MotionEvent ACTION_SCROLL (SOURCE_MOUSE) with
 // AXIS_HSCROLL (+ right) and AXIS_VSCROLL (+ up), in notches.
 void inject_scroll(float x, float y, float horizontal, float vertical, int32_t meta_state = 0);

@@ -296,6 +296,15 @@ TEST(input_scripts_are_parsed_up_front) {
   CHECK(fails("glisser 1 2", "étape inconnue"));
   CHECK(fails("after-frames 1; text", "étape 2"));
   CHECK(fails(" ; \n", "vide"));
+  // What an input method writes: the caret and the clause being converted are marked in the text.
+  auto composed = backend::parse_input_script("commit Été 😀; compose 日[本^語]; compose", 1080, 1920, &error);
+  CHECK(composed.has_value());
+  CHECK((*composed)[0].kind == Kind::kCommit && (*composed)[0].text == u"Été 😀");
+  CHECK((*composed)[1].kind == Kind::kCompose && (*composed)[1].text == u"日本語" && (*composed)[1].caret == 2);
+  CHECK((*composed)[1].target_start == 1 && (*composed)[1].target_end == 3);
+  CHECK((*composed)[2].kind == Kind::kCompose && (*composed)[2].text.empty() && (*composed)[2].caret == 0);
+  CHECK(fails("commit", "attendu « commit <caractères> »"));
+  CHECK(fails("compose [日本", "sans « ] »"));
   // After `rotate 90` the display is 1920 x 1080: taps are checked in its pixels.
   auto rotated = backend::parse_input_script("rotate 90; tap 1900 100; rotate 0; tap 100 1900", 1080, 1920, &error);
   CHECK(rotated.has_value());
@@ -447,6 +456,8 @@ TEST(input_letterbox_maps_window_pixels_to_the_display) {
   // Dragged out of the image, a finger stays on its edge.
   CHECK(backend::window_to_image_clamped(image, 1080, 1920, 900, -50) == (backend::ImagePoint{1079.0f, 0.0f}));
   // At scale 1, the identity.
+  CHECK(backend::image_to_window(image, 1080, 1920, 0, 960, 540, 1920) ==
+        (backend::Box{image.left, 400, image.left + image.width() / 2, 800}));
   backend::Box same = backend::fit_letterbox({0, 0, 1080, 1920}, 1080, 1920);
   CHECK(backend::window_to_image(same, 1080, 1920, 37, 1200) == std::optional<backend::ImagePoint>({37.0f, 1200.0f}));
 }

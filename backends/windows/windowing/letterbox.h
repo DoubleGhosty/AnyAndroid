@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 
@@ -52,6 +53,14 @@ inline ImagePoint window_to_image_clamped(const Box& image, int32_t w, int32_t h
 inline std::optional<ImagePoint> window_to_image(const Box& image, int32_t w, int32_t h, int32_t cx, int32_t cy) {
   if (!image.contains(cx, cy)) return std::nullopt;
   return window_to_image_clamped(image, w, h, cx, cy);
+}
+
+// Where an area of the image, in its own pixels, is in the window.
+inline Box image_to_window(const Box& image, int32_t w, int32_t h, float left, float top, float right, float bottom) {
+  if (w <= 0 || h <= 0) return Box{image.left, image.top, image.left, image.top};
+  const auto x = [&](float v) { return image.left + int32_t(std::lround(double(v) * image.width() / w)); };
+  const auto y = [&](float v) { return image.top + int32_t(std::lround(double(v) * image.height() / h)); };
+  return Box{x(left), y(top), x(right), y(bottom)};
 }
 
 }  // namespace aa::backend
