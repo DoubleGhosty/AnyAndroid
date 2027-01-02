@@ -1169,6 +1169,26 @@ void merge_host_directory(const std::filesystem::path& from, const std::filesyst
   std::filesystem::remove(from, ec);  // only when nothing is left in it
 }
 
+// Deletes `p` and what it holds, a link or a junction without what it leads to. False when something stays.
+bool remove_host_tree(const std::filesystem::path& p) {
+  std::error_code ec;
+  const std::filesystem::file_status status = std::filesystem::symlink_status(p, ec);
+  if (!std::filesystem::exists(status)) return true;
+  const uint32_t attrs = host_attributes(p);
+  if (std::filesystem::is_directory(status) && !(attrs & kAttrReparse)) {
+    std::vector<std::filesystem::path> entries;
+    for (const auto& e : std::filesystem::directory_iterator(p, ec)) entries.push_back(e.path());
+    bool empty = true;
+    for (const auto& e : entries) empty &= remove_host_tree(e);
+    if (!empty) return false;
+  }
+#ifdef _WIN32
+  if (attrs & kAttrReadOnly) SetFileAttributesW(p.c_str(), attrs & ~DWORD(kAttrReadOnly));
+#endif
+  std::filesystem::remove(p, ec);
+  return !std::filesystem::exists(std::filesystem::symlink_status(p, ec));
+}
+
 // --- /dev -------------------------------------------------------------------------------
 
 class DevFile final : public OpenFile {
@@ -2140,6 +2160,33 @@ bool Vfs::mount_shared_user_data(const std::string& package) {
   mount("/data/user/0/" + package, host_mount(other / "data", false));
   mount("/data/user_de/0/" + package, host_mount(other / "data_de", false));
   return true;
+}
+
+bool Vfs::remove_package_data(const std::string& package) {
+  // Beside the applications' areas, the data root has the device's own folders ("app", "sdcard"...), none with a dot.
+  if (packages_root_.empty() || !is_package_name(package) || package.find('.') == std::string::npos) return false;
+  const std::filesystem::path area = packages_root_.parent_path(), data_root = area.parent_path();
+  const std::string name = encode_host_name(package);
+  const std::filesystem::path own = data_root / path_from_utf8(name);
+  if (own == area) return false;
+  {
+    std::unique_lock<std::shared_mutex> guard(mounts_lock_);
+    for (const char* parent : {"/data/data/", "/data/user/0/", "/data/user_de/0/"}) {
+      auto it = mounts_.find(parent + package);
+      if (it == mounts_.end()) continue;
+      replaced_.push_back(std::move(it->second));
+      mounts_.erase(it);
+    }
+  }
+  bool gone = remove_host_tree(own);
+  std::error_code ec;
+  for (const auto& other : std::filesystem::directory_iterator(data_root, ec)) {
+    gone &= remove_host_tree(other.path() / "packages" / path_from_utf8(name));
+  }
+  for (const char* kind : {"data", "media", "obb"}) {
+    gone &= remove_host_tree(data_root / "sdcard" / "Android" / kind / path_from_utf8(name));
+  }
+  return gone;
 }
 
 void mount_application(Vfs& vfs, const LayoutOptions& o) {

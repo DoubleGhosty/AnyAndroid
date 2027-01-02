@@ -135,6 +135,24 @@ public final class ActivityService extends IActivityManager.Stub {
     }
   }
 
+  /**
+   * forceStopPackageInternalLocked, of a package that leaves: its activities, its processes with those that loaded its code, its
+   * services. `names`: the processes of its components; `shared`: its uid is other packages' too. Without processes (launched
+   * with --single-process) its code stays loaded in this one.
+   */
+  void forceStop(String packageName, int uid, java.util.Set<String> names, boolean shared) {
+    System.err.println("I/ActivityManager: Force stopping " + packageName + " appid=" + uid + " user=0: deletePackageX");
+    ActivityTaskService.finishPackage(packageName);
+    java.util.List<Integer> dependents = new java.util.ArrayList<>();
+    synchronized (packageDependencies) {
+      packageDependencies.forEach((pid, of) -> {
+        if (of.contains(packageName)) dependents.add(pid);
+      });
+    }
+    processes.kill(packageName, uid, names, shared, dependents);
+    services.stopPackage(packageName);
+  }
+
   /** A package was installed: the processes of its uid, those of its shared user, may use its data directories. */
   void shareData(int uid, String packageName) {
     for (int pid : processes.pidsOf(uid)) aa.host.Processes.shareData(pid, packageName);
@@ -387,6 +405,7 @@ public final class ActivityService extends IActivityManager.Stub {
     this.processes.setAttachListener(new StorageSessions(packages, services)::processAttached);
     // The activities of a process that dies leave the history (ADR-012 M2c).
     this.processes.addDeathListener(ActivityTaskService::processDied);
+    packages.changes.onRemoval(r -> exits.forget(r.packageName));
   }
 
   /** The processes of the application and of the packages it uses (ADR-011, ADR-012). */

@@ -1,0 +1,76 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.installer (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+installation : session créée
+installation : écrite, fichiers base.apk
+installation : validée
+installation : session créée
+installation : écrite, fichiers base.apk
+installation : validée
+cycle : MainActivity.onPause
+processus attaché : com.anyandroid.samples.leaving (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+cycle : MainActivity.onStop
+passager : trouvé rien
+passager : laissé 5 fichiers, une clé, une notification, son canal, une alarme, une tâche, un compte, un raccourci
+service : lié
+service : plus là
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+diffusion : PACKAGE_REMOVED, package:com.anyandroid.samples.leaving, uid true, données ôtées, pour tous
+diffusion : PACKAGE_REMOVED, package:com.anyandroid.samples.leaving, uid true, données ôtées, pour tous
+diffusion : PACKAGE_FULLY_REMOVED, package:com.anyandroid.samples.leaving, uid true, données ôtées, pour tous
+diffusion : UID_REMOVED, uid true, données ôtées, pour tous
+désinstallation : com.anyandroid.samples.leaving, statut 0 (DELETE_SUCCEEDED), 1, parti
+désinstallation : uid null, nom null, lancement null
+désinstallation : com.anyandroid.samples.leaving, à la personne de dire
+désinstallation : com.android.settings, à la personne de dire
+installation : session créée
+installation : écrite, fichiers base.apk
+installation : validée
+désinstallation : uid de Passager nouvel, l'autre le même
+cycle : MainActivity.onPause
+processus attaché : com.anyandroid.samples.leaving (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+cycle : MainActivity.onStop
+passager : trouvé rien
+passager : laissé 5 fichiers, une clé, une notification, son canal, une alarme, une tâche, un compte, un raccourci
+désinstallation : bloquée true
+désinstallation : com.anyandroid.samples.leaving, statut 2 (DELETE_FAILED_OWNER_BLOCKED), -4, là
+désinstallation : bloquée false
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+diffusion : PACKAGE_REMOVED, package:com.anyandroid.samples.leaving, uid true, données gardées, pour tous
+diffusion : PACKAGE_REMOVED, package:com.anyandroid.samples.leaving, uid true, données gardées, pour tous
+désinstallation : com.anyandroid.samples.leaving, statut 0 (DELETE_SUCCEEDED), 1, parti
+installation : session créée
+installation : écrite, fichiers base.apk
+installation : validée
+désinstallation : uid de Passager le même
+cycle : MainActivity.onPause
+processus attaché : com.anyandroid.samples.leaving (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+cycle : MainActivity.onStop
+passager : trouvé 5 fichiers, une clé, la caméra permise, un compte
+passager : laissé 5 fichiers, une clé, la caméra permise, une notification, son canal, une alarme, une tâche, un compte, un raccourci
+désinstallation : fini
+boucle principale quittée

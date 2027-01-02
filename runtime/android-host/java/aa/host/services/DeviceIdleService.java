@@ -36,6 +36,11 @@ public final class DeviceIdleService extends android.os.IDeviceIdleController.St
   public DeviceIdleService(PackageService packages) {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
+    packages.changes.onRemoval(r -> {
+      synchronized (this) {
+        user.remove(r.packageName);  // removePowerSaveWhitelistAppInternal
+      }
+    });
   }
 
   /** SystemConfig.readPermissionsFromXml for the two allow lists; DeviceIdleController keeps installed packages. */

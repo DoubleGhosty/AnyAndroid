@@ -168,6 +168,13 @@ final class PreferredActivities {
     return changed;
   }
 
+  /** Settings.removePackageLPw: every one of a package that left, the last chosen ones too; whether there was one. */
+  synchronized boolean forget(String packageName) {
+    boolean changed = all.removeIf(p -> p.component.getPackageName().equals(packageName));
+    if (changed) write();
+    return changed;
+  }
+
   /** getPreferredActivities: always 0, as Android's. */
   synchronized int list(List<IntentFilter> filters, List<ComponentName> activities, String packageName,
       java.util.function.Predicate<String> seen) {

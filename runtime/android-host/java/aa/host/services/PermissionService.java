@@ -56,6 +56,10 @@ public final class PermissionService extends IPermissionManager.Stub {
     this.packages = packages;
     this.runtime = runtime;
     packages.setRuntimePermissions(runtime, this::isRuntime);
+    packages.changes.onRemoval(r -> {
+      if (r.dataRemoved) runtime.forget(r.packageName);
+    });
+    packages.changes.onAnyChange(() -> SystemCaches.invalidate(PACKAGE_INFO_CACHE_API));  // checkPermission's answers
   }
 
   // --- Runtime permissions (PermissionService of com.android.server.permission.access) -------

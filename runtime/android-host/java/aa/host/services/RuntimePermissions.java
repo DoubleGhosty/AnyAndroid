@@ -79,6 +79,11 @@ final class RuntimePermissions {
     return true;
   }
 
+  /** Those of a package that left with its data. */
+  synchronized void forget(String packageName) {
+    if (load().remove(packageName) != null) write();
+  }
+
   private State state(String packageName, String permission, boolean create) {
     Map<String, State> forPackage = load().get(packageName);
     if (forPackage == null) {

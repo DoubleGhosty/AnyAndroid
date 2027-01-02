@@ -29,7 +29,13 @@ public final class ShortcutService extends IShortcutService.Stub {
   /** Dynamic shortcuts by package, then id, in the order they were set. */
   private final Map<String, Map<String, ShortcutInfo>> dynamic = new LinkedHashMap<>();
 
-  public ShortcutService() {}
+  public ShortcutService(PackageService packages) {
+    packages.changes.onRemoval(r -> {  // cleanUpPackageLocked
+      synchronized (this) {
+        dynamic.remove(r.packageName);
+      }
+    });
+  }
 
   private Map<String, ShortcutInfo> of(String packageName) {
     return dynamic.computeIfAbsent(packageName, k -> new LinkedHashMap<>());

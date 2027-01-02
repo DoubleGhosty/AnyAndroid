@@ -41,6 +41,10 @@ public final class PackageService extends IPackageManager.Stub {
   public PackageService(String apkPath) {
     super(LocalPermissionEnforcer.INSTANCE);
     this.apkPath = apkPath;
+    changes.onRemoval(r -> {
+      if (r.dataRemoved && preferred.forget(r.packageName)) tellPreferredChanged();
+      if (r.uidGone) visibility.uidGone(r.uid % 100000);
+    });
   }
 
   /** PackageManager.GET_SIGNATURES, GET_SIGNING_CERTIFICATES. */
@@ -216,6 +220,11 @@ public final class PackageService extends IPackageManager.Stub {
 
   private final PackageVisibility visibility = new PackageVisibility(this::isProtectedBroadcast);
 
+  /** Held by an installation and by an uninstallation, files included: PackageManagerService.mInstallLock. Before this lock. */
+  final Object installLock = new Object();
+  final PackageChanges changes = new PackageChanges();
+  final PackageDeleter deleter = new PackageDeleter(this);
+
   /**
    * AppsFilter.shouldFilterApplication: whether the caller does not see that package. Only asked of the host's applications and,
    * in an implicit queryIntentServices, of those installed at run time; the other packages are seen by all.
@@ -275,6 +284,10 @@ public final class PackageService extends IPackageManager.Stub {
    * index's format, without the last ones for those installed before the lines had them: they follow
    * the image's packages in the index, so their uids (10001 + position) stay the same from one run
    * to the next, and every query of the image's packages sees them.
+   *
+   * <p>A package uninstalled leaves a line at its place, "-" and nothing but its shared user's name while this one has other
+   * packages: no uid is moved nor given again. Uninstalled with its data kept (DELETE_KEEP_DATA), the line is "-" and its name,
+   * then "kept:", its version, the date it was first installed and its signatures, which an installation of it must match.
    */
   static final String INSTALLED_LIST = "/data/app/packages.list";
 
@@ -288,6 +301,11 @@ public final class PackageService extends IPackageManager.Stub {
       System.err.println("W/PackageManager: [AnyAndroid] liste des paquets installés illisible : " + e);
     }
     return out;
+  }
+
+  /** Whether that line is what an uninstalled package left. */
+  private static boolean isGone(String[] line) {
+    return line[0].startsWith("-");
   }
 
   /** Whether the package was installed at run time (not the application's nor the image's). */
@@ -318,10 +336,18 @@ public final class PackageService extends IPackageManager.Stub {
     }
     Object signing = verified(parsed);
     PackageParser.Package previous = isInstalled(name) ? systemPackage(name) : null;
-    if (previous != null) assertUpdates(previous, parsed, signing);
-    String sharedUser = joinedSharedUser(parsed, signing, previous);
+    String[] before = previous != null ? null : keptLine(name);
+    if (previous != null) {
+      ensureCertificates(previous);
+      assertUpdates(Reflect.get(previous, "mSigningDetails"), (Long) Reflect.call(previous, "getLongVersionCode"), parsed, signing);
+    } else if (before != null) {
+      // It gets the data its predecessor left: only the same signer, and not an older version (preparePackageLI).
+      assertUpdates(keptSigning(before), keptNumber(before, 1), parsed, signing);
+    }
+    String sharedUser = joinedSharedUser(parsed, signing, previous, before);
     long now = System.currentTimeMillis();
-    long first = previous != null ? installTimes(previous)[0] : now;  // an update keeps the first date
+    // An update keeps the first date.
+    long first = previous != null ? installTimes(previous)[0] : before != null ? keptNumber(before, 2) : now;
     File dir = new File("/data/app/" + name + "-1");
     if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("INSTALL_FAILED_INSUFFICIENT_STORAGE: " + dir);
     java.util.Set<String> kept = new java.util.HashSet<>();
@@ -358,11 +384,178 @@ public final class PackageService extends IPackageManager.Stub {
       w.write(first + "\t" + now);
     }
     writeInstalled(name, indexLine(parsed, new File(dir, "base.apk")) + (sharedUser == null ? "" : "\t" + sharedUser + "\t" + providerActions(parsed)));
-    systemIndex = null;  // read again with the new line
-    systemPackages.remove(name);
+    forgetParsed(name);
+    return systemPackage(name);
+  }
+
+  /** What was read of the package and of the index, read again. */
+  private void forgetParsed(String name) {
+    systemIndex = null;
+    PackageParser.Package before = systemPackages.remove(name);
+    if (before != null) {
+      visibility.forget(before);
+      synchronized (signed) {
+        signed.remove(before);
+      }
+    }
     parsedEarly.remove(name);
     installTimes.remove(name);
-    return systemPackage(name);
+  }
+
+  // --- Applications uninstalled (PackageDeleter) ----------------------------------------------------
+
+  /** Settings.removePackageLPw: an installed package out of the index, its files left. */
+  synchronized PackageChanges.Removal remove(String name, boolean keepData) throws java.io.IOException {
+    int i = systemIndexOf(name), uid = uidAt(i);
+    String[] line = systemIndex()[i];
+    String shared = line.length > 5 ? line[5] : "", kept = "";
+    if (keepData) {
+      PackageParser.Package p = systemPackage(name);
+      if (p == null) throw new java.io.IOException("unreadable: " + line[1]);
+      ensureCertificates(p);
+      kept = name + "\tkept:" + Reflect.call(p, "getLongVersionCode") + ":" + installTimes(p)[0] + ":"
+          + certificates(Reflect.get(p, "mSigningDetails"));
+    }
+    writeInstalled(name, "-" + (keepData ? kept : "\t") + "\t\t\t\t" + shared + "\t");
+    forgetParsed(name);
+    if (!shared.isEmpty() && memberOf(shared) == null) leaveSharedUser(shared);
+    if (!keepData) forgetStates(name);
+    return new PackageChanges.Removal(name, uid, !keepData && namesOfUid(uid).isEmpty() && !isKept(uid), !keepData);
+  }
+
+  /** checkAndPruneSharedUserLPw: the last package of a shared user takes it away; the next one starts another, with its uid. */
+  private void leaveSharedUser(String shared) throws java.io.IOException {
+    List<String> lines = readInstalled();
+    for (int i = 0; i < lines.size(); i++) if (lines.get(i).equals("-\t\t\t\t\t" + shared + "\t")) lines.set(i, "-\t\t\t\t\t\t");
+    writeInstalled(lines);
+    systemIndex = null;
+  }
+
+  /** The installed packages and their uids. */
+  synchronized java.util.Map<String, Integer> installedUids() {
+    java.util.Map<String, Integer> out = new java.util.TreeMap<>();
+    for (String line : readInstalled()) {
+      String name = line.substring(0, line.indexOf('\t'));
+      if (isInstalled(name)) out.put(name, uidAt(systemIndexOf(name)));
+    }
+    return out;
+  }
+
+  /** Whether a package with its data kept has that uid. */
+  synchronized boolean isKept(int uid) {
+    String[][] index = systemIndex();
+    for (int i = 0; i < index.length; i++) if (index[i][0].length() > 1 && isGone(index[i]) && uidAt(i) == uid) return true;
+    return false;
+  }
+
+  synchronized boolean isKept(String packageName) {
+    return keptLine(packageName) != null;
+  }
+
+  /** The line of a package uninstalled with its data kept, or null. */
+  private String[] keptLine(String name) {
+    for (String[] e : systemIndex()) if (e[0].length() == name.length() + 1 && isGone(e) && e[0].endsWith(name)) return e;
+    return null;
+  }
+
+  /** Its version (1), the date of its first installation (2). */
+  private static long keptNumber(String[] kept, int field) {
+    return Long.parseLong(kept[1].split(":", -1)[field]);
+  }
+
+  /** The signatures, without those before a rotation: an installation with one of these is refused. */
+  private static String certificates(Object signing) {
+    Object[] signatures = signing == null ? null : (Object[]) Reflect.get(signing, "signatures");
+    List<String> out = new ArrayList<>();
+    if (signatures != null) for (Object s : signatures) out.add((String) Reflect.call(s, "toCharsString"));
+    return String.join(",", out);
+  }
+
+  /** SigningDetails of those signatures, null for a package that had none. */
+  private static Object keptSigning(String[] kept) {
+    String hex = kept[1].split(":", -1)[3];
+    if (hex.isEmpty()) return null;
+    String[] all = hex.split(",");
+    Class<?> signature = Reflect.type("android.content.pm.Signature");
+    Object signatures = java.lang.reflect.Array.newInstance(signature, all.length);
+    for (int i = 0; i < all.length; i++) java.lang.reflect.Array.set(signatures, i, Reflect.newInstance(signature, all[i]));
+    final int v2 = 2;  // SigningDetails.SignatureSchemeVersion
+    return Reflect.newInstance(Reflect.type("android.content.pm.SigningDetails"), signatures, v2);
+  }
+
+  public void deletePackageVersioned(android.content.pm.VersionedPackage versionedPackage,
+      android.content.pm.IPackageDeleteObserver2 observer, int userId, int deleteFlags) {
+    deleter.delete(versionedPackage, observer, userId, deleteFlags, android.os.Binder.getCallingUid(), false);
+  }
+
+  /** deleteExistingPackageAsUser: of a package another user has too; there is no other. */
+  public void deleteExistingPackageAsUser(android.content.pm.VersionedPackage versionedPackage,
+      android.content.pm.IPackageDeleteObserver2 observer, int userId) {
+    deleter.deleteExisting(versionedPackage, observer, userId, android.os.Binder.getCallingUid());
+  }
+
+  /** The packages that are not to be uninstalled, kept with the states of the components. */
+  private final java.util.Set<String> blockedUninstalls = new java.util.TreeSet<>();
+
+  public synchronized boolean setBlockUninstallForUser(String packageName, boolean blockUninstall, int userId) {
+    PackageDeleter.enforceDelete(this, android.os.Binder.getCallingUid());
+    if (anyPackage(packageName) == null) return false;
+    if (blockUninstall ? blockedUninstalls.add(packageName) : blockedUninstalls.remove(packageName)) writeRestrictions();
+    return true;
+  }
+
+  public synchronized boolean getBlockUninstallForUser(String packageName, int userId) {
+    return anyPackage(packageName) != null && blockedUninstalls.contains(packageName);
+  }
+
+  public void deletePackageAsUser(String packageName, int versionCode, android.content.pm.IPackageDeleteObserver observer, int userId,
+      int flags) {
+    deletePackageVersioned(new android.content.pm.VersionedPackage(packageName, versionCode), new PackageDeleter.Legacy(observer),
+        userId, flags);
+  }
+
+  /** getRequiredUninstallerLPr: the uid of the image's package that asks the user before an uninstallation; -1 without one. */
+  int uninstallerUid() {
+    Intent intent = new Intent("android.intent.action.UNINSTALL_PACKAGE");
+    intent.setData(android.net.Uri.parse("package:foo.bar"));
+    return uidOfSystemActivity(intent);
+  }
+
+  /** getStorageManagerPackageName, its uid. */
+  int storageManagerUid() {
+    return uidOfSystemActivity(new Intent("android.os.storage.action.MANAGE_STORAGE"));
+  }
+
+  private int uidOfSystemActivity(Intent intent) {
+    intent.addCategory("android.intent.category.DEFAULT");
+    for (ResolveInfo r : activitiesFor(intent, null, MATCH_DEFAULT_ONLY, 0)) {
+      ApplicationInfo ai = r.activityInfo.applicationInfo;
+      if ((ai.flags & FLAG_SYSTEM) != 0) return ai.uid;
+    }
+    return -1;
+  }
+
+  /** getRequiredButNotReallyRequiredVerifiersLPr: a package of the image that verifies the installations (the Play Store). */
+  boolean isRequiredVerifier(int uid) {
+    if (checkUidPermission("android.permission.PACKAGE_VERIFICATION_AGENT", uid) != PERMISSION_GRANTED) return false;
+    for (PackageParser.Package p : packagesOfUid(uid)) {
+      if ((p.applicationInfo.flags & FLAG_SYSTEM) == 0) continue;
+      for (PackageParser.Activity r : p.receivers) {
+        for (PackageParser.ActivityIntentInfo f : r.intents) {
+          for (int i = 0; i < f.countActions(); i++) {
+            if ("android.intent.action.PACKAGE_NEEDS_VERIFICATION".equals(f.getAction(i))) return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Whether the uid is a shared user's that other packages have too. */
+  boolean hasOtherPackages(int uid, String packageName) {
+    List<String> names = namesOfUid(uid);
+    names.remove(packageName);
+    return !names.isEmpty();
   }
 
   /** The package that installed this one (PackageInstaller.SessionParams), beside its APKs. */
@@ -432,14 +625,20 @@ public final class PackageService extends IPackageManager.Stub {
     List<String> lines = readInstalled();
     boolean known = false;
     for (int i = 0; i < lines.size(); i++) {
-      if (!lines.get(i).startsWith(name + "\t")) continue;
+      if (!lines.get(i).startsWith(name + "\t") && !lines.get(i).startsWith("-" + name + "\t")) continue;
       lines.set(i, line);
       known = true;
     }
     if (!known) lines.add(line);
-    try (java.io.FileWriter w = new java.io.FileWriter(INSTALLED_LIST)) {
+    writeInstalled(lines);
+  }
+
+  private static void writeInstalled(List<String> lines) throws java.io.IOException {
+    File next = new File(INSTALLED_LIST + ".new");  // whole or not at all: every installed application is in it
+    try (java.io.FileWriter w = new java.io.FileWriter(next)) {
       for (String l : lines) w.write(l + "\n");
     }
+    if (!next.renameTo(new File(INSTALLED_LIST))) throw new java.io.IOException("cannot write " + INSTALLED_LIST);
   }
 
   /**
@@ -505,12 +704,9 @@ public final class PackageService extends IPackageManager.Stub {
     return false;
   }
 
-  /** verifySignatures, then checkDowngrade: whether `parsed` may replace `previous`. */
-  private void assertUpdates(PackageParser.Package previous, PackageParser.Package parsed, Object signing)
-      throws java.io.IOException {
+  /** verifySignatures, then checkDowngrade: whether `parsed` may replace that version, of those SigningDetails. */
+  private static void assertUpdates(Object before, long old, PackageParser.Package parsed, Object signing) throws java.io.IOException {
     String name = parsed.packageName;
-    ensureCertificates(previous);
-    Object before = Reflect.get(previous, "mSigningDetails");
     boolean signed = before != null && Reflect.get(before, "signatures") != null;
     final int installedData = 1, rollback = 8;  // SigningDetails.CertCapabilities
     if (signed && (signing == null || !((Boolean) Reflect.call(signing, "checkCapability", before, installedData)
@@ -518,7 +714,7 @@ public final class PackageService extends IPackageManager.Stub {
       throw new java.io.IOException("INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package " + name
           + " signatures do not match newer version; ignoring!");
     }
-    long old = (Long) Reflect.call(previous, "getLongVersionCode"), next = (Long) Reflect.call(parsed, "getLongVersionCode");
+    long next = (Long) Reflect.call(parsed, "getLongVersionCode");
     if (next < old) {
       throw new java.io.IOException("INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected: Update version code " + next
           + " is older than current " + old);
@@ -567,7 +763,7 @@ public final class PackageService extends IPackageManager.Stub {
 
   private int systemIndexOf(String packageName) {
     String[][] index = systemIndex();
-    for (int i = 0; i < index.length; i++) if (index[i][0].equals(packageName)) return i;
+    for (int i = 0; i < index.length; i++) if (index[i][0].equals(packageName) && !isGone(index[i])) return i;
     return -1;
   }
 
@@ -628,7 +824,7 @@ public final class PackageService extends IPackageManager.Stub {
     return (String) Reflect.get(p, "mSharedUserId");
   }
 
-  /** Whether the index's package `i`, not the launched application, is one of the shared user's. */
+  /** Whether the index's package `i`, not the launched application, is one of the shared user's, or was. */
   private boolean isMember(int i, String sharedUser) {
     String[] e = systemIndex()[i];
     return !ours(e[0]) && e.length > 5 && (e[5].equals(sharedUser) || e[5].equals("?" + sharedUser))
@@ -673,16 +869,25 @@ public final class PackageService extends IPackageManager.Stub {
     return launchedSharedUser.isEmpty() ? null : launchedSharedUser;
   }
 
-  /** A package of the shared user, for its signatures ("android" for the system's); null when it has none yet. */
+  /**
+   * A package of the shared user, for its signatures ("android" for the system's), "-" and its name for one uninstalled with its
+   * data kept; null when it has none.
+   */
   private String memberOf(String sharedUser) {
     if (sharedUser.equals("android.uid.system")) return "android";
-    for (int i = 0; i < systemIndex().length; i++) if (isMember(i, sharedUser)) return systemIndex()[i][0];
-    return null;
+    String kept = null;
+    for (int i = 0; i < systemIndex().length; i++) {
+      String[] e = systemIndex()[i];
+      if (e[0].equals("-") || !isMember(i, sharedUser)) continue;
+      if (!isGone(e)) return e[0];
+      kept = e[0];
+    }
+    return kept;
   }
 
   /** canJoinSharedUserId: the same signer as the shared user's packages, or one whose rotated key allows it. */
   private boolean mayJoin(Object signing, String member) {
-    Object theirs = signingDetails(member);
+    Object theirs = member.startsWith("-") ? keptSigning(keptLine(member.substring(1))) : signingDetails(member);
     if (signing == null || Reflect.get(signing, "signatures") == null) return false;
     if (theirs == null || Reflect.get(theirs, "signatures") == null) return false;
     final int sharedUserId = 2;  // SigningDetails.CertCapabilities.SHARED_USER_ID
@@ -697,20 +902,20 @@ public final class PackageService extends IPackageManager.Stub {
   /**
    * What the installed package's line says of its shared user: "" for none, null for a package installed before the lines
    * had one, which keeps its uid. An update may not change it; one that leaves it (sharedUserMaxSdkVersion) keeps it, a new
-   * package that leaves it never has it (scanPackageNew).
+   * package that leaves it never has it (scanPackageNew). `kept`: the line of one that left its data.
    */
-  private String joinedSharedUser(PackageParser.Package parsed, Object signing, PackageParser.Package previous)
+  private String joinedSharedUser(PackageParser.Package parsed, Object signing, PackageParser.Package previous, String[] kept)
       throws java.io.IOException {
     String shared = (String) Reflect.get(parsed, "mSharedUserId");
-    if (previous != null) {
-      String[] line = systemIndex()[systemIndexOf(parsed.packageName)];
+    if (previous != null || kept != null) {
+      String[] line = previous == null ? kept : systemIndex()[systemIndexOf(parsed.packageName)];
       if (line.length < 6) return null;
       String next = shared == null && !line[5].isEmpty() ? declaredSharedUser(parsed) : shared;
       if (!line[5].equals(next == null ? "" : next)) {
         throw new java.io.IOException("INSTALL_FAILED_UID_CHANGED: Package " + parsed.packageName + " shared user changed from "
             + (line[5].isEmpty() ? "<nothing>" : line[5]) + " to " + (next == null ? "<nothing>" : next));
       }
-      if (shared != null && Reflect.get(previous, "mSharedUserId") == null) {
+      if (shared != null && previous != null && Reflect.get(previous, "mSharedUserId") == null) {
         throw new java.io.IOException("INSTALL_FAILED_UID_CHANGED: Package " + parsed.packageName + " attempting to rejoin " + shared);
       }
       return line[5];
@@ -760,11 +965,11 @@ public final class PackageService extends IPackageManager.Stub {
       int i = indexOfUid(appId);
       if (i < 0 || ours(index[i][0]) || uidAt(i) != appId) return out;
       shared = sharedUserAt(i);
-      if (shared == null) out.add(index[i][0]);
+      if (shared == null && !isGone(index[i])) out.add(index[i][0]);
     } else {
       shared = sharedUserOf(appId);
     }
-    if (shared != null) for (int i = 0; i < index.length; i++) if (isMember(i, shared)) out.add(index[i][0]);
+    if (shared != null) for (int i = 0; i < index.length; i++) if (!isGone(index[i]) && isMember(i, shared)) out.add(index[i][0]);
     return out;
   }
 
@@ -1059,7 +1264,8 @@ public final class PackageService extends IPackageManager.Stub {
    * The states set by setComponentEnabledSetting, by "package/class", and by
    * setApplicationEnabledSetting, by package. They outlive the process, as in Android's
    * package-restrictions.xml: GmsCore enables its screens once, when a module is new, and counts on
-   * finding them so ever after. A line of the file is a key, a tabulation and the state.
+   * finding them so ever after. A line of the file is a key, a tabulation and the state; "!" and a package is one that is not to
+   * be uninstalled.
    */
   private final java.util.Map<String, Integer> componentStates = new java.util.TreeMap<>();
   private final java.util.Map<String, Integer> applicationStates = new java.util.TreeMap<>();
@@ -1071,6 +1277,10 @@ public final class PackageService extends IPackageManager.Stub {
         int tab = line.indexOf('\t');
         if (tab < 0) continue;
         String key = line.substring(0, tab);
+        if (key.startsWith("!")) {
+          blockedUninstalls.add(key.substring(1));
+          continue;
+        }
         (key.indexOf('/') < 0 ? applicationStates : componentStates).put(key, Integer.parseInt(line.substring(tab + 1)));
       }
     } catch (java.io.FileNotFoundException e) {
@@ -1086,10 +1296,18 @@ public final class PackageService extends IPackageManager.Stub {
       for (java.util.Map<String, Integer> states : java.util.Arrays.asList(applicationStates, componentStates)) {
         for (java.util.Map.Entry<String, Integer> e : states.entrySet()) w.write(e.getKey() + "\t" + e.getValue() + "\n");
       }
+      for (String name : blockedUninstalls) w.write("!" + name + "\t1\n");
     } catch (java.io.IOException e) {
       return;  // no /data/system: the states stay in memory
     }
     if (!next.renameTo(RESTRICTIONS)) System.err.println("W/PackageManager: [AnyAndroid] " + RESTRICTIONS + " non écrit");
+  }
+
+  /** Those of a package that leaves. */
+  private void forgetStates(String name) {
+    boolean had = applicationStates.remove(name) != null;
+    had |= componentStates.keySet().removeIf(key -> key.startsWith(name + "/"));
+    if (had) writeRestrictions();
   }
 
   /** A new state, DEFAULT being none; written when it changes something. */
@@ -1953,14 +2171,40 @@ public final class PackageService extends IPackageManager.Stub {
   }
 
   /** The package whose session installed this one, null for the others. */
-  private synchronized String installerOf(String packageName) {
+  synchronized String installerOf(String packageName) {
+    String written = installerLine(packageName);
+    return "".equals(written) ? null : written;
+  }
+
+  /** InstallSource.mIsOrphaned: the package that installed it was uninstalled. */
+  synchronized boolean isOrphaned(String packageName) {
+    return "".equals(installerLine(packageName));
+  }
+
+  private String installerLine(String packageName) {
     if (!isInstalled(packageName)) return null;
-    File f = new File(new File(systemIndex()[systemIndexOf(packageName)][1]).getParentFile(), INSTALLER_FILE);
+    File f = installerFile(packageName);
     if (!f.isFile()) return null;
     try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f))) {
       return r.readLine();
     } catch (java.io.IOException e) {
       return null;
+    }
+  }
+
+  private File installerFile(String packageName) {
+    return new File(new File(systemIndex()[systemIndexOf(packageName)][1]).getParentFile(), INSTALLER_FILE);
+  }
+
+  /** removeInstallerPackageStatus: what the uninstalled package had installed has no installer any more. */
+  synchronized void forgetInstaller(String gone) {
+    for (String name : installedUids().keySet()) {
+      if (!gone.equals(installerLine(name))) continue;
+      try (java.io.FileWriter w = new java.io.FileWriter(installerFile(name))) {
+        w.write("\n");
+      } catch (java.io.IOException e) {
+        System.err.println("W/PackageManager: [AnyAndroid] " + installerFile(name) + " non écrit : " + e);
+      }
     }
   }
 
@@ -2024,7 +2268,7 @@ public final class PackageService extends IPackageManager.Stub {
     if (sharedUserName.equals(launchedSharedUser())) return SystemServer.APP_UID;
     int known = sharedUid(sharedUserName);
     if (known >= 0) return known;
-    for (int i = 0; i < systemIndex().length; i++) if (isMember(i, sharedUserName)) return uidAt(i);
+    for (int i = 0; i < systemIndex().length; i++) if (!isGone(systemIndex()[i]) && isMember(i, sharedUserName)) return uidAt(i);
     return -1;
   }
 

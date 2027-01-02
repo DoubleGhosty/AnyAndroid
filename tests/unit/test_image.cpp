@@ -1601,6 +1601,57 @@ TEST(vfs_shared_user_data) {
   for (std::string bad : {"", "..", "../two", "a/b", "com.example.two/.."}) CHECK(!one->mount_shared_user_data(bad));
 }
 
+TEST(vfs_remove_package_data) {
+  // An uninstalled package: its area, what it has in that of the application that runs its code, its folders of the storage.
+  vfs::LayoutOptions lo;
+  lo.data_root = fresh_dir("vfs-remove-package");
+  lo.package = "com.example.app";
+  auto app = vfs::make_android_vfs(lo);
+  lo.package = "com.example.gone";
+  auto gone = vfs::make_android_vfs(lo);
+  lo.package = "com.example.gone.not";
+  auto other = vfs::make_android_vfs(lo);
+  for (vfs::Vfs* v : {gone.get(), other.get()}) {
+    const std::string package = v == gone.get() ? "com.example.gone" : "com.example.gone.not";
+    for (std::string dir : {"/files", "/files/a"}) {
+      if (!v->exists("/data/data/" + package + dir)) v->mkdir("/data/data/" + package + dir, 0700);
+    }
+    v->write_file("/data/data/" + package + "/files/a/b.txt", bytes("b"));
+    for (std::string kind : {"data", "media", "obb"}) {
+      std::filesystem::create_directories(lo.data_root / "sdcard" / "Android" / kind / package);
+      v->write_file("/sdcard/Android/" + kind + "/" + package + "/c.txt", bytes("c"));
+    }
+    std::filesystem::create_directories(lo.data_root / "com.example.app" / "packages" / package / "data");
+  }
+  app->write_file("/sdcard/d.txt", bytes("d"));
+  const std::filesystem::path file = lo.data_root / "com.example.gone" / "data" / "files" / "a" / "b.txt";
+  CHECK(std::filesystem::is_regular_file(file));
+  std::filesystem::permissions(file, std::filesystem::perms::owner_read);
+  // Its own (this system's state is in it), the device's folders, what is no package: nothing goes.
+  for (std::string bad : {"com.example.app", "sdcard", "app", "", "..", "../com.example.gone", "com.example.gone/data"}) {
+    CHECK(!app->remove_package_data(bad));
+  }
+  CHECK(std::filesystem::exists(file) && std::filesystem::exists(lo.data_root / "sdcard"));
+#ifdef _WIN32
+  {
+    std::ifstream open(lo.data_root / "sdcard" / "Android" / "data" / "com.example.gone" / "c.txt");
+    CHECK(!app->remove_package_data("com.example.gone"));  // all the rest goes; this one once it is closed
+    CHECK(!std::filesystem::exists(file) && open.good());
+  }
+#endif
+  CHECK(app->remove_package_data("com.example.gone"));
+  CHECK(!std::filesystem::exists(lo.data_root / "com.example.gone"));
+  CHECK(!std::filesystem::exists(lo.data_root / "com.example.app" / "packages" / "com.example.gone"));
+  for (std::string kind : {"data", "media", "obb"}) {
+    CHECK(!std::filesystem::exists(lo.data_root / "sdcard" / "Android" / kind / "com.example.gone"));
+    CHECK_EQ(str(other->read_file("/sdcard/Android/" + kind + "/com.example.gone.not/c.txt")), std::string("c"));
+  }
+  CHECK_EQ(str(other->read_file("/data/data/com.example.gone.not/files/a/b.txt")), std::string("b"));
+  CHECK(std::filesystem::exists(lo.data_root / "com.example.app" / "packages" / "com.example.gone.not"));
+  CHECK_EQ(str(app->read_file("/sdcard/d.txt")), std::string("d"));
+  CHECK(app->remove_package_data("com.example.gone"));  // nothing left is no failure
+}
+
 TEST(vfs_process_status) {
   // /proc, its own process alone (hidepid=2): the lines of proc_pid_status the applications read.
   vfs::LayoutOptions lo;

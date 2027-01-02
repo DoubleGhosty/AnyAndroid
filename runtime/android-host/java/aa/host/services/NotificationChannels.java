@@ -111,6 +111,11 @@ final class NotificationChannels {
     this.packages = packages;
   }
 
+  /** PreferencesHelper.onPackagesChanged: those of a package that left. */
+  synchronized void forget(String pkg, int uid) {
+    if (preferences.remove(pkg + "|" + uid) != null) SystemCaches.invalidate(CHANNELS_CACHE_API);
+  }
+
   /** getOrCreatePackagePreferencesLocked: created with the default channel when needed. */
   private PackagePreferences preferences(String pkg, int uid) {
     Objects.requireNonNull(pkg);

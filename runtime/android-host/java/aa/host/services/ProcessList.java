@@ -96,6 +96,7 @@ final class ProcessList {
         waiting.computeIfAbsent(key, n -> new ArrayList<>()).add(work);
         if (failed != null) failures.computeIfAbsent(key, n -> new ArrayList<>()).add(failed);
         launch = starting.add(key);
+        if (launch) packageOf.put(key, pkg);  // ProcessRecord.info: whoever it is started for, this time
         work = null;
       } else {
         launch = false;
@@ -128,9 +129,12 @@ final class ProcessList {
           pid = aa.host.Processes.start(name, null, source, ai.uid);
         }
         // Its pid is known from now on: a death before it attaches is seen too.
+        boolean stopped;
         synchronized (this) {
           keys.put(pid, key);
+          stopped = !starting.contains(key) && !threads.containsKey(key);
         }
+        if (stopped) end(pid);  // its package was stopped while it was being started
       } catch (RuntimeException e) {
         System.err.println("W/ActivityManager: [AnyAndroid] processus " + name + " non démarré : " + e.getMessage());
         List<Runnable> onFailure;
@@ -144,6 +148,36 @@ final class ProcessList {
     }, "ProcessStart:" + name);
     t.setDaemon(true);
     t.start();
+  }
+
+  /**
+   * killPackageProcessesLSP, of a package that leaves: what waits for one of its processes fails, those it has end, and so do
+   * `others`. Of a uid `shared` with other packages, only the processes started for this one or named by its components.
+   */
+  void kill(String packageName, int uid, Set<String> names, boolean shared, java.util.Collection<Integer> others) {
+    List<Runnable> onFailure = new ArrayList<>();
+    Set<Integer> pids = new HashSet<>(others);
+    synchronized (this) {
+      java.util.function.Predicate<String> its = key -> uidOf(key) == uid % 100000
+          && (!shared || packageName.equals(packageOf.get(key)) || names.contains(nameOf(key)));
+      for (String key : new ArrayList<>(starting)) {
+        if (!its.test(key)) continue;
+        starting.remove(key);
+        waiting.remove(key);
+        List<Runnable> failed = failures.remove(key);
+        if (failed != null) onFailure.addAll(failed);
+      }
+      for (Map.Entry<Integer, String> e : keys.entrySet()) if (its.test(e.getValue())) pids.add(e.getKey());
+    }
+    for (Runnable r : onFailure) r.run();
+    for (int pid : pids) if (pid != android.os.Process.myPid()) end(pid);
+  }
+
+  private void end(int pid) {
+    if (aa.host.Processes.kill(pid)) return;
+    synchronized (this) {
+      keys.remove(pid);  // it had already ended, which was told before its pid was known here
+    }
   }
 
   /** attachApplicationLocked: the process `key` (pid) is attached; its waiting work runs. */

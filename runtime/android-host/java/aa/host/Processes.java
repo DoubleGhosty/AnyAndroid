@@ -68,6 +68,13 @@ public final class Processes {
 
   private static native int nativeStop(int pid);
 
+  /** Ends a child process at once (SIGKILL); false when there is none of that pid any more. */
+  public static boolean kill(int pid) {
+    return nativeKill(pid);
+  }
+
+  private static native boolean nativeKill(int pid);
+
   private static native String nativeNameOf(int pid);
 
   private static native boolean nativeEnabled();

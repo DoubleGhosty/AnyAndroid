@@ -106,6 +106,11 @@ public final class PrintManagerService extends IPrintManager.Stub {
     this.packages = packages;
     this.services = activity.activeServices();
     this.spooler = new PrintSpoolerLink(services, links);
+    packages.changes.onAnyChange(() -> {  // PackageMonitor; nothing to do until someone has printed
+      synchronized (lock) {
+        if (!installed.isEmpty()) update();
+      }
+    });
   }
 
   private static ScheduledExecutorService thread(String name) {

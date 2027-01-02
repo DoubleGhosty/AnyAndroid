@@ -52,6 +52,11 @@ public final class ContentService extends IContentService.Stub {
   public ContentService(PackageService packages) {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
+    packages.changes.onAnyChange(() -> {  // RegisteredServicesCache's receiver: read again when asked for
+      synchronized (this) {
+        syncAdapters = null;
+      }
+    });
   }
 
   // --- Sync adapters (SyncAdaptersCache) and their settings (SyncStorageEngine) -------------

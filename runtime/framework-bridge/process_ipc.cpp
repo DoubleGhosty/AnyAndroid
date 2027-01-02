@@ -40,6 +40,7 @@
 #include <utility>
 #include <vector>
 
+#include "bionic/bionic.h"
 #include "common/log.h"
 #include "common/text.h"
 #include "framework-bridge/bridge.h"
@@ -1202,6 +1203,24 @@ void register_process_natives(rt::NativeRegistry& r) {
       GetExitCodeProcess(l->process, &code);
     });
     return rt::ret_int(int32_t(code));
+  });
+
+  // ProcessRecord.killLocked (SIGKILL): a child ends at once, whatever it is doing. False when it was none, or already gone.
+  r.bind(processes, "nativeKill", "(I)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    std::shared_ptr<Link> l;
+    {
+      std::lock_guard<std::mutex> guard(state().lock);
+      auto it = state().links.find(DWORD(a.i32(0)));
+      if (it != state().links.end()) l = it->second;
+    }
+    bool killed = false;
+    if (l && l->process) {
+      rt.run_blocking([&] {
+        killed = TerminateProcess(l->process, bionic::kKilledBySignal | 9);
+        if (killed) WaitForSingleObject(l->process, 5000);  // its files are closed once it has ended
+      });
+    }
+    return rt::ret_bool(killed);
   });
 
   // The child's side: link to the parent, then wait until told to end (or the parent dies).

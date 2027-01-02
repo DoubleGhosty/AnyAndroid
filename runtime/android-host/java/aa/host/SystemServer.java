@@ -89,7 +89,7 @@ public final class SystemServer {
     ServiceManager.addService("account", new AccountService(packages, activity));
     ActivityTaskService.sActivityService = activity;
     ServiceManager.addService("activity_task", new ActivityTaskService());
-    ServiceManager.addService("shortcut", new ShortcutService());
+    ServiceManager.addService("shortcut", new ShortcutService(packages));
     ServiceManager.addService("user", new UserService(packages));
     ServiceManager.addService("overlay", new aa.host.services.OverlayService());
     ServiceManager.addService("mount", new aa.host.services.StorageService(packages));
@@ -146,12 +146,13 @@ public final class SystemServer {
     ServiceManager.addService("time_zone_detector", new aa.host.services.TimeZoneDetectorService(packages));
     // keystore2, then the JCA providers that reach it, as ZygoteInit.warmUpJcaProviders installs
     // them in every process before it becomes an application's.
-    ServiceManager.addService(aa.host.services.KeystoreService.NAME, new aa.host.services.KeystoreService());
+    ServiceManager.addService(aa.host.services.KeystoreService.NAME, new aa.host.services.KeystoreService(packages));
     ServiceManager.addService(aa.host.services.GateKeeperService.NAME, new aa.host.services.GateKeeperService());
     if (aa.host.services.SystemFeatures.has("android.software.print")) {
       ServiceManager.addService("print", new aa.host.services.PrintManagerService(packages, activity));
     }
     ServiceManager.addService("app_search", new aa.host.services.AppSearchService(packages));
     Reflect.callStatic(Reflect.type("android.security.keystore2.AndroidKeyStoreProvider"), "install");
+    aa.host.services.PackageChanges.start(packages);
   }
 }

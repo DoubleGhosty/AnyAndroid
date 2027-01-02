@@ -12,8 +12,8 @@ import java.util.List;
 
 /**
  * PackageMonitorCallbackHelper (android-17.0.0_r1): who asked to hear of the packages by a callback in place of a broadcast, as
- * PackageMonitor does (the share sheet, which redoes its list). Of the actions, ACTION_PACKAGE_ADDED is the only one this
- * package manager ever has: nothing is uninstalled, and the changes of components are not told, here as by broadcast.
+ * PackageMonitor does (the share sheet, which redoes its list): of those installed, uninstalled, and of a uid without package any
+ * more. The changes of components are not told, here as by broadcast.
  */
 final class PackageMonitorCallbacks {
   private static final String EXTRA_RESULT = "android.content.pm.extra.EXTRA_PACKAGE_MONITOR_CALLBACK_RESULT";
@@ -35,14 +35,12 @@ final class PackageMonitorCallbacks {
     callbacks.unregister(callback);
   }
 
-  /** notifyPackageMonitor(ACTION_PACKAGE_ADDED): to those that see the package (broadcastAllowList). */
   void packageAdded(String packageName, Bundle extras) {
-    Intent intent = new Intent("android.intent.action.PACKAGE_ADDED");
-    Reflect.call(intent, "setData", Uri.parse("package:" + packageName));
-    intent.putExtras(extras);
-    intent.putExtra(EXTRA_USER_HANDLE, 0);
-    Bundle result = new Bundle();
-    Reflect.call(result, "putParcelable", EXTRA_RESULT, intent);
+    tell(seeing(packageName), "android.intent.action.PACKAGE_ADDED", packageName, extras);
+  }
+
+  /** Those that see the package (broadcastAllowList): asked before it leaves. */
+  List<IRemoteCallback> seeing(String packageName) {
     List<IRemoteCallback> targets = new ArrayList<>();
     synchronized (callbacks) {
       for (int i = callbacks.beginBroadcast() - 1; i >= 0; i--) {
@@ -50,6 +48,17 @@ final class PackageMonitorCallbacks {
       }
       callbacks.finishBroadcast();
     }
+    return targets;
+  }
+
+  /** notifyPackageMonitor; `packageName` is null for ACTION_UID_REMOVED. */
+  void tell(List<IRemoteCallback> targets, String action, String packageName, Bundle extras) {
+    Intent intent = new Intent(action);
+    if (packageName != null) Reflect.call(intent, "setData", Uri.parse("package:" + packageName));
+    intent.putExtras(extras);
+    intent.putExtra(EXTRA_USER_HANDLE, 0);
+    Bundle result = new Bundle();
+    Reflect.call(result, "putParcelable", EXTRA_RESULT, intent);
     for (IRemoteCallback callback : targets) {
       try {
         callback.sendResult(result);

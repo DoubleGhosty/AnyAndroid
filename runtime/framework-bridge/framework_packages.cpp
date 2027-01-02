@@ -297,6 +297,15 @@ void register_framework_packages(rt::NativeRegistry& r) {
            if (a.h(0) == rt::kNull) rt.throw_npe("packageName");
            return libcore_vfs().mount_package_data(rt.string_utf8(a.h(0))) ? 1 : 0;
          });
+  // An uninstalled package's; false while one of its files is still open.
+  r.bind("Laa/host/services/PackageDeleter;", "nativeRemovePackageData", "(Ljava/lang/String;)Z",
+         [](Runtime& rt, NativeArgs& a) -> uint64_t {
+           if (a.h(0) == rt::kNull) rt.throw_npe("packageName");
+           const std::string package = rt.string_utf8(a.h(0));
+           bool gone = false;
+           rt.run_blocking([&] { gone = libcore_vfs().remove_package_data(package); });
+           return rt::ret_bool(gone);
+         });
   // Those of a package with this process's uid (android:sharedUserId), the same as its own processes'.
   r.bind("Laa/host/ChildProcess;", "nativeMountSharedUserData", "(Ljava/lang/String;)Z",
          [](Runtime& rt, NativeArgs& a) -> uint64_t {

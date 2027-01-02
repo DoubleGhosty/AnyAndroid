@@ -116,6 +116,13 @@ public final class AppSearchService extends IAppSearchManager.Stub {
 
   public AppSearchService(PackageService packages) {
     this(packages, new File("/data/system_ce/0/appsearch/aa-appsearch.bin"));
+    packages.changes.onRemoval(r -> {  // handlePackageRemoved
+      if (r.dataRemoved) clearPackageData(r.packageName);
+    });
+  }
+
+  private synchronized void clearPackageData(String packageName) {
+    if (databases.values().removeIf(d -> d.packageName.equals(packageName))) save();
   }
 
   AppSearchService(PackageService packages, File store) {

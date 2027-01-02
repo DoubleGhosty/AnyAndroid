@@ -33,6 +33,9 @@ public final class NetworkPolicyService extends INetworkPolicyManager.Stub {
   public NetworkPolicyService(PackageService packages) {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
+    packages.changes.onRemoval(r -> {  // ACTION_UID_REMOVED
+      if (r.uidGone) putPolicy(r.uid, POLICY_NONE);
+    });
   }
 
   private boolean holds(String permission) {

@@ -50,6 +50,19 @@ final class PackageVisibility {
     implicit.computeIfAbsent(recipientUid, uid -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(visibleUid);
   }
 
+  /** A package that is another now, or gone. */
+  void forget(PackageParser.Package p) {
+    synchronized (read) {
+      read.remove(p);
+    }
+  }
+
+  /** A uid without package any more, as the one that sees and as the one seen. */
+  void uidGone(int uid) {
+    implicit.remove(uid);
+    for (Set<Integer> seen : implicit.values()) seen.remove(uid);
+  }
+
   boolean hasImplicitAccess(int uid, int visibleUid) {
     Set<Integer> seen = implicit.get(uid);
     return seen != null && seen.contains(visibleUid);

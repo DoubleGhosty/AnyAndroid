@@ -73,6 +73,7 @@ final class UriGrants {
   UriGrants(PackageService packages, ProviderCheck providerCheck) {
     this.packages = packages;
     this.providerCheck = providerCheck;
+    packages.changes.onRemoval(r -> removeForPackage(r.packageName, false));
   }
 
   /** GrantUri: a URI without its user, that user, and whether the paths under it are covered. */
@@ -591,12 +592,17 @@ final class UriGrants {
 
   /** removeUriPermissionsForPackageLocked with `persistable` and `targetOnly`: nothing is left to the package. */
   void clear(String packageName) {
+    removeForPackage(packageName, true);
+  }
+
+  /** removeUriPermissionsForPackageLocked: what the package was given and, unless `targetOnly`, what it gave. */
+  private void removeForPackage(String packageName, boolean targetOnly) {
     synchronized (granted) {
       load();
-      boolean changed = absent.removeIf(e -> e.targetPkg.equals(packageName));
+      boolean changed = absent.removeIf(e -> e.targetPkg.equals(packageName) || (!targetOnly && e.sourcePkg.equals(packageName)));
       for (Integer uid : new ArrayList<>(granted.keySet())) {
         for (Permission p : new ArrayList<>(granted.get(uid).values())) {
-          if (!p.targetPkg.equals(packageName)) continue;
+          if (!p.targetPkg.equals(packageName) && (targetOnly || !p.sourcePkg.equals(packageName))) continue;
           changed |= p.revokeModes(READ | WRITE, true);
           forgetIfUnused(p);
         }

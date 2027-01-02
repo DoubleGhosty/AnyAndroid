@@ -53,6 +53,12 @@ public final class AppOpsService extends com.android.internal.app.IAppOpsService
     this.permissions = permissions;
     permissions.setAppOps(this);
     ForegroundUids.listen(this::foregroundChanged);
+    packages.changes.onRemoval(r -> {  // packageRemoved, uidRemoved
+      synchronized (this) {
+        packageModes.remove(r.uid + " " + r.packageName);
+        if (r.uidGone) uidModes.remove(r.uid);
+      }
+    });
   }
 
   private static int operations() {

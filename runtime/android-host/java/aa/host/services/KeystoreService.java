@@ -158,8 +158,16 @@ public final class KeystoreService extends IKeystoreService.Stub {
   private final SecureRandom random = new SecureRandom();
   private final SecurityLevel level = new SecurityLevel();
 
-  public KeystoreService() {
+  public KeystoreService(PackageService packages) {
     this(new File("/data/misc/keystore/aa-keystore.bin"));
+    // IKeystoreMaintenance.clearNamespace, for a uid whose data go, even one that other packages share.
+    packages.changes.onRemoval(r -> {
+      if (r.dataRemoved) clearNamespace(r.uid);
+    });
+  }
+
+  private synchronized void clearNamespace(int uid) {
+    if (entries.values().removeIf(e -> e.uid == uid)) save();
   }
 
   KeystoreService(File store) {

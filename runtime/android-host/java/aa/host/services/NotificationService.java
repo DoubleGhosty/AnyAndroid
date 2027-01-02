@@ -75,6 +75,22 @@ public final class NotificationService extends INotificationManager.Stub {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
     this.channels = new NotificationChannels(packages);
+    packages.changes.onRemoval(this::packageRemoved);
+  }
+
+  /** cancelAllNotificationsInt then PreferencesHelper.onPackagesChanged: nothing stays of a package that left. */
+  private void packageRemoved(PackageChanges.Removal removal) {
+    synchronized (this) {
+      notifications.removeIf(n -> {
+        boolean its = n.getPackageName().equals(removal.packageName);
+        if (its) nativeCancel(n.getKey());
+        return its;
+      });
+    }
+    synchronized (queue) {
+      for (int i = queue.size() - 1; i >= 0; i--) if (queue.get(i).pkg.equals(removal.packageName)) cancelToastLocked(i);
+    }
+    channels.forget(removal.packageName, removal.uid);
   }
 
   // --- Notifications (NotificationManagerService: enqueue, cancel, active list) -------------

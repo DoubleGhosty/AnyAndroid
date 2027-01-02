@@ -1622,6 +1622,27 @@ if(AA_LIBCORE_DIR)
              --push ${S}/signed-demo-altered.apk=${each}/5.apk --push ${S}/signed-demo-v3.apk=${each}/6.apk
              --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/installer-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.installer --probe aa.host.InstallChecksProbe)
+      # Uninstalling. leaving-demo leaves something everywhere (files, a key, an alarm, an account...) and is uninstalled by the one
+      # that installed it while it runs: installed again, it finds nothing, with another uid, those of the others unmoved; its data
+      # kept, it finds them. Then by an application that has to ask: the dialog of the image's PackageInstaller, cancelled, then
+      # accepted. Then installed again by the first, whose system did not run meanwhile: it finds nothing of its own.
+      aa_e2e(process-uninstall CODE 0 GOLDEN process-uninstall.txt
+        UNORDERED "(cycle : |activité au|application : |processus attaché|tâche passée|service : plus)" REJECT "plantage : "
+        ARGS exec --push ${S}/leaving-demo.apk=/sdcard/leaving.apk --push ${S}/basic-activity.apk=/sdcard/basic.apk
+             --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/installer-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.installer --probe aa.host.UninstallProbe)
+      aa_e2e(process-uninstall-asked CODE 0 DATA_OF process-uninstall REJECT "plantage : |échec"
+        MATCH "à la personne de dire.*v2.ui.UninstallLaunch.onResume.*statut 3 .DELETE_FAILED_ABORTED: Cancelled by user., -5, là.*v2.ui.UninstallLaunch.onResume.*PACKAGE_FULLY_REMOVED, package:com.anyandroid.samples.leaving, uid true, données ôtées, pour tous.*UID_REMOVED, uid true, données ôtées, pour tous.*samples.leaving parti\ndésinstallation : fini"
+        ARGS exec --input "after-frames 1\nwait-pixel 820 1110 #4C5E8B 120000\nsleep 1000\ntap 566 1147\nsleep 3000\nwait-pixel 820 1110 #4C5E8B 120000\nsleep 1000\ntap 820 1147\nsleep 120000\nquit"
+             --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/share-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.share --probe "aa.host.UninstallProbe$Other")
+      aa_e2e(process-uninstall-back CODE 0 DATA_OF process-uninstall REJECT "plantage : |échec"
+        MATCH "passager : trouvé rien\npassager : laissé 5 fichiers, une clé, une notification, son canal, une alarme, une tâche, un compte, un raccourci.*désinstallation : fini"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/installer-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.installer --probe "aa.host.UninstallProbe$Back")
+      set_tests_properties(e2e-process-uninstall PROPERTIES FIXTURES_SETUP uninstalled)
+      set_tests_properties(e2e-process-uninstall-asked PROPERTIES FIXTURES_REQUIRED uninstalled FIXTURES_SETUP uninstalled-asked)
+      set_tests_properties(e2e-process-uninstall-back PROPERTIES FIXTURES_REQUIRED "uninstalled;uninstalled-asked")
       # Packages of one identity (android:sharedUserId): the same signer joins it, another is refused, as is the update
       # without it; one that leaves it keeps it and may not come back; a new package that left it has its own. One uid, one name, one set of
       # permissions, and each uses the other's data directory, a process already running too; nobody else does.

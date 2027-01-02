@@ -45,6 +45,11 @@ final class ProcessExits {
     if (list.size() > HISTORY_SIZE) list.remove(list.size() - 1);
   }
 
+  /** onPackageRemoved. */
+  synchronized void forget(String packageName) {
+    byPackage.remove(packageName);
+  }
+
   /** getExitInfosLocked: those of the package, of one pid (0: any), at most `max` (0: all). */
   synchronized List<Object> of(String packageName, int pid, int max) {
     List<Object> out = new ArrayList<>();

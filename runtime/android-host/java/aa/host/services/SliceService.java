@@ -26,6 +26,12 @@ public final class SliceService extends android.app.slice.ISliceManager.Stub {
 
   public SliceService(PackageService packages) {
     this.packages = packages;
+    packages.changes.onRemoval(r -> {  // SlicePermissionManager.removePkg
+      synchronized (this) {
+        pins.remove(r.packageName);
+        grants.remove(r.packageName);
+      }
+    });
   }
 
   public synchronized void pinSlice(String pkg, Uri uri, SliceSpec[] specs, IBinder token) {

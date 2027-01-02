@@ -102,6 +102,7 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
     this.activity = activity;
+    packages.changes.onRemoval(r -> cancelJobsOfPackage(r.packageName));
     Thread t = new Thread(this::schedulerLoop, "JobScheduler");
     t.setDaemon(true);
     t.start();
@@ -250,6 +251,19 @@ public final class JobSchedulerService extends android.app.job.IJobScheduler.Stu
     synchronized (lock) {
       for (Map<Integer, JobRecord> m : jobsOf(uid).values()) removed.addAll(m.values());
       jobs.remove(uid);
+    }
+    cancelRecords(removed);
+  }
+
+  /** cancelJobsForUid, of a package that left: those its services would do. */
+  private void cancelJobsOfPackage(String packageName) {
+    List<JobRecord> removed = new ArrayList<>();
+    synchronized (lock) {
+      for (Map<String, Map<Integer, JobRecord>> app : jobs.values()) {
+        for (Map<Integer, JobRecord> m : app.values()) {
+          m.values().removeIf(j -> packageName.equals(j.job.getService().getPackageName()) && removed.add(j));
+        }
+      }
     }
     cancelRecords(removed);
   }

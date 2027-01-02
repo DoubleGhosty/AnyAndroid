@@ -96,6 +96,12 @@ public final class AlarmService extends IAlarmManager.Stub {
   public AlarmService(PackageService packages) {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
+    // UninstallReceiver; the alarms of its PendingIntents go with these (PendingIntentController).
+    packages.changes.onRemoval(r -> {
+      synchronized (alarms) {
+        alarms.removeIf(a -> r.packageName.equals(a.sourcePackage) || (r.uidGone && a.uid == r.uid));
+      }
+    });
   }
 
   @Override

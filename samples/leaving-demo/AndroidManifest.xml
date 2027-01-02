@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An application that leaves something in each place an application may (aa.host.LeavingApp), then is uninstalled and installed
+     again (UninstallProbe, e2e process-uninstall). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.anyandroid.samples.leaving"
+    android:versionCode="1"
+    android:versionName="1.0">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="37"/>
+  <uses-permission android:name="android.permission.CAMERA"/>
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+  <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES"/>
+  <application android:label="Passager">
+    <activity android:name=".MainActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity>
+    <service android:name="aa.host.LeavingApp$Work" android:exported="true"/>
+    <!-- Never run: its job waits for an hour. -->
+    <service android:name=".Job" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false"/>
+    <!-- Never bound: for its type of accounts. -->
+    <service android:name=".Authenticator" android:exported="true">
+      <intent-filter>
+        <action android:name="android.accounts.AccountAuthenticator"/>
+      </intent-filter>
+      <meta-data android:name="android.accounts.AccountAuthenticator" android:resource="@xml/authenticator"/>
+    </service>
+  </application>
+</manifest>

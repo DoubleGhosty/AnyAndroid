@@ -2,12 +2,14 @@ package aa.host.services;
 
 import android.content.Intent;
 import android.content.IntentSender;
+import android.content.pm.IPackageDeleteObserver2;
 import android.content.pm.IPackageInstaller;
 import android.content.pm.IPackageInstallerCallback;
 import android.content.pm.IPackageInstallerSession;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageParser;
 import android.content.pm.ParceledListSlice;
+import android.content.pm.VersionedPackage;
 import android.os.Binder;
 import android.os.ParcelFileDescriptor;
 import java.io.File;
@@ -40,7 +42,9 @@ import java.util.Map;
  * while open, its progress, finished.
  *
  * Not done: multi-package and staged sessions, updates of the image's packages, incremental
- * installation, keeping the checksums an installer gives, uninstall, archiving.
+ * installation, keeping the checksums an installer gives, archiving.
+ *
+ * uninstall goes to PackageDeleter, with the observer that tells the caller's IntentSender.
  */
 public final class PackageInstallerService extends IPackageInstaller.Stub {
   // PackageInstaller's statuses and extras (values of Android 17's framework.jar).
@@ -58,7 +62,7 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
   private static final String APP_METADATA = "app.metadata";
   // ParcelFileDescriptor.MODE_READ_WRITE | MODE_CREATE, MODE_READ_ONLY.
   private static final int MODE_READ_WRITE_CREATE = 0x30000000 | 0x08000000, MODE_READ_ONLY = 0x10000000;
-  private static final int SYSTEM_UID = 1000;
+  private static final int SYSTEM_UID = 1000, SHELL_UID = 2000;
 
   /** For ACTION_PACKAGE_ADDED (set by SystemServer once the activity manager exists). */
   public static volatile ActivityService activity;
@@ -200,6 +204,70 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
     File[] children = f.listFiles();
     if (children != null) for (File c : children) delete(c);
     f.delete();
+  }
+
+  private static void send(IntentSender receiver, Intent fillIn) {
+    if (receiver != null && receiver.getTarget() instanceof PendingIntentController.Record) {
+      ActivityTaskService.sIntentSenders.send((PendingIntentController.Record) receiver.getTarget(), 0, fillIn, null);
+    }
+  }
+
+  // --- uninstall -------------------------------------------------------------------------------------
+
+  /** PackageDeleteObserverAdapter: what becomes of the uninstallation, told to the caller's IntentSender. */
+  private static final class DeleteObserver extends IPackageDeleteObserver2.Stub {
+    private final IntentSender target;
+    private final String packageName;
+
+    DeleteObserver(IntentSender target, String packageName) {
+      this.target = target;
+      this.packageName = packageName;
+    }
+
+    @Override
+    public void onUserActionRequired(Intent intent) {
+      Intent fillIn = new Intent();
+      fillIn.putExtra(EXTRA_PACKAGE_NAME, packageName);
+      fillIn.putExtra(EXTRA_STATUS, STATUS_PENDING_USER_ACTION);
+      aa.host.Reflect.call(fillIn, "putExtra", "android.intent.extra.INTENT", intent);
+      send(target, fillIn);
+    }
+
+    @Override
+    public void onPackageDeleted(String basePackageName, int returnCode, String msg) {
+      Class<?> manager = aa.host.Reflect.type("android.content.pm.PackageManager");
+      Intent fillIn = new Intent();
+      fillIn.putExtra(EXTRA_PACKAGE_NAME, packageName);
+      fillIn.putExtra(EXTRA_STATUS, (int) (Integer) aa.host.Reflect.callStatic(manager, "deleteStatusToPublicStatus", returnCode));
+      fillIn.putExtra(EXTRA_STATUS_MESSAGE, (String) aa.host.Reflect.callStatic(manager, "deleteStatusToString", returnCode, msg));
+      fillIn.putExtra(EXTRA_LEGACY_STATUS, returnCode);
+      send(target, fillIn);
+    }
+  }
+
+  public void uninstall(VersionedPackage versionedPackage, String callerPackageName, int flags, IntentSender statusReceiver, int userId) {
+    int uid = Binder.getCallingUid();
+    if (uid != 0 && uid != SHELL_UID && packages.getPackageUid(callerPackageName, 0, 0) != uid && uid != SYSTEM_UID) {
+      throw new SecurityException("Specified package \"" + callerPackageName + "\" under uid " + uid + " but it is not");
+    }
+    String name = versionedPackage.getPackageName();
+    DeleteObserver observer = new DeleteObserver(statusReceiver, name);
+    if (PackageDeleter.mayDelete(packages, uid)) {
+      packages.deleter.delete(versionedPackage, observer, userId, flags, uid, false);
+      return;
+    }
+    android.content.pm.ApplicationInfo caller = packages.getApplicationInfo(callerPackageName, 0, 0);
+    if ((caller == null || caller.targetSdkVersion >= 28) && !granted("android.permission.REQUEST_DELETE_PACKAGES", uid)) {
+      throw new SecurityException("uid " + uid + " does not have android.permission.REQUEST_DELETE_PACKAGES.");
+    }
+    observer.onUserActionRequired(PackageDeleter.confirmation(name, observer.asBinder(), flags));
+  }
+
+  /** Of a package that another user has too. */
+  public void uninstallExistingPackage(VersionedPackage versionedPackage, String callerPackageName, IntentSender statusReceiver,
+      int userId) {
+    packages.deleter.deleteExisting(versionedPackage, new DeleteObserver(statusReceiver, versionedPackage.getPackageName()), userId,
+        Binder.getCallingUid());
   }
 
   /** One session: its staged files, then its commit. */
@@ -531,12 +599,16 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
       boolean update;
       try {
         String name = validate();
-        synchronized (packages) {
-          String[] names = stage.list();
-          if (names != null) java.util.Arrays.sort(names);
-          System.err.println("I/PackageManager: [AnyAndroid] installation de " + String.join(", ", names != null ? names : new String[0]));
-          update = packages.isInstalled(name);
-          installed = packages.install(stage, installer);
+        synchronized (packages.installLock) {
+          packages.deleter.beforeInstall(name);
+          synchronized (packages) {
+            String[] names = stage.list();
+            if (names != null) java.util.Arrays.sort(names);
+            System.err.println("I/PackageManager: [AnyAndroid] installation de " + String.join(", ", names != null ? names : new String[0]));
+            update = packages.isInstalled(name);
+            installed = packages.install(stage, installer);
+          }
+          if (installed != null) packages.changes.installed(packages);
         }
       } catch (java.io.IOException | RuntimeException e) {
         String message = String.valueOf(e.getMessage());
@@ -595,9 +667,7 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
     }
 
     private void send(Intent fillIn) {
-      if (receiver != null && receiver.getTarget() instanceof PendingIntentController.Record) {
-        ActivityTaskService.sIntentSenders.send((PendingIntentController.Record) receiver.getTarget(), 0, fillIn, null);
-      }
+      PackageInstallerService.send(receiver, fillIn);
     }
   }
 }

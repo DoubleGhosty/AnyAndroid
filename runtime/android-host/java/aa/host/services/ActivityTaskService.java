@@ -1052,6 +1052,7 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     }, () -> {
       synchronized (ActivityTaskService.this) {
         rec.awaitingProcess = false;
+        if (!activities.containsKey(rec.token)) return;  // finished meanwhile
         System.err.println("W/ActivityTaskManager: [AnyAndroid] processus " + process + " non démarré : "
             + rec.info.name + " abandonnée");
         removeDead(rec);
@@ -1122,6 +1123,30 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
       }
       // From below, so that finishing the first does not resume the second.
       for (int i = crashed.size() - 1; i >= 0; i--) service.doFinishActivity(crashed.get(i).token, 0, null);
+    }
+  }
+
+  /**
+   * onForceStopPackage (FinishDisabledPackageActivitiesHelper): the activities of a package that leaves, and those below them in
+   * their task that have no process. They leave the history at once, the one in front with its process, which is ended next.
+   */
+  static void finishPackage(String packageName) {
+    ActivityTaskService service = sInstance;
+    if (service == null) return;
+    synchronized (service) {
+      java.util.List<ActivityRecord> its = new java.util.ArrayList<>();
+      Task last = null;
+      for (ActivityRecord r : service.stack) {
+        if (!packageName.equals(r.info.packageName) && !(r.task == last && r.state == STATE_INITIALIZING)) continue;
+        its.add(r);
+        last = r.task;
+      }
+      for (ActivityRecord r : its) {
+        System.err.println("I/ActivityTaskManager:   Force removing "
+            + new ComponentName(r.info.packageName, r.info.name).flattenToShortString());
+      }
+      // From below, so that finishing one does not resume the next.
+      for (int i = its.size() - 1; i >= 0; i--) service.doFinishActivity(its.get(i).token, 0, null);
     }
   }
 

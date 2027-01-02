@@ -526,6 +526,20 @@ final class ActiveServices {
     bringDown(r, after);
   }
 
+  /** bringDownDisabledPackageServicesLocked: the services of a package that leaves, whoever started or holds them. */
+  void stopPackage(String packageName) {
+    After after = new After();
+    synchronized (byName) {
+      for (ServiceRecord r : new ArrayList<>(byName.values())) {
+        if (!packageName.equals(r.name.getPackageName())) continue;
+        byName.remove(r.name);
+        if (r.isForeground) ForegroundUids.changed();
+        bringDown(r, after);
+      }
+    }
+    finish(after);
+  }
+
   /** stopServiceToken: stops only for the last start id delivered (or a negative one). */
   boolean stopServiceToken(ComponentName className, IBinder token, int startId) {
     After after = new After();

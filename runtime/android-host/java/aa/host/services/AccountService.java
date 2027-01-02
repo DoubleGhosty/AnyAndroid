@@ -98,6 +98,59 @@ public final class AccountService extends IAccountManager.Stub {
   public AccountService(PackageService packages, ActivityService activity) {
     this.packages = packages;
     this.activity = activity;
+    packages.changes.onAnyChange(() -> {  // invalidateCache: read again when asked for
+      synchronized (lock) {
+        authenticators = null;
+        authenticatorComponents.clear();
+      }
+    });
+    packages.changes.onRemoval(this::packageRemoved);
+  }
+
+  // --- A package that left ----------------------------------------------------------------
+
+  /** AccountsDb.META_KEY_FOR_AUTHENTICATOR_UID_FOR_TYPE_PREFIX: the uid of the authenticator that made the accounts of a type. */
+  private static final String META_AUTH_UID = "auth_uid_for_type:";
+
+  /** insertOrReplaceMetaAuthTypeAndUid. */
+  private void rememberAuthenticator(String type) {
+    AuthenticatorDescription d = authenticatorFor(type);
+    if (d == null) return;
+    de.execSQL("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+        new Object[] {META_AUTH_UID + type, Integer.toString(packages.getPackageUid(d.packageName, 0, 0))});
+  }
+
+  /**
+   * removeVisibilityValuesForPackage, then validateAccountsInternal: the accounts of a type go with the uid of its authenticator.
+   * Not at a uid that is another now, as Android does: here an image that changes gives its packages others.
+   */
+  private void packageRemoved(PackageChanges.Removal removal) {
+    synchronized (receiversForType) {
+      for (Map<String, Integer> receivers : receiversForType.values()) receivers.remove(removal.packageName);
+    }
+    List<Account> obsolete = new ArrayList<>();
+    synchronized (lock) {
+      if (ce == null && !new File(DE_PATH).isFile()) return;
+      open();
+      de.delete("visibility", "_package=?", new String[] {removal.packageName});
+      if (removal.uidGone) {
+        authenticators = null;
+        authenticatorComponents.clear();
+        for (Account account : accountsOfType(null)) {
+          String uid = queryString(de, "SELECT value FROM meta WHERE key=?", META_AUTH_UID + account.type);
+          if (Integer.toString(removal.uid).equals(uid) && authenticatorFor(account.type) == null) obsolete.add(account);
+        }
+      }
+      invalidateAccountsCaches();
+    }
+    for (Account account : obsolete) {
+      System.err.println("W/AccountManagerService: deleting account " + account.toSafeString() + " because type " + account.type
+          + "'s registered authenticator no longer exist.");
+      removeAccountInternal(account);
+    }
+    synchronized (lock) {
+      for (Account account : obsolete) de.delete("meta", "key=?", new String[] {META_AUTH_UID + account.type});
+    }
   }
 
   // --- Databases (AccountsDb) ----------------------------------------------------------
@@ -693,6 +746,7 @@ public final class AccountService extends IAccountManager.Stub {
       } finally {
         ce.endTransaction();
       }
+      rememberAuthenticator(account.type);
       invalidateAccountsCaches();
       sendNotificationAccountUpdated(account);
     }

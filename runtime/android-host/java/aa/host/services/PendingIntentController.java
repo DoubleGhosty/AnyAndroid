@@ -179,6 +179,19 @@ final class PendingIntentController {
     this.alarms = alarms;
     this.services = services;
     this.broadcasts = broadcasts;
+    packages.changes.onRemoval(r -> removePendingIntentsForPackage(r.packageName));
+  }
+
+  /** Those of a package that left are canceled, whoever holds them. */
+  private void removePendingIntentsForPackage(String packageName) {
+    synchronized (records) {
+      records.entrySet().removeIf(e -> {
+        if (!packageName.equals(e.getKey().packageName)) return false;
+        Record rec = e.getValue().get();
+        if (rec != null) makeIntentSenderCanceled(rec);
+        return true;
+      });
+    }
   }
 
   /** PendingIntentRecord.sendInner, for the types this process can serve. */

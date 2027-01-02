@@ -215,6 +215,11 @@ class Vfs {
   // The data directories of a package that shares this one's uid (android:sharedUserId): those its own processes use, which
   // on a phone each of the packages may read and write. Nothing for this process's own package.
   bool mount_shared_user_data(const std::string& package);
+  // installd's destroyAppData: what an uninstalled package has on the host, its own area, what it left in those of the
+  // applications that ran its code, and its directories of the shared storage; here too they are gone. False when something
+  // stays, still open: again once the process that has it has ended. Nothing for this process's own package, whose area holds
+  // the system's state.
+  bool remove_package_data(const std::string& package);
   // The application's host area (the folder of its sandbox), empty without a sandbox layout:
   // host-only state such as the data of the WebView2 browser (ADR-010).
   std::filesystem::path host_area() const { return packages_root_.empty() ? packages_root_ : packages_root_.parent_path(); }
