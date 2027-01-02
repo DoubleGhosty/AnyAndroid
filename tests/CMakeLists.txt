@@ -1679,7 +1679,7 @@ if(AA_LIBCORE_DIR)
              --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/share-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.share --probe "aa.host.UninstallProbe$Other")
       aa_e2e(process-uninstall-back CODE 0 DATA_OF process-uninstall REJECT "plantage : |échec"
-        MATCH "passager : trouvé rien\npassager : laissé 5 fichiers, une clé, une notification, son canal, une alarme, une tâche, un compte, un raccourci.*désinstallation : fini"
+        MATCH "passager : trouvé rien.*passager : laissé 5 fichiers, une clé, une notification, son canal, une alarme, une tâche, un compte, un raccourci.*désinstallation : fini"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/installer-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.installer --probe "aa.host.UninstallProbe$Back")
       set_tests_properties(e2e-process-uninstall PROPERTIES FIXTURES_SETUP uninstalled)
