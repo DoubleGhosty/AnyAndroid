@@ -58,7 +58,7 @@ d'Android. AnyAndroid fournit tout ce qu'il y a autour, sous Windows :
  └──────────────────────────────────────────────────────────────┘
       │
       ▼
- une fenêtre Windows (souris = doigt, clavier, Échap = retour)
+ une fenêtre Windows (souris, écran tactile, clavier, Échap = retour)
 ```
 
 Le code d'Android n'est jamais copié dans ce dépôt : il est lu au lancement depuis une image
@@ -174,7 +174,8 @@ avec son APK téléchargé dans `C:/aosp/microg` et le paquet `com.google.androi
 | `anyandroid image ls` / `image cat` | parcourt une image système Android et en extrait des fichiers |
 | `anyandroid help` | toutes les commandes et options |
 
-Dans une fenêtre : clic = toucher, molette = défilement, Échap = bouton Retour. L'application prend la
+Dans une fenêtre : clic = toucher, clic droit et survol = souris, molette = défilement, Ctrl + molette = zoom,
+Échap = bouton Retour. L'application prend la
 langue et le fuseau horaire de Windows ; `--locale fr-CA` et `--timezone America/Montreal` en choisissent
 d'autres. Avant d'exécuter
 le code d'un APK, `run` demande une confirmation.

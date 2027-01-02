@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j6                               # 303 suites, environ 20 min ; rien d'autre sur la machine
+ctest -j6                               # 313 suites, environ 20 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -241,6 +241,13 @@ Pièges connus :
   Une position ne va ni dans un journal, ni dans une trace, ni dans un message d'exception.
   `ProcessLauncher.locationFromProbe()` dit qui écoute, sans position. Ne jamais laisser WebView2 accorder
   `COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION`.
+- **Aucun test ne lit les vrais capteurs.** `AA_HOST_SENSORS` vaut `none` pour `unit` et par défaut dans les e2e, ou des capteurs
+  `type=valeurs[@ms:valeurs…]` séparés par des espaces (`host_sensors.h`). **Absent, c'est Windows** : le mettre dans tout
+  lancement à la main. Seul `tools/dev/try-sensors.sh`, pour le propriétaire, les lit.
+- **Interfaces COM absentes de l'en-tête de MinGW** : ne jamais les déclarer dans un espace de noms anonyme. GCC n'y voit aucune
+  classe qui les implémente et supprime leurs appels, souvent sans avertissement.
+- **Aucun test ne touche au presse-papiers de l'utilisateur** : station de fenêtres Windows à part (`test_clipboard.cpp`) ou étape
+  `copy` d'un script. Un essai de la vraie fenêtre se fait de la même façon, sans gêner l'utilisateur.
 - **Clavier du PC** : avec `--window`, la disposition de Windows ; sans fenêtre, aucun, ou celui de `AA_HOST_KEYBOARD=<fichier.kcm>`
   (exemples dans `tests/e2e/data/keyboards`). Dans un script, `keys KEYCODE_2` est la touche 2 ; `keys 2` est le code 2.
 - **`aa.launcher`** (les `…FromProbe` de `ProcessLauncher`) ne répond qu'à un lancement avec `--probe` : toute
@@ -341,14 +348,14 @@ test automatique.
 | OpenGL ES (ADR-014) | EGL10, EGL14, GLES 2.0 et 3.0, `GLUtils`, `SurfaceView` ; `libEGL`, `libGLESv2`, `ANativeWindow` natifs | e2e `process-gl-triangle`, `-texture`, `-egl14`, `-native`, `-native-arm64` |
 | `NativeActivity` | application sans code Java : fenêtre, `AInputQueue`, `ALooper_pollOnce`, `AAssetManager`, `AConfiguration`, état gardé à la rotation | e2e `process-native-activity`, `-arm64` |
 | Affichage | matrices des couches (`SurfaceView.setFixedSize`), activité visible sous une activité translucide, région transparente, images dans l'ordre, couches et images d'une fenêtre fermée rendues | e2e `process-permission-dialog`, `process-gl-*`, `process-nav-layers` |
-| Windows | fenêtre, souris, clavier, presse-papiers, notifications affichées | e2e `process-input`, `process-clipboard`, `process-deskclock-windows-notification` |
+| Windows | fenêtre, souris, clavier, presse-papiers, notifications affichées | e2e `process-input`, `process-mouse`, `process-webview-mouse`, `process-keyboard`, `process-clipboard`, `process-clipboard-pc`, `process-deskclock-windows-notification` |
 
 ### 8.2 État exact des tests
 
-- `main` compte **303 suites** en configuration complète (295 e2e) et **585 tests unitaires**. La CI
+- `main` compte **313 suites** en configuration complète (305 e2e) et **603 tests unitaires**. La CI
   Windows en voit **34** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
   Quand un test y plante, son étape « Crash » (`tools/ci-crash.sh`) nomme les fonctions de la pile.
-- **Dernière campagne** (`ctest -j6`) : 303 sur 303 le 29 décembre, 1249,68 s. Celles d'avant, le même jour : 300 sur 300, 281 sur 281, 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
+- **Dernière campagne** (`ctest -j6`) : 311 sur 313 le 2 janvier 2027, 1320,15 s (`process-job-network`, référence corrigée ; `process-gmscore-add-account-single-process`, voir plus bas). Avant : 303 sur 303 le 29 décembre, et le même jour 300 sur 300, 281 sur 281, 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
   références : `host-services`, `host-platform` s'il y est sondé, et `host-probe`, qui les liste tous.
 - `net-gmscore-fcm` (vrai serveur de Google) échoue parfois : 2 fois sur 17 le 28 décembre, « No service » au lieu de
   « Server: Connected ». Dans l'échec dont la trace est gardée, le processus principal de GmsCore plante quatre fois, une
@@ -357,7 +364,8 @@ test automatique.
   comparées. **Cause non trouvée** : il reste à savoir quel appel ne répond pas.
 - `process-crash` échoue parfois sous charge : une ligne « cycle : MainActivity.onPause » de trop avant la fin du
   processus. Vu 1 fois sur 21 avec le code d'avant la position ; non corrigé.
-- `process-gmscore-add-account-single-process` a échoué une fois le 25 décembre, cause inconnue ; vert depuis.
+- `process-gmscore-add-account-single-process` a échoué le 25 décembre, puis le 2 janvier par ce même plantage de GmsCore
+  (« Timed out », 28 s après le départ) : avec un seul processus, il finit l'essai.
 - Sous charge, des tests lents (GmsCore, MediaProvider, GoDroid) dépassent leurs délais. Relance-les
   seuls avant de conclure, et n'écris « vert seul » que pour ceux que tu as vraiment relancés.
 - Ne lance pas `ctest` sous `timeout` : à l'échéance, `timeout` tue les programmes en cours et `ctest` les
@@ -538,7 +546,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 
 ### 8.6 Relevé antérieur (octobre à mi-décembre) et étiquettes
 
-Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x115B**.
+Étiquettes de `HandleTable` : liste complète à la fin de ce §8.6, **suivante : 0x115D**.
 
 - G0-G2 : runtime Dalvik complet, threads, GC, JNI, libcore d'AOSP réelle, VFS, images.
 - G3/J0-J2 : DEX d'hôte (javac + D8), `ServiceManager` local, vrais `PathClassLoader`.
@@ -617,7 +625,7 @@ tableaux GL, sommets côté client ; et un cinquième trouvé en route : les tab
 UnixNativeDispatcher), 0x112D interpolateurs natifs de HWUI (`NativeInterpolatorFactory`), 0x112E
 ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`, 0x1130 connexions SQLite, 0x1131 instructions SQLite, 0x1132
 `CursorWindow`, 0x1133 `VelocityTracker`, 0x1134 `MediaPlayer`, 0x1135 analyseurs Expat (`ExpatParser`), 0x1136 jeux d'attributs Expat. Hors de cette plage : 0x0b01 DirStream (opendir de sun.nio.fs), 0x0c01 EvpMdCtx
-(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL, 0x1141 `BitmapRegionDecoder`, 0x1142 `SurfaceTexture`, 0x1143 `AnimatedImageDrawable`, 0x1144 `Movie`, 0x1145 `Picture`, 0x1146 `PathIterator`, 0x1147 `RenderEffect`, 0x1148 `RenderNodeAnimator`, 0x1149 axes des polices variables, 0x114A archives de `StrictJarFile`, 0x114B leurs parcours, 0x114C `HardwareBuffer`, 0x114D `EGLImage`, 0x114E `MediaMetadataRetriever`, 0x114F `ToneGenerator`, 0x1150 `ImageReader`, 0x1151 ses images, 0x1152 `ImageWriter`, 0x1153 ses images, 0x1154 `MediaMuxer`, 0x1155 `AudioRecord`, 0x1156 `MediaRecorder`, 0x1157 `CameraMetadataNative`, 0x1158 images de la caméra, 0x1159 leurs sorties, 0x115A appareils de `libcamera2ndk`. **Suivante : 0x115B.**
+(condensés), 0x0e01 DexSet (DexFile). 0x1137 `CanvasProperty`, 0x1138 `HardwareRendererObserver`, 0x1139 `PathMeasure`, 0x113A `MediaCodec`, 0x113B `MediaExtractor`, 0x113C contextes EGL, 0x113D surfaces EGL, 0x113E `AudioTrack`, 0x113F `SoundPool` (avant le 23 décembre : 0x1135 et 0x1136, en double avec Expat, que `check_handle_kinds` ne voyait pas). 0x1140 barrières EGL, 0x1141 `BitmapRegionDecoder`, 0x1142 `SurfaceTexture`, 0x1143 `AnimatedImageDrawable`, 0x1144 `Movie`, 0x1145 `Picture`, 0x1146 `PathIterator`, 0x1147 `RenderEffect`, 0x1148 `RenderNodeAnimator`, 0x1149 axes des polices variables, 0x114A archives de `StrictJarFile`, 0x114B leurs parcours, 0x114C `HardwareBuffer`, 0x114D `EGLImage`, 0x114E `MediaMetadataRetriever`, 0x114F `ToneGenerator`, 0x1150 `ImageReader`, 0x1151 ses images, 0x1152 `ImageWriter`, 0x1153 ses images, 0x1154 `MediaMuxer`, 0x1155 `AudioRecord`, 0x1156 `MediaRecorder`, 0x1157 `CameraMetadataNative`, 0x1158 images de la caméra, 0x1159 leurs sorties, 0x115A appareils de `libcamera2ndk`. 0x115B `SensorManager` (un par paquet), 0x115C ses files d'événements. **Suivante : 0x115D.**
 
 ## 9. Prochaines étapes, dans l'ordre
 
@@ -642,8 +650,8 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    réglage des permissions d'une application.
 10. **Vitesse de fond** : mesurer d'abord le débit de l'interpréteur et la mémoire sur une application
     lourde (jamais fait), puis un JIT x86_64 ou une compilation à l'avance.
-11. **Matériel** : capteurs et vibreur (absents ; position et caméra faites) ; puis Vulkan et l'accessibilité (pont vers
-    UI Automation).
+11. **Matériel** : vrais capteurs à essayer par le propriétaire (position, caméra, capteurs et vibreur faits) ; puis Vulkan et
+    l'accessibilité (pont vers UI Automation).
 12. **Tests** : l'échec d'allocation de `RegisterStack::take` (corrigé dans `249d0d4`) n'a pas de test ;
     la CI Windows n'exécute pas le vrai framework (il faudrait un exécuteur auto-hébergé, décision du
     propriétaire) ; `tools/progress.py` a ses chiffres codés en dur.
@@ -657,7 +665,7 @@ compte. Le message FCM, critère de sortie de G5, est reçu depuis le 28 décemb
 **Décisions du propriétaire** : licence du projet, lanceur et installateur, isolation par AppContainer,
 rendu matériel des vues (`TextureView`), ARM 32 bits, téléchargement d'ANGLE.
 
-Pourcentages : G0 à G3 100 %, G4 95 %, G5 70 %, total ≈ 92 % (92,75 calculés, arrondis vers le bas). OpenGL, le média et la vitesse ne comptent dans
+Pourcentages : G0 à G3 100 %, G4 95 %, G5 74 %, total ≈ 93 % (93,55 calculés, arrondis vers le bas). OpenGL, le média et la vitesse ne comptent dans
 aucune étape.
 
 ### 9.1 Historique détaillé des étapes (jusqu'au 23 décembre)

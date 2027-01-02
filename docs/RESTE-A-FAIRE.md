@@ -19,8 +19,8 @@ qu'il doit accepter, ou une décision qui lui revient.
 | G2 libcore AOSP | 100 % | fait (0 native manquante) |
 | G3 framework.jar, application AOSP | 100 % | fait (DeskClock, Calendar, Settings…) |
 | G4 Couche native ELF | 95 % | le reste de `libandroid` et de `libmediandk`, un vrai `dlclose`, un espace de noms par chargeur de classes |
-| G5 microG puis GApps | 68 % | critère de l'ADR-002 rempli le 28 décembre (**notification FCM reçue**) ; restent la solidité (Gemini, Maps et YouTube avec un compte, mises à jour et désinstallation), les services incomplets, les écarts entre processus |
-| **Total pondéré** | **≈ 92 %** | |
+| G5 microG puis GApps | 74 % | critère de l'ADR-002 rempli le 28 décembre (**notification FCM reçue**) ; restent la solidité (Gemini, Maps et YouTube avec un compte, mises à jour et désinstallation), les services incomplets, les écarts entre processus |
+| **Total pondéré** | **≈ 93 %** | |
 
 Le but (README, STATUS) : un APK s'ouvre comme un programme Windows ordinaire, dans sa fenêtre,
 sans machine virtuelle ni émulateur, Google Play Services compris. Les pourcentages mesurent le
@@ -108,7 +108,7 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
 - *Manque* : dans `libjnigraphics`, plus de 8 bits par composante pour F16, 1010102 et les PNG de 16 bits, et les
   `Bitmap` HARDWARE. `AStorageManager` ne monte aucun OBB (`StorageService.mountObb`). `libandroid` a
   `ALooper`, `ANativeWindow`, `ANativeActivity`, `AInputQueue`, `AAssetManager`, `AConfiguration`,
-  `AChoreographer` et `ASensorManager` (sans capteur) depuis le 24 décembre ; les
+  `AChoreographer` et `ASensorManager` (les capteurs depuis le 1er janvier) depuis le 24 décembre ; les
   polices, `AHardwareBuffer` et les petites familles depuis le 28 ; il lui manque surtout `ASurfaceControl`. `libmediandk` a
   `AMediaFormat`, `AMediaCodec` et `AMediaExtractor` depuis le même jour, et la sortie vers une `Surface` depuis le
   25 décembre ; `AImageReader` et `AMediaMuxer` depuis le 28 ; les encodeurs depuis le 29 ; il lui manque `AMediaCrypto` et `AMediaDrm`. Relevé du
@@ -246,7 +246,8 @@ par une liaison, importance réelle des processus (`getUidProcessState` et `UidO
 - Caméra : faite le 29 décembre avec une source simulée. *Utilisateur* : essayer la vraie webcam (`tools/dev/try-camera.sh`). *S*.
   Puis le branchement à chaud annoncé, l'interrupteur de confidentialité, plusieurs webcams, RAW et retraitement, `TextureView`. *M*.
 - Une fenêtre de dialogue qui se ferme prend encore des touchers. *S*.
-- Capteurs : absents (`SystemSensorManager`) ; API Sensor de Windows. *M*.
+- Capteurs : faits le 1er janvier avec une source simulée. *Utilisateur* : essayer les vrais (`tools/dev/try-sensors.sh`, sur un
+  portable ou une tablette). *S*. Puis les capteurs fusionnés (gravité, accélération linéaire), la rotation de l'écran. *M*.
 - Position : faite le 29 décembre avec une source simulée. *Utilisateur* : essayer la vraie position du PC
   (`tools/dev/try-location.sh`). *S*. Puis géorepérage (`requestGeofence`), géocodeur, état des satellites. *M*.
 - Bluetooth, téléphonie : absents par choix (« appareil sans… ») ; Wi-Fi présent mais éteint, sans
@@ -257,8 +258,9 @@ par une liaison, importance réelle des processus (`getUidProcessState` et `UidO
   1er janvier (`process-clipboard-pc`). Restent les images, les fichiers et le glisser-déposer. *M*.
 - Clavier : celui du PC est un clavier physique d'Android depuis le 1er janvier (raccourcis, touches tenues, accents morts ;
   e2e `process-keyboard`).
-- Souris : un seul doigt, sans clic droit ni survol, ni pincement du pavé tactile, ni stylet. Le répartiteur n'a qu'un
-  pointeur par mouvement. *M*.
+- Souris : clic droit, survol, molette, pincement et plusieurs doigts faits le 2 janvier (e2e `process-mouse`,
+  `process-webview-mouse`). Restent le stylet, l'image de pointeur d'une application et un geste partagé entre deux
+  fenêtres. *S*.
 - IME : `InputMethodService` n'a aucune méthode de saisie. La saisie composée (CJK, emoji) demande TSF ou IMM. *M à L*.
 - Accessibilité : il faudrait un pont vers UI Automation. *L*.
 - Notifications : montrées par Windows depuis le 23 décembre (bulles de la zone de notification,
