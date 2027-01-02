@@ -19,7 +19,7 @@ qu'il doit accepter, ou une décision qui lui revient.
 | G2 libcore AOSP | 100 % | fait (0 native manquante) |
 | G3 framework.jar, application AOSP | 100 % | fait (DeskClock, Calendar, Settings…) |
 | G4 Couche native ELF | 95 % | le reste de `libandroid` et de `libmediandk`, un vrai `dlclose`, un espace de noms par chargeur de classes |
-| G5 microG puis GApps | 74 % | critère de l'ADR-002 rempli le 28 décembre (**notification FCM reçue**) ; restent la solidité (Gemini, Maps et YouTube avec un compte, mises à jour et désinstallation), les services incomplets, les écarts entre processus |
+| G5 microG puis GApps | 75 % | critère de l'ADR-002 rempli le 28 décembre (**notification FCM reçue**) ; restent la solidité (Gemini, Maps et YouTube avec un compte, mises à jour et désinstallation), les services incomplets, les écarts entre processus |
 | **Total pondéré** | **≈ 93 %** | |
 
 Le but (README, STATUS) : un APK s'ouvre comme un programme Windows ordinaire, dans sa fenêtre,
@@ -264,7 +264,12 @@ par une liaison, importance réelle des processus (`getUidProcessState` et `UidO
 - Souris : clic droit, survol, molette, pincement et plusieurs doigts faits le 2 janvier (e2e `process-mouse`,
   `process-webview-mouse`). Restent le stylet, l'image de pointeur d'une application et un geste partagé entre deux
   fenêtres. *S*.
-- IME : `InputMethodService` n'a aucune méthode de saisie. La saisie composée (CJK, emoji) demande TSF ou IMM. *M à L*.
+- Méthodes de saisie : celles de Windows écrivent dans les champs d'Android depuis le 2 janvier (e2e `process-input-method`,
+  `process-settings-compose-field`, `process-webview-input-method`). *Utilisateur* : essayer le panneau des emoji (Windows + point)
+  et, s'il en installe une, une vraie méthode de saisie. *S*. Restent le curseur d'une page web (place des candidats), la
+  reconversion, le correcteur orthographique. *M*.
+- `/proc` et `/sys` : faits le 2 janvier (`process-proc`, `process-native-proc*`). Restent `/proc/self/smaps`, `/proc/self/cgroup`,
+  `/proc/sys/kernel/random`, et un fil principal dont `gettid()` vaut `getpid()`. *S*.
 - Accessibilité : il faudrait un pont vers UI Automation. *L*.
 - Notifications : montrées par Windows depuis le 23 décembre (bulles de la zone de notification,
   clic vers le `contentIntent`). Restent les actions, l'icône de l'application et les vrais toasts

@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j6                               # 313 suites, environ 20 min ; rien d'autre sur la machine
+ctest -j6                               # 323 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -250,6 +250,13 @@ Pièges connus :
   `copy`, `copy-file`, `copy-image` d'un script. Un essai de la vraie fenêtre se fait de la même façon, sans gêner l'utilisateur.
 - **Glisser-déposer** : `drag X1 Y1 X2 Y2 [MS]` et `drop-file X Y FICHIER` dans un script. `DoDragDrop` de Windows ne rend jamais la
   main sur une station de fenêtres à part (`GetCursorPos` y échoue) : un test appelle l'`IDropTarget` lui-même.
+- **Méthode de saisie** : `commit TEXTE` et `compose TEXTE` dans un script (« ^ » : le curseur, « [ ] » : la clause convertie, rien :
+  abandon) ; `text` frappe des touches. Le curseur d'un champ clignote : `settle` de 500 ms ou plus n'aboutit pas, mettre `sleep`.
+  Windows ne donne un contexte de saisie qu'à un fil qui a une fenêtre, sur un bureau de la station interactive : le test
+  (`test_input_method.cpp`) a son bureau à lui, et écrit la composition à la place d'une méthode de saisie.
+- **`/proc`** : ajouter un fichier dans `ProcMount::node` ; ce que les couches hautes savent passe par `vfs::ProcessView`, posé par
+  `bionic::publish_process_view`. `mappings()` est appelé sous le GIL : ne jamais y prendre le verrou de `mman.cpp`, tenu pendant
+  que `mmap` attend le VFS (interblocage) ; le registre de `process_view.cpp` a son propre verrou.
 - **Clavier du PC** : avec `--window`, la disposition de Windows ; sans fenêtre, aucun, ou celui de `AA_HOST_KEYBOARD=<fichier.kcm>`
   (exemples dans `tests/e2e/data/keyboards`). Dans un script, `keys KEYCODE_2` est la touche 2 ; `keys 2` est le code 2.
 - **`aa.launcher`** (les `…FromProbe` de `ProcessLauncher`) ne répond qu'à un lancement avec `--probe` : toute
@@ -350,14 +357,14 @@ test automatique.
 | OpenGL ES (ADR-014) | EGL10, EGL14, GLES 2.0 et 3.0, `GLUtils`, `SurfaceView` ; `libEGL`, `libGLESv2`, `ANativeWindow` natifs | e2e `process-gl-triangle`, `-texture`, `-egl14`, `-native`, `-native-arm64` |
 | `NativeActivity` | application sans code Java : fenêtre, `AInputQueue`, `ALooper_pollOnce`, `AAssetManager`, `AConfiguration`, état gardé à la rotation | e2e `process-native-activity`, `-arm64` |
 | Affichage | matrices des couches (`SurfaceView.setFixedSize`), activité visible sous une activité translucide, région transparente, images dans l'ordre, couches et images d'une fenêtre fermée rendues | e2e `process-permission-dialog`, `process-gl-*`, `process-nav-layers` |
-| Windows | fenêtre, souris, clavier, presse-papiers (texte, images, fichiers), glisser-déposer, notifications affichées | e2e `process-input`, `process-mouse`, `process-webview-mouse`, `process-keyboard`, `process-clipboard`, `process-clipboard-pc`, `process-clipboard-files`, `process-clipboard-uri`, `process-drag`, `process-drag-between`, `process-deskclock-windows-notification` |
+| Windows | fenêtre, souris, clavier, presse-papiers (texte, images, fichiers), glisser-déposer, méthodes de saisie, notifications affichées | e2e `process-input`, `process-input-method`, `process-settings-compose-field`, `process-webview-input-method`, `process-mouse`, `process-webview-mouse`, `process-keyboard`, `process-clipboard`, `process-clipboard-pc`, `process-clipboard-files`, `process-clipboard-uri`, `process-drag`, `process-drag-between`, `process-deskclock-windows-notification` |
 
 ### 8.2 État exact des tests
 
-- `main` compte **313 suites** en configuration complète (305 e2e) et **603 tests unitaires**. La CI
+- `main` compte **323 suites** en configuration complète (315 e2e) et **613 tests unitaires**. La CI
   Windows en voit **34** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
   Quand un test y plante, son étape « Crash » (`tools/ci-crash.sh`) nomme les fonctions de la pile.
-- **Dernière campagne** (`ctest -j6`) : 311 sur 313 le 2 janvier 2027, 1320,15 s (`process-job-network`, référence corrigée ; `process-gmscore-add-account-single-process`, voir plus bas). Avant : 303 sur 303 le 29 décembre, et le même jour 300 sur 300, 281 sur 281, 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
+- **Dernière campagne** (`ctest -j6`) : 321 sur 323 le 2 janvier 2027, 1502,75 s (deux références de test, corrigées et rejouées : la liste des services de `e2e-host-probe`, et le port de `DnsServer`, `tests/unit/network_process.h` : Windows réserve des blocs de ports par protocole, `netsh int ipv4 show excludedportrange`). Avant : 311 sur 313 le même jour, 1320,15 s (`process-job-network`, référence corrigée ; `process-gmscore-add-account-single-process`, voir plus bas). Avant : 303 sur 303 le 29 décembre, et le même jour 300 sur 300, 281 sur 281, 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
   références : `host-services`, `host-platform` s'il y est sondé, et `host-probe`, qui les liste tous.
 - `net-gmscore-fcm` (vrai serveur de Google) échoue parfois : 2 fois sur 17 le 28 décembre, « No service » au lieu de
   « Server: Connected ». Dans l'échec dont la trace est gardée, le processus principal de GmsCore plante quatre fois, une
@@ -647,7 +654,7 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    et un espace de noms par chargeur de classes, état AF_UNIX entre processus.
 7. **Média** : extracteur MPEG-2 TS (MP4, MP3, Ogg, WAV, FLAC, Matroska et WebM sont faits), pistes et fragments chiffrés, encodeurs AMR WB et Opus, écriture Ogg et WebM ; dans `MediaPlayer`, décodage au fil de l'eau, vitesse de lecture,
    sous-titres et flux réseau.
-8. **Intégration** : saisie composée (TSF), actions et icônes des notifications, plusieurs fenêtres.
+8. **Intégration** : actions et icônes des notifications, plusieurs fenêtres.
 9. **Permissions** : défaut 9 du §8.5, rôles et octrois par défaut des paquets de l'image, écran de
    réglage des permissions d'une application.
 10. **Vitesse de fond** : mesurer d'abord le débit de l'interpréteur et la mémoire sur une application
@@ -667,7 +674,7 @@ compte. Le message FCM, critère de sortie de G5, est reçu depuis le 28 décemb
 **Décisions du propriétaire** : licence du projet, lanceur et installateur, isolation par AppContainer,
 rendu matériel des vues (`TextureView`), ARM 32 bits, téléchargement d'ANGLE.
 
-Pourcentages : G0 à G3 100 %, G4 95 %, G5 74 %, total ≈ 93 % (93,55 calculés, arrondis vers le bas). OpenGL, le média et la vitesse ne comptent dans
+Pourcentages : G0 à G3 100 %, G4 95 %, G5 75 %, total ≈ 93 % (93,75 calculés, arrondis vers le bas). OpenGL, le média et la vitesse ne comptent dans
 aucune étape.
 
 ### 9.1 Historique détaillé des étapes (jusqu'au 23 décembre)
