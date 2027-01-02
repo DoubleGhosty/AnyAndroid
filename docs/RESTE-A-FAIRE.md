@@ -120,8 +120,8 @@ le projet restera un prototype de recherche tant qu'ils ne sont pas traités.
   `anyandroid native load <apk|.so>` donne la liste exacte des symboles manquants.
 - *Effort* : M pour `libandroid`. Le reste de `libmediandk` dépend des codecs (§2.3). *Utilisateur* : non.
 
-**Chargeur ELF.** `dlclose` ne décharge rien. Il n'y a qu'un espace de noms par processus (un par chargeur de
-classes sur Android), et les `DT_NEEDED` ne sont pas cherchés dans `/system`. *Effort* : M. *Utilisateur* : non.
+**Chargeur ELF.** `dlclose` ne décharge rien. Les bibliothèques d'une application partagent un seul espace de noms (un par chargeur de
+classes sur Android) ; de celles de `/system`, elle n'atteint que `libicu.so`. *Effort* : M. *Utilisateur* : non.
 
 **`libquadmath`.** Les `long double` de `libm`, de `printf` et de `strtold` passent par la bibliothèque de GCC, sous LGPL
 (version 2 ou suivante) et liée statiquement (`math_long.cpp`, `format.cpp`, `locale.cpp` et `scan.cpp` de
@@ -213,6 +213,12 @@ Heure et fuseau : seulement ceux de Windows. `blob_store` absent. *Effort* : M.
   pas servi (HANDOFF §11). *S à M*.
 
 ### 2.3 Hors des étapes, mais nécessaire à l'objectif
+
+**Créer un PDF, imprimer.** Lire et modifier un PDF marche depuis le 2 janvier (`PdfRenderer`, `PdfEditor`). `PdfDocument`, « exporter
+en PDF », lève `UnsatisfiedLinkError`. *Comment* : reprendre `src/pdf` de Skia à l'étiquette du dépôt (48 fichiers, 450 Ko, même
+licence) ; `SkPicture` enregistre déjà chaque page. Impression : le service `print` d'AOSP (`UserState`, `RemotePrintSpooler`,
+`RemotePrintService`), le vrai `PrintSpooler` de l'image pour l'écran et l'aperçu, et une application système qui annonce les
+imprimantes de Windows. *Effort* : S pour `PdfDocument`, L pour l'impression. *Utilisateur* : accepter l'ajout de ces sources de Skia.
 
 **OpenGL ES, EGL, Vulkan.** Depuis le 23 décembre, GLES tourne sur l'OpenGL du pilote
 ([ADR-014](adr/ADR-014-opengl-es.md)) : EGL10, EGL14, EGL15, EGLExt, GLES 1.x à 3.0, `GLUtils`, `SurfaceView` (e2e

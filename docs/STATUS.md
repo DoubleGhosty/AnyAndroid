@@ -1,7 +1,7 @@
 # État du projet AnyAndroid for Windows
 
-*Mis à jour le 2 janvier 2027.* `main` compte 326 suites (`ctest`, configuration complète) et 613
-tests unitaires. **Dernière campagne complète : 326 réussites sur 326 le 2 janvier (1555,49 s). Avant : 321 sur 323 le même jour (1502,75 s) ; les deux échecs venaient des tests : `e2e-host-probe`, dont la référence n'avait pas le nouveau service `textservices` (corrigée, trois passages), et `bionic_network_functions`, qui demandait un même port aux deux protocoles alors que Windows en réserve des centaines de suite (corrigé, trente passages, et la suite unitaire entière rejouée : 613 sur 613). Avant : 311 sur 313 le même jour (1320,15 s) : `process-job-network`, dont la référence supposait l'ordre de deux fils (corrigé, trois passages), et `process-gmscore-add-account-single-process`, où GmsCore plante sur un délai à lui (intermittent, cause non trouvée : HANDOFF §8.2). Avant : 303 sur 303 le 29 décembre (1249,68 s), et le même jour 300 sur 300, 281 sur 281, 279 sur 281 (une image d'OpenGL fausse après un changement de taille, vrai défaut corrigé, et `process-native-record-arm64`, dont la sonde accordait le micro trop tôt), 280 sur 281 (`arm64_whole_signals`, un délai fixe, corrigé), 274 sur 274, et 268 sur 272 (1509,05 s) ; trois essais supportaient mal un PC chargé, et le quatrième (`process-documentsui`) a mené au service `uri_grants` manquant. La veille : 260 sur 260, 258 sur 260 (la référence de `host-probe`, corrigée, et `net-gmscore-fcm`, intermittent : HANDOFF §8.2), 246 sur 246**. Ce qui marche, ce qui n'est pas testé et les défauts connus :
+*Mis à jour le 2 janvier 2027.* `main` compte 327 suites (`ctest`, configuration complète) et 613
+tests unitaires. **Dernière campagne complète : 327 réussites sur 327 le 2 janvier (1400,09 s). Avant : 326 sur 326 le même jour (1555,49 s). Avant : 321 sur 323 le même jour (1502,75 s) ; les deux échecs venaient des tests : `e2e-host-probe`, dont la référence n'avait pas le nouveau service `textservices` (corrigée, trois passages), et `bionic_network_functions`, qui demandait un même port aux deux protocoles alors que Windows en réserve des centaines de suite (corrigé, trente passages, et la suite unitaire entière rejouée : 613 sur 613). Avant : 311 sur 313 le même jour (1320,15 s) : `process-job-network`, dont la référence supposait l'ordre de deux fils (corrigé, trois passages), et `process-gmscore-add-account-single-process`, où GmsCore plante sur un délai à lui (intermittent, cause non trouvée : HANDOFF §8.2). Avant : 303 sur 303 le 29 décembre (1249,68 s), et le même jour 300 sur 300, 281 sur 281, 279 sur 281 (une image d'OpenGL fausse après un changement de taille, vrai défaut corrigé, et `process-native-record-arm64`, dont la sonde accordait le micro trop tôt), 280 sur 281 (`arm64_whole_signals`, un délai fixe, corrigé), 274 sur 274, et 268 sur 272 (1509,05 s) ; trois essais supportaient mal un PC chargé, et le quatrième (`process-documentsui`) a mené au service `uri_grants` manquant. La veille : 260 sur 260, 258 sur 260 (la référence de `host-probe`, corrigée, et `net-gmscore-fcm`, intermittent : HANDOFF §8.2), 246 sur 246**. Ce qui marche, ce qui n'est pas testé et les défauts connus :
 [HANDOFF.md §8](HANDOFF.md).
 
 ## Le but final
@@ -1216,6 +1216,21 @@ convertis, sans HDR. Il manque à `libandroid` 16 symboles sur 459 : les entrée
 
 Preuves : e2e `process-native-surface`, `-arm64` et `-single-process` (13 couches, 28 pixels sondés, l'ordre des rappels), trois
 passages chacun ; `surface_compositor_walks_the_layer_tree` (dont une couleur en Display P3, calculée à part). **Non vérifié** : un vrai moteur qui s'en sert, et un vrai appareil.
+
+**Les PDF** (2 janvier, `PdfRenderer`, `PdfEditor`). Ouvrir un PDF échouait faute de méthodes natives. Le moteur PDF d'Android est dans
+l'image système : il s'exécute maintenant tel quel, à la place d'un moteur réécrit ; rien de lui n'est dans le dépôt.
+- Lire : pages dessinées à toute échelle, texte, recherche, liens, formulaires remplis, document réécrit.
+- Modifier : dimensions et cadres, page transformée et coupée, page retirée.
+- Le chargeur ELF a pour cela des **espaces de noms**, comme celui de bionic : les bibliothèques d'un module de l'image et celles d'une
+  application ne se confondent plus, même quand elles portent le même nom (`libpng.so`, `libjpeg.so`).
+- Le code natif d'une application a aussi **`libicu.so`**, que le NDK offre depuis Android 12 : celle de l'image, avec ses données et la
+  langue choisie en Java, depuis du code x86_64 ou ARM64.
+
+Non faits : **créer un PDF** (`PdfDocument` : la partie PDF de Skia n'est pas dans le dépôt) et imprimer. Le nom d'un champ de
+formulaire est nul : l'image laisse cette fonction éteinte.
+
+Preuves : e2e `host-pdf` (un document écrit par le test, lu, rempli, modifié, relu), `process-native-system` et `-arm64` (ICU), trois passages
+chacun ; `check_namespaces` dans les tests `elf_*` et `arm64_lib*`. **Non vérifié** : un vrai lecteur de PDF qui s'en sert.
 
 **`WebView`, suite** (28 décembre) : stockage des pages, téléchargements, `insertVisualStateCallback`, et la contrepartie de la
 bibliothèque `androidx.webkit` pour `WEB_MESSAGE_LISTENER` et `DOCUMENT_START_SCRIPT` (e2e `process-webview-storage`,
