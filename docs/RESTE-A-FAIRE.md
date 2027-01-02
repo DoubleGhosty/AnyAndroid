@@ -194,7 +194,9 @@ YouTube n'a pas été relancé depuis). *Effort* : S à M. *Utilisateur* : un co
 **Services récents, écarts connus.** Sessions multimédias : appui long, écouteurs de notifications, media2.
 Volumes : « Ne pas déranger », panneau du volume, sorties autres que le haut-parleur. Barres du système : rien ne les dessine
 (SystemUI). Identité partagée : pas de migration vers une identité propre.
-Visibilité des paquets : aucun filtre. Trafic et batterie : aucune mesure dans le temps.
+Visibilité des paquets : appliquée au moteur vocal et, dans `queryIntentServices` sans paquet, aux applications installées
+(`PackageVisibility`) ; restent les paquets de l'image, les autres requêtes, la visibilité née d'une interaction. `queryIntentServices`
+sans paquet ne rend pas les services des paquets de l'image (un moteur vocal d'une image Google, par exemple). Trafic et batterie : aucune mesure dans le temps.
 Heure et fuseau : seulement ceux de Windows. `blob_store` absent. *Effort* : M.
 *Utilisateur* : non.
 
@@ -254,6 +256,8 @@ par une liaison, importance réelle des processus (`getUidProcessState` et `UidO
 - Caméra : faite le 29 décembre avec une source simulée. *Utilisateur* : essayer la vraie webcam (`tools/dev/try-camera.sh`). *S*.
   Puis le branchement à chaud annoncé, l'interrupteur de confidentialité, plusieurs webcams, RAW et retraitement, `TextureView`. *M*.
 - Une fenêtre de dialogue qui se ferme prend encore des touchers. *S*.
+- Synthèse vocale : faite le 2 janvier. *Utilisateur* : écouter un texte lu par une vraie application, et les fichiers de
+  `tools/dev/try-voices.sh`. *S*.
 - Capteurs : faits le 1er janvier avec une source simulée. *Utilisateur* : essayer les vrais (`tools/dev/try-sensors.sh`, sur un
   portable ou une tablette). *S*. Puis les capteurs fusionnés (gravité, accélération linéaire), la rotation de l'écran. *M*.
 - Position : faite le 29 décembre avec une source simulée. *Utilisateur* : essayer la vraie position du PC

@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j6                               # 327 suites, environ 25 min ; rien d'autre sur la machine
+ctest -j6                               # 330 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -244,6 +244,10 @@ Pièges connus :
 - **Aucun test ne lit les vrais capteurs.** `AA_HOST_SENSORS` vaut `none` pour `unit` et par défaut dans les e2e, ou des capteurs
   `type=valeurs[@ms:valeurs…]` séparés par des espaces (`host_sensors.h`). **Absent, c'est Windows** : le mettre dans tout
   lancement à la main. Seul `tools/dev/try-sensors.sh`, pour le propriétaire, les lit.
+- **Aucun test ne prend les vraies voix.** `AA_HOST_VOICES` vaut `none` pour `unit` et par défaut dans les e2e, ou des voix
+  `LANGUE:NOM[@MS]` séparées par des espaces (`host_voices.h`). **Absent, c'est Windows** : le mettre dans tout lancement à la main.
+  Un e2e qui fait parler prend `--audio-summary`, que les processus enfants reçoivent aussi. Seul `tools/dev/try-voices.sh` les prend.
+- **Applications système de l'hôte** : `com.anyandroid.tts` (`apps/speech`), montée en `/vendor/app`, a l'uid réservé 19990.
 - **Interfaces COM absentes de l'en-tête de MinGW** : ne jamais les déclarer dans un espace de noms anonyme. GCC n'y voit aucune
   classe qui les implémente et supprime leurs appels, souvent sans avertissement.
 - **Aucun test ne touche au presse-papiers de l'utilisateur** : station de fenêtres Windows à part (`test_clipboard.cpp`) ou étape
@@ -266,7 +270,7 @@ Pièges connus :
 - **`aa.launcher`** (les `…FromProbe` de `ProcessLauncher`) ne répond qu'à un lancement avec `--probe` : toute
   application peut l'atteindre.
 - Le motif d'`UNORDERED` (`aa_e2e`, `run_check.cmake`) ne commence pas par « ^ ». `IGNORE <motif>` retire des lignes de
-  la sortie et de la référence. `settle` n'aboutit pas sur un écran qui change chaque seconde : `wait-pixel`.
+  la sortie et de la référence, mais après qu'`UNORDERED` les a comparées. `settle` n'aboutit pas sur un écran qui change chaque seconde : `wait-pixel`.
 - **AVX2 sous Windows** : GCC n'aligne pas la pile à 32 octets (bogue 54412). Les fichiers AVX2 de libvpx sont assemblés
   avec `-Wa,-muse-unaligned-vector-move` ; sans cela, plantage au hasard. `VPX_SIMD_CAPS=0` force le C, `0x3f` coupe AVX2.
   Sa configuration se régénère par `runtime/third_party/libvpx/config/x86_64/generate.py`.
@@ -368,10 +372,10 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **327 suites** en configuration complète (319 e2e) et **613 tests unitaires**. La CI
+- `main` compte **330 suites** en configuration complète (322 e2e) et **618 tests unitaires**. La CI
   Windows en voit **34** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
   Quand un test y plante, son étape « Crash » (`tools/ci-crash.sh`) nomme les fonctions de la pile.
-- **Dernière campagne** (`ctest -j6`) : 327 sur 327 le 2 janvier 2027, 1400,09 s. Avant : 326 sur 326 le même jour, 1555,49 s. Avant : 321 sur 323 le même jour, 1502,75 s (deux références de test, corrigées et rejouées : la liste des services de `e2e-host-probe`, et le port de `DnsServer`, `tests/unit/network_process.h` : Windows réserve des blocs de ports par protocole, `netsh int ipv4 show excludedportrange`). Avant : 311 sur 313 le même jour, 1320,15 s (`process-job-network`, référence corrigée ; `process-gmscore-add-account-single-process`, voir plus bas). Avant : 303 sur 303 le 29 décembre, et le même jour 300 sur 300, 281 sur 281, 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
+- **Dernière campagne** (`ctest -j6`) : 330 sur 330 le 2 janvier 2027, 1399,91 s. Avant : 327 sur 327 le même jour, 1400,09 s. Avant : 326 sur 326 le même jour, 1555,49 s. Avant : 321 sur 323 le même jour, 1502,75 s (deux références de test, corrigées et rejouées : la liste des services de `e2e-host-probe`, et le port de `DnsServer`, `tests/unit/network_process.h` : Windows réserve des blocs de ports par protocole, `netsh int ipv4 show excludedportrange`). Avant : 311 sur 313 le même jour, 1320,15 s (`process-job-network`, référence corrigée ; `process-gmscore-add-account-single-process`, voir plus bas). Avant : 303 sur 303 le 29 décembre, et le même jour 300 sur 300, 281 sur 281, 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
   références : `host-services`, `host-platform` s'il y est sondé, et `host-probe`, qui les liste tous.
 - `net-gmscore-fcm` (vrai serveur de Google) échoue parfois : 2 fois sur 17 le 28 décembre, « No service » au lieu de
   « Server: Connected ». Dans l'échec dont la trace est gardée, le processus principal de GmsCore plante quatre fois, une
