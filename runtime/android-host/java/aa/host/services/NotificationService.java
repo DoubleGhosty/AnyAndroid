@@ -76,17 +76,20 @@ public final class NotificationService extends INotificationManager.Stub {
     this.packages = packages;
     this.channels = new NotificationChannels(packages);
     packages.changes.onRemoval(this::packageRemoved);
+    packages.changes.onUpdate(this::cancelAllOf);  // mPackageIntentReceiver, PACKAGE_REMOVED with EXTRA_REPLACING
+  }
+
+  private synchronized void cancelAllOf(String packageName) {
+    notifications.removeIf(n -> {
+      boolean its = n.getPackageName().equals(packageName);
+      if (its) nativeCancel(n.getKey());
+      return its;
+    });
   }
 
   /** cancelAllNotificationsInt then PreferencesHelper.onPackagesChanged: nothing stays of a package that left. */
   private void packageRemoved(PackageChanges.Removal removal) {
-    synchronized (this) {
-      notifications.removeIf(n -> {
-        boolean its = n.getPackageName().equals(removal.packageName);
-        if (its) nativeCancel(n.getKey());
-        return its;
-      });
-    }
+    cancelAllOf(removal.packageName);
     synchronized (queue) {
       for (int i = queue.size() - 1; i >= 0; i--) if (queue.get(i).pkg.equals(removal.packageName)) cancelToastLocked(i);
     }

@@ -40,11 +40,17 @@ public final class PackageChanges {
   private static final File KNOWN = new File("/data/system/packages-known.list");
 
   private final List<Consumer<Removal>> removals = new CopyOnWriteArrayList<>();
+  private final List<Consumer<String>> updates = new CopyOnWriteArrayList<>();
   private final List<Runnable> installations = new CopyOnWriteArrayList<>();
 
   /** Called for each package that leaves, out of the package manager's lock and with the system's identity. */
   void onRemoval(Consumer<Removal> listener) {
     removals.add(listener);
+  }
+
+  /** Called with the name of a package that another version has just replaced, in the same way. */
+  void onUpdate(Consumer<String> listener) {
+    updates.add(listener);
   }
 
   /** Called when a package was installed, updated or uninstalled: for what is made from all of their manifests. */
@@ -55,6 +61,10 @@ public final class PackageChanges {
   void installed(PackageService packages) {
     for (Runnable r : installations) tell(r);
     write(packages.installedUids());
+  }
+
+  void updated(String packageName) {
+    for (Consumer<String> l : updates) tell(() -> l.accept(packageName));
   }
 
   void removed(PackageService packages, Removal removal) {

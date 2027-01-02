@@ -31,10 +31,13 @@ import java.util.Map;
  *  - commit checks that the APKs go together (validateApkInstallLocked: one package, one version,
  *    no split twice, the splits an application cannot do without), names them base.apk and
  *    split_&lt;name&gt;.apk, takes from the installed version those that a MODE_INHERIT_EXISTING session
- *    does not bring, and installs them (PackageService.install); it then reports the status to
- *    the session's IntentSender with the extras of PackageInstallerSession.sendOnPackageInstalled
- *    (EXTRA_PACKAGE_NAME, EXTRA_SESSION_ID, EXTRA_STATUS, EXTRA_STATUS_MESSAGE, EXTRA_LEGACY_STATUS)
- *    and broadcasts ACTION_PACKAGE_ADDED. An installer without INSTALL_PACKAGES gets
+ *    does not bring, and installs them (PackageService.prepare, commit). The version they replace is
+ *    stopped once the new one is verified, unless they only add parts to it and the installer asked
+ *    for that (INSTALL_DONT_KILL_APP). Then come the broadcasts (sendPostInstallBroadcasts:
+ *    PACKAGE_ADDED, for an update PACKAGE_REMOVED before it, PACKAGE_REPLACED and
+ *    MY_PACKAGE_REPLACED after it), and last the status, given to the session's IntentSender with
+ *    the extras of PackageInstallerSession.sendOnPackageInstalled (EXTRA_PACKAGE_NAME,
+ *    EXTRA_SESSION_ID, EXTRA_STATUS, EXTRA_STATUS_MESSAGE, EXTRA_LEGACY_STATUS). An installer without INSTALL_PACKAGES gets
  *    STATUS_PENDING_USER_ACTION and the intent of ACTION_CONFIRM_INSTALL, as on a phone; the
  *    installation then waits for setPermissionsResult (the PackageInstaller application's answer).
  *
@@ -59,12 +62,15 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
   // PackageManager.INSTALL_SUCCEEDED, INSTALL_FAILED_INVALID_APK, INSTALL_FAILED_ABORTED.
   private static final int INSTALL_SUCCEEDED = 1, INSTALL_FAILED_INVALID_APK = -2, INSTALL_FAILED_ABORTED = -115;
   private static final int MODE_INHERIT_EXISTING = 2;  // SessionParams
+  private static final int INSTALL_DONT_KILL_APP = 0x1000;  // PackageManager
+  /** DEFERRED_NO_KILL_INSTALL_OBSERVER_DELAY_MS, DEFERRED_PENDING_KILL_INSTALL_OBSERVER_DELAY_MS (PackageManagerService). */
+  private static final int NO_KILL_STATUS_DELAY_MS = 500, KILL_STATUS_DELAY_MS = 1000;
   private static final String APP_METADATA = "app.metadata";
   // ParcelFileDescriptor.MODE_READ_WRITE | MODE_CREATE, MODE_READ_ONLY.
   private static final int MODE_READ_WRITE_CREATE = 0x30000000 | 0x08000000, MODE_READ_ONLY = 0x10000000;
   private static final int SYSTEM_UID = 1000, SHELL_UID = 2000;
 
-  /** For ACTION_PACKAGE_ADDED (set by SystemServer once the activity manager exists). */
+  /** For the broadcasts and the processes to stop (set by SystemServer once the activity manager exists). */
   public static volatile ActivityService activity;
 
   private final PackageService packages;
@@ -560,16 +566,17 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
         renamed.put(aside, new File(stage, fileName(part.getKey())));
       }
       for (Map.Entry<File, File> r : renamed.entrySet()) rename(r.getKey(), r.getValue());
+      onlyAdds = inherit;
       if (!inherit) return name;
       if (name == null) name = params.appPackageName;
       List<File> existing = packages.installedApks(name);
       if (existing == null) throw invalid("Missing existing base package");
       for (File f : existing) {
         File target = new File(stage, f.getName());
-        if (target.exists()) continue;
-        boolean gone = false;
+        boolean gone = target.exists();
         for (String split : removed) gone |= f.getName().equals(fileName(split));
-        if (!gone) copy(f, target);
+        if (gone) onlyAdds = false;  // "Some splits are being replaced or removed. Make sure the app is restarted."
+        else copy(f, target);
       }
       return name;
     }
@@ -593,22 +600,43 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
       }
     }
 
-    /** installPackageLI for the session's APKs; the result to the receiver, then PACKAGE_ADDED. */
+    /** Whether the session leaves each part of the installed version as it is (validate). */
+    private boolean onlyAdds;
+
+    /** installPackagesLI, then handlePackagePostInstall, for the session's APKs. */
     void install() {
       PackageParser.Package installed;
-      boolean update;
+      PackageDeleter.Replaced old = null;
+      boolean goesOn = false;
       try {
         String name = validate();
+        goesOn = onlyAdds && (params.installFlags & INSTALL_DONT_KILL_APP) != 0;
         synchronized (packages.installLock) {
           packages.deleter.beforeInstall(name);
-          synchronized (packages) {
-            String[] names = stage.list();
-            if (names != null) java.util.Arrays.sort(names);
-            System.err.println("I/PackageManager: [AnyAndroid] installation de " + String.join(", ", names != null ? names : new String[0]));
-            update = packages.isInstalled(name);
-            installed = packages.install(stage, installer);
+          String[] names = stage.list();
+          if (names != null) java.util.Arrays.sort(names);
+          System.err.println("I/PackageManager: [AnyAndroid] installation de " + String.join(", ", names != null ? names : new String[0]));
+          PackageService.Staged staged = packages.prepare(stage);
+          if (packages.isInstalled(name)) old = packages.deleter.new Replaced(name, goesOn);
+          if (old != null) {
+            old.stop("installPackageLI");
+            old.leaves();
           }
-          if (installed != null) packages.changes.installed(packages);
+          try {
+            installed = packages.commit(staged, stage, installer);
+          } catch (java.io.IOException | RuntimeException e) {
+            if (old != null) old.stays();
+            throw e;
+          }
+          if (installed != null) {
+            if (old != null) {
+              old.stop("pkg removed");
+              packages.changes.updated(name);
+            }
+            packages.changes.installed(packages);
+            announce(installed, old);
+          }
+          if (old != null) old.removeFiles();
         }
       } catch (java.io.IOException | RuntimeException e) {
         String message = String.valueOf(e.getMessage());
@@ -625,19 +653,34 @@ public final class PackageInstallerService extends IPackageInstaller.Stub {
       }
       System.err.println("I/PackageManager: [AnyAndroid] installé : " + installed.packageName + " (uid "
           + installed.applicationInfo.uid + ")");
-      ActivityService am = activity;
-      if (am != null) am.shareData(installed.applicationInfo.uid, installed.packageName);
+      if (old != null) android.os.SystemClock.sleep(goesOn ? NO_KILL_STATUS_DELAY_MS : KILL_STATUS_DELAY_MS);
       finish(STATUS_SUCCESS, INSTALL_SUCCEEDED, "INSTALL_SUCCEEDED", installed.packageName);
-      if (am != null) {
-        android.os.Bundle extras = new android.os.Bundle();
-        extras.putInt("android.intent.extra.UID", installed.applicationInfo.uid);
-        if (update) extras.putBoolean("android.intent.extra.REPLACING", true);
-        Intent added = new Intent("android.intent.action.PACKAGE_ADDED");
-        aa.host.Reflect.call(added, "setData", android.net.Uri.parse("package:" + installed.packageName));
-        added.putExtras(extras);
-        am.sendSystemBroadcast(added);
-        packages.monitorCallbacks.packageAdded(installed.packageName, extras);
-      }
+    }
+
+    /** sendPostInstallBroadcasts; `old`: the version it replaces, null for a first installation. */
+    private void announce(PackageParser.Package installed, PackageDeleter.Replaced old) {
+      ActivityService am = activity;
+      if (am == null) return;
+      String name = installed.packageName;
+      int uid = installed.applicationInfo.uid;
+      am.shareData(uid, name);
+      if (old != null) old.broadcast();
+      android.os.Bundle extras = new android.os.Bundle();
+      extras.putInt("android.intent.extra.UID", uid);
+      if (old != null) extras.putBoolean("android.intent.extra.REPLACING", true);
+      extras.putInt("android.content.pm.extra.DATA_LOADER_TYPE", 0);  // DataLoaderType.NONE
+      broadcast("android.intent.action.PACKAGE_ADDED", name, extras, old != null);
+      if (old == null) return;
+      am.packageReplaced(name);
+      broadcast("android.intent.action.PACKAGE_REPLACED", name, extras, true);
+      PackageDeleter.send("android.intent.action.MY_PACKAGE_REPLACED", null, null, 0, name);
+    }
+
+    /** To the running applications and the package monitors; of an update, to the installer too, even if it does not run. */
+    private void broadcast(String action, String name, android.os.Bundle extras, boolean toInstaller) {
+      PackageDeleter.send(action, name, extras, 0, null);
+      packages.monitorCallbacks.tell(packages.monitorCallbacks.seeing(name), action, name, extras);
+      if (toInstaller && installer != null) PackageDeleter.send(action, name, extras, 0, installer);
     }
 
     /** The PackageManager constant that begins the message. */

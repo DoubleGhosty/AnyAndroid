@@ -23,6 +23,8 @@ public final class InstallProbe {
   static final String ACTION = "aa.host.INSTALL_STATUS";
   private static final java.util.List<String> events = new java.util.ArrayList<>();
   private static boolean inherited;
+  /** SessionParams.setDontKillApp, for the sessions that complete a package (UpdateProbe). */
+  static boolean dontKill;
 
   /** What PackageInstaller.registerSessionCallback tells, in order; the progress as a percentage. */
   private static final class Events extends android.content.pm.PackageInstaller.SessionCallback {
@@ -117,6 +119,7 @@ public final class InstallProbe {
     // MODE_FULL_INSTALL, MODE_INHERIT_EXISTING.
     Object params = paramsClass.getConstructor(int.class).newInstance(inherit == null ? 1 : 2);
     if (inherit != null) Reflect.call(params, "setAppPackageName", inherit);
+    if (inherit != null && dontKill) Reflect.call(params, "setDontKillApp", true);
     int id = (Integer) installer.getClass().getMethod("createSession", paramsClass).invoke(installer, params);
     System.out.println("installation : session créée");
     Object session = installer.getClass().getMethod("openSession", int.class).invoke(installer, id);

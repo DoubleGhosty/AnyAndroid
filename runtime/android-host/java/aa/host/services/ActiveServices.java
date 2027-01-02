@@ -526,6 +526,13 @@ final class ActiveServices {
     bringDown(r, after);
   }
 
+  /** updateServiceApplicationInfoLocked. */
+  void updateApplicationInfo(android.content.pm.ApplicationInfo ai) {
+    synchronized (byName) {
+      for (ServiceRecord r : byName.values()) if (ai.packageName.equals(r.name.getPackageName())) r.serviceInfo.applicationInfo = ai;
+    }
+  }
+
   /** bringDownDisabledPackageServicesLocked: the services of a package that leaves, whoever started or holds them. */
   void stopPackage(String packageName) {
     After after = new After();

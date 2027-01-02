@@ -1635,7 +1635,7 @@ if(AA_LIBCORE_DIR)
       # feature module in a session, the module of its ABI in a second one that inherits them. Its
       # Application class and an asset come from the feature, libnative.so from the ABI's.
       aa_e2e(process-install-splits CODE 0
-        MATCH "parties feature, chemins /data/app/com.anyandroid.samples.split-1/split_feature.apk, ABI x86_64, installateur com.anyandroid.samples.installer.*parties config.x86_64,feature, chemins /data/app/com.anyandroid.samples.split-1/split_config.x86_64.apk,/data/app/com.anyandroid.samples.split-1/split_feature.apk.*événements créée, ouverte, 40 %, 80 %, 90 %, réussie, créée, ouverte, 80 %, 90 %, réussie.*processus attaché : com.anyandroid.samples.split .*cycle : com.anyandroid.samples.nativelib.MainActivity.onResume"
+        MATCH "parties feature, chemins /data/app/com.anyandroid.samples.split-1/split_feature.apk, ABI x86_64, installateur com.anyandroid.samples.installer.*parties config.x86_64,feature, chemins /data/app/com.anyandroid.samples.split-2/split_config.x86_64.apk,/data/app/com.anyandroid.samples.split-2/split_feature.apk.*événements créée, ouverte, 40 %, 80 %, 90 %, réussie, créée, ouverte, 80 %, 90 %, réussie.*processus attaché : com.anyandroid.samples.split .*cycle : com.anyandroid.samples.nativelib.MainActivity.onResume"
         ERROR_MATCH "installation de base.apk, split_config.x86_64.apk, split_feature.apk.*I/SplitDemo: fichier du module feature"
         ARGS exec --push ${S}/split-demo.apk=/sdcard/install-me.apk --push ${S}/split-demo-feature.apk=/sdcard/install-me-1.apk
              --push ${S}/split-demo-x86_64.apk=/sdcard/install-more/abi.apk
@@ -1650,6 +1650,20 @@ if(AA_LIBCORE_DIR)
              --push ${S}/signed-demo-altered.apk=${each}/5.apk --push ${S}/signed-demo-v3.apk=${each}/6.apk
              --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/installer-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.installer --probe aa.host.InstallChecksProbe)
+      # Updating an application while it runs, its files open in the installer: update-demo's version 1, then 2, then 1 again, which
+      # is refused, then a part added without stopping it. On the next start the folders of the versions replaced are gone.
+      aa_e2e(process-update CODE 0 GOLDEN process-update.txt
+        UNORDERED "(cycle : |activité au|application : |application mise|processus attaché|service : plus)" REJECT "plantage : |échec"
+        ARGS exec --push ${S}/update-demo-v1.apk=/sdcard/v1.apk --push ${S}/update-demo-v2.apk=/sdcard/v2.apk
+             --push ${S}/update-demo-module.apk=/sdcard/module.apk
+             --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/installer-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.installer --probe aa.host.UpdateProbe)
+      aa_e2e(process-update-later CODE 0 DATA_OF process-update REJECT "plantage : |échec"
+        MATCH "version 2.0, parties .module., (/data/app/com.anyandroid.samples.updating-3)/base.apk.*dossiers .com.anyandroid.samples.updating-3., reste à ôter false.*activité, code de la version 2, nom « Version 2 », nouveau processus, module module, trouve un fichier, la caméra permise"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/installer-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.installer --probe "aa.host.UpdateProbe$Later")
+      set_tests_properties(e2e-process-update PROPERTIES FIXTURES_SETUP process-update)
+      set_tests_properties(e2e-process-update-later PROPERTIES FIXTURES_REQUIRED process-update)
       # Uninstalling. leaving-demo leaves something everywhere (files, a key, an alarm, an account...) and is uninstalled by the one
       # that installed it while it runs: installed again, it finds nothing, with another uid, those of the others unmoved; its data
       # kept, it finds them. Then by an application that has to ask: the dialog of the image's PackageInstaller, cancelled, then

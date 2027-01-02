@@ -248,6 +248,11 @@ final class ProcessList {
     return out;
   }
 
+  /** The IApplicationThread of each attached process. */
+  synchronized List<Object> threads() {
+    return new ArrayList<>(threads.values());
+  }
+
   /** The attached processes of a uid: pid to key. */
   synchronized Map<Integer, String> attachedOf(int uid) {
     Map<Integer, String> out = new java.util.TreeMap<>();

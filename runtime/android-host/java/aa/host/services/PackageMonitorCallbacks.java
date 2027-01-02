@@ -35,10 +35,6 @@ final class PackageMonitorCallbacks {
     callbacks.unregister(callback);
   }
 
-  void packageAdded(String packageName, Bundle extras) {
-    tell(seeing(packageName), "android.intent.action.PACKAGE_ADDED", packageName, extras);
-  }
-
   /** Those that see the package (broadcastAllowList): asked before it leaves. */
   List<IRemoteCallback> seeing(String packageName) {
     List<IRemoteCallback> targets = new ArrayList<>();

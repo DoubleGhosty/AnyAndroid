@@ -1,0 +1,70 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.installer (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+installation : session créée
+installation : écrite, fichiers base.apk
+installation : validée
+diffusion : PACKAGE_ADDED, package:com.anyandroid.samples.updating
+mise à jour : statut 0 (INSTALL_SUCCEEDED)
+mise à jour : version 1.0, parties null, /data/app/com.anyandroid.samples.updating-1/base.apk, nom « Version 1 », lu « Version 1 », mis à jour false
+cycle : MainActivity.onPause
+processus attaché : com.anyandroid.samples.updating (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+application mise à jour : activité, code de la version 1, nom « Version 1 », nouveau processus, module null, trouve un fichier, une notification, son canal, une alarme, une tâche
+activité au premier plan
+cycle : MainActivity.onStop
+application mise à jour : service, code de la version 1, nom « Version 1 », même processus, module null, trouve un fichier, la caméra permise, une notification, son canal, une alarme, une tâche
+service : lié
+installation : session créée
+installation : écrite, fichiers base.apk
+installation : validée
+service : plus là
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+diffusion : PACKAGE_REMOVED, package:com.anyandroid.samples.updating, remplacé, données gardées
+diffusion : PACKAGE_REMOVED, package:com.anyandroid.samples.updating, remplacé, données gardées
+diffusion : PACKAGE_ADDED, package:com.anyandroid.samples.updating, remplacé
+diffusion : PACKAGE_ADDED, package:com.anyandroid.samples.updating, remplacé
+diffusion : PACKAGE_REPLACED, package:com.anyandroid.samples.updating, remplacé
+diffusion : PACKAGE_REPLACED, package:com.anyandroid.samples.updating, remplacé
+processus attaché : com.anyandroid.samples.updating (un autre processus Windows : true)
+application : android.app.Application
+mise à jour : statut 0 (INSTALL_SUCCEEDED)
+application mise à jour : MY_PACKAGE_REPLACED, code de la version 2, nom « Version 2 », nouveau processus, module null, trouve un fichier, la caméra permise, son canal, une alarme, une tâche
+mise à jour : version 2.0, parties null, /data/app/com.anyandroid.samples.updating-2/base.apk, nom « Version 2 », lu « Version 2 », mis à jour true
+cycle : MainActivity.onPause
+cycle : MainActivity.onCreate
+application mise à jour : activité, code de la version 2, nom « Version 2 », même processus, module null, trouve un fichier, la caméra permise, son canal, une alarme, une tâche
+installation : session créée
+installation : écrite, fichiers base.apk
+installation : validée
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+mise à jour : statut 4 (INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected: Update version code 1 is older than current 2)
+activité au premier plan
+cycle : MainActivity.onStop
+application mise à jour : service, code de la version 2, nom « Version 2 », même processus, module null, trouve un fichier, la caméra permise, son canal, une alarme, une tâche
+installation : session créée
+installation : écrite, fichiers 0.apk
+installation : validée
+diffusion : PACKAGE_REMOVED, package:com.anyandroid.samples.updating, remplacé, données gardées, sans arrêt
+diffusion : PACKAGE_REMOVED, package:com.anyandroid.samples.updating, remplacé, données gardées, sans arrêt
+diffusion : PACKAGE_ADDED, package:com.anyandroid.samples.updating, remplacé
+diffusion : PACKAGE_ADDED, package:com.anyandroid.samples.updating, remplacé
+diffusion : PACKAGE_REPLACED, package:com.anyandroid.samples.updating, remplacé
+diffusion : PACKAGE_REPLACED, package:com.anyandroid.samples.updating, remplacé
+mise à jour : statut 0 (INSTALL_SUCCEEDED)
+application mise à jour : MY_PACKAGE_REPLACED, code de la version 2, nom « Version 2 », même processus, module module, trouve un fichier, la caméra permise, son canal, une alarme, une tâche
+mise à jour : version 2.0, parties [module], /data/app/com.anyandroid.samples.updating-3/base.apk, nom « Version 2 », lu « Version 2 », mis à jour true
+application mise à jour : service, code de la version 2, nom « Version 2 », même processus, module module, trouve un fichier, la caméra permise, son canal, une alarme, une tâche
+mise à jour : fini
+boucle principale quittée

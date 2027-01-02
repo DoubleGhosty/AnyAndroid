@@ -136,12 +136,12 @@ public final class ActivityService extends IActivityManager.Stub {
   }
 
   /**
-   * forceStopPackageInternalLocked, of a package that leaves: its activities, its processes with those that loaded its code, its
-   * services. `names`: the processes of its components; `shared`: its uid is other packages' too. Without processes (launched
-   * with --single-process) its code stays loaded in this one.
+   * forceStopPackageInternalLocked, of a package that leaves or is replaced: its activities, its processes with those that
+   * loaded its code, its services. `names`: the processes of its components; `shared`: its uid is other packages' too.
+   * Without processes (launched with --single-process) its code stays loaded in this one.
    */
-  void forceStop(String packageName, int uid, java.util.Set<String> names, boolean shared) {
-    System.err.println("I/ActivityManager: Force stopping " + packageName + " appid=" + uid + " user=0: deletePackageX");
+  void forceStop(String packageName, int uid, java.util.Set<String> names, boolean shared, String reason) {
+    System.err.println("I/ActivityManager: Force stopping " + packageName + " appid=" + uid + " user=0: " + reason);
     ActivityTaskService.finishPackage(packageName);
     java.util.List<Integer> dependents = new java.util.ArrayList<>();
     synchronized (packageDependencies) {
@@ -151,6 +151,32 @@ public final class ActivityService extends IActivityManager.Stub {
     }
     processes.kill(packageName, uid, names, shared, dependents);
     services.stopPackage(packageName);
+  }
+
+  /** ApplicationThreadConstants. */
+  static final int PACKAGE_REMOVED = 0, PACKAGE_REMOVED_DONT_KILL = 2, PACKAGE_REPLACED = 3;
+
+  /** sendPackageBroadcastLocked: each process forgets what it read of the package, or reads the new version (its own included). */
+  void dispatchPackageBroadcast(int cmd, String packageName) {
+    java.util.List<Object> threads = processes.threads();
+    android.app.ActivityThread own = android.app.ActivityThread.currentActivityThread();
+    if (own != null) threads.add(aa.host.Reflect.call(own, "getApplicationThread"));
+    for (Object thread : threads) {
+      try {
+        aa.host.Reflect.call(thread, "dispatchPackageBroadcast", cmd, new String[] {packageName});
+      } catch (RuntimeException e) {
+        // Its process is gone.
+      }
+    }
+  }
+
+  /** What ACTION_PACKAGE_REPLACED does here as it is sent: the activities and services left have the new version's information. */
+  void packageReplaced(String packageName) {
+    android.content.pm.ApplicationInfo ai = packages.getApplicationInfo(packageName, 0x400 /* STOCK_PM_FLAGS */, 0);
+    if (ai == null) return;
+    ActivityTaskService.packageReplaced(ai);
+    services.updateApplicationInfo(ai);
+    dispatchPackageBroadcast(PACKAGE_REPLACED, packageName);
   }
 
   /** A package was installed: the processes of its uid, those of its shared user, may use its data directories. */

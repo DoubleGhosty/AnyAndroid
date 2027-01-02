@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A part added to version 2 while it runs. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.anyandroid.samples.updating"
+    split="module"
+    android:versionCode="2">
+  <application/>
+</manifest>

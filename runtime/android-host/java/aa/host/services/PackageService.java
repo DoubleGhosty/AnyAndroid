@@ -315,14 +315,27 @@ public final class PackageService extends IPackageManager.Stub {
     return i >= 0 && systemIndex()[i][1].startsWith("/data/app/");
   }
 
+  /** An application to install, verified: nothing of the version it replaces has changed yet. */
+  static final class Staged {
+    final PackageParser.Package parsed;
+    final String sharedUser;
+    /** The dates of its first installation, which an update keeps, and of this one: the same for a new application. */
+    final long first, now;
+
+    Staged(PackageParser.Package parsed, String sharedUser, long first, long now) {
+      this.parsed = parsed;
+      this.sharedUser = sharedUser;
+      this.first = first;
+      this.now = now;
+    }
+  }
+
   /**
-   * installPackageLI, reduced: the APKs of `stage`, named by PackageInstallerService as Android
-   * names them (base.apk, split_&lt;name&gt;.apk), become those of /data/app/&lt;package&gt;-1; a new
-   * package is added to the index, an update replaces the APKs and keeps the uid. The signatures
-   * are verified, and an update must come from the same signer and not go back in version. Returns
-   * the parsed package, or throws with a PackageManager INSTALL_* message.
+   * preparePackage, then what reconcilePackages checks (InstallPackageHelper): the APKs of the folder `stage`, parsed by the real
+   * PackageParser, their signatures verified; an update must come from the same signer and not go back in version. Throws with a
+   * PackageManager INSTALL_* message.
    */
-  synchronized PackageParser.Package install(File stage, String installer) throws java.io.IOException {
+  synchronized Staged prepare(File stage) throws java.io.IOException {
     PackageParser.Package parsed;
     try {
       parsed = new PackageParser().parsePackage(stage, 0);
@@ -345,48 +358,69 @@ public final class PackageService extends IPackageManager.Stub {
       // It gets the data its predecessor left: only the same signer, and not an older version (preparePackageLI).
       assertUpdates(keptSigning(before), keptNumber(before, 1), parsed, signing);
     }
-    String sharedUser = joinedSharedUser(parsed, signing, previous, before);
     long now = System.currentTimeMillis();
-    // An update keeps the first date.
     long first = previous != null ? installTimes(previous)[0] : before != null ? keptNumber(before, 2) : now;
-    File dir = new File("/data/app/" + name + "-1");
-    if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("INSTALL_FAILED_INSUFFICIENT_STORAGE: " + dir);
-    java.util.Set<String> kept = new java.util.HashSet<>();
-    File[] staged = stage.listFiles();
-    if (staged == null) throw new java.io.IOException("INSTALL_FAILED_INTERNAL_ERROR: " + stage);
+    return new Staged(parsed, joinedSharedUser(parsed, signing, previous, before), first, now);
+  }
+
+  /**
+   * commitPackagesLocked: the APKs of `stage` in a folder of their own, then the package in the index at once. The folder of the
+   * version before is left as it is (PackageDeleter.Replaced): a process may have its files open, and it is the one in use until
+   * the index says otherwise. Returns the package, null if it cannot be read.
+   */
+  synchronized PackageParser.Package commit(Staged staged, File stage, String installer) throws java.io.IOException {
+    String name = staged.parsed.packageName;
+    File old = codeDir(name), dir = nextCodeDir(name, old);
+    File[] files = stage.listFiles();
+    if (files == null) throw new java.io.IOException("INSTALL_FAILED_INTERNAL_ERROR: " + stage);
+    PackageDeleter.leftover(dir, name, false);  // until it is the one in use
+    if (!dir.mkdirs()) throw new java.io.IOException("INSTALL_FAILED_INSUFFICIENT_STORAGE: " + dir);
+    if (installer == null && old != null) installer = installerLine(name);
     byte[] buf = new byte[1 << 18];
-    for (File from : staged) {
-      File target = new File(dir, from.getName());
-      kept.add(from.getName());
-      if (target.exists()) target.setWritable(true);  // an update replaces it
-      try (java.io.InputStream in = new java.io.FileInputStream(from);
-           java.io.OutputStream out = new java.io.FileOutputStream(target)) {
-        for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+    try {
+      for (File from : files) {
+        File target = new File(dir, from.getName());
+        try (java.io.InputStream in = new java.io.FileInputStream(from);
+             java.io.OutputStream out = new java.io.FileOutputStream(target)) {
+          for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+        }
+        // Read-only for the application, as installd leaves base.apk (system's, 0644): ART refuses
+        // code from a file its process can write ("Writable dex file … is not allowed").
+        target.setReadOnly();
       }
-      // Read-only for the application, as installd leaves base.apk (system's, 0644): ART refuses
-      // code from a file its process can write ("Writable dex file … is not allowed").
-      target.setReadOnly();
-    }
-    // The parts of the previous version that this one does not have.
-    File[] present = dir.listFiles();
-    if (present != null) {
-      for (File f : present) {
-        if (kept.contains(f.getName()) || !f.isFile()) continue;
-        f.setWritable(true);
-        if (!f.delete()) System.err.println("W/PackageManager: [AnyAndroid] ancien fichier gardé : " + f);
+      if (installer != null) {
+        try (java.io.FileWriter w = new java.io.FileWriter(new File(dir, INSTALLER_FILE))) {
+          w.write(installer.isEmpty() ? "\n" : installer);  // as forgetInstaller
+        }
       }
-    }
-    if (installer != null) {
-      try (java.io.FileWriter w = new java.io.FileWriter(new File(dir, INSTALLER_FILE))) {
-        w.write(installer);
+      try (java.io.FileWriter w = new java.io.FileWriter(new File(dir, TIMES_FILE))) {
+        w.write(staged.first + "\t" + staged.now);
       }
+      String shared = staged.sharedUser;
+      writeInstalled(name, indexLine(staged.parsed, new File(dir, "base.apk"))
+          + (shared == null ? "" : "\t" + shared + "\t" + providerActions(staged.parsed)));
+    } catch (java.io.IOException | RuntimeException e) {
+      if (PackageDeleter.removeCode(dir)) PackageDeleter.settled(dir);
+      throw e;
     }
-    try (java.io.FileWriter w = new java.io.FileWriter(new File(dir, TIMES_FILE))) {
-      w.write(first + "\t" + now);
-    }
-    writeInstalled(name, indexLine(parsed, new File(dir, "base.apk")) + (sharedUser == null ? "" : "\t" + sharedUser + "\t" + providerActions(parsed)));
+    PackageDeleter.settled(dir);
     forgetParsed(name);
     return systemPackage(name);
+  }
+
+  /** The folder of an installed package's APKs, null when it is not installed. */
+  synchronized File codeDir(String name) {
+    return isInstalled(name) ? new File(systemIndex()[systemIndexOf(name)][1]).getParentFile() : null;
+  }
+
+  /** getNextCodePath: a folder that no version had before, /data/app/<name>-<n>. */
+  private static File nextCodeDir(String name, File old) {
+    int n = old == null ? 0 : Integer.parseInt(old.getName().substring(name.length() + 1));
+    File dir;
+    do {
+      dir = new File("/data/app/" + name + "-" + ++n);
+    } while (dir.exists());
+    return dir;
   }
 
   /** What was read of the package and of the index, read again. */

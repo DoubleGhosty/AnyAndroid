@@ -130,6 +130,10 @@ file(GLOB_RECURSE native_lib_smali CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}
 aa_sample(split-demo DIR split-demo/base DEPENDS ${native_lib_smali}
   EXTRA_ARGS --smali ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/smali)
 aa_sample(split-demo-feature DIR split-demo/feature)
+# update-demo: an application in two versions, and a part that is added to the second.
+aa_sample(update-demo-v1 DIR update-demo/v1)
+aa_sample(update-demo-v2 DIR update-demo/v2)
+aa_sample(update-demo-module DIR update-demo/module)
 aa_sample(split-demo-x86_64 DIR split-demo/config DEPENDS ${native_so} EXTRA_ARGS
   --asset ${native_so}=lib/x86_64/libnative.so)
 set(gl_native SOURCE gl-native/jni/glnative.c LIBS c log android EGL GLESv2)

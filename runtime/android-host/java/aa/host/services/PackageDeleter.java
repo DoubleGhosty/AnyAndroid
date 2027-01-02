@@ -21,7 +21,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * DeletePackageHelper (android-17.0.0_r1): the applications installed at run time, uninstalled. A caller other than the one that
+ * DeletePackageHelper (android-17.0.0_r1): the applications installed at run time, uninstalled, and the versions that an update
+ * replaces ({@link Replaced}). A caller other than the one that
  * installed the package, the system or its uninstaller gets the intent that asks the user instead.
  *
  * <p>In this order: the package is stopped (its activities, its processes, its services), leaves the index, its data go with
@@ -42,7 +43,7 @@ final class PackageDeleter {
   private static final int FLAG_RECEIVER_REGISTERED_ONLY_BEFORE_BOOT = 0x04000000, FLAG_RECEIVER_INCLUDE_BACKGROUND = 0x01000000;
   private static final int ROOT_UID = 0, SYSTEM_UID = 1000, SHELL_UID = 2000;
 
-  /** Of the packages whose files were not all deleted: the name, and whether its data had to go too. */
+  /** What was not all deleted: the folder of a package's APKs, its name, and whether its data had to go too. */
   private static final File LEFTOVERS = new File("/data/app/leftovers.list");
 
   private final PackageService packages;
@@ -173,25 +174,83 @@ final class PackageDeleter {
       List<IRemoteCallback> watching = packages.monitorCallbacks.seeing(name);
       int uid = packages.systemPackageUid(name);
       Set<String> processes = processNames(name, p);
-      stop(name, uid, processes);
+      File code = packages.codeDir(name);
+      stop(name, uid, processes, "deletePackageX");
       PackageChanges.Removal removal;
       try {
-        leftovers(name, !keepData, true);
+        leftover(code, name, !keepData);
         removal = packages.remove(name, keepData);
       } catch (java.io.IOException | RuntimeException e) {
         System.err.println("W/PackageManager: [AnyAndroid] " + name + " non désinstallé : " + e);
-        leftovers(name, false, false);
+        settled(code);
         return DELETE_FAILED_INTERNAL_ERROR;
       }
-      stop(name, uid, processes);  // what was started in between
+      stop(name, uid, processes, "pkg removed");  // what was started in between
       if (!keepData) packages.forgetInstaller(name);
       packages.changes.removed(packages, removal);
       boolean clean = keepData || removeData(name);
       broadcast(removal, installer, watching);
-      clean &= removeCode(name);
-      if (clean) leftovers(name, false, false);
-      else System.err.println("W/PackageManager: [AnyAndroid] fichiers de " + name + " encore ouverts : au prochain démarrage");
+      clean &= removeCode(code);
+      if (clean) settled(code);
+      else stillOpen(name);
       return DELETE_SUCCEEDED;
+    }
+  }
+
+  private static void stillOpen(String name) {
+    System.err.println("W/PackageManager: [AnyAndroid] fichiers de " + name + " encore ouverts : au prochain démarrage");
+  }
+
+  // --- A version that another replaces (InstallPackageHelper) ---------------------------------------------
+
+  /** The installed version of a package, before another takes its place; used under installLock. */
+  final class Replaced {
+    private final String name;
+    private final int uid;
+    private final String installer;
+    private final List<IRemoteCallback> watching;
+    private final Set<String> processes;
+    private final File code;
+    /** INSTALL_DONT_KILL_APP: only parts are added to it, it goes on with its files. */
+    private final boolean goesOn;
+
+    Replaced(String name, boolean goesOn) {
+      this.name = name;
+      this.goesOn = goesOn;
+      uid = packages.systemPackageUid(name);
+      installer = packages.installerOf(name);
+      watching = packages.monitorCallbacks.seeing(name);
+      processes = processNames(name, packages.systemPackage(name));
+      code = packages.codeDir(name);
+    }
+
+    /** PackageFreezer.killApplication, before the new version is there; then the broadcast's, for what was started in between. */
+    void stop(String reason) {
+      if (!goesOn) PackageDeleter.this.stop(name, uid, processes, reason);
+    }
+
+    /** Written before the new version is in the index: whatever happens then, the folder that is not in use goes at the next start. */
+    void leaves() {
+      leftover(code, name, false);
+    }
+
+    /** The new version could not be installed. */
+    void stays() {
+      settled(code);
+    }
+
+    /** sendPackageRemovedBroadcasts for an update: its data stay, and its uid. */
+    void broadcast() {
+      Bundle extras = removedExtras(uid, false, goesOn);
+      extras.putBoolean("android.intent.extra.REPLACING", true);
+      broadcastRemoved(name, extras, installer, watching);
+    }
+
+    /** cleanUpResources: its APKs go; where they are still read, at the next start. */
+    void removeFiles() {
+      if (goesOn) return;
+      if (removeCode(code)) settled(code);
+      else stillOpen(name);
     }
   }
 
@@ -207,25 +266,40 @@ final class PackageDeleter {
     return out;
   }
 
-  private void stop(String name, int uid, Set<String> processes) {
+  private void stop(String name, int uid, Set<String> processes, String reason) {
     ActivityService am = PackageInstallerService.activity;
-    if (am != null) am.forceStop(name, uid, processes, packages.hasOtherPackages(uid, name));
+    if (am != null) am.forceStop(name, uid, processes, packages.hasOtherPackages(uid, name), reason);
   }
 
-  /** BroadcastHelper.sendPackageRemovedBroadcasts. */
-  private void broadcast(PackageChanges.Removal removal, String installer, List<IRemoteCallback> watching) {
+  private static Bundle removedExtras(int uid, boolean dataRemoved, boolean goesOn) {
     Bundle extras = new Bundle();
-    extras.putInt("android.intent.extra.UID", removal.uid);
-    extras.putBoolean("android.intent.extra.DATA_REMOVED", removal.dataRemoved);
+    extras.putInt("android.intent.extra.UID", uid);
+    extras.putBoolean("android.intent.extra.DATA_REMOVED", dataRemoved);
     extras.putBoolean("android.intent.extra.SYSTEM_UPDATE_UNINSTALL", false);
-    extras.putBoolean("android.intent.extra.DONT_KILL_APP", false);
+    extras.putBoolean("android.intent.extra.DONT_KILL_APP", goesOn);
     extras.putBoolean("android.intent.extra.USER_INITIATED", true);
     extras.putBoolean("android.intent.extra.REMOVED_FOR_ALL_USERS", true);
-    String name = removal.packageName;
+    return extras;
+  }
+
+  /** PACKAGE_REMOVED, to the installer even if it does not run, and what the activity manager tells the processes as it is sent. */
+  private void broadcastRemoved(String name, Bundle extras, String installer, List<IRemoteCallback> watching) {
+    ActivityService am = PackageInstallerService.activity;
+    if (am != null) {
+      am.dispatchPackageBroadcast(extras.getBoolean("android.intent.extra.DONT_KILL_APP", false)
+          ? ActivityService.PACKAGE_REMOVED_DONT_KILL : ActivityService.PACKAGE_REMOVED, name);
+    }
     if (installer != null) send("android.intent.action.PACKAGE_REMOVED", name, extras, 0, installer);
     send("android.intent.action.PACKAGE_REMOVED", name, extras, 0, null);
     packages.monitorCallbacks.tell(watching, "android.intent.action.PACKAGE_REMOVED", name, extras);
     send("android.intent.action.PACKAGE_REMOVED_INTERNAL", name, extras, 0, "android");
+  }
+
+  /** BroadcastHelper.sendPackageRemovedBroadcasts. */
+  private void broadcast(PackageChanges.Removal removal, String installer, List<IRemoteCallback> watching) {
+    Bundle extras = removedExtras(removal.uid, removal.dataRemoved, false);
+    String name = removal.packageName;
+    broadcastRemoved(name, extras, installer, watching);
     if (removal.dataRemoved) {
       send("android.intent.action.PACKAGE_FULLY_REMOVED", name, extras, FLAG_RECEIVER_INCLUDE_BACKGROUND, null);
     }
@@ -235,12 +309,13 @@ final class PackageDeleter {
     }
   }
 
-  private static void send(String action, String packageName, Bundle extras, int flags, String to) {
+  /** BroadcastHelper.sendPackageBroadcast. */
+  static void send(String action, String packageName, Bundle extras, int flags, String to) {
     ActivityService am = PackageInstallerService.activity;
     if (am == null) return;
     Intent intent = new Intent(action);
     if (packageName != null) intent.setData(Uri.parse("package:" + packageName));
-    intent.putExtras(extras);
+    if (extras != null) intent.putExtras(extras);
     if (to != null) intent.setPackage(to);
     intent.putExtra("android.intent.extra.user_handle", 0);
     intent.addFlags(FLAG_RECEIVER_REGISTERED_ONLY_BEFORE_BOOT | flags);
@@ -265,23 +340,31 @@ final class PackageDeleter {
     return nativeRemovePackageData(name);
   }
 
-  private static boolean removeCode(String name) {
-    File dir = new File("/data/app/" + name + "-1");
+  static boolean removeCode(File dir) {
     File[] files = dir.listFiles();
     if (files != null) {
       for (File f : files) {
-        f.setWritable(true);  // as PackageService.install leaves them
+        f.setWritable(true);  // as PackageService.commit leaves them
         f.delete();
       }
     }
     return dir.delete() || !dir.exists();
   }
 
-  /** Writes that the package's files are to go, or that there is nothing more to do. */
-  private static void leftovers(String name, boolean data, boolean pending) {
+  /** Writes that this folder is to go, with the package's data if they are. */
+  static void leftover(File code, String name, boolean data) {
+    writeLeftovers(code, code + "\t" + name + "\t" + data);
+  }
+
+  /** Nothing more to do for this folder. */
+  static void settled(File code) {
+    writeLeftovers(code, null);
+  }
+
+  private static void writeLeftovers(File code, String added) {
     List<String> lines = new ArrayList<>();
-    for (String line : readLeftovers()) if (!line.startsWith(name + "\t")) lines.add(line);
-    if (pending) lines.add(name + "\t" + data);
+    for (String line : readLeftovers()) if (!line.startsWith(code + "\t")) lines.add(line);
+    if (added != null) lines.add(added);
     if (lines.isEmpty()) {
       LEFTOVERS.delete();
       return;
@@ -297,7 +380,7 @@ final class PackageDeleter {
     List<String> out = new ArrayList<>();
     if (!LEFTOVERS.isFile()) return out;
     try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(LEFTOVERS))) {
-      for (String line; (line = r.readLine()) != null; ) if (line.indexOf('\t') > 0) out.add(line);
+      for (String line; (line = r.readLine()) != null; ) if (line.split("\t").length == 3) out.add(line);
     } catch (java.io.IOException e) {
       System.err.println("W/PackageManager: [AnyAndroid] " + LEFTOVERS + " : " + e);
     }
@@ -312,20 +395,30 @@ final class PackageDeleter {
   }
 
   private void finishLeftover(String line) {
-    String name = line.substring(0, line.indexOf('\t'));
-    boolean data = line.endsWith("\ttrue");
-    // Installed: the line is from before, or from an uninstallation cut before the package left.
-    if (packages.isInstalled(name) || ((!data || nativeRemovePackageData(name)) && removeCode(name))) leftovers(name, false, false);
+    String[] fields = line.split("\t");
+    File code = new File(fields[0]);
+    String name = fields[1];
+    // The version in use: the line is from an uninstallation cut before the package left the index.
+    if (code.equals(packages.codeDir(name))) {
+      settled(code);
+      return;
+    }
+    boolean data = fields[2].equals("true") && !packages.isInstalled(name);
+    if ((!data || nativeRemovePackageData(name)) & removeCode(code)) settled(code);
   }
 
   /** Before a package is installed, under installLock: it does not get what its predecessor of that name should have taken away. */
   void beforeInstall(String name) {
+    if (packages.isInstalled(name)) return;
     for (String line : readLeftovers()) {
-      if (!line.startsWith(name + "\t") || packages.isInstalled(name)) continue;
-      if (line.endsWith("\ttrue") && !removeData(name)) {
+      String[] fields = line.split("\t");
+      if (!fields[1].equals(name) || !fields[2].equals("true")) continue;
+      if (!removeData(name)) {
         System.err.println("W/PackageManager: [AnyAndroid] anciennes données de " + name + " encore ouvertes, gardées");
       }
-      leftovers(name, false, false);  // from now on its files are the new one's
+      File code = new File(fields[0]);  // from now on the data are the new one's
+      if (removeCode(code)) settled(code);
+      else leftover(code, name, false);
     }
   }
 }

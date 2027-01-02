@@ -1150,6 +1150,15 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     }
   }
 
+  /** onPackageReplaced (updateActivityApplicationInfo): for when they are started again. */
+  static void packageReplaced(android.content.pm.ApplicationInfo ai) {
+    ActivityTaskService service = sInstance;
+    if (service == null) return;
+    synchronized (service) {
+      for (ActivityRecord r : service.stack) if (ai.packageName.equals(r.info.packageName)) r.info.applicationInfo = ai;
+    }
+  }
+
   /** appDiedLocked for activities: those of the dead process leave the history. */
   static void processDied(String key) {
     ActivityTaskService service = sInstance;
