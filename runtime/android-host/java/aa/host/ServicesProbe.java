@@ -289,6 +289,12 @@ public final class ServicesProbe {
         + ", la sienne " + outcome(() -> { try { Class.forName("com.android.internal.statusbar.IStatusBarService").getMethod("requestTileServiceListeningState", ComponentName.class, int.class).invoke(sb, new ComponentName(pkg, pkg + ".Tile"), 0); return "acceptée"; } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
     Object dv = ServiceManager.getService("domain_verification");
     System.out.println("vérification de domaines : " + outcome(() -> { try { return Class.forName("android.content.pm.verify.domain.IDomainVerificationManager").getMethod("queryValidVerificationPackageNames").invoke(dv); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
+    Object ts = ServiceManager.getService("textservices");
+    Class<?> its = Class.forName("com.android.internal.textservice.ITextServicesManager");
+    System.out.println("correcteur : activé " + outcome(() -> { try { return its.getMethod("isSpellCheckerEnabled", int.class).invoke(ts, 0); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } })
+        + ", choisi " + outcome(() -> { try { return its.getMethod("getCurrentSpellChecker", int.class, String.class).invoke(ts, 0, null); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } })
+        + ", installés " + outcome(() -> { try { return its.getMethod("getEnabledSpellCheckers", int.class).invoke(ts, 0); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } })
+        + ", d'un autre utilisateur " + outcome(() -> { try { return its.getMethod("isSpellCheckerEnabled", int.class).invoke(ts, 10); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } }));
     Object rs = ServiceManager.getService("restrictions");
     Class<?> irm = Class.forName("android.content.IRestrictionsManager");
     System.out.println("restrictions : les siennes " + outcome(() -> { try { Object b = irm.getMethod("getApplicationRestrictions", String.class).invoke(rs, pkg); return b.getClass().getMethod("size").invoke(b); } catch (java.lang.reflect.InvocationTargetException e) { throw (Exception) e.getCause(); } })

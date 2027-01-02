@@ -71,6 +71,7 @@ service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
 service : LocalServiceManager.addService
+service : LocalServiceManager.addService
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions
@@ -155,6 +156,12 @@ barre d'état : tuile d'autrui SecurityException (Component package com.absent d
 service : LocalServiceManager.checkService2
 service : DomainVerificationService.queryValidVerificationPackageNames
 vérification de domaines : SecurityException (Caller 10000 is not allowed to query domain verification state)
+service : LocalServiceManager.checkService2
+service : TextServicesService.isSpellCheckerEnabled
+service : TextServicesService.getCurrentSpellChecker
+service : TextServicesService.getEnabledSpellCheckers
+service : TextServicesService.isSpellCheckerEnabled
+correcteur : activé true, choisi null, installés null, d'un autre utilisateur SecurityException (Cross-user interaction requires INTERACT_ACROSS_USERS_FULL. userId=10 callingUserId=0)
 service : LocalServiceManager.checkService2
 service : RestrictionsService.getApplicationRestrictions
 service : RestrictionsService.getApplicationRestrictions
@@ -312,7 +319,8 @@ service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
-surcharges : 1153 méthodes dans 86 classes, toutes reconnues
+service : LocalServiceManager.checkService2
+surcharges : 1159 méthodes dans 87 classes, toutes reconnues
 service : LocalServiceManager.checkService2
 service : LocalServiceManager.checkService2
 service : PermissionService.getSplitPermissions

@@ -63,6 +63,7 @@ public final class SystemServer {
     ServiceManager.addService("display", new DisplayService());
     ServiceManager.addService("input", new InputService());
     ServiceManager.addService("input_method", new InputMethodService(packages));
+    ServiceManager.addService("textservices", new aa.host.services.TextServicesService(packages));
     ServiceManager.addService("accessibility", new AccessibilityService(packages));
     ServiceManager.addService("trust", new TrustService());
     ServiceManager.addService("supervision", new aa.host.services.SupervisionService());
