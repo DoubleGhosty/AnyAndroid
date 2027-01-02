@@ -1,6 +1,7 @@
 package aa.host.services;
 
 import aa.host.HostPrinters;
+import aa.host.HostRecognizers;
 import aa.host.HostVoices;
 import java.io.File;
 import java.util.ArrayList;
@@ -35,6 +36,8 @@ final class HostApps {
           "android.intent.action.TTS_SERVICE", () -> HostVoices.list().length > 0),
       new App("com.anyandroid.print", 19991, "Printers", "", "android.printservice.PrintService",
           () -> HostPrinters.list().length > 0),
+      new App("com.anyandroid.stt", 19992, "SpeechRecognition", "android.speech.action.RECOGNIZE_SPEECH",
+          "android.speech.RecognitionService", () -> HostRecognizers.list().length > 0),
   };
 
   private HostApps() {}

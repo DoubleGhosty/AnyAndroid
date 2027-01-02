@@ -754,7 +754,9 @@ struct HostApp {
   std::string directory() const { return "/vendor/app/" + name; }
   std::string apk() const { return directory() + "/" + name + ".apk"; }
 };
-const HostApp kHostApps[] = {{"SpeechEngine", "anyandroid-speech.apk"}, {"Printers", "anyandroid-print.apk"}};
+const HostApp kHostApps[] = {{"SpeechEngine", "anyandroid-speech.apk"},
+                             {"Printers", "anyandroid-print.apk"},
+                             {"SpeechRecognition", "anyandroid-recognition.apk"}};
 // Empty when this build has not made it.
 fs::path host_app_file(const Args& a, const HostApp& app) {
   const fs::path dex = host_dex_file(a), apk = dex.parent_path() / app.file;
