@@ -28,12 +28,13 @@ std::string& cwd() {
   static std::string dir = "/";
   return dir;
 }
+
+}  // namespace
+
 std::string current_directory() {
   std::lock_guard<std::mutex> lock(g_cwd_lock);
   return cwd();
 }
-
-}  // namespace
 
 std::string absolute(const char* path) {
   if (!path) throw VfsError{kEFAULT, "path"};
@@ -204,11 +205,12 @@ int AA_SYSV bi_statx(int dirfd, const char* path, int flags, unsigned mask, Linu
 // access: whether the file exists, and is on a file system that can be written for W_OK. The VFS keeps
 // no execution bit: a program an application has unpacked and made executable passes X_OK.
 int AA_SYSV bi_faccessat(int dirfd, const char* path, int mode, int flags) {
-  constexpr int kAny = 7, kWrite = 2;
+  constexpr int kAny = 7, kWrite = 2, kRead = 4;
   if ((mode & ~kAny) || flags) return fail(kEINVAL);
   return done([&](vfs::Vfs& v) {
     const std::string p = absolute_at(v, dirfd, path);
     v.stat(p);
+    if (mode & kRead) v.require_readable(p);
     if ((mode & kWrite) && !v.writable(p)) throw VfsError{kEACCES, p};
   });
 }

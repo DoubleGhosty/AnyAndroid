@@ -10,6 +10,7 @@
 #include <cpuid.h>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 
 #include "bionic/internal.h"
 #include "vfs/vfs.h"
@@ -63,33 +64,9 @@ int AA_SYSV bi_get_nprocs() { return int(GetActiveProcessorCount(ALL_PROCESSOR_G
 int64_t AA_SYSV bi_get_phys_pages() { return int64_t(memory_status().ullTotalPhys / 4096); }
 int64_t AA_SYSV bi_get_avphys_pages() { return int64_t(memory_status().ullAvailPhys / 4096); }
 
-// The auxiliary vector of an x86_64 process (arm64's: runtime/arm64/guest_abi.cpp); another entry is
-// absent, ENOENT.
 uint64_t AA_SYSV bi_getauxval(uint64_t type) {
-  unsigned a = 0, b = 0, c = 0, d = 0;
-  switch (type) {
-    case 6: return 4096;  // AT_PAGESZ
-    case 8: return 0;     // AT_FLAGS
-    case 11: case 12: case 13: case 14: return uint64_t(process().uid);  // AT_UID, AT_EUID, AT_GID, AT_EGID
-    case 15: return reinterpret_cast<uintptr_t>("x86_64");               // AT_PLATFORM
-    case 16:  // AT_HWCAP: CPUID leaf 1's EDX
-      __get_cpuid(1, &a, &b, &c, &d);
-      return d;
-    case 17: return 100;  // AT_CLKTCK
-    case 23: return 0;    // AT_SECURE
-    case 25: {            // AT_RANDOM: 16 bytes of the process
-      static const auto* const bytes = [] {
-        static uint8_t r[16];
-        reinterpret_cast<int(AA_SYSV*)(void*, size_t)>(lookup("getentropy"))(r, sizeof r);
-        return r;
-      }();
-      return reinterpret_cast<uintptr_t>(bytes);
-    }
-    case 26:  // AT_HWCAP2: user code may read %fs and %gs (FSGSBASE)
-      return __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & 1) ? 2 : 0;
-    case 31: return reinterpret_cast<uintptr_t>("/system/bin/app_process64");  // AT_EXECFN
-    default: return set_errno(kENOENT), 0;
-  }
+  const std::optional<uint64_t> value = auxiliary_value(type, false);
+  return value ? *value : (set_errno(kENOENT), 0);  // absent
 }
 
 // --- times ---------------------------------------------------------------------------------------
@@ -199,6 +176,34 @@ int AA_SYSV bi_getgrouplist(const char*, unsigned group, unsigned* groups, int* 
 int AA_SYSV bi_personality(uint64_t) { return 0; }  // PER_LINUX, the only one
 
 }  // namespace
+
+std::optional<uint64_t> auxiliary_value(uint64_t type, bool aarch64) {
+  unsigned a = 0, b = 0, c = 0, d = 0;
+  switch (type) {
+    case 6: return 4096;  // AT_PAGESZ
+    case 8: return 0;     // AT_FLAGS
+    case 11: case 12: case 13: case 14: return uint64_t(process().uid);  // AT_UID, AT_EUID, AT_GID, AT_EGID
+    case 15: return reinterpret_cast<uintptr_t>(aarch64 ? "aarch64" : "x86_64");  // AT_PLATFORM
+    case 16:  // AT_HWCAP: CPUID leaf 1's EDX
+      if (aarch64) return vfs::kAarch64Hwcap;
+      __get_cpuid(1, &a, &b, &c, &d);
+      return d;
+    case 17: return 100;  // AT_CLKTCK
+    case 23: return 0;    // AT_SECURE
+    case 25: {            // AT_RANDOM: 16 bytes of the process
+      static const auto* const bytes = [] {
+        static uint8_t r[16];
+        reinterpret_cast<int(AA_SYSV*)(void*, size_t)>(lookup("getentropy"))(r, sizeof r);
+        return r;
+      }();
+      return reinterpret_cast<uintptr_t>(bytes);
+    }
+    case 26:  // AT_HWCAP2: user code may read %fs and %gs (FSGSBASE)
+      return !aarch64 && __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & 1) ? 2 : 0;
+    case 31: return reinterpret_cast<uintptr_t>("/system/bin/app_process64");  // AT_EXECFN
+    default: return std::nullopt;
+  }
+}
 
 void add_system(Table& t) {
   t["sysinfo"] = addr(&bi_sysinfo);

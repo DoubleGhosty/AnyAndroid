@@ -95,7 +95,17 @@ void* AA_SYSV bi_mmap(void* addr, size_t length, int prot, int flags, int fd, in
   if ((flags & 3) != kMapShared && (flags & 3) != kMapPrivate && (flags & 3) != 3) return set_errno(kEINVAL), kMapFailed;
   size_t size = round_up(length);
   std::shared_ptr<vfs::OpenFile> file;
+  vfs::MappedPart part;  // what /proc/self/maps says of it
+  part.shared = shared;
   if (!anonymous) {
+    on_vfs(0, [&](vfs::Vfs& v) {
+      const vfs::VStat st = v.fstat(fd);
+      part.name = v.fd_path(fd);
+      part.offset = uint64_t(offset);
+      part.inode = st.ino ? st.ino : 1;
+      part.device = st.dev;
+      return 0;
+    });
     file = on_vfs<std::shared_ptr<vfs::OpenFile>>(nullptr, [&](vfs::Vfs& v) { return v.open_file(fd); });
     if (!file) return kMapFailed;  // EBADF
     if (shared && (prot & kProtWrite)) {
@@ -130,6 +140,7 @@ void* AA_SYSV bi_mmap(void* addr, size_t length, int prot, int flags, int fd, in
     if (translated) elf::aarch64_translator()->code(at, at + size, true);
     if (m.exec_registered) elf::register_code(at, at + size, "mmap");
     mappings()[at] = std::move(m);
+    note_mapping(at, size, std::move(part));
     return reinterpret_cast<void*>(at);
   }
   std::lock_guard<std::mutex> lock(g_lock);
@@ -196,6 +207,7 @@ void* AA_SYSV bi_mmap(void* addr, size_t length, int prot, int flags, int fd, in
       it->second.exec_registered = true;
     }
   }
+  note_mapping(uintptr_t(base), size, std::move(part));
   return base;
 }
 
@@ -214,6 +226,7 @@ int AA_SYSV bi_munmap(void* addr, size_t length) {
     }
     Mapping& m = it->second;
     end_code(m, a, b);
+    forget_mapping(a, b - a);
     if (m.view) {  // a view of shared memory: unmapped once none of its pages remains
       for (uintptr_t p = a; p < b; p += kPage) m.mapped[(p - base) / kPage] = false;
       if (std::none_of(m.mapped.begin(), m.mapped.end(), [](bool v) { return v; })) {

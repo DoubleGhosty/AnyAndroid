@@ -21,6 +21,7 @@
 
 #include "bionic/bionic.h"
 #include "elf/elf_loader.h"  // AA_SYSV
+#include "vfs/process_view.h"
 #include "vfs/vfs.h"
 
 namespace aa::bionic {
@@ -399,6 +400,12 @@ T parse_integer(const Char* s, Char** end, int base) {
   }
   return T(negative ? 0 - value : value);
 }
+
+// What /proc shows (process_view.cpp): each asked where it is kept.
+std::string current_directory();                       // paths.cpp
+const std::vector<std::string>& program_arguments();   // process.cpp
+vfs::ResourceLimit resource_limit(int resource);       // process.cpp
+uint32_t umask_now();                                  // files.cpp
 
 // A variable of the process's environment (stdlib.cpp).
 std::optional<std::string> environment_value(const char* name);

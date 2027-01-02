@@ -151,9 +151,15 @@ class Mount {
   }
   virtual std::vector<std::string> listxattr(const std::string& rel) { return {}; }
   virtual void removexattr(const std::string& rel, const std::string& name) { throw VfsError{kENODATA, rel}; }
+  // The open descriptor that the link `rel` stands for (/proc/self/fd/3): what it opens when its target is no path.
+  virtual std::optional<int32_t> descriptor(const std::string& rel) { return std::nullopt; }
   // The data of a socket or FIFO node (EINVAL for any other node).
   virtual std::string node_data(const std::string& rel) { throw VfsError{kEINVAL, rel}; }
   virtual bool writable() const { return false; }
+  // access(2) of a node that exists: EACCES to read one that only its stat is open of (SELinux, /sys), and whether it may
+  // be written.
+  virtual void require_readable(const std::string& rel) {}
+  virtual bool writable_at(const std::string& rel) { return writable(); }
 };
 
 // Read-only view of a file system from an Android image.
@@ -179,9 +185,11 @@ std::unique_ptr<Mount> host_mount(const std::filesystem::path& dir, bool read_on
 void use_posix_file_semantics(bool enabled);
 // /dev: null, zero, random, urandom.
 std::unique_ptr<Mount> dev_mount();
-// /proc: self and this process's directory, with its status file (procfs.cpp).
-std::unique_ptr<Mount> proc_mount();
-// The name /proc/<pid>/status gives this process (Process.setArgV0), cut to 15 bytes as the kernel's.
+// /proc, for the process whose tree `vfs` is (procfs.cpp).
+class Vfs;
+std::unique_ptr<Mount> proc_mount(Vfs& vfs);
+// Process.setArgV0, called by the application's main thread: the process's name (/proc/self/cmdline) and, shortened as zygote
+// does, this thread's.
 void set_process_name(const std::string& name);
 // The process that started this one (on Android, the zygote).
 uint32_t parent_pid();
@@ -209,6 +217,7 @@ class Vfs {
   // Absolute, normalised path ("." and ".." resolved lexically).
   static std::string normalize(std::string_view path, std::string_view cwd = "/");
   // Resolves symbolic links (all components, the last one when follow_last).
+  // A link of /proc/self/fd whose file is no longer at its path, or never had one, stays as it is.
   std::string resolve(std::string_view path, bool follow_last = true);
 
   VStat stat(std::string_view path, bool follow = true);
@@ -244,6 +253,8 @@ class Vfs {
   void chmod(std::string_view path, uint32_t mode);
   void fchmod(int32_t fd, uint32_t mode);
   bool writable(std::string_view path);
+  // access(R_OK) of a name that exists.
+  void require_readable(std::string_view path);
   // access(W_OK) of a name that exists, as far as the file systems go: EROFS, or EACCES in /data.
   void require_writable(std::string_view path);
 
@@ -271,6 +282,7 @@ class Vfs {
   size_t pread(int32_t fd, std::span<uint8_t> out, uint64_t offset);
   size_t pwrite(int32_t fd, std::span<const uint8_t> data, uint64_t offset);
   int64_t lseek(int32_t fd, int64_t offset, int32_t whence);
+  uint64_t position(int32_t fd) { return fd_entry(fd).pos; }
   VStat fstat(int32_t fd);
   void ftruncate(int32_t fd, uint64_t size);
   void fsync(int32_t fd);
@@ -314,6 +326,7 @@ class Vfs {
     std::string path;
   };
   Located locate(const std::string& resolved);
+  std::optional<int32_t> descriptor_link(const std::string& resolved);  // what resolve() left: /proc/self/fd/<n>
   bool mount_ancestor(const std::string& resolved) const;  // strict parent of a mount point
   // A name to create: parent directory present (ENOENT, ENOTDIR), name free (EEXIST).
   void check_new_name(const std::string& resolved);

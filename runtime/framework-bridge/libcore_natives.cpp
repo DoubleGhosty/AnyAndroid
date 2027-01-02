@@ -3451,6 +3451,7 @@ void register_direct_buffers(rt::NativeRegistry& r) {
 }  // namespace
 
 void register_libcore_natives(rt::NativeRegistry& r) {
+  bionic::publish_process_view(&process_environment);  // for /proc: native code may never run here
   rt::set_direct_buffer_resolver(&direct_buffer_bytes);
   rt::set_direct_buffer_factory(
       [](rt::Runtime& rt, void* data, int64_t capacity) { return native_wrap_external(rt, static_cast<uint8_t*>(data), uint64_t(capacity)); },

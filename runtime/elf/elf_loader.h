@@ -125,6 +125,7 @@ class Library {
   void run_finalizers();
 
   const std::string& name() const { return name_; }
+  const std::string& id() const { return id_; }  // LibraryFile::id
   // DT_SONAME, else the name of the file.
   const std::string& soname() const { return soname_; }
   const std::vector<std::string>& needed() const { return needed_; }

@@ -4,6 +4,8 @@
 #include "common/log.h"
 #include "elf/elf_loader.h"
 #include "elf/elf_tls.h"
+#include "vfs/memory_map.h"
+#include "vfs/process_view.h"
 #include "arm64/guest_abi.h"
 #include "arm64/signal_frame.h"
 #include "bionic/bionic.h"
@@ -885,12 +887,17 @@ class Thread {
     if (!stack_ || !VirtualProtect(stack_, kStackGuard, PAGE_NOACCESS, &old)) {
       throw std::runtime_error("arm64 : pile de l'invité impossible");
     }
+    const uint32_t tid = GetCurrentThreadId();
+    vfs::MappedPart part;
+    part.name = vfs::stack_name(tid);
+    bionic::note_mapping(reinterpret_cast<uintptr_t>(stack_), kStackSize, std::move(part));
     slots_[kSlotThreadId] = reinterpret_cast<uintptr_t>(this);
     slots_[kSlotStackGuard] = elf::stack_guard();
     tpidr_el0_ = reinterpret_cast<uintptr_t>(slots_);
   }
   ~Thread() {
     translators_.clear();
+    bionic::forget_mapping(reinterpret_cast<uintptr_t>(stack_), kStackSize);
     VirtualFree(stack_, 0, MEM_RELEASE);
   }
 

@@ -1,5 +1,7 @@
 #define _CRT_RAND_S  // rand_s(): the system's cryptographic generator
 #include "vfs/vfs.h"
+#include "vfs/cpu_info.h"
+#include "vfs/process_view.h"
 
 #include "vfs/inotify.h"
 
@@ -1511,6 +1513,7 @@ std::string Vfs::resolve(std::string_view path, bool follow_last) {
         auto st = l.mount->lstat(l.rel);
         if (st && st->type == NodeType::kSymlink) {
           std::string target = l.mount->readlink(l.rel);
+          if (last && l.mount->descriptor(l.rel) && (target[0] != '/' || target.ends_with(" (deleted)"))) return cand;
           std::string rest;
           for (size_t k = i + 1; k < parts.size(); ++k) rest += "/" + parts[k];
           p = normalize(target[0] == '/' ? target + rest : (cur.empty() ? "" : cur) + "/" + target + rest);
@@ -1535,8 +1538,17 @@ bool Vfs::mount_ancestor(const std::string& p) const {
   return false;
 }
 
+std::optional<int32_t> Vfs::descriptor_link(const std::string& p) {
+  if (!p.starts_with("/proc/")) return std::nullopt;
+  Located l = locate(p);
+  return l.mount->descriptor(l.rel);
+}
+
 VStat Vfs::stat(std::string_view path, bool follow) {
   std::string p = resolve(path, follow);
+  if (follow) {
+    if (const std::optional<int32_t> fd = descriptor_link(p)) return fstat(*fd);
+  }
   Located l = locate(p);
   auto st = l.mount->lstat(l.rel);
   if (!st) {
@@ -1598,7 +1610,7 @@ auto Vfs::refusing(const std::string& p, bool creates, F f) {
     if (e.err != kEROFS) throw;
     const size_t slash = p.find_last_of('/');
     if (!exists(!creates ? p : slash == 0 ? "/" : p.substr(0, slash))) throw VfsError{kENOENT, p};
-    if (p.starts_with("/data/")) throw VfsError{kEACCES, p};
+    if (p.starts_with("/data/") || p.starts_with("/proc/") || p.starts_with("/sys/")) throw VfsError{kEACCES, p};
     throw;
   }
 }
@@ -1757,15 +1769,22 @@ void Vfs::fchmod(int32_t fd, uint32_t mode) {
 }
 
 bool Vfs::writable(std::string_view path) {
-  std::string p = resolve(path);
-  return locate(p).mount->writable();
+  const Located l = locate(resolve(path));
+  return l.mount->writable_at(l.rel);
 }
 
 void Vfs::require_writable(std::string_view path) {
   std::string p = resolve(path);
   refusing(p, false, [&] {
-    if (!locate(p).mount->writable()) throw VfsError{kEROFS, p};
+    const Located l = locate(p);
+    if (!l.mount->writable_at(l.rel)) throw VfsError{kEROFS, p};
   });
+}
+
+void Vfs::require_readable(std::string_view path) {
+  const std::string p = resolve(path);
+  const Located l = locate(p);
+  l.mount->require_readable(l.rel);
 }
 
 int32_t Vfs::open(std::string_view path, int32_t flags, uint32_t mode) {
@@ -1782,8 +1801,19 @@ int32_t Vfs::open(std::string_view path, int32_t flags, uint32_t mode) {
   bool watching = !inotify_.empty() && !watchers().empty();
   bool existed = watching && (flags & kO_CREAT) && l.mount->lstat(l.rel).has_value();
   auto entry = std::make_shared<Fd>();
+  const std::optional<int32_t> again = descriptor_link(p);
+  if (again) {
+    // proc_fd_link's file, opened anew: its own offset and flags. A socket cannot be (sock_no_open).
+    const Fd& open = fd_entry(*again);
+    const VStat st = open.file->stat();
+    if (st.type == NodeType::kSocket) throw VfsError{kENXIO, p};
+    if (excl) throw VfsError{kEEXIST, p};
+    if ((flags & kO_DIRECTORY) && st.type != NodeType::kDirectory) throw VfsError{kENOTDIR, p};
+    entry->file = open.file;
+    if ((flags & kO_TRUNC) && (flags & kO_ACCMODE) != kO_RDONLY && st.type == NodeType::kFile) entry->file->truncate(0);
+  }
   try {
-    refusing(p, (flags & kO_CREAT) != 0, [&] { entry->file = std::shared_ptr<OpenFile>(l.mount->open(l.rel, flags, mode)); });
+    if (!again) refusing(p, (flags & kO_CREAT) != 0, [&] { entry->file = std::shared_ptr<OpenFile>(l.mount->open(l.rel, flags, mode)); });
   } catch (const VfsError& e) {
     // A directory that exists as the parent of a mount point only (stat), as any other directory.
     if (e.err != kENOENT || (flags & kO_CREAT) || !mount_ancestor(p)) throw;
@@ -1793,11 +1823,11 @@ int32_t Vfs::open(std::string_view path, int32_t flags, uint32_t mode) {
   // What F_GETFL reports: the flags of the opening itself are not kept (do_dentry_open).
   constexpr int32_t kNoctty = 0400;
   entry->flags = flags & ~(kO_CREAT | kO_EXCL | kO_TRUNC | kO_CLOEXEC | kNoctty);
-  entry->path = p;
+  entry->path = again ? fd_path(*again) : p;
   int32_t fd = lowest_free_fd();
   fds_[fd] = std::move(entry);
   if (flags & kO_CLOEXEC) close_on_exec_.insert(fd);
-  if (watching) {
+  if (watching && !again) {
     if ((flags & kO_CREAT) && !existed) {
       notify(p, kInCreate, false);
     } else if ((flags & kO_TRUNC) && (flags & kO_ACCMODE) != kO_RDONLY && !is_directory(p)) {
@@ -2121,6 +2151,7 @@ void mount_application(Vfs& vfs, const LayoutOptions& o) {
     std::error_code ec;
     std::filesystem::create_directories(o.data_root / "app", ec);
   }
+  process_view().aarch64 = o.native_abi_dir == "arm64";
   vfs.mount("/data/app", host_mount(o.data_root / "app", false));
   if (!o.app_files.empty()) vfs.mount("/data/app/" + o.package, memory_mount(o.app_files));
   if (!o.native_libs.empty()) vfs.mount("/data/app/" + o.package + "/lib/" + o.native_abi_dir, memory_mount(o.native_libs));
@@ -2213,7 +2244,8 @@ std::shared_ptr<Vfs> make_device_vfs(const LayoutOptions& o) {
     vfs->mount("/", host_mount(o.data_root / "root", true));
   }
   vfs->mount("/dev", dev_mount());
-  vfs->mount("/proc", proc_mount());
+  vfs->mount("/proc", proc_mount(*vfs));
+  vfs->mount("/sys", sys_mount());
   return vfs;
 }
 

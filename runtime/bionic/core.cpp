@@ -121,6 +121,7 @@ void attach(Process p) {
     g_abort_message.clear();
   }
   seed_environment();
+  publish_process_view([] { return process().environment; });
   forget_registered();
   forget_loggers();
   watch_library_faults();

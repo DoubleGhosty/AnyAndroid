@@ -268,10 +268,9 @@ int64_t AA_SYSV bi_pwrite64_chk(int fd, const void* buf, size_t n, int64_t offse
 
 }  // namespace
 
-uint32_t exchange_umask(uint32_t mask) {
-  static std::atomic<uint32_t> current{077};
-  return current.exchange(mask & 0777);
-}
+static std::atomic<uint32_t> g_umask{077};
+uint32_t exchange_umask(uint32_t mask) { return g_umask.exchange(mask & 0777); }
+uint32_t umask_now() { return g_umask.load(); }
 
 int open_at(int dirfd, const char* path, int flags, uint32_t mode) {
   std::string fifo;

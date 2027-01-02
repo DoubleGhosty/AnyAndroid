@@ -446,6 +446,14 @@ int AA_SYSV bi_setsid() { return int(GetCurrentProcessId()); }
 
 }  // namespace
 
+const std::vector<std::string>& program_arguments() { return main_arguments(); }
+
+vfs::ResourceLimit resource_limit(int resource) {
+  RLimit limit{kRlimInfinity, kRlimInfinity};
+  limit_of(resource, &limit);
+  return {limit.cur, limit.max};
+}
+
 void set_main_arguments(std::vector<std::string> argv) {
   main_arguments() = std::move(argv);
   if (!main_arguments().empty()) {

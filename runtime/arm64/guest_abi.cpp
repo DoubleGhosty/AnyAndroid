@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -18,6 +19,7 @@
 #include "bionic/files.h"
 #include "elf/elf_loader.h"
 #include "elf/elf_tls.h"
+#include "vfs/process_view.h"
 
 namespace aa::arm64 {
 
@@ -339,11 +341,8 @@ uintptr_t stand_in_code() {
 
 // --- getauxval -----------------------------------------------------------------------------------
 
-constexpr uint64_t kAtPagesz = 6, kAtHwcap = 16, kAtHwcap2 = 26;
 uint64_t AA_SYSV g_getauxval(uint64_t type) {
-  if (type == kAtHwcap) return guest_hwcap();
-  if (type == kAtPagesz) return 4096;
-  if (type == kAtHwcap2) return 0;
+  if (const std::optional<uint64_t> value = bionic::auxiliary_value(type, true)) return *value;
   bionic::error_number() = 2;  // ENOENT, as bionic for an absent entry
   return 0;
 }
@@ -412,7 +411,8 @@ void AA_SYSV g_cpowl(__float128 re, __float128 im, __float128 power_re, __float1
 
 uint64_t guest_hwcap() {
   // HWCAP_FP | HWCAP_ASIMD | HWCAP_AES | HWCAP_PMULL | HWCAP_SHA1 | HWCAP_SHA2 | HWCAP_CRC32
-  return (1u << 0) | (1u << 1) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7);
+  static_assert(vfs::kAarch64Hwcap == ((1u << 0) | (1u << 1) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7)));
+  return vfs::kAarch64Hwcap;
 }
 
 uintptr_t guest_override(std::string_view name) {

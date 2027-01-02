@@ -28,6 +28,7 @@
 
 namespace aa::vfs {
 class Vfs;
+struct MappedPart;
 }
 namespace aa::elf {
 class Linker;
@@ -293,6 +294,17 @@ bool log_is_loggable(int priority, std::string_view tag, int default_priority,
 // umask(2): the process's file mode creation mask (077 at start, as zygote leaves it to an
 // application), replaced by `mask`; the previous one. Remembered only: the VFS decides its permissions.
 uint32_t exchange_umask(uint32_t mask);
+
+// Gives /proc what it shows of this process that bionic knows (vfs/process_view.h): done by attach; before, for a process
+// that has run no native code yet, by its host. `environment`: the one the process started with.
+void publish_process_view(std::function<std::vector<std::pair<std::string, std::string>>()> environment);
+
+// For /proc/self/maps: what these addresses are now (mmap, a stack of the translator), and that they no longer are (munmap).
+void note_mapping(uint64_t begin, uint64_t size, vfs::MappedPart part);
+void forget_mapping(uint64_t begin, uint64_t size);
+
+// getauxval's entry for the process's x86_64 code or its AArch64 one, and /proc/self/auxv's; none when absent.
+std::optional<uint64_t> auxiliary_value(uint64_t type, bool aarch64);
 
 // The arguments of the program the process runs (a dynamic executable started by the host,
 // anyandroid elf-exec): what __libc_init passes to its main, argv[0] first (its basename also

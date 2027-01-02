@@ -32,6 +32,7 @@ add_library(aa_bionic STATIC
   performance.cpp
   platform.cpp
   process.cpp
+  process_view.cpp
   signals.cpp
   zlib.cpp
   zlib_stream.cpp

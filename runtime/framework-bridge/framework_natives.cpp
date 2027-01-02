@@ -824,7 +824,7 @@ void register_process_binder(rt::NativeRegistry& r) {
     // Zygote's SetThreadName, which has named the process before: its 15 last characters (the first ones without a dot
     // or with an '@') are the tag of the native lines that have none.
     bionic::set_default_log_tag(short_thread_name(name));
-    vfs::set_process_name(name);
+    vfs::set_process_name(name);  // and the main thread's
     return 0;
   });
   r.bind(proc, "getUidForName", "(Ljava/lang/String;)I", [](Runtime&, NativeArgs&) -> uint64_t { return rt::ret_int(-1); });
