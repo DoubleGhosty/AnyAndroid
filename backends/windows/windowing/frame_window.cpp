@@ -2,12 +2,15 @@
 
 #include <windowsx.h>
 
+#include <ole2.h>
+
 #include <algorithm>
 #include <cstdlib>
 #include <optional>
 #include <utility>
 
 #include "common/text.h"
+#include "windows/windowing/drop_target.h"
 #include "windows/windowing/letterbox.h"
 #include "windows/windowing/windows_clipboard.h"
 
@@ -316,6 +319,23 @@ bool FrameWindow::handle_pointer(UINT msg, WPARAM wp) {
   return true;
 }
 
+bool FrameWindow::handle_drag(bridge::HostDrag step, POINT at, bridge::HostClip clip) {
+  FrameInput in = input();
+  if (!in.drag) return false;
+  int32_t w = 0, h = 0;
+  const Box image = box_of(image_rect(&w, &h));
+  if (step != bridge::HostDrag::kLeave) ScreenToClient(hwnd_, &at);
+  const auto p = step == bridge::HostDrag::kLeave ? std::nullopt : window_to_image(image, w, h, at.x, at.y);
+  if (p) {
+    drag_x_ = p->x;
+    drag_y_ = p->y;
+  } else if (step == bridge::HostDrag::kDrop) {
+    step = bridge::HostDrag::kLeave;
+  }
+  in.drag(step, drag_x_, drag_y_, std::move(clip));
+  return p.has_value();
+}
+
 void FrameWindow::set_pointer_icon(int32_t type) {
   pointer_icon_ = type;
   HWND hwnd;
@@ -495,6 +515,10 @@ void FrameWindow::run(std::u16string title) {
   }
   ready_cv_.notify_all();
   if (!hwnd) return;
+  const bool ole = SUCCEEDED(OleInitialize(nullptr));
+  accept_drops(hwnd, [this](bridge::HostDrag step, POINT at, bridge::HostClip clip) {
+    return handle_drag(step, at, std::move(clip));
+  });
   ShowWindow(hwnd, SW_SHOWNORMAL);
   UpdateWindow(hwnd);
   MSG msg;
@@ -505,6 +529,7 @@ void FrameWindow::run(std::u16string title) {
     }
     DispatchMessageW(&msg);
   }
+  if (ole) OleUninitialize();
   std::lock_guard<std::mutex> guard(lock_);
   hwnd_ = nullptr;
 }
@@ -589,6 +614,7 @@ LRESULT FrameWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
       focused_ = false;
       RemoveClipboardFormatListener(hwnd_);
+      stop_drops(hwnd_);
       PostQuitMessage(0);
       return 0;
   }

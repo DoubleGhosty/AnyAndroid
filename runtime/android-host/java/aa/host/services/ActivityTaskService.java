@@ -229,6 +229,17 @@ public final class ActivityTaskService extends IActivityTaskManager.Stub {
     grants.grant(needed, rec.uriPermissions);
   }
 
+  /** getUriPermissionOwnerForActivity: holds what the activity was given, and goes with it; null for an unknown one. */
+  static UriGrants.Owner uriPermissionOwner(IBinder token) {
+    ActivityTaskService service = sInstance;
+    synchronized (service) {
+      ActivityRecord r = service.activities.get(token);
+      if (r == null) return null;
+      if (r.uriPermissions == null) r.uriPermissions = sActivityService.uriGrants().newOwner();
+      return r.uriPermissions;
+    }
+  }
+
   /** removeUriPermissionsLocked: the activity left the history. */
   private static void removeUriPermissions(ActivityRecord rec) {
     if (rec == null || rec.uriPermissions == null) return;

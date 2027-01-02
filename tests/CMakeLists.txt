@@ -1048,6 +1048,22 @@ if(AA_LIBCORE_DIR)
              --input "after-frames 1\nwait-pixel 540 1800 #2E7D32 60000\nsleep 1000\nmouse 300 300\nsettle 200\nmouse 400 300\nsettle 200\nmouse 400 300 right\nsettle 200\nmouse 450 320 right\nsettle 200\nmouse 450 320\nsettle 200\nmouse 450 320 middle\nmouse 450 320\nsettle 200\nmouse 540 1500\nsettle 200\nwheel 400 300 -1\nsettle 200\nwheel 400 300 0 2\nsettle 200\npinch 540 400 500 1000 500\nsettle 200\nzoom 540 400 2\nsettle 200\nmouse-leave\nsettle 200\nquit"
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.MouseProbe)
       set_tests_properties(e2e-process-mouse PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # Drag and drop between views (DragProbe): a finger drags onto a view that takes it, the mouse back onto the source,
+      # which takes nothing, then onto a text field. The shadow is seen over that field (the source is blue, the field
+      # yellow), then no longer. Then the user drops a file of the PC on the field, which reads it, and another one where
+      # nobody takes it.
+      aa_e2e(process-drag CODE 0 GOLDEN process-drag.txt
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nwait-pixel 540 1700 #F9A825 60000\nsleep 500\ndrag 540 300 540 1100 400\nsettle 300\nmouse 540 300 left\nsleep 1000\nmouse 540 700 left\nmouse 540 1800 left\nwait-pixel 540 1700 #1565C0 20000\nmouse 540 500 left\nmouse 540 500\nwait-pixel 540 1700 #F9A825 20000\nsettle 300\nmouse 540 300 left\nsleep 1000\nmouse 540 700 left\nmouse 540 1800 left\nmouse 540 1800\nsettle 500\ndrop-file 540 1800 ${CMAKE_CURRENT_SOURCE_DIR}/e2e/data/clipboard/liste d'été.txt\nsleep 1000\nsettle 500\ndrop-file 540 300 ${CMAKE_CURRENT_SOURCE_DIR}/e2e/data/clipboard/image.png\nsettle 500\nquit"
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.DragProbe)
+      set_tests_properties(e2e-process-drag PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
+      # Between two applications (DragBetweenProbe): the file of one may be read by the other, while it keeps the drop.
+      aa_e2e(process-drag-between CODE 0 GOLDEN process-drag-between.txt
+        IGNORE "(processus attaché|application|cycle|activité au)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nwait-pixel 540 900 #1565C0 90000\nsleep 500\nmouse 540 900 left\nsleep 1000\nmouse 540 950 left\nwait-pixel 540 300 #2E7D32 30000\nsleep 500\nmouse 540 1000 left\nmouse 540 1200 left\nmouse 540 1200\nsettle 500\nquit"
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.DragBetweenProbe)
+      set_tests_properties(e2e-process-drag-between PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       # One clipboard for the device and the PC: a text copied by another program of the PC (`copy`) pasted in a text field,
       # the field's text copied back to the PC, then another text of the PC.
       aa_e2e(process-clipboard-pc CODE 0

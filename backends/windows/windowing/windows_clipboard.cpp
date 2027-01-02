@@ -1,15 +1,17 @@
 #include "windows/windowing/windows_clipboard.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <system_error>
 #include <utility>
 #include <vector>
 
-#include <shellapi.h>
+#include <shlobj.h>
 
 #include "common/text.h"
 
@@ -63,9 +65,7 @@ class OpenedClipboard {
   bool open_ = false;
 };
 
-std::optional<std::string> bytes_of(UINT format) {
-  if (format == 0 || !IsClipboardFormatAvailable(format)) return std::nullopt;
-  const HANDLE h = GetClipboardData(format);
+std::optional<std::string> bytes_in(HGLOBAL h) {
   const void* p = h ? GlobalLock(h) : nullptr;
   if (!p) return std::nullopt;
   std::optional<std::string> bytes;
@@ -73,6 +73,8 @@ std::optional<std::string> bytes_of(UINT format) {
   GlobalUnlock(h);
   return bytes;
 }
+
+std::optional<std::string> bytes_of(UINT format) { return bytes_in(GetClipboardData(format)); }
 
 bool put(UINT format, const void* data, size_t size) {
   if (format == 0) return false;
@@ -133,15 +135,28 @@ std::vector<uint8_t> png_of_bitmap(std::string_view dib) {
   return bridge::encode_with_platform_codec(bridge::EncodedFormat::kPng, 100, image.width, image.height, image.pixels.data());
 }
 
-// The files copied in Explorer, folders included.
-std::vector<std::filesystem::path> copied_paths() {
-  const HDROP drop = IsClipboardFormatAvailable(CF_HDROP) ? static_cast<HDROP>(GetClipboardData(CF_HDROP)) : nullptr;
-  const UINT count = drop ? DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0) : 0;
+// The paths of CF_HDROP (DROPFILES), folders included.
+std::vector<std::filesystem::path> dropped_paths(const std::string& bytes) {
+  DROPFILES head;
+  if (bytes.size() < sizeof head) return {};
+  std::memcpy(&head, bytes.data(), sizeof head);
   std::vector<std::filesystem::path> paths;
-  for (UINT i = 0; i < count; ++i) {
-    std::wstring name(DragQueryFileW(drop, i, nullptr, 0) + 1, L'\0');
-    name.resize(DragQueryFileW(drop, i, name.data(), UINT(name.size())));
-    paths.emplace_back(std::move(name));
+  const size_t width = head.fWide ? sizeof(wchar_t) : 1;
+  std::wstring name;
+  for (size_t at = head.pFiles; at <= bytes.size() && bytes.size() - at >= width; at += width) {
+    wchar_t c = 0;
+    std::memcpy(&c, bytes.data() + at, width);
+    if (c != 0) {
+      name.push_back(c);
+      continue;
+    }
+    if (name.empty()) break;  // an empty name ends the list
+    if (!head.fWide) {
+      const std::string ansi(name.begin(), name.end());
+      name.assign(size_t(MultiByteToWideChar(CP_ACP, 0, ansi.data(), int(ansi.size()), nullptr, 0)), L'\0');
+      MultiByteToWideChar(CP_ACP, 0, ansi.data(), int(ansi.size()), name.data(), int(name.size()));
+    }
+    paths.emplace_back(std::exchange(name, {}));
   }
   return paths;
 }
@@ -158,12 +173,59 @@ std::vector<bridge::HostClipFile> files_of(const std::vector<std::filesystem::pa
   return files;
 }
 
-// The bitmap that its program gave, not the one that Windows makes of it: the first one.
-std::string copied_bitmap() {
-  for (UINT format = 0; (format = EnumClipboardFormats(format)) != 0;) {
-    if (format == CF_DIB || format == CF_DIBV5) return bytes_of(format).value_or(std::string());
+// What another program offers, on the clipboard or in a drag: its formats, the first one the best, and their bytes.
+struct Offer {
+  std::vector<UINT> formats;
+  std::function<std::optional<std::string>(UINT format)> bytes;
+  std::string get(UINT format) const {
+    const bool has = std::find(formats.begin(), formats.end(), format) != formats.end();
+    return has ? bytes(format).value_or(std::string()) : std::string();
   }
-  return {};
+};
+// What is taken of it while that program waits; clip_of does the rest.
+struct Taken {
+  bridge::HostClip clip;
+  std::vector<std::filesystem::path> paths;
+  std::string png, bitmap;
+};
+
+Taken take(const Offer& offer) {
+  Taken out;
+  const auto refused = [&](UINT format) { return offer.get(format).starts_with(std::string_view("\0\0\0\0", 4)); };
+  out.clip.sensitive = std::find(offer.formats.begin(), offer.formats.end(), excluded_format()) != offer.formats.end() ||
+                       refused(history_format());
+  const std::string text = offer.get(CF_UNICODETEXT);
+  for (size_t i = 0; i + 1 < text.size(); i += 2) {
+    char16_t c;
+    std::memcpy(&c, text.data() + i, 2);
+    if (c == 0) break;
+    if (c == u'\n' && !out.clip.text.empty() && out.clip.text.back() == u'\r') out.clip.text.pop_back();
+    out.clip.text.push_back(c);
+  }
+  if (!out.clip.text.empty()) {
+    const std::string html = offer.get(html_format());
+    if (const auto fragment = html_clipboard_fragment(std::string_view(html).substr(0, html.find('\0')))) {
+      out.clip.html = text::utf8_to_utf16(*fragment);
+    }
+    return out;
+  }
+  out.paths = dropped_paths(offer.get(CF_HDROP));
+  if (out.paths.empty()) out.png = offer.get(png_format());
+  if (!out.paths.empty() || !out.png.empty()) return out;
+  for (const UINT format : offer.formats) {
+    if (format != CF_DIB && format != CF_DIBV5) continue;
+    out.bitmap = offer.get(format);  // that of its program, not the one that Windows makes of it
+    break;
+  }
+  return out;
+}
+
+bridge::HostClip clip_of(Taken taken) {
+  taken.clip.files = files_of(taken.paths);
+  std::vector<uint8_t> picture = png_at_start(taken.png);
+  if (picture.empty() && !taken.bitmap.empty()) picture = png_of_bitmap(taken.bitmap);
+  if (!picture.empty()) taken.clip.files.push_back({u"image.png", "image/png", {}, std::move(picture)});
+  return std::move(taken.clip);
 }
 
 // A picture as the programs of Windows take it: PNG, and a bitmap with its transparency (CF_DIBV5).
@@ -233,43 +295,38 @@ uint32_t windows_clipboard_sequence() {
 }
 
 std::optional<bridge::HostClip> read_windows_clipboard(HWND owner) {
-  bridge::HostClip clip;
-  if (CountClipboardFormats() == 0) return clip;
-  std::vector<std::filesystem::path> paths;
-  std::string png, bitmap;
+  if (CountClipboardFormats() == 0) return bridge::HostClip{};
+  Taken taken;
   {
     const OpenedClipboard clipboard(owner);
     if (!clipboard) return std::nullopt;
-    const auto refused = [](UINT format) {
-      const auto value = bytes_of(format);
-      return value && value->size() >= 4 && value->compare(0, 4, std::string(4, '\0')) == 0;
-    };
-    clip.sensitive = IsClipboardFormatAvailable(excluded_format()) || refused(history_format());
-    const std::optional<std::string> text = bytes_of(CF_UNICODETEXT);  // ANSI text has it too: Windows converts it
-    for (size_t i = 0; text && i + 1 < text->size(); i += 2) {
-      char16_t c;
-      std::memcpy(&c, text->data() + i, 2);
-      if (c == 0) break;
-      if (c == u'\n' && !clip.text.empty() && clip.text.back() == u'\r') clip.text.pop_back();
-      clip.text.push_back(c);
-    }
-    if (!clip.text.empty()) {
-      if (auto html = bytes_of(html_format())) {
-        if (const auto fragment = html_clipboard_fragment(std::string_view(*html).substr(0, html->find('\0')))) {
-          clip.html = text::utf8_to_utf16(*fragment);
-        }
-      }
-      return clip;
-    }
-    paths = copied_paths();
-    if (paths.empty()) png = bytes_of(png_format()).value_or(std::string());
-    if (paths.empty() && png.empty()) bitmap = copied_bitmap();
+    Offer offer{{}, bytes_of};  // the formats that Windows makes of others included
+    for (UINT format = 0; (format = EnumClipboardFormats(format)) != 0;) offer.formats.push_back(format);
+    taken = take(offer);
   }
-  clip.files = files_of(paths);
-  std::vector<uint8_t> picture = png_at_start(png);
-  if (picture.empty() && !bitmap.empty()) picture = png_of_bitmap(bitmap);
-  if (!picture.empty()) clip.files.push_back({u"image.png", "image/png", {}, std::move(picture)});
-  return clip;
+  return clip_of(std::move(taken));
+}
+
+bridge::HostClip read_data_object(IDataObject* data) {
+  Offer offer;
+  IEnumFORMATETC* formats = nullptr;
+  if (SUCCEEDED(data->EnumFormatEtc(DATADIR_GET, &formats)) && formats) {
+    for (FORMATETC f; formats->Next(1, &f, nullptr) == S_OK;) {
+      offer.formats.push_back(f.cfFormat);
+      if (f.ptd) CoTaskMemFree(f.ptd);
+    }
+    formats->Release();
+  }
+  offer.bytes = [data](UINT format) -> std::optional<std::string> {
+    FORMATETC f{CLIPFORMAT(format), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM medium{};
+    if (FAILED(data->GetData(&f, &medium))) return std::nullopt;
+    std::optional<std::string> bytes;
+    if (medium.tymed == TYMED_HGLOBAL) bytes = bytes_in(medium.hGlobal);
+    ReleaseStgMedium(&medium);
+    return bytes;
+  };
+  return clip_of(take(offer));
 }
 
 uint32_t write_windows_clipboard(HWND owner, const bridge::HostClip& clip) {

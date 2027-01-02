@@ -1,0 +1,10 @@
+démarrage : ActivityThread.main
+glisser : départ de com.android.contacts : true
+glisser : STARTED, état local null
+glisser : ENTERED, état local null
+glisser : LOCATION, état local null
+glisser : DROP, état local null
+glisser : reçu : content://com.android.contacts.files/my_cache/photo.png, sans permission : SecurityException
+glisser : avec : « contenu de photo.png », un autre fichier : SecurityException
+glisser : rendue : SecurityException
+glisser : ENDED, état local null

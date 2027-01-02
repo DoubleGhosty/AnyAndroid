@@ -30,8 +30,14 @@ public final class InputWindows {
   /** InputManagerService.removeInputChannel. */
   private static native void nativeRemoveInputChannel(InputChannel channel);
 
+  /** InputManagerService.startDragAndDrop: false when the window has no gesture of one finger or of the mouse. */
+  private static native boolean nativeStartDrag(InputChannel channel);
+
+  /** The gesture that drags goes to nobody from now on. */
+  private static native void nativeStopDrag();
+
   /** WindowManager.LayoutParams flags and View.VISIBLE. */
-  private static final int FLAG_NOT_FOCUSABLE = 0x8, FLAG_NOT_TOUCH_MODAL = 0x20, VISIBLE = 0;
+  private static final int FLAG_NOT_FOCUSABLE = 0x8, FLAG_NOT_TOUCHABLE = 0x10, FLAG_NOT_TOUCH_MODAL = 0x20, VISIBLE = 0;
 
   /** WindowManagerPolicy.APPLICATION_LAYER. */
   private static final int APPLICATION_LAYER = 2;
@@ -79,6 +85,39 @@ public final class InputWindows {
     nativeRemoveInputChannel(w.channel);
     w.channel.dispose();
     publish();
+  }
+
+  /** The gesture of this window is the one of a drag: it goes to DragDrop.onMotion, the window gets ACTION_CANCEL. */
+  static boolean startDrag(IBinder client) {
+    InputChannel channel;
+    synchronized (InputWindows.class) {
+      Window w = windows.get(client);
+      if (w == null) return false;
+      channel = w.channel;
+    }
+    return nativeStartDrag(channel);
+  }
+
+  static void stopDrag() {
+    nativeStopDrag();
+  }
+
+  /** The client of the window that a touch there would reach (InputDispatcher::findTouchedWindowAt). */
+  static synchronized IBinder touchedAt(float x, float y) {
+    List<Window> order = zOrder();
+    for (int i = order.size() - 1; i >= 0; i--) {
+      Window w = order.get(i);
+      if (w.visibility == VISIBLE && (w.flags & FLAG_NOT_TOUCHABLE) == 0
+          && (isModal(w) || w.frame.contains((int) Math.floor(x), (int) Math.floor(y)))) {
+        return w.client;
+      }
+    }
+    return null;
+  }
+
+  /** WindowState.getSurfaceTouchableRegion: a touch-modal window takes the whole display. */
+  private static boolean isModal(Window w) {
+    return (w.flags & (FLAG_NOT_TOUCH_MODAL | FLAG_NOT_FOCUSABLE)) == 0;
   }
 
   private static void apply(Window w, WindowManager.LayoutParams attrs, int visibility, Rect frame) {
@@ -147,9 +186,7 @@ public final class InputWindows {
       channels[i] = w.channel;
       names[i] = w.title;
       boolean visible = w.visibility == VISIBLE;
-      // WindowState.getSurfaceTouchableRegion: a touch-modal window takes the whole display.
-      boolean modal = (w.flags & (FLAG_NOT_TOUCH_MODAL | FLAG_NOT_FOCUSABLE)) == 0;
-      Rect touchable = modal ? new Rect(0, 0, width, height) : w.frame;
+      Rect touchable = isModal(w) ? new Rect(0, 0, width, height) : w.frame;
       int[] v = {w.type, w.flags, w.frame.left, w.frame.top, w.frame.right, w.frame.bottom, touchable.left,
           touchable.top, touchable.right, touchable.bottom, visible ? 1 : 0,
           visible && (w.flags & FLAG_NOT_FOCUSABLE) == 0 ? 1 : 0};

@@ -20,4 +20,6 @@ public class Rect {
   }
 
   public void set(Rect src) {}
+
+  public native boolean contains(int x, int y);
 }

@@ -88,6 +88,10 @@ public final class SurfaceControl {
       throw new RuntimeException("stub");
     }
 
+    public Transaction setMatrix(SurfaceControl sc, float dsdx, float dtdx, float dtdy, float dsdy) {
+      throw new RuntimeException("stub");
+    }
+
     public Transaction setAlpha(SurfaceControl sc, float alpha) {
       throw new RuntimeException("stub");
     }

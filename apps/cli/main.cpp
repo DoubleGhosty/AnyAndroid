@@ -128,11 +128,12 @@ void usage() {
       "        Échap : retour), un écran tactile aussi ; la fermer termine le processus.\n"
       "      --input \"<étapes>\" : entrées scriptées, étapes séparées par ';' ou des retours à la ligne :\n"
       "        after-frames N (attend N images publiées), tap X Y, press X Y MS (appui long),\n"
-      "        swipe X1 Y1 X2 Y2 [MS] (glissement), key NOM|CODE, text <caractères>,\n"
+      "        swipe X1 Y1 X2 Y2 [MS] (glissement), drag X1 Y1 X2 Y2 [MS] (après un appui long), key NOM|CODE, text <caractères>,\n"
       "        keys [SHIFT+|CTRL+|ALT+|ALTGR+]NOM [MS] (clavier du PC), keyboard <fichier.kcm> (sa disposition),\n"
       "        pinch X Y DE À [MS] (deux doigts, leur écart), mouse X Y [left|right|middle[+…]] (souris du PC et\n"
       "        boutons tenus), mouse-leave, wheel X Y CRANS [HORIZONTAL], zoom X Y ÉCHELLE (pavé tactile),\n"
       "        copy <caractères>, copy-file <fichier>, copy-image <fichier.png> (un autre programme du PC les copie),\n"
+      "        drop-file X Y <fichier> (glissé là depuis le PC),\n"
       "        wait-copy MS (attend qu'une application copie vers le PC, MS ms au plus),\n"
       "        sleep MS, settle MS (attend la fin des événements puis MS ms sans nouvelle image),\n"
       "        wait-pixel X Y #RRVVBB MS (attend cette couleur sur l'écran, MS ms au plus),\n"
@@ -1078,7 +1079,8 @@ int cmd_exec(const Args& a) {
           bridge::inject_host_key(k.key_code, k.scan_code, k.down, meta, k.repeat);
         },
         [](std::u16string typed) { bridge::inject_text(std::move(typed)); },
-        [](const std::string& overlay) { bridge::set_host_keyboard(overlay); }});
+        [](const std::string& overlay) { bridge::set_host_keyboard(overlay); },
+        [](bridge::HostDrag step, float x, float y, bridge::HostClip clip) { bridge::host_drag(step, x, y, std::move(clip)); }});
     bridge::set_host_mouse([weak = std::weak_ptr(screen)](int32_t icon) {
       if (auto window = weak.lock()) window->set_pointer_icon(icon);
     });

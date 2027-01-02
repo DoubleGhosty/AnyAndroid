@@ -122,7 +122,7 @@ public final class WindowService extends IWindowManager.Stub {
     }
   }
 
-  private static List<WindowRecord> allWindows() {
+  static List<WindowRecord> allWindows() {
     List<WindowRecord> records = new ArrayList<>();
     synchronized (SESSIONS) {
       for (WindowSession s : SESSIONS) {
@@ -259,7 +259,9 @@ public final class WindowService extends IWindowManager.Stub {
       if (surfaceControl != null && !(window instanceof IWindow.Stub)) surfaceControl.release();
       // Input (J8): attributes, visibility and frame of the window for the dispatcher.
       InputWindows.update(window, attrs, viewVisibility, outRelayoutResult != null ? rec.frame : null);
+      boolean shown = visible && !rec.visible;
       rec.visible = visible;
+      if (shown) DragDrop.windowShown(rec);
       if (SystemBars.present()) {
         updateBars();
         if (outRelayoutResult != null) {
@@ -355,6 +357,36 @@ public final class WindowService extends IWindowManager.Stub {
     @Override
     public void onRectangleOnScreenRequested(IBinder token, Rect rectangle, int source) {}
 
+    /** performDrag (Session, DragDropController): the gesture of the window drags this from now on. */
+    @Override
+    public IBinder performDrag(IWindow window, int flags, SurfaceControl surface, int touchSource, int touchDeviceId,
+        int touchPointerId, int metaState, float touchX, float touchY, float thumbCenterX, float thumbCenterY,
+        android.content.ClipData data) {
+      WindowRecord rec;
+      synchronized (windows) {
+        rec = window != null ? windows.get(window.asBinder()) : null;
+      }
+      return DragDrop.start(rec, android.os.Binder.getCallingUid(), flags, surface, touchSource, metaState, touchX, touchY,
+          thumbCenterX, thumbCenterY, data);
+    }
+
+    @Override
+    public void reportDropResult(IWindow window, boolean consumed) {
+      DragDrop.dropResult(window, consumed);
+    }
+
+    @Override
+    public void cancelDragAndDrop(IBinder dragToken, boolean skipAnimation) {
+      DragDrop.cancel(dragToken, skipAnimation);
+    }
+
+    /** dragRecipientEntered, dragRecipientExited: which view would take it; the window manager only logs it. */
+    @Override
+    public void dragRecipientEntered(IWindow window) {}
+
+    @Override
+    public void dragRecipientExited(IWindow window) {}
+
     /** What the back gesture leaves to the window: there is no such gesture, nor a listener of the exclusion. */
     @Override
     public void reportSystemGestureExclusionChanged(IWindow window, List<Rect> exclusionRects) {}
@@ -369,8 +401,9 @@ public final class WindowService extends IWindowManager.Stub {
    * its layer, under which the application's own surface goes, with Dimmer's dim layer when the
    * window dims behind it.
    */
-  private static final class WindowRecord implements SystemBars.Target {
+  static final class WindowRecord implements SystemBars.Target {
     final IWindow window;
+    final int uid = android.os.Binder.getCallingUid(), pid = android.os.Binder.getCallingPid();  // Session.mUid, mPid
     final WindowManager.LayoutParams attrs = new WindowManager.LayoutParams();
     final WindowRecord parent;  // a sub-window's: the window of attrs.token
     volatile int requestedVisibleTypes;
@@ -400,6 +433,19 @@ public final class WindowService extends IWindowManager.Stub {
     public boolean isFullscreen() {
       return attrs.type >= WindowPolicy.FIRST_APPLICATION_WINDOW && attrs.type <= WindowPolicy.LAST_APPLICATION_WINDOW
           && attrs.x == 0 && attrs.y == 0 && attrs.width == MATCH_PARENT && attrs.height == MATCH_PARENT;
+    }
+
+    /** getOwningPackage: that of its activity, else of its process. */
+    String packageName() {
+      if (attrs.packageName != null) return attrs.packageName;
+      String[] packages = ActivityTaskService.sPackageService.getPackagesForUid(uid);
+      return packages == null || packages.length == 0 ? null : packages[0];
+    }
+
+    /** Applications made before Android 7 see the drags of their own windows alone. */
+    boolean supportsGlobalDrag(int since) {
+      int target = ActivityTaskService.sPackageService.getTargetSdkVersion(packageName());
+      return attrs.type >= WindowPolicy.FIRST_SUB_WINDOW || target < 0 || target >= since;
     }
 
     /** getNextSeq: the client leaves out what is older than what it has. */

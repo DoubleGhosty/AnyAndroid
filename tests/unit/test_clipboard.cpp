@@ -10,8 +10,10 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
+#include "windows/windowing/drop_target.h"
 #include "windows/windowing/windows_clipboard.h"
 
 #include <shlobj.h>
@@ -135,6 +137,63 @@ void check_files(HWND owner) {
   CHECK(read->files[0].name == u"été.txt" && read->files[0].type.empty() && read->files[0].path == file);
 }
 
+// What is on the clipboard, dragged over the window as OLE does for a source that lets its data be copied or moved: the
+// steps the device hears of, and the effect that the source is told.
+struct Dragged {
+  std::vector<bridge::HostDrag> steps;
+  bridge::HostClip clip;
+  DWORD effect = 0;
+};
+Dragged drag_over(bool taken, bool gives_up) {
+  constexpr DWORD kAllowed = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+  Dragged out;
+  IDropTarget* target = backend::make_drop_target([&](bridge::HostDrag step, POINT at, bridge::HostClip clip) {
+    CHECK(step == bridge::HostDrag::kLeave || (at.x == 30 && at.y == 40));
+    if (step == bridge::HostDrag::kEnter) out.clip = std::move(clip);
+    out.steps.push_back(step);
+    return taken;
+  });
+  IDataObject* data = nullptr;
+  CHECK(SUCCEEDED(OleGetClipboard(&data)));
+  out.effect = kAllowed;
+  CHECK(target->DragEnter(data, MK_LBUTTON, {30, 40}, &out.effect) == S_OK);
+  out.effect = kAllowed;
+  CHECK(target->DragOver(MK_LBUTTON, {30, 40}, &out.effect) == S_OK);
+  if (gives_up || out.effect == DROPEFFECT_NONE) {  // OLE drops nothing where nothing is taken
+    target->DragLeave();
+  } else {
+    out.effect = kAllowed;
+    CHECK(target->Drop(data, 0, {30, 40}, &out.effect) == S_OK);
+  }
+  data->Release();
+  CHECK_EQ(target->Release(), 0u);
+  return out;
+}
+
+void check_drags(HWND owner) {
+  using Step = bridge::HostDrag;
+  CHECK(SUCCEEDED(OleInitialize(nullptr)));
+  CHECK(backend::accept_drops(owner, [](bridge::HostDrag, POINT, bridge::HostClip) { return false; }));
+  backend::stop_drops(owner);
+  CHECK(backend::write_windows_clipboard(owner, {u"glissé\nlà", u"<i>glissé</i>", false}) != 0);
+  Dragged d = drag_over(true, false);
+  CHECK_EQ(d.effect, DWORD(DROPEFFECT_COPY));  // never moved: the source keeps it
+  CHECK(d.steps == (std::vector<Step>{Step::kEnter, Step::kMove, Step::kDrop}));
+  CHECK(d.clip.text == u"glissé\nlà" && d.clip.html == u"<i>glissé</i>" && d.clip.files.empty());
+  // Over the bands around the image, and when the user gives up.
+  d = drag_over(false, false);
+  CHECK(d.effect == DROPEFFECT_NONE && d.steps == (std::vector<Step>{Step::kEnter, Step::kMove, Step::kLeave}));
+  d = drag_over(true, true);
+  CHECK(d.steps == (std::vector<Step>{Step::kEnter, Step::kMove, Step::kLeave}));
+  // What the device cannot read is not told to it.
+  CHECK(OpenClipboard(owner) && EmptyClipboard());
+  put_text(RegisterClipboardFormatW(L"AnyAndroidTest"), "données");
+  CloseClipboard();
+  d = drag_over(true, false);
+  CHECK(d.effect == DROPEFFECT_NONE && d.steps.empty());
+  OleUninitialize();
+}
+
 void check_clipboard() {
   const HWND owner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
   CHECK(owner != nullptr);
@@ -174,6 +233,7 @@ void check_clipboard() {
   CHECK(read.has_value() && read->text.empty() && read->files.empty());
   check_pictures(owner);
   check_files(owner);
+  check_drags(owner);
   // Emptied by an application.
   backend::write_windows_clipboard(owner, clip);
   CHECK(backend::write_windows_clipboard(owner, {}) != 0);

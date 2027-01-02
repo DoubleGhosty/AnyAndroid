@@ -20,13 +20,14 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The files and the pictures that the user copies on the PC (bridge.h, HostClip), as content URIs that an application
- * may read while it was given them. The provider is that of the shell, by which a PC reaches a device (`adb`): a
+ * What the user copies or drags on the PC (bridge.h, HostClip) as a clip: a text, or files and pictures as content URIs
+ * that an application may read while it was given them. The provider is that of the shell, by which a PC reaches a device (`adb`): a
  * URI permission never comes from the system itself. It is not exported, and where a file is on the PC stays unknown.
  */
 final class HostFiles extends ContentProvider {
   static final String AUTHORITY = "com.android.shell.host";
   static final int UID = 2000;  // Process.SHELL_UID
+  private static final int FILES = 3;  // where the files start in java_clip's array
 
   private static final ProviderInfo INFO = new ProviderInfo();
 
@@ -41,16 +42,18 @@ final class HostFiles extends ContentProvider {
   }
 
   private static ContentProviderHolder holder;
-  /** What the clip has, by the last part of its URI. */
+  /** What the PC's clip and its last drag have, by the last part of their URI. */
   private static final Map<String, Entry> entries = new ConcurrentHashMap<>();
 
   private static final class Entry {
     final int id;  // nativeOpen's
+    final boolean dragged;
     final String name, type;
     final long size;
 
-    Entry(int id, String name, long size, String type) {
+    Entry(int id, boolean dragged, String name, long size, String type) {
       this.id = id;
+      this.dragged = dragged;
       this.name = name;
       this.size = size;
       this.type = type;
@@ -77,16 +80,24 @@ final class HostFiles extends ContentProvider {
     return holder;
   }
 
-  /** The clip of the files that `host` has from `from` on: number, name, size, and MIME type or "" (host_clipboard.cpp). */
-  static ClipData clip(String label, String[] host, int from) {
-    entries.clear();
+  /**
+   * The clip that host_clipboard.cpp describes (java_clip): a text with its HTML or null, or else files, four strings each
+   * from the third on (number, name, size, MIME type or ""); null without any of them. `dragged`: that of a drag.
+   */
+  static ClipData clip(String label, String[] host, boolean dragged) {
+    entries.values().removeIf(e -> e.dragged == dragged);
+    if (!host[0].isEmpty()) {
+      return host[1] == null ? new ClipData(label, new String[] {"text/plain"}, new ClipData.Item(host[0]))
+          : new ClipData(label, new String[] {"text/html"}, new ClipData.Item(host[0], host[1]));
+    }
+    if (host.length == FILES) return null;
     Set<String> types = new LinkedHashSet<>();
-    ClipData.Item[] items = new ClipData.Item[(host.length - from) / 4];
+    ClipData.Item[] items = new ClipData.Item[(host.length - FILES) / 4];
     for (int i = 0; i < items.length; i++) {
-      int at = from + 4 * i;
+      int at = FILES + 4 * i;
       String type = host[at + 3].isEmpty() ? typeOf(host[at + 1]) : host[at + 3];
       String key = java.util.UUID.randomUUID().toString();
-      entries.put(key, new Entry(Integer.parseInt(host[at]), host[at + 1], Long.parseLong(host[at + 2]), type));
+      entries.put(key, new Entry(Integer.parseInt(host[at]), dragged, host[at + 1], Long.parseLong(host[at + 2]), type));
       types.add(type);
       items[i] = new ClipData.Item(Uri.parse("content://" + AUTHORITY + "/" + key));
     }

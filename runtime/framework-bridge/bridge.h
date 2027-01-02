@@ -237,6 +237,10 @@ struct HostClipboard {
 void set_host_clipboard(HostClipboard clipboard);
 // Another program changed the clipboard, or the window got the keyboard back.
 void host_clipboard_changed();
+// What the user drags from another program of the PC over the screen: a drag of Android's, which its windows may take (the
+// clip as it enters). kLeave: it left the screen, or the user gave up.
+enum class HostDrag : int32_t { kEnter = 0, kMove = 1, kDrop = 2, kLeave = 3 };
+void host_drag(HostDrag step, float x, float y, HostClip clip = {});
 
 // --- Input from the host (J8 of ADR-006) --------------------------------------
 //

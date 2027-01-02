@@ -33,10 +33,11 @@
 // pointers, injection permissions, the policy's key interception (global
 // keys, fallback keys of unhandled keys), key repeats synthesized by the
 // dispatcher (the host sends its own), resampling of batched moves (a batch
-// is consumed whole), ANR timeouts, drag and drop, pointer capture and touch
+// is consumed whole), ANR timeouts, pointer capture and touch
 // mode events.
 #include "framework-bridge/input_dispatcher.h"
 
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -160,6 +161,10 @@ struct Dispatcher {
   int32_t mouse_buttons = 0;
   bool mouse_inside = false;  // it hovers
   int64_t mouse_down_time = 0;
+  Entry touch_last, mouse_last;  // the last event of each gesture
+  // DragState: the gesture that moves what an application drags goes to the window manager, no longer to a window.
+  enum class Drag { kNone, kTouch, kMouse } drag = Drag::kNone;
+  int32_t drag_pointer = 0;
   float pinch_separation = 0;  // between the two fingers of a pinch; 0 without one
   std::map<std::pair<int32_t, int32_t>, int64_t> key_down_times;  // by keyboard and key code
   std::vector<Entry> early_calls;  // before there was a runtime to make them
@@ -733,6 +738,34 @@ void hover_locked(Dispatcher& d, const Entry& e, uint64_t window, std::vector<Po
   }
 }
 
+// InputDispatcher::addDragEventLocked, and the drag window's DragInputEventReceiver: where the dragging finger (or the
+// mouse) goes, and how the gesture ends, for DragDrop, which finds the window under it.
+std::function<void(Runtime&)> drag_locked(Dispatcher& d, const Entry& e, std::vector<InputFinished>& reports) {
+  InputFinished seen;
+  seen.handled = true;
+  seen.window = "drag";
+  seen.event = e.info;
+  reports.push_back(std::move(seen));
+  float x = e.info.x, y = e.info.y;
+  int32_t index = 0;
+  for (size_t i = 0; i < e.info.fingers.size(); i++) {
+    if (e.info.fingers[i].id != d.drag_pointer) continue;
+    x = e.info.fingers[i].x, y = e.info.fingers[i].y;
+    index = int32_t(i);
+  }
+  int32_t action = e.info.action & 0xFF;  // MotionEvent.ACTION_MASK
+  if (action == kMotionActionPointerUp && (e.info.action >> 8) == index) action = kMotionActionUp;
+  if (action == kMotionActionUp || action == kMotionActionCancel) {
+    d.drag = Dispatcher::Drag::kNone;
+  } else if (action != kMotionActionMove) {
+    return {};
+  }
+  return [action, x, y, meta = e.info.meta_state](Runtime& rt) {
+    rt.call_static("Laa/host/services/DragDrop;", "onMotion", "(IFFI)V",
+                   {uint32_t(action), std::bit_cast<uint32_t>(x), std::bit_cast<uint32_t>(y), uint32_t(meta)});
+  };
+}
+
 // The mouse (InputDispatcher::DispatcherTouchState::findTouchedWindowTargets): the window under it while it hovers, that
 // of its ACTION_DOWN while a button is held.
 void dispatch_mouse_locked(Dispatcher& d, const Entry& e, std::vector<Post>& posts,
@@ -759,6 +792,7 @@ void dispatch_mouse_locked(Dispatcher& d, const Entry& e, std::vector<Post>& pos
     reports.push_back(dropped(e.info, 0, {}, action == kMotionActionDown ? "aucune fenêtre touchée" : "pas de geste en cours"));
     return;
   }
+  d.mouse_last = e;
   const uint64_t target = d.mouse_target;
   if (action == kMotionActionUp || action == kMotionActionCancel) d.mouse_target = 0;
   publish_event_locked(d, e, target, action, posts, reports);
@@ -797,6 +831,7 @@ void dispatch_motion_locked(Dispatcher& d, const Entry& e, std::vector<Post>& po
     reports.push_back(dropped(e.info, 0, {}, "pas de geste en cours"));
     return;
   }
+  d.touch_last = e;
   uint64_t target = d.touch_target;
   if (action == kMotionActionUp || action == kMotionActionCancel) d.touch_target = 0;
   publish_event_locked(d, e, target, action, posts, reports);
@@ -876,7 +911,11 @@ void run_dispatcher() {
         }
         break;
       case Entry::Kind::kMotion:
-        dispatch_motion_locked(d, e, posts, reports);
+        if (d.drag != Dispatcher::Drag::kNone && e.info.type == (d.drag == Dispatcher::Drag::kMouse ? Type::kMouse : Type::kTouch)) {
+          call = drag_locked(d, e, reports);
+        } else {
+          dispatch_motion_locked(d, e, posts, reports);
+        }
         break;
       case Entry::Kind::kCall:
         if (d.runtime) {
@@ -1269,6 +1308,40 @@ void register_input_windows(rt::NativeRegistry& r) {
            notify_input(d);
            return 0;
          }, S::kPartial, "fenêtres d'entrée sans occultation ni découpage des gestes");
+  // InputManagerService.startDragAndDrop (transferTouchGesture): the gesture of the window's one finger, or of the mouse,
+  // is cancelled for it and goes to DragDrop.onMotion. False when the window has no such gesture.
+  r.bind(iw, "nativeStartDrag", "(Landroid/view/InputChannel;)Z", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    const uint64_t connection = input_channel_connection(rt, a.h(0));
+    Dispatcher& d = dispatcher();
+    std::vector<Post> posts;
+    std::vector<InputFinished> reports;
+    Sends sends;
+    {
+      std::lock_guard<std::mutex> guard(d.lock);
+      if (connection == 0 || d.drag != Dispatcher::Drag::kNone) return rt::ret_bool(false);
+      const bool touch = d.touch_target == connection && d.touch_last.info.fingers.size() <= 1;
+      if (!touch && d.mouse_target != connection) return rt::ret_bool(false);
+      Entry last = touch ? d.touch_last : d.mouse_last;
+      last.info.action_button = 0;
+      last.event_time = clock::monotonic_nanos();
+      d.drag = touch ? Dispatcher::Drag::kTouch : Dispatcher::Drag::kMouse;
+      d.drag_pointer = last.info.fingers.empty() ? 0 : last.info.fingers[0].id;
+      (touch ? d.touch_target : d.mouse_target) = 0;
+      publish_event_locked(d, last, connection, kMotionActionCancel, posts, reports);
+      if (auto c = connection_locked(d, connection)) flush_remote_locked(*c, sends);
+    }
+    send_all(sends);
+    post_reads(rt, posts);
+    notify_input(d);
+    emit(reports);
+    return rt::ret_bool(true);
+  });
+  r.bind(iw, "nativeStopDrag", "()V", [](Runtime&, NativeArgs&) -> uint64_t {
+    Dispatcher& d = dispatcher();
+    std::lock_guard<std::mutex> guard(d.lock);
+    d.drag = Dispatcher::Drag::kNone;
+    return 0;
+  });
   // InputManagerService.removeInputChannel: the window is gone; what its
   // connection holds is dropped.
   r.bind(iw, "nativeRemoveInputChannel", "(Landroid/view/InputChannel;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {

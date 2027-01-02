@@ -120,10 +120,7 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
   /** Another number after each change of the PC's clipboard; 0 without one. */
   private static native int nativeHostSequence();
 
-  /**
-   * Its text ("" without one), its HTML or null, "" when it is a secret or null, then the files it has when it has no
-   * text, four strings each (HostFiles.clip); null while a program keeps it.
-   */
+  /** As HostFiles.clip reads it (the third string is null unless it is a secret); null while a program keeps it. */
   private static native String[] nativeReadHostClip();
 
   /** The clipboard's number after this change, 0 when the PC refused it. */
@@ -148,13 +145,7 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
     String[] host = nativeReadHostClip();
     if (host == null) return;
     hostSequence = sequence;
-    ClipData clip = null;
-    if (!host[0].isEmpty()) {
-      clip = host[1] == null ? new ClipData("host clipboard", new String[] {"text/plain"}, new ClipData.Item(host[0]))
-          : new ClipData("host clipboard", new String[] {"text/html"}, new ClipData.Item(host[0], host[1]));
-    } else if (host.length > 3) {
-      clip = HostFiles.clip("host clipboard", host, 3);
-    }
+    ClipData clip = HostFiles.clip("host clipboard", host, false);
     if (clip != null) {
       PersistableBundle extras = new PersistableBundle();
       extras.putBoolean("com.android.systemui.SUPPRESS_CLIPBOARD_OVERLAY", true);
@@ -162,7 +153,7 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
       clip.getDescription().setExtras(extras);
     }
     // The system may not give a URI permission, the owner of the files does.
-    setPrimaryClipLocked(clip, host.length > 3 ? HostFiles.UID : SYSTEM_UID, null);
+    setPrimaryClipLocked(clip, clip != null && clip.getItemAt(0).getUri() != null ? HostFiles.UID : SYSTEM_UID, null);
   }
 
   /** EmulatorClipboardMonitor.accept: the text of the first item, "" without one; here, a picture too. */

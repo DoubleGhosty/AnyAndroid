@@ -150,6 +150,21 @@ final class UriGrants {
         write.clear();
       }
     }
+
+    /** removeUriPermission: what the owner gives of this URI. */
+    void removeUriPermission(Uri uri, int modeFlags) {
+      GrantUri grantUri = GrantUri.resolve(0, uri, modeFlags);
+      synchronized (granted) {
+        if ((modeFlags & READ) != 0) read.removeIf(p -> p.uri.equals(grantUri) && forget(p, p.readOwners));
+        if ((modeFlags & WRITE) != 0) write.removeIf(p -> p.uri.equals(grantUri) && forget(p, p.writeOwners));
+      }
+    }
+
+    private boolean forget(Permission p, Set<Owner> owners) {
+      owners.remove(this);
+      forgetIfUnused(p);
+      return true;
+    }
   }
 
   /** UriPermission: what a package may do with a URI, and by whom it holds it. */

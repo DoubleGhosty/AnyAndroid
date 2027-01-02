@@ -1,0 +1,30 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+glisser : départ 1 : true
+glisser : le geste est retiré à la vue
+glisser : STARTED, text/plain, source 0x1002, état local n° 1
+glisser : ENTERED, état local n° 1
+glisser : LOCATION, état local n° 1
+glisser : DROP en 540,362, « objet 1 », état local n° 1
+glisser : ENDED, pris true, état local n° 1
+glisser : départ 2 : true
+glisser : le geste est retiré à la vue
+glisser : STARTED, text/plain, source 0x2002, état local n° 2
+glisser : ENDED, pris false, état local n° 2
+glisser : départ 3 : true
+glisser : le geste est retiré à la vue
+glisser : STARTED, text/plain, source 0x2002, état local n° 3
+glisser : le champ contient « objet 3 »
+glisser : ENDED, pris true, état local n° 3
+glisser : STARTED, text/plain, source 0x2002, état local null
+glisser : le champ contient « objet 3pain, fromage
+ »
+glisser : ENDED, pris true, état local null
+glisser : STARTED, image/png, source 0x2002, état local null
+glisser : ENDED, pris false, état local null

@@ -12,6 +12,7 @@ public interface WindowManager {
     public int gravity;
     public float dimAmount;
     public IBinder token;
+    public String packageName;
     public final Rect surfaceInsets = null;
 
     public final int copyFrom(LayoutParams o) {

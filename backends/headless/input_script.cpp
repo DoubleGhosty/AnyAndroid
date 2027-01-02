@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -24,6 +25,7 @@ constexpr uint64_t kMaxFrames = 1'000'000;
 constexpr uint64_t kMaxSleepMs = 3'600'000;
 constexpr uint64_t kSwipeMs = 300;       // InputShellCommand.sendSwipe
 constexpr double kSwipeEventHz = 120;  // SWIPE_EVENT_HZ_DEFAULT
+constexpr uint64_t kDragPressMs = 1000;  // more than ViewConfiguration.getLongPressTimeout
 // What `quit` waits, at most, for the events sent to be finished.
 constexpr int64_t kQuitIdleTimeoutMs = 10'000;
 
@@ -113,8 +115,8 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     out.x = *x;
     out.y = *y;
     out.count = *n;
-  } else if (command == "swipe") {
-    if (!expect_args(4) && !expect_args(5)) return "attendu « swipe X1 Y1 X2 Y2 [MS] »";
+  } else if (command == "swipe" || command == "drag") {
+    if (!expect_args(4) && !expect_args(5)) return "attendu « " + std::string(command) + " X1 Y1 X2 Y2 [MS] »";
     float at[4] = {};
     for (size_t i = 0; i < 4; i++) {
       auto v = parse_coordinate(w[i + 1]);
@@ -126,7 +128,7 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     }
     auto n = expect_args(5) ? parse_count(w[5], kMaxSleepMs) : std::optional<uint64_t>(kSwipeMs);
     if (!n) return "durée invalide : " + std::string(w[5]);
-    out.kind = InputStep::Kind::kSwipe;
+    out.kind = command == "drag" ? InputStep::Kind::kDrag : InputStep::Kind::kSwipe;
     out.x = at[0], out.y = at[1], out.to_x = at[2], out.to_y = at[3];
     out.count = *n;
   } else if (command == "pinch" || command == "mouse" || command == "wheel" || command == "zoom") {
@@ -230,6 +232,19 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     }
     out.kind = command == "copy" ? InputStep::Kind::kCopy : InputStep::Kind::kText;
     out.text = text::utf8_to_utf16(rest.substr(1));
+  } else if (command == "drop-file") {
+    if (w.size() < 4) return "attendu « drop-file X Y FICHIER »";
+    auto x = parse_coordinate(w[1]), y = parse_coordinate(w[2]);
+    if (!x || !y) return "coordonnées invalides";
+    const std::string_view file = step.substr(size_t(w[3].data() - step.data()));
+    bridge::HostClipFile dropped;
+    dropped.path = std::filesystem::path(std::u8string(file.begin(), file.end()));
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(dropped.path, ec)) return "fichier illisible : " + std::string(file);
+    dropped.name = dropped.path.filename().u16string();
+    out.kind = InputStep::Kind::kDropFile;
+    out.x = *x, out.y = *y;
+    out.files.push_back(std::move(dropped));
   } else if (command == "wait-copy") {
     if (!expect_args(1)) return "attendu « wait-copy MS »";
     auto n = parse_count(w[1], kMaxSleepMs);
@@ -281,18 +296,19 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     out.kind = InputStep::Kind::kQuit;
   } else {
     return "étape inconnue « " + std::string(command) +
-           " » (attendu after-frames, tap, press, swipe, key, keys, keyboard, copy, copy-file, copy-image, wait-copy, text, pinch, mouse, mouse-leave, wheel, zoom, sleep, settle, wait-pixel, rotate ou quit)";
+           " » (attendu after-frames, tap, press, swipe, drag, key, keys, keyboard, copy, copy-file, copy-image, drop-file, wait-copy, text, pinch, mouse, mouse-leave, wheel, zoom, sleep, settle, wait-pixel, rotate ou quit)";
   }
   return {};
 }
 
 // InputShellCommand.sendSwipe: at most 120 moves a second, each where the finger is by then.
-void send_swipe(const InputStep& s) {
+void send_swipe(const InputStep& s, uint64_t press_ms) {
   using Clock = std::chrono::steady_clock;
   using Millis = std::chrono::duration<double, std::milli>;
-  const Clock::time_point down = Clock::now();
   const double duration = double(s.count);
   bridge::inject_touch(bridge::TouchAction::kDown, s.x, s.y);
+  std::this_thread::sleep_for(std::chrono::milliseconds(press_ms));
+  const Clock::time_point down = Clock::now();
   for (int moves = 1;; moves++) {
     const double next = moves * 1000.0 / kSwipeEventHz;
     if (std::max(next, Millis(Clock::now() - down).count()) >= duration) break;
@@ -438,7 +454,10 @@ void run_input_script(const std::vector<InputStep>& steps, const InputScriptHook
         bridge::inject_touch(bridge::TouchAction::kUp, s.x, s.y);
         break;
       case InputStep::Kind::kSwipe:
-        send_swipe(s);
+        send_swipe(s, 0);
+        break;
+      case InputStep::Kind::kDrag:
+        send_swipe(s, kDragPressMs);
         break;
       case InputStep::Kind::kPinch:
         send_pinch(s);
@@ -477,6 +496,11 @@ void run_input_script(const std::vector<InputStep>& steps, const InputScriptHook
         bridge::host_clipboard_changed();
         break;
       }
+      case InputStep::Kind::kDropFile:
+        bridge::host_drag(bridge::HostDrag::kEnter, s.x, s.y, {{}, {}, false, s.files});
+        bridge::host_drag(bridge::HostDrag::kMove, s.x, s.y);
+        bridge::host_drag(bridge::HostDrag::kDrop, s.x, s.y);
+        break;
       case InputStep::Kind::kWaitCopy: {
         ScriptClipboard& c = script_clipboard();
         std::unique_lock<std::mutex> guard(c.lock);

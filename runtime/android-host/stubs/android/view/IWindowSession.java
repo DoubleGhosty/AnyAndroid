@@ -24,6 +24,18 @@ public interface IWindowSession {
 
   void remove(IBinder clientToken);
 
+  IBinder performDrag(IWindow window, int flags, SurfaceControl surface, int touchSource, int touchDeviceId,
+      int touchPointerId, int metaState, float touchX, float touchY, float thumbCenterX, float thumbCenterY,
+      android.content.ClipData data);
+
+  void reportDropResult(IWindow window, boolean consumed);
+
+  void cancelDragAndDrop(IBinder dragToken, boolean skipAnimation);
+
+  void dragRecipientEntered(IWindow window);
+
+  void dragRecipientExited(IWindow window);
+
   void updateRequestedVisibleTypes(IWindow window, int requestedVisibleTypes,
       android.view.inputmethod.ImeTracker.Token imeStatsToken);
 

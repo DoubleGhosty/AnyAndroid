@@ -1,5 +1,6 @@
 // The PC's clipboard and the device's are one (bridge.h, HostClipboard): what ClipboardService asks the host.
 // Nothing is read before an application that may read the clipboard asks for it.
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -38,11 +39,15 @@ std::optional<HostClipboard> host_clipboard() {
   return slot();
 }
 
-// The files of the PC's clip that the device has, by the number HostFiles knows them by: where they are on the PC is
-// told to no application.
+// The files of the PC that the device has, by the number HostFiles knows them by: those of the clipboard, and those of
+// the last drag. Where they are on the PC is told to no application.
+struct GivenFile {
+  bool dragged = false;
+  std::shared_ptr<const HostClipFile> file;
+};
 std::mutex given_files_lock;
-std::map<int32_t, std::shared_ptr<const HostClipFile>>& given_files() {
-  static auto* files = new std::map<int32_t, std::shared_ptr<const HostClipFile>>;  // never destroyed
+std::map<int32_t, GivenFile>& given_files() {
+  static auto* files = new std::map<int32_t, GivenFile>;  // never destroyed
   return *files;
 }
 
@@ -53,18 +58,18 @@ uint64_t size_of(const HostClipFile& f) {
   return ec ? 0 : size;
 }
 
-// The files as four strings each: number, name, size, and MIME type or "".
-std::vector<std::u16string> give_files(std::vector<HostClipFile> files) {
+// The files as four strings each: number, name, size, and MIME type or "". They take the place of those before them.
+std::vector<std::u16string> give_files(std::vector<HostClipFile> files, bool dragged) {
   static int32_t last = 0;
   std::vector<std::u16string> out;
   std::lock_guard<std::mutex> guard(given_files_lock);
-  given_files().clear();
+  std::erase_if(given_files(), [dragged](const auto& f) { return f.second.dragged == dragged; });
   for (HostClipFile& f : files) {
     const int32_t id = ++last;
     for (const std::string& s : {std::to_string(id), text::utf16_to_utf8(f.name), std::to_string(size_of(f)), f.type}) {
       out.push_back(text::utf8_to_utf16(s));
     }
-    given_files()[id] = std::make_shared<const HostClipFile>(std::move(f));
+    given_files()[id] = {dragged, std::make_shared<const HostClipFile>(std::move(f))};
   }
   return out;
 }
@@ -76,6 +81,23 @@ std::shared_ptr<vfs::OpenFile> open_given_file(const HostClipFile& f) {
   memory->write(0, f.bytes);
   memory->set_prot_mask(1);  // PROT_READ
   return memory;
+}
+
+// The clip as HostFiles.clip reads it: its text, its HTML or null, "" when it is a secret or null, then its files.
+Handle java_clip(Runtime& rt, HostClip clip, bool dragged) {
+  std::vector<std::u16string> files;
+  rt.run_blocking([&] { files = give_files(std::move(clip.files), dragged); });
+  const Handle out = rt.new_array("[Ljava/lang/String;", 3 + files.size());
+  rt::GlobalRef keep(rt, out);
+  const auto put = [&](size_t i, const std::u16string& s) {
+    const Handle h = rt.new_string(s);
+    std::memcpy(rt.array(out, "String[]").data.data() + i * 4, &h, 4);
+  };
+  put(0, clip.text);
+  if (!clip.html.empty()) put(1, clip.html);
+  if (clip.sensitive) put(2, {});
+  for (size_t i = 0; i < files.size(); ++i) put(3 + i, files[i]);
+  return out;
 }
 
 }  // namespace
@@ -91,6 +113,14 @@ void host_clipboard_changed() {
   });
 }
 
+void host_drag(HostDrag step, float x, float y, HostClip clip) {
+  run_on_dispatcher([step, x, y, clip = std::make_shared<HostClip>(std::move(clip))](Runtime& rt) {
+    rt::GlobalRef dragged(rt, step == HostDrag::kEnter ? java_clip(rt, std::move(*clip), true) : kNull);
+    rt.call_static("Laa/host/services/DragDrop;", "onHostDrag", "(IFF[Ljava/lang/String;)V",
+                   {uint32_t(step), std::bit_cast<uint32_t>(x), std::bit_cast<uint32_t>(y), dragged.get()});
+  });
+}
+
 void register_host_clipboard(rt::NativeRegistry& r) {
   const char* service = "Laa/host/services/ClipboardService;";
   r.bind(service, "nativeHostFocused", "()Z", [](Runtime&, NativeArgs&) -> uint64_t {
@@ -102,26 +132,12 @@ void register_host_clipboard(rt::NativeRegistry& r) {
     const auto host = host_clipboard();
     return rt::ret_int(host ? int32_t(host->sequence()) : 0);
   });
-  // The text, its HTML or null, then "" when it is a secret or null, then its files (give_files); null while another
-  // program keeps the clipboard.
+  // java_clip, null while another program keeps the clipboard.
   r.bind(service, "nativeReadHostClip", "()[Ljava/lang/String;", [](Runtime& rt, NativeArgs&) -> uint64_t {
     const auto host = host_clipboard();
     std::optional<HostClip> clip;
     if (host) rt.run_blocking([&] { clip = host->read(); });  // another program may hold the clipboard a moment
-    if (!clip) return rt::ret_obj(kNull);
-    std::vector<std::u16string> files;
-    rt.run_blocking([&] { files = give_files(std::move(clip->files)); });
-    const Handle out = rt.new_array("[Ljava/lang/String;", 3 + files.size());
-    rt::GlobalRef keep(rt, out);
-    const auto put = [&](size_t i, const std::u16string& s) {
-      const Handle h = rt.new_string(s);
-      std::memcpy(rt.array(out, "String[]").data.data() + i * 4, &h, 4);
-    };
-    put(0, clip->text);
-    if (!clip->html.empty()) put(1, clip->html);
-    if (clip->sensitive) put(2, {});
-    for (size_t i = 0; i < files.size(); ++i) put(3 + i, files[i]);
-    return rt::ret_obj(out);
+    return rt::ret_obj(clip ? java_clip(rt, std::move(*clip), false) : kNull);
   });
   // The clipboard's number after the change, 0 when the host refused it.
   r.bind(service, "nativeWriteHostClip", "(Ljava/lang/String;Ljava/lang/String;Z)I", [](Runtime& rt, NativeArgs& a) -> uint64_t {
@@ -133,7 +149,7 @@ void register_host_clipboard(rt::NativeRegistry& r) {
     clip.sensitive = a.i32(2) != 0;
     uint32_t sequence = 0;
     rt.run_blocking([&] {
-      give_files({});
+      give_files({}, false);
       sequence = host->write(clip);
     });
     return rt::ret_int(int32_t(sequence));
@@ -148,7 +164,7 @@ void register_host_clipboard(rt::NativeRegistry& r) {
     clip.sensitive = a.i32(1) != 0;
     uint32_t sequence = 0;
     rt.run_blocking([&] {
-      give_files({});
+      give_files({}, false);
       sequence = host->write(clip);
     });
     return rt::ret_int(int32_t(sequence));
@@ -160,7 +176,7 @@ void register_host_clipboard(rt::NativeRegistry& r) {
       std::lock_guard<std::mutex> guard(given_files_lock);
       const auto it = given_files().find(a.i32(0));
       if (it == given_files().end()) return rt::ret_int(-1);
-      file = it->second;
+      file = it->second.file;
     }
     std::shared_ptr<vfs::OpenFile> open;
     try {

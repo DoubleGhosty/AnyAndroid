@@ -8,5 +8,7 @@ public interface IWindow extends IInterface {
     public Stub() {}
   }
 
+  void dispatchDragEvent(DragEvent event) throws android.os.RemoteException;
+
   void insetsControlChanged(InsetsState insetsState, InsetsSourceControl.Array activeControls);
 }

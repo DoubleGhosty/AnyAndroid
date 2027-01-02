@@ -10,6 +10,8 @@
 #endif
 #include <windows.h>
 
+#include <objidl.h>
+
 #include "framework-bridge/bridge.h"
 
 namespace aa::backend {
@@ -23,6 +25,8 @@ namespace aa::backend {
 uint32_t windows_clipboard_sequence();
 // nullopt: another program keeps the clipboard.
 std::optional<bridge::HostClip> read_windows_clipboard(HWND owner);
+// What another program lets the user drag (IDropTarget), read in the same way.
+bridge::HostClip read_data_object(IDataObject* data);
 // An empty clip empties the clipboard. The sequence after the write, 0 when the clipboard is busy or the picture unreadable.
 uint32_t write_windows_clipboard(HWND owner, const bridge::HostClip& clip);
 

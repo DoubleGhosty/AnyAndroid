@@ -26,6 +26,8 @@ namespace aa::backend {
 //                    with this step has a PC's clipboard of its own (share_script_clipboard), never that of Windows
 //   copy-file FILE   it copies this file, as Explorer does (up to the next ';' or line break)
 //   copy-image FILE  it copies the picture that this PNG file holds
+//   drop-file X Y FILE
+//                    the user drags this file there from another program of the PC, and drops it
 //   wait-copy MS     wait until an application has copied something to the PC since the script's last copy, at most MS
 //                    milliseconds (then the script fails)
 //   text <chars>     typed text (UTF-8, up to the next ';' or line break)
@@ -34,6 +36,8 @@ namespace aa::backend {
 //   swipe X1 Y1 X2 Y2 [MS]
 //                    a finger moved in a straight line in MS milliseconds (300 without it), as
 //                    the shell's `input swipe`
+//   drag X1 Y1 X2 Y2 [MS]
+//                    the same after a long press of a second, as the shell's `input draganddrop`
 //   pinch X Y FROM TO [MS]
 //                    two fingers around (X, Y), on the same line, FROM then TO pixels apart after MS milliseconds
 //                    (300 without it)
@@ -57,18 +61,18 @@ namespace aa::backend {
 //   quit             wait for the events sent to be finished, flush the
 //                    standard streams and end the process (code 0)
 struct InputStep {
-  enum class Kind { kAfterFrames, kTap, kPress, kSwipe, kKey, kKeys, kKeyboard, kCopy, kWaitCopy, kText, kPinch, kMouse, kMouseLeave, kWheel, kZoom, kSleep, kSettle, kWaitPixel, kRotate, kQuit };
+  enum class Kind { kAfterFrames, kTap, kPress, kSwipe, kDrag, kKey, kKeys, kKeyboard, kCopy, kWaitCopy, kDropFile, kText, kPinch, kMouse, kMouseLeave, kWheel, kZoom, kSleep, kSettle, kWaitPixel, kRotate, kQuit };
   Kind kind = Kind::kQuit;
-  uint64_t count = 0;    // after-frames: frames; press, swipe, pinch, keys, sleep, settle, wait-pixel, wait-copy: milliseconds; rotate: Surface.ROTATION_*
-  float x = 0, y = 0;    // tap, press, swipe, pinch, mouse, wheel, zoom, wait-pixel
-  float to_x = 0, to_y = 0;  // swipe; pinch: the distances between the fingers; wheel: horizontal, vertical; zoom: scale
+  uint64_t count = 0;    // after-frames: frames; press, swipe, drag, pinch, keys, sleep, settle, wait-pixel, wait-copy: milliseconds; rotate: Surface.ROTATION_*
+  float x = 0, y = 0;    // tap, press, swipe, drag, pinch, mouse, wheel, zoom, drop-file, wait-pixel
+  float to_x = 0, to_y = 0;  // swipe, drag; pinch: the distances between the fingers; wheel: horizontal, vertical; zoom: scale
   int32_t buttons = 0;       // mouse: MotionEvent.BUTTON_* held
   uint32_t rgb = 0;      // wait-pixel: 0xRRGGBB
   int32_t key_code = 0;  // key, keys
   std::vector<int32_t> modifiers;  // keys: their key codes
   std::u16string text;   // text, copy
   std::string layout;    // keyboard: the file's contents
-  std::vector<bridge::HostClipFile> files;  // copy-file, copy-image
+  std::vector<bridge::HostClipFile> files;  // copy-file, copy-image, drop-file
   bool operator==(const InputStep&) const = default;
 };
 

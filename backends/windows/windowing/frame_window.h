@@ -47,6 +47,7 @@ class FrameWindow {
     std::function<void(const KeyStroke& key, int32_t meta_state)> key;
     std::function<void(std::u16string text)> text;
     std::function<void(const std::string& overlay)> layout;
+    std::function<void(bridge::HostDrag step, float x, float y, bridge::HostClip clip)> drag;  // from another program
   };
 
   // A window for a display of display_width x display_height pixels, sized to
@@ -93,6 +94,8 @@ class FrameWindow {
   void handle_character(wchar_t c);
   void release_keys();
   void tell_clipboard();
+  // drop_target.h: false over the bands around the image, where the drag is out of the display.
+  bool handle_drag(bridge::HostDrag step, POINT at, bridge::HostClip clip);
   void read_layout(HKL layout);
   FrameInput input();
 
@@ -116,6 +119,7 @@ class FrameWindow {
   Fingers fingers_;
   int32_t mouse_buttons_ = 0;  // held, MotionEvent.BUTTON_*
   bool hovering_ = false, pinching_ = false;
+  float drag_x_ = 0, drag_y_ = 0;
   POINT pinch_at_{};
   std::atomic<int32_t> pointer_icon_{1000};  // PointerIcon.TYPE_ARROW
   PcKeyboard keyboard_;
