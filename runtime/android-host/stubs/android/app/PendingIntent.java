@@ -10,6 +10,15 @@ public final class PendingIntent {
     throw new RuntimeException("stub");
   }
 
+  public static PendingIntent getActivityAsUser(android.content.Context context, int requestCode, Intent intent, int flags,
+      android.os.Bundle options, android.os.UserHandle user) {
+    throw new RuntimeException("stub");
+  }
+
+  public android.content.IntentSender getIntentSender() {
+    throw new RuntimeException("stub");
+  }
+
   public static boolean isNewMutableDisallowedImplicitPendingIntent(int flags, Intent intent, boolean isActivityResultType) {
     throw new RuntimeException("stub");
   }

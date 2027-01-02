@@ -21,6 +21,8 @@ public final class Bundle {
 
   public void putBundle(String key, Bundle value) {}
 
+  public void putBinder(String key, IBinder value) {}
+
   public void putSerializable(String key, java.io.Serializable value) {}
 
   public java.io.Serializable getSerializable(String key) {

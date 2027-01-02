@@ -1,5 +1,6 @@
 package aa.host.services;
 
+import aa.host.HostPrinters;
 import aa.host.HostVoices;
 import java.io.File;
 import java.util.ArrayList;
@@ -32,6 +33,8 @@ final class HostApps {
   private static final App[] ALL = {
       new App("com.anyandroid.tts", 19990, "SpeechEngine", "android.speech.tts.engine.CHECK_TTS_DATA",
           "android.intent.action.TTS_SERVICE", () -> HostVoices.list().length > 0),
+      new App("com.anyandroid.print", 19991, "Printers", "", "android.printservice.PrintService",
+          () -> HostPrinters.list().length > 0),
   };
 
   private HostApps() {}

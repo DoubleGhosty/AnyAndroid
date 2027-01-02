@@ -147,6 +147,9 @@ public final class SystemServer {
     // them in every process before it becomes an application's.
     ServiceManager.addService(aa.host.services.KeystoreService.NAME, new aa.host.services.KeystoreService());
     ServiceManager.addService(aa.host.services.GateKeeperService.NAME, new aa.host.services.GateKeeperService());
+    if (aa.host.services.SystemFeatures.has("android.software.print")) {
+      ServiceManager.addService("print", new aa.host.services.PrintManagerService(packages, activity));
+    }
     ServiceManager.addService("app_search", new aa.host.services.AppSearchService(packages));
     Reflect.callStatic(Reflect.type("android.security.keystore2.AndroidKeyStoreProvider"), "install");
   }

@@ -5,6 +5,11 @@ import java.util.List;
 import java.util.Set;
 
 public abstract class TextToSpeechService extends Service {
+  @Override
+  public android.os.IBinder onBind(android.content.Intent intent) {
+    throw new RuntimeException("stub");
+  }
+
   public TextToSpeechService() {}
 
   protected abstract int onIsLanguageAvailable(String lang, String country, String variant);

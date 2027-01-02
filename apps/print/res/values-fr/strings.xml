@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">Imprimantes de Windows</string>
+  <string name="printer_gone">L\'imprimante ne répond plus</string>
+  <string name="print_failed">Windows n\'a pas pu imprimer ce document</string>
+</resources>

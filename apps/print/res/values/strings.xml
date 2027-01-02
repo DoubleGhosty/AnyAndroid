@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">Windows printers</string>
+  <string name="printer_gone">The printer no longer answers</string>
+  <string name="print_failed">Windows could not print this document</string>
+</resources>

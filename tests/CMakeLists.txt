@@ -1200,6 +1200,35 @@ if(AA_LIBCORE_DIR)
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.SpeechProbe)
       set_tests_properties(e2e-process-speech e2e-process-speech-hidden PROPERTIES
         ENVIRONMENT "AA_HOST_VOICES=fr-FR:Essai en-US:Test@20000")
+      # G5: to print, by the image's own dialog (PrintSpooler, whose renderer is a third process) and the print service of the host
+      # (apps/print) on simulated printers. A document of two pages that the application wants lying, in grey, on both sides.
+      # The dialog opens on "Save as PDF", which has neither grey nor two sides, then the printer chosen in its list is asked
+      # what it can do. After a restart it is the one the dialog opens on, and the application has what it wants. Cancelled: the
+      # application hears of it. The colours waited for: the first page, the list down to "All printers", the button "Print".
+      set(to_print exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX})
+      set(printing ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --probe aa.host.PrintProbe)
+      set(printed "page 1 : #FFFFFF au coin, #0000FF en haut, #0000FF en bas.*page 2 : #FFFFFF au coin, #009900 en haut, #009900 en bas")
+      aa_e2e(process-print CODE 0 REJECT "plantage : "
+        MATCH "imprimante Bureau : ${printed}.*« Essai », 2 page.s., A4 couché, 1119 x 776 points, couleur, 1 exemplaire.*impression : terminé"
+        ARGS ${to_print} --input "after-frames 1\nwait-pixel 540 700 #0000FF 240000\ntap 350 75\nwait-pixel 540 480 #F1F0F6 120000\nsleep 1000\ntap 280 75\nwait-pixel 745 1837 #F1F0F6 60000\nsleep 1000\nwait-pixel 922 1800 #4C5E8B 60000\ntap 922 1837\nsleep 240000\nquit"
+             ${printing})
+      aa_e2e(process-print-again CODE 0 REJECT "plantage : " DATA_OF process-print
+        MATCH "imprimante Bureau : ${printed}.*« Essai », 2 page.s., A4 couché, 1119 x 776 points, gris, recto verso, 1 exemplaire.*impression : terminé"
+        ARGS ${to_print} --input "after-frames 1\nwait-pixel 540 700 #121212 240000\nwait-pixel 922 1800 #4C5E8B 60000\nsleep 1000\ntap 922 1837\nsleep 240000\nquit"
+             ${printing})
+      aa_e2e(process-print-cancelled CODE 0 MATCH "impression : fin.*impression : annulé" REJECT "plantage : |imprimante "
+        ARGS ${to_print} --input "after-frames 1\nwait-pixel 540 700 #0000FF 240000\nsleep 1000\ntap 424 1837\nsleep 240000\nquit"
+             ${printing})
+      set_tests_properties(e2e-process-print PROPERTIES FIXTURES_SETUP printed-once)
+      set_tests_properties(e2e-process-print-again PROPERTIES FIXTURES_REQUIRED printed-once)
+      set_tests_properties(e2e-process-print e2e-process-print-again e2e-process-print-cancelled PROPERTIES
+        ENVIRONMENT "AA_HOST_PRINTERS=Bureau Couloir:gray")
+      # "Save as PDF" on a PC without printers: the dialog, then the image's file picker (DocumentsUI, on the Downloads of
+      # DownloadProvider), which makes the file. The colours: the list ("Add printer"), the button, "New folder" of the picker.
+      aa_e2e(process-print-pdf CODE 0 MATCH "impression : terminé" REJECT "plantage : "
+        ARGS ${to_print} --input "after-frames 1\nwait-pixel 540 700 #0000FF 240000\ntap 350 75\nwait-pixel 197 184 #30323A 60000\nsleep 1000\ntap 280 75\nsleep 1500\nwait-pixel 922 1800 #4C5E8B 60000\ntap 860 1837\nwait-pixel 890 82 #5D5F68 240000\nsleep 2000\ntap 927 1857\nsleep 240000\nquit"
+             ${printing})
+      set_tests_properties(e2e-process-print-pdf PROPERTIES FIXTURES_SETUP printed-pdf)
       # No vibrator: none is announced, to vibrate has no effect; refused, as on a phone, without the permission VIBRATE.
       aa_e2e(process-vibrator CODE 0 GOLDEN process-vibrator.txt UNORDERED "(cycle : |activité au|tâche passée)"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
@@ -2420,6 +2449,13 @@ quit"
              --input "after-frames 1\nwait-pixel 73 63 #5D5F68 240000\nsettle 4000\ntap 73 63\nwait-pixel 80 1150 #5D5F68 60000\nsleep 1500\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/DocumentsUI.apk aa.host.ProcessLauncher com.android.documentsui)
       set_tests_properties(e2e-process-documentsui PROPERTIES FIXTURES_REQUIRED gsi-apps RUN_SERIAL TRUE)
+      # What process-print-pdf saved, read through ExternalStorageProvider, the device restarted. PrintSpooler writes the size of the
+      # paper in whole points (841.68 is 841).
+      aa_e2e(process-print-pdf-read CODE 0 DATA_OF process-print-pdf REJECT "plantage : "
+        MATCH "enregistré : 2 pages.*enregistré : page 1, 841 x 595, #FF0000FF.*enregistré : page 2, 841 x 595, #FF009900"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${CMAKE_CURRENT_BINARY_DIR}/gsi/DocumentsUI.apk aa.host.ProcessLauncher com.android.documentsui --probe aa.host.SavedPdfProbe)
+      set_tests_properties(e2e-process-print-pdf-read PROPERTIES FIXTURES_REQUIRED "gsi-apps;printed-pdf")
       add_test(NAME e2e-gsi-Settings COMMAND ${CLI} image cat ${AA_SYSTEM_IMAGE}
                /system/system_ext/priv-app/Settings/Settings.apk --output ${CMAKE_CURRENT_BINARY_DIR}/gsi/Settings.apk)
       set_tests_properties(e2e-gsi-Settings PROPERTIES FIXTURES_SETUP gsi-apps)

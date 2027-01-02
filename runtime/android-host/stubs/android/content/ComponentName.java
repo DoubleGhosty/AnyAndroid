@@ -3,6 +3,10 @@ package android.content;
 public final class ComponentName {
   public ComponentName(String pkg, String cls) {}
 
+  public static ComponentName unflattenFromString(String str) {
+    throw new RuntimeException("stub");
+  }
+
   public String getPackageName() {
     return null;
   }

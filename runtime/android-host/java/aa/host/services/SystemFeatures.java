@@ -40,6 +40,8 @@ public final class SystemFeatures {
       if (sensor != null) names.add("android.hardware.sensor." + sensor);
     }
     if (aa.host.webkit.WebViewHost.available()) names.add("android.software.webview");
+    // The dialog is an application of its own, in a process of its own.
+    if (aa.host.Processes.enabled() && new java.io.File("/system/app/PrintSpooler").isDirectory()) names.add("android.software.print");
     return Collections.unmodifiableList(names);
   }
 
