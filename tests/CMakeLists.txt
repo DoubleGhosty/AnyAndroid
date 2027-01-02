@@ -1729,6 +1729,33 @@ if(AA_LIBCORE_DIR)
                ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativevideo)
         set_tests_properties(e2e-process-${apk} PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]")
       endforeach()
+      # ASurfaceControl and SurfaceControl.Transaction.setBuffer (samples/native-surface): a window made of layers, each with
+      # its place, the part of its picture, its turn, its color and its order; the callbacks of their transactions. In a child
+      # process, whose pictures the first one composes, and in the process that composes them.
+      set(surface_runs native-surface native-surface-single-process)
+      if(AA_ARM64)
+        list(APPEND surface_runs native-surface-arm64)
+      endif()
+      foreach(run ${surface_runs})
+        string(REPLACE "-single-process" "" apk ${run})
+        set(processes)
+        if(NOT run STREQUAL apk)
+          set(processes --single-process)
+        endif()
+        aa_e2e(process-${run} CODE 0 MATCH "activité au premier plan"
+          ERROR_MATCH "I/native-surface: transaction appliquée : 13 couches, la nôtre 1 fois, heure 1, tampon prêt -1.*transaction affichée : 13 couches, la nôtre 1 fois, heure 1, tampon prêt -1.*descripteurs : -1, -1.*première image : 1 appliquée, 1 affichée, 0 tampon rendu.*tampon 1 rendu, descripteur -1.*images suivantes : 4 affichées, 4 tampons rendus, dans l'ordre 1, autre fil 1.*tampon 9 rendu, descripteur -1.*couches retirées : 5 tampons rendus.*SurfaceControl de Java : même pointeur 1.*tampon de Java rendu : true"
+          FRAME 1080x1920 "180,240,#FF0000" "340,240,#00FF00" "180,320,#0000FF" "340,320,#FFFF00" "96,240,#FFFFFF" "424,240,#FFFFFF"
+                "510,240,#00FF00" "810,320,#FFFF00" "824,240,#FFFFFF"
+                "140,580,#0000FF" "220,580,#FF0000" "220,740,#00FF00" "140,740,#FFFF00"
+                "580,540,#FF0000" "680,540,#FFFFFF" "580,600,#FFFFFF"
+                "300,1150,#0000FF" "190,1090,#8080FF" "504,1150,#FFFFFF"
+                "610,1010,#FF00FF" "720,1120,#FF00FF" "800,1200,#00FF00" "940,1040,#FF0000"
+                "140,1540,#FFFFFF" "340,1540,#FFFFFF"
+                "680,1440,#00FF00" "840,1440,#FF0000" "680,1490,#FFFFFF" "180,1780,#00FFFF" "340,1780,#FF00FF"
+          ARGS exec ${processes} --input "after-frames 1\nsleep 3000\nquit" --bootclasspath ${AA_LIBCORE_DIR}
+               --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/${apk}.apk aa.host.ProcessLauncher com.anyandroid.samples.nativesurface)
+      endforeach()
       # J8 (input scripts: steps on separate lines, ';' being CMake's list
       # separator): two taps on the button reach View.onClick through the input
       # dispatcher; the label reads "Clics : 2" (the "2": ink on its base at

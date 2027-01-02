@@ -87,6 +87,9 @@ function(aa_native_library name)
   set(empty ${CMAKE_CURRENT_SOURCE_DIR}/native-lib/jni/empty.c)
   set(flags --target=${AA_ABI_${N_ABI}}-linux-android26 -fPIC -O2 -nostdlib -shared -fuse-ld=lld
       -Wl,-z,max-page-size=16384 -fstack-protector-strong -fno-emulated-tls)
+  if(N_ABI STREQUAL "arm64-v8a")  # the atomic operations in place: theirs are in the NDK's compiler-rt
+    list(APPEND flags -mno-outline-atomics)
+  endif()
   set(stubs)
   foreach(lib ${N_LIBS})
     set(stub ${dir}/${name}-system/lib${lib}.so)
@@ -177,6 +180,10 @@ aa_sample(native-system DEPENDS ${system_so} EXTRA_ARGS --asset ${system_so}=lib
 set(proc_native SOURCE native-proc/jni/nativeproc.c LIBS c log)
 aa_native_library(libnativeproc OUT proc_so ABI x86_64 ${proc_native})
 aa_sample(native-proc DEPENDS ${proc_so} EXTRA_ARGS --asset ${proc_so}=lib/x86_64/libnativeproc.so)
+# native-surface: a window made of layers, by ASurfaceControl and by SurfaceControl.
+set(surface_native SOURCE native-surface/jni/nativesurface.c LIBS c log android nativewindow EGL GLESv2)
+aa_native_library(libnativesurface OUT surface_so ABI x86_64 ${surface_native})
+aa_sample(native-surface DEPENDS ${surface_so} EXTRA_ARGS --asset ${surface_so}=lib/x86_64/libnativesurface.so)
 # native-video: a video in the window of a NativeActivity, by AMediaCodec.
 set(quadrants ${CMAKE_SOURCE_DIR}/tests/e2e/data/media/quadrants-96x64.h264)
 set(video_native SOURCE native-video/jni/nativevideo.c LIBS c log android mediandk)
@@ -220,6 +227,9 @@ if(AA_ARM64)
   aa_native_library(libnativeproc OUT proc_arm_so ABI arm64-v8a ${proc_native})
   aa_sample(native-proc-arm64 DIR native-proc DEPENDS ${proc_arm_so} EXTRA_ARGS
     --asset ${proc_arm_so}=lib/arm64-v8a/libnativeproc.so)
+  aa_native_library(libnativesurface OUT surface_arm_so ABI arm64-v8a ${surface_native})
+  aa_sample(native-surface-arm64 DIR native-surface DEPENDS ${surface_arm_so} EXTRA_ARGS
+    --asset ${surface_arm_so}=lib/arm64-v8a/libnativesurface.so)
   aa_native_library(libnativevideo OUT video_arm_so ABI arm64-v8a ${video_native})
   aa_sample(native-video-arm64 DIR native-video DEPENDS ${video_arm_so} ${quadrants} EXTRA_ARGS
     --asset ${video_arm_so}=lib/arm64-v8a/libnativevideo.so --asset ${quadrants}=assets/clip.h264)
