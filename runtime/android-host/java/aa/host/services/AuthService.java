@@ -74,10 +74,13 @@ public final class AuthService extends IAuthService.Stub {
   }
 
   private void enforce(String permission) {
+    enforce(permission, "Must have " + permission.substring(permission.lastIndexOf('.') + 1) + " permission");
+  }
+
+  private void enforce(String permission, String message) {
     int uid = Binder.getCallingUid();
     if (!holds(permission, uid)) {
-      throw new SecurityException("Must have " + permission.substring(permission.lastIndexOf('.') + 1) + " permission: Neither user "
-          + uid + " nor current process has " + permission + ".");
+      throw new SecurityException(message + ": Neither user " + uid + " nor current process has " + permission + ".");
     }
   }
 
@@ -140,7 +143,7 @@ public final class AuthService extends IAuthService.Stub {
    */
   @Override
   public long[] getAuthenticatorIds(int userId) {
-    if (userId != Binder.getCallingUid() / 100000) enforce(INTERNAL);
+    if (userId != Binder.getCallingUid() / 100000) enforce(INTERNAL, "Must have " + INTERNAL + " permission.");
     return new long[0];
   }
 
