@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">Windows speech recognition</string>
+  <string name="speak">Speak now</string>
+  <string name="wait">One moment…</string>
+  <string name="retry">Try again</string>
+  <string name="error_nothing">Nothing was understood.</string>
+  <string name="error_silence">Nothing was heard.</string>
+  <string name="error_language">There is no recognizer for this language on this PC.</string>
+  <string name="error_audio">The microphone cannot be used.</string>
+  <string name="error_busy">Another app is being listened to.</string>
+  <string name="error_other">The recognizer has failed.</string>
+</resources>

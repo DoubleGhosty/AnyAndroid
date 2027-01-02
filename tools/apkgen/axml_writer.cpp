@@ -9,6 +9,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "apk-inspector/axml.h"
@@ -160,8 +161,12 @@ Attr make_attr(const std::map<std::string, std::string>& ns_by_prefix, const std
   } else if (value == "@null") {
     a.typed = {apk::kResReference, 0};
   } else if (!value.empty() && value[0] == '@') {
-    if (value == "@android:style/Theme.NoDisplay") {  // the one public resource of the platform that an application here uses
-      a.typed = {apk::kResReference, 0x01030055};
+    // The public resources of the platform that applications here use.
+    static constexpr std::pair<std::string_view, uint32_t> kPlatform[] = {
+        {"@android:style/Theme.NoDisplay", 0x01030055}, {"@android:style/Theme.Translucent.NoTitleBar", 0x01030010}};
+    for (const auto& [name, id] : kPlatform) {
+      if (value != name) continue;
+      a.typed = {apk::kResReference, id};
       return a;
     }
     if (!options.resolve) throw std::runtime_error("références de ressources non prises en charge ici : " + value);

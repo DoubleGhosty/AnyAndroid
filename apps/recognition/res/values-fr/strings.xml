@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">Reconnaissance vocale de Windows</string>
+  <string name="speak">Parlez maintenant</string>
+  <string name="wait">Un instant…</string>
+  <string name="retry">Réessayer</string>
+  <string name="error_nothing">Rien n’a été compris.</string>
+  <string name="error_silence">Rien n’a été entendu.</string>
+  <string name="error_language">Ce PC n’a pas de reconnaissance vocale pour cette langue.</string>
+  <string name="error_audio">Le micro ne peut pas être utilisé.</string>
+  <string name="error_busy">Une autre application est déjà écoutée.</string>
+  <string name="error_other">La reconnaissance vocale a échoué.</string>
+</resources>
