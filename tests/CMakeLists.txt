@@ -599,7 +599,8 @@ if(AA_LIBCORE_DIR)
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.ConnectivityProbe)
       set_tests_properties(e2e-process-connectivity PROPERTIES ENVIRONMENT "${aa_test_network}")
       # A job that needs a network waits for one, and stops when it goes (JobNetworkProbe).
-      aa_e2e(process-job-network CODE 0 GOLDEN process-job-network.txt
+      # The job service and the probe each have a thread: which one speaks first is not said.
+      aa_e2e(process-job-network CODE 0 GOLDEN process-job-network.txt UNORDERED "réseau (revenu|perdu), "
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
              ${S}/jobs-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.jobs --probe aa.host.JobNetworkProbe)
       set_tests_properties(e2e-process-job-network PROPERTIES ENVIRONMENT "${aa_test_network}")
