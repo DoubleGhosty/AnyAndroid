@@ -1,12 +1,20 @@
 // Graphics natives of framework.jar (G3): Path's SkPath model, Paint's
 // property store and the style rules of fonts and typefaces (HWUI, minikin).
+#include <atomic>
+#include <bit>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <string>
+#include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "dex-engine/dex_file.h"
@@ -14,9 +22,11 @@
 #include "dex_writer.h"
 #include "font_builder.h"
 #include "framework-bridge/bridge.h"
+#include "framework-bridge/hardware_buffer.h"
 #include "framework-bridge/internal.h"
 #include "framework-bridge/native_memory.h"
 #include "framework-bridge/skia_bridge.h"
+#include "framework-bridge/surface_layers.h"
 #include "smali.h"
 #include "test.h"
 #include "third_party/miniz/miniz.h"
@@ -2268,6 +2278,95 @@ TEST(surface_compositor_walks_the_layer_tree) {
   // Nothing is left of a layer of no size.
   apply([&](int64_t t) { set_matrix(t, window, 0, 0, 0, 0); });
   CHECK(is_blue(0, 1919) && is_blue(377, 1803));
+
+  // A layer that is given buffers (Transaction.setBuffer, ASurfaceTransaction_setBuffer) instead of a window's frames. The
+  // picture: four squares of 8, white, red, green and black.
+  constexpr uint32_t kWhite = 0xFFFFFFFF, kRed = 0xFF0000FF, kGreen = 0xFF00FF00, kBlack = 0xFF000000, kBlue = 0xFFFF0000;
+  auto picture = [&](uint32_t format) {
+    bridge::HardwareBuffer* made = nullptr;
+    CHECK_EQ(bridge::allocate_buffer({16, 16, 1, format, 0x33, 0, 0, 0}, &made), 0);
+    auto held = bridge::hold_buffer(made);
+    bridge::release_buffer(made);
+    std::vector<uint32_t> pixels(256);
+    for (size_t i = 0; i < 256; ++i) pixels[i] = i / 16 < 8 ? (i % 16 < 8 ? kWhite : kRed) : (i % 16 < 8 ? kGreen : kBlack);
+    CHECK(bridge::set_buffer_rgba(*held, pixels.data()));
+    return held;
+  };
+  const int64_t holder = create("holder", 0, 0, 0x40000);
+  auto pictures = bridge::create_buffer_layer("pictures", *bridge::layer_of_handle(holder));
+  std::atomic<int> released{0};
+  auto give = [&](const std::shared_ptr<bridge::HardwareBuffer>& buffer, const std::vector<bridge::LayerOp>& more) {
+    auto t = bridge::new_transaction();
+    auto given = std::make_shared<bridge::LayerBuffer>();
+    given->buffer = buffer;
+    given->released = [&] { ++released; };
+    bridge::add_change(*t, {bridge::kSetBuffer, pictures->id, {}, given});
+    for (auto op : more) op.layer = pictures->id, bridge::add_change(*t, std::move(op));
+    bridge::apply_transaction(rt, *t);
+  };
+  auto bits = [](float f) { return std::bit_cast<uint32_t>(f); };
+  auto shown = [&](std::initializer_list<std::tuple<int, int, uint32_t>> expected) {
+    bool all = true;
+    for (const auto& [x, y, color] : expected) {
+      if (pixel(x, y) == color) continue;
+      std::printf("  %d,%d : %08X au lieu de %08X\n", x, y, pixel(x, y), color);
+      all = false;
+    }
+    return all;
+  };
+  const auto whole = picture(1);
+  const int before = frame_count;
+  give(whole, {{"nativeSetPosition", 0, {bits(300), bits(600)}}, {"nativeSetLayer", 0, {5}}});
+  CHECK_EQ(frame_count, before + 1);  // the buffer and its place at once
+  CHECK(shown({{300, 600, kWhite}, {315, 600, kRed}, {300, 615, kGreen}, {315, 615, kBlack}, {316, 615, kBlue}, {299, 600, kBlue}}));
+  // A part of it, mirrored and turned, over a rectangle; the place above does not count any more.
+  const std::vector<uint32_t> there{100, 600, 260, 680};
+  give(whole, {{"nativeSetDestinationFrame", 0, there}});
+  CHECK(shown({{102, 602, kWhite}, {257, 602, kRed}, {102, 677, kGreen}, {257, 677, kBlack}, {262, 602, kBlue}, {102, 682, kBlue}}));
+  give(whole, {{"setBufferCrop", 0, {8, 0, 16, 16}}});
+  CHECK(shown({{102, 602, kRed}, {257, 602, kRed}, {102, 677, kBlack}, {257, 677, kBlack}}));
+  give(whole, {{"setBufferCrop", 0, {0, 0, 0, 0}}, {"nativeSetBufferTransform", 0, {4}}});  // ROT_90
+  CHECK(shown({{102, 602, kGreen}, {257, 602, kWhite}, {102, 677, kBlack}, {257, 677, kRed}}));
+  give(whole, {{"nativeSetBufferTransform", 0, {5}}});  // FLIP_H, then ROT_90
+  CHECK(shown({{102, 602, kBlack}, {257, 602, kRed}, {102, 677, kGreen}, {257, 677, kWhite}}));
+  give(whole, {{"nativeSetBufferTransform", 0, {7}}});  // ROT_270
+  CHECK(shown({{102, 602, kRed}, {257, 602, kBlack}, {102, 677, kWhite}, {257, 677, kGreen}}));
+  // The crop of a layer, in its space, is also that of those under it; the background fills what is left.
+  const std::vector<uint32_t> nowhere{0, 0, 0, 0};
+  give(whole, {{"nativeSetBufferTransform", 0, {0}}, {"nativeSetDestinationFrame", 0, nowhere}, {"nativeSetWindowCrop", 0, {4, 4, 12, 100}}});
+  CHECK(shown({{303, 604, kBlue}, {304, 603, kBlue}, {304, 604, kWhite}, {311, 604, kRed}, {312, 604, kBlue}, {304, 615, kGreen},
+               {304, 616, kBlue}}));
+  apply([&](int64_t t) { call(rt, sc, "nativeSetWindowCrop", "(JJIIII)V", Args().j(t).j(holder).i(0).i(0).i(310).i(608)); });
+  CHECK(shown({{304, 604, kWhite}, {309, 604, kRed}, {310, 604, kBlue}, {304, 607, kWhite}, {304, 608, kBlue}}));
+  apply([&](int64_t t) {
+    auto& changes = *bridge::transaction_of_handle(t);
+    bridge::add_change(changes, {"setBackgroundColor", bridge::layer_of_handle(holder)->id, {0, bits(1), 0, bits(1)}});
+  });
+  CHECK(shown({{0, 0, kGreen}, {309, 607, kRed}, {303, 604, kGreen}, {309, 300, kGreen}, {310, 300, kBlue}, {300, 608, kBlue}}));
+  // Another format, shown opaque whatever its alpha; then no buffer, then the layer gone.
+  give(picture(4 /* RGB_565 */), {{"nativeSetWindowCrop", 0, nowhere}});
+  CHECK(shown({{300, 600, kWhite}, {309, 600, kRed}, {310, 600, kBlue}}));
+  // The colors of a space of its own are brought to the display's, sRGB: the values from the matrices of the two standards.
+  bridge::HardwareBuffer* wide_colors = nullptr;
+  CHECK_EQ(bridge::allocate_buffer({16, 16, 1, 1, 0x33, 0, 0, 0}, &wide_colors), 0);
+  const auto p3 = bridge::hold_buffer(wide_colors);
+  bridge::release_buffer(wide_colors);
+  CHECK(bridge::set_buffer_rgba(*p3, std::vector<uint32_t>(256, 0xFF6464C8).data()));  // 200, 100, 100
+  auto is_close = [&](uint32_t r, uint32_t g, uint32_t b) {
+    const uint32_t c = pixel(305, 605);
+    return std::abs(int(c & 0xFF) - int(r)) <= 1 && std::abs(int(c >> 8 & 0xFF) - int(g)) <= 1 && std::abs(int(c >> 16 & 0xFF) - int(b)) <= 1;
+  };
+  give(p3, {{"nativeSetDataSpace", 0, {0x08810000}}});  // ADATASPACE_SRGB
+  CHECK(is_close(200, 100, 100));
+  give(p3, {{"nativeSetDataSpace", 0, {0x088A0000}}});  // ADATASPACE_DISPLAY_P3
+  CHECK(is_close(215, 93, 97));
+  auto cleared = bridge::new_transaction();
+  bridge::add_change(*cleared, {bridge::kNoBuffer, pictures->id, {}});
+  bridge::apply_transaction(rt, *cleared);
+  CHECK(shown({{300, 600, kGreen}, {309, 600, kGreen}}));
+  // Each was given back once, in the end: on another thread, with the refresh that follows.
+  for (int left = 2000; released < 10 && left; --left) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  CHECK_EQ(released.load(), 10);
 
   bridge::set_frame_listener(nullptr);
   call(rt, bbq, "nativeDestroy", "(J)V", Args().j(bq3));

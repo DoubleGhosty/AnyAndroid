@@ -152,6 +152,7 @@ add_library(aa_bridge STATIC
   libcore_regex.cpp
   libcore_zip.cpp
   native_families.cpp
+  native_surface_control.cpp
   native_fonts.cpp
   native_image_decoder.cpp
   native_libraries.cpp

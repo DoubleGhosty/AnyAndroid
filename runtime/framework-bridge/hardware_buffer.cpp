@@ -489,20 +489,22 @@ Handle hardware_buffer_object(Runtime& rt, HardwareBuffer* b) {
   return construct(rt, kClass, "(J)V", {uint32_t(uint64_t(handle)), uint32_t(uint64_t(handle) >> 32)});
 }
 
-std::optional<std::vector<uint32_t>> buffer_rgba(HardwareBuffer& b) {
+bool buffer_rgba(HardwareBuffer& b, uint32_t* out) {
   const BufferDescription& d = b.description;
-  std::vector<uint32_t> out(size_t(d.width) * d.height);
   if (b.layout.yuv && d.width <= INT32_MAX && d.height <= INT32_MAX) {
     // android_dataspace: its standard, transfer and range, as the constants of MediaFormat for the values it can have.
     const int32_t space = b.data_space.load();
     const int32_t standard = space >> 16 & 0x3F, transfer = space >> 22 & 0x1F, range = space >> 27 & 0x7;
-    yuv_to_rgba(packed_yuv(b).data(), int32_t(d.width), int32_t(d.height), false, VideoColors{standard, range, transfer}, out.data());
-    return out;
+    yuv_to_rgba(packed_yuv(b).data(), int32_t(d.width), int32_t(d.height), false, VideoColors{standard, range, transfer}, out);
+    return true;
   }
   const SkPixmap from = picture(b);
-  if (!from.addr()) return std::nullopt;
-  const SkImageInfo info = from.info().makeColorType(kRGBA_8888_SkColorType);
-  if (!from.readPixels(SkPixmap(info, out.data(), size_t(d.width) * 4))) return std::nullopt;
+  return from.addr() && from.readPixels(SkPixmap(from.info().makeColorType(kRGBA_8888_SkColorType), out, size_t(d.width) * 4));
+}
+
+std::optional<std::vector<uint32_t>> buffer_rgba(HardwareBuffer& b) {
+  std::vector<uint32_t> out(size_t(b.description.width) * b.description.height);
+  if (!buffer_rgba(b, out.data())) return std::nullopt;
   return out;
 }
 

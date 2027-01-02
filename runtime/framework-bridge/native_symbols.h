@@ -29,6 +29,8 @@ void* family_symbol(std::string_view name);
 // AActivityManager, ADynamicInstrumentationManager, APermissionManager, ASharedMemory_dupFromJava,
 // AStorageManager (native_services.cpp).
 void* service_symbol(std::string_view name);
+// ASurfaceControl, ASurfaceTransaction, ASurfaceTransactionStats (native_surface_control.cpp).
+void* surface_control_symbol(std::string_view name);
 // ASensorManager, ASensorEventQueue, ASensor (native_sensors.cpp).
 void* sensor_symbol(std::string_view name);
 

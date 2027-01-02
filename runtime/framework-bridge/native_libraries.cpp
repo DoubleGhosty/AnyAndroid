@@ -330,7 +330,7 @@ bool with_native_runtime(const std::function<void(rt::Runtime&)>& work) {
 void* platform_symbol(std::string_view name) {
   for (auto* library : {&graphics_symbol, &hardware_buffer_symbol, &surface_texture_symbol, &activity_symbol,
                         &media_symbol, &image_reader_symbol, &camera_symbol, &opensles_symbol, &aaudio_symbol, &font_symbol,
-                        &family_symbol, &service_symbol, &sensor_symbol}) {
+                        &family_symbol, &service_symbol, &sensor_symbol, &surface_control_symbol}) {
     if (void* symbol = library(name)) return symbol;
   }
   return nullptr;

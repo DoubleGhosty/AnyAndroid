@@ -94,6 +94,7 @@ rt::Handle hardware_buffer_object(rt::Runtime& rt, HardwareBuffer* b);
 
 // The pixels of its first layer as RGBA bytes, rows without padding; nothing for a format that is not a picture.
 std::optional<std::vector<uint32_t>> buffer_rgba(HardwareBuffer& b);
+bool buffer_rgba(HardwareBuffer& b, uint32_t* out);  // into `out`, which has room for them
 // The reverse, for the producers of RGBA images. To YUV as BT.601 video, or full range for `full_range`.
 bool set_buffer_rgba(HardwareBuffer& b, const uint32_t* rgba, bool full_range = false);
 
