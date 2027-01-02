@@ -116,6 +116,7 @@ void decide_navigation(int64_t, bool) {}
 void touch(int32_t, int32_t, const std::vector<Finger>&) {}
 void mouse(int32_t, const MouseEvent&) {}
 void insert_text(int32_t, const std::string&) {}
+void compose_text(int32_t, const std::string&, int32_t) {}
 void press_key(int32_t, const std::string&) {}
 bool copy_frame(int32_t, std::vector<uint32_t>&, int32_t&, int32_t&) { return false; }
 std::string get_cookies(const std::string&, int32_t) { return {}; }
@@ -1464,6 +1465,14 @@ void insert_text(int32_t view, const std::string& text) {
   on_view(view, [text](View& v) {
     activity(v);
     devtools(v, "Input.insertText", "{\"text\":" + json_quote(text) + "}");
+  });
+}
+
+void compose_text(int32_t view, const std::string& text, int32_t caret) {
+  on_view(view, [text, at = std::to_string(caret)](View& v) {
+    activity(v);
+    devtools(v, "Input.imeSetComposition",
+             "{\"text\":" + json_quote(text) + ",\"selectionStart\":" + at + ",\"selectionEnd\":" + at + "}");
   });
 }
 

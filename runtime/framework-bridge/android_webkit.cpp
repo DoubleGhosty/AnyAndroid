@@ -181,6 +181,10 @@ void register_android_webkit(rt::NativeRegistry& r) {
     webview::insert_text(a.i32(0), utf8(rt, a.h(1)));
     return 0;
   });
+  r.bind(c, "nativeComposeText", "(ILjava/lang/String;I)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
+    webview::compose_text(a.i32(0), utf8(rt, a.h(1)), a.i32(2));
+    return 0;
+  });
   r.bind(c, "nativePressKey", "(ILjava/lang/String;)V", [](Runtime& rt, NativeArgs& a) -> uint64_t {
     webview::press_key(a.i32(0), utf8(rt, a.h(1)));
     return 0;

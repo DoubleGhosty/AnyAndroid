@@ -11,6 +11,9 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -47,6 +50,7 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
   private static final int ERROR_TIMEOUT = -8;
   private static final int ERROR_REDIRECT_LOOP = -9;
   private static final int ERROR_FAILED_SSL_HANDSHAKE = -11;
+  private static final int TYPE_WEB_EDIT_TEXT = 0x1 | 0xA0;  // InputType.TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_WEB_EDIT_TEXT
 
   final WebView webView;
   private final WebView.PrivateAccess access;
@@ -666,6 +670,39 @@ final class HostWebView implements WebViewProvider, WebViewProvider.ViewDelegate
 
   public boolean onCheckIsTextEditor() {
     return false;
+  }
+
+  /**
+   * What an input method writes goes to the focused element of the page, if it takes text. The page keeps its text and
+   * its caret to itself.
+   */
+  public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+    if (destroyed) return null;
+    outAttrs.inputType = TYPE_WEB_EDIT_TEXT;
+    outAttrs.initialSelStart = outAttrs.initialSelEnd = -1;
+    return new BaseInputConnection(webView, false) {
+      private String composed = "";
+
+      @Override
+      public boolean commitText(CharSequence text, int newCursorPosition) {
+        composed = "";  // in its place
+        if (!destroyed) WebViewHost.nativeInsertText(id, text.toString());
+        return true;
+      }
+
+      @Override
+      public boolean setComposingText(CharSequence text, int newCursorPosition) {
+        composed = text.toString();
+        if (!destroyed) WebViewHost.nativeComposeText(id, composed, newCursorPosition > 0 ? composed.length() : 0);
+        return true;
+      }
+
+      @Override
+      public boolean finishComposingText() {
+        if (!composed.isEmpty()) commitText(composed, 1);
+        return true;
+      }
+    };
   }
 
   public void onAttachedToWindow() {}

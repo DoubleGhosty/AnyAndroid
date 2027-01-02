@@ -99,6 +99,8 @@ struct MouseEvent {
 };
 void mouse(int32_t view, const MouseEvent& event);
 void insert_text(int32_t view, const std::string& text);
+// The text being composed there, in the place of the one before; insert_text ends it. `caret` in UTF-16 units.
+void compose_text(int32_t view, const std::string& text, int32_t caret);
 // A key by its DOM name ("Backspace", "Enter", "Tab", "ArrowLeft"...), down then up.
 void press_key(int32_t view, const std::string& key);
 

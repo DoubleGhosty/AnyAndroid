@@ -192,6 +192,7 @@ public final class WebViewHost {
   static native void nativeMouse(int view, int action, float x, float y, int buttons, int button, int meta,
       float horizontal, float vertical);
   static native void nativeInsertText(int view, String text);
+  static native void nativeComposeText(int view, String text, int caret);
   static native void nativePressKey(int view, String key);
   static native int[] nativeCopyFrame(int view, int[] size);
   static native String nativeGetCookies(String url);

@@ -1,0 +1,25 @@
+WebView : WebView2 159.0.4402.78
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+WebView : WebView2 159.0.4402.78
+processus attaché : org.chromium.webview_shell (un autre processus Windows : true)
+application : android.app.Application
+cycle : WebViewBrowserActivity.onCreate
+cycle : WebViewBrowserActivity.onStart
+cycle : WebViewBrowserActivity.onResume
+activité au premier plan
+WebView : console log : compositionstart  ()
+WebView : console log : compositionupdate に ()
+WebView : console log : input に (に)
+WebView : console log : compositionupdate 日本 (に)
+WebView : console log : input 日本 (日本)
+WebView : console log : compositionupdate 日本 (日本)
+WebView : console log : input 日本 (日本)
+WebView : console log : compositionend 日本 (日本)
+WebView : console log : input é😀 (日本é😀)
+WebView : console log : compositionstart  (日本é😀)
+WebView : console log : compositionupdate x (日本é😀)
+WebView : console log : input x (日本é😀x)
+WebView : console log : compositionupdate  (日本é😀x)
+WebView : console log : input null (日本é😀)
+WebView : console log : compositionend  (日本é😀)
