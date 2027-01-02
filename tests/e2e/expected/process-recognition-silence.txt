@@ -1,0 +1,12 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.recognition (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+processus attaché : com.anyandroid.stt (un autre processus Windows : true)
+application : android.app.Application
+dictée : silence : prêt, erreur SPEECH_TIMEOUT, niveau -2.0, après cinq secondes true
+boucle principale quittée

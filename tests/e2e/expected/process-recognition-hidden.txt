@@ -1,0 +1,16 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.platform (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+dictée : paquet : inconnu
+dictée : disponible : false, sur l'appareil seulement : false
+dictée : réglage : com.anyandroid.stt/.RecognizerService
+processus attaché : com.anyandroid.stt (un autre processus Windows : true)
+application : android.app.Application
+dictée : langues : sur l'appareil [fr-FR, en-US, de-DE], en ligne []
+dictée : sans reconnaissance : erreur INSUFFICIENT_PERMISSIONS
+boucle principale quittée

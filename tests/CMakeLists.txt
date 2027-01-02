@@ -1230,6 +1230,33 @@ if(AA_LIBCORE_DIR)
         ARGS ${to_print} --input "after-frames 1\nwait-pixel 540 700 #0000FF 240000\ntap 350 75\nwait-pixel 197 184 #30323A 60000\nsleep 1000\ntap 280 75\nsleep 1500\nwait-pixel 922 1800 #4C5E8B 60000\ntap 860 1837\nwait-pixel 890 82 #5D5F68 240000\nsleep 2000\ntap 927 1857\nsleep 240000\nquit"
              ${printing})
       set_tests_properties(e2e-process-print-pdf PROPERTIES FIXTURES_SETUP printed-pdf)
+      # G5: speech recognized, by recognizers always made up (AA_HOST_RECOGNIZERS, never the PC's own) that listen to a sine of
+      # 1000 Hz in place of the microphone: the recognizer and its languages, a dictation step by step, a stop, a cancellation,
+      # two at once, each error, a sound the application gives, the activity of ACTION_RECOGNIZE_SPEECH; on a PC without
+      # recognizers; for an application that does not say it looks for them (<queries>); then in silence.
+      foreach(recognition process-recognition process-recognition-none)
+        aa_e2e(${recognition} CODE 0 GOLDEN ${recognition}.txt UNORDERED "(cycle : Main|activité au|tâche passée)"
+          IGNORE "cycle : Recognize"  # the recognizer's own process: at its own moment
+          ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+               ${S}/recognition-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.recognition --probe aa.host.RecognitionProbe)
+      endforeach()
+      aa_e2e(process-recognition-hidden CODE 0 GOLDEN process-recognition-hidden.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.RecognitionProbe)
+      aa_e2e(process-recognition-silence CODE 0 GOLDEN process-recognition-silence.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/recognition-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.recognition --probe "aa.host.RecognitionProbe$Silence")
+      # The screen of ACTION_RECOGNIZE_SPEECH on a sentence that is not understood: tried again, cancelled (the application gets
+      # RESULT_NO_MATCH), then asked for without a title. Its dialog is shown in onCreate, before the activity's own window.
+      aa_e2e(process-recognition-screen CODE 0 MATCH "dictée : écran : code 1, null"
+        FRAME 1080x1920 "540,400,#5F5F62" "540,1010,#EDEDF6" "664,819,#30323A" "627,1120,#EDEDF6" "770,1080,#4B5D8B"
+        ARGS exec --input "after-frames 1\nwait-pixel 770 1080 #4B5D8B 90000\nsettle 300\ntap 855 1091\nwait-pixel 770 1080 #EDEDF6 60000\nwait-pixel 770 1080 #4B5D8B 60000\nsettle 300\ntap 627 1091\nwait-pixel 664 819 #30323A 60000\nwait-pixel 770 1080 #4B5D8B 60000\nsettle 300\nquit"
+             --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/recognition-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.recognition --probe "aa.host.RecognitionProbe$Screen")
+      set_tests_properties(e2e-process-recognition e2e-process-recognition-hidden e2e-process-recognition-screen PROPERTIES
+        ENVIRONMENT "AA_HOST_RECOGNIZERS=fr-FR:bonjour le monde|bonjour tout le monde|bonsoir,en-US:,de-DE:!;AA_HOST_MICROPHONE=tone 1000")
+      set_tests_properties(e2e-process-recognition-silence PROPERTIES
+        ENVIRONMENT "AA_HOST_RECOGNIZERS=fr-FR:bonjour le monde;AA_HOST_MICROPHONE=tone 0")
       # No vibrator: none is announced, to vibrate has no effect; refused, as on a phone, without the permission VIBRATE.
       aa_e2e(process-vibrator CODE 0 GOLDEN process-vibrator.txt UNORDERED "(cycle : |activité au|tâche passée)"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

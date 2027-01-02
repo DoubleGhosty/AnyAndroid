@@ -1,0 +1,42 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.recognition (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+dictée : paquet : système true, uid 19992
+dictée : disponible : true, sur l'appareil seulement : false
+dictée : réglage : com.anyandroid.stt/.RecognizerService
+processus attaché : com.anyandroid.stt (un autre processus Windows : true)
+application : android.app.Application
+dictée : langues : sur l'appareil [fr-FR, en-US, de-DE], en ligne []
+dictée : sans la permission : erreur INSUFFICIENT_PERMISSIONS
+dictée : sans la permission, son donné : erreur INSUFFICIENT_PERMISSIONS
+dictée : avec des résultats partiels : prêt, début, partiel [bonjour], partiel [bonjour le], partiel [bonjour le monde], fin, résultats [bonjour le monde, bonjour tout le monde, bonsoir] [0.9, 0.7, 0.5], niveau 10.0
+dictée : un seul résultat : prêt, début, fin, résultats [bonjour le monde] [0.9], niveau 10.0
+dictée : enregistrements pendant la dictée : 1
+dictée : arrêtée : fin, résultats [bonjour le monde, bonjour tout le monde, bonsoir] [0.9, 0.7, 0.5], niveau 10.0
+dictée : annulée : «  », enregistrements 0
+dictée : une deuxième en même temps : erreur RECOGNIZER_BUSY
+dictée : la première : prêt, début, fin, résultats [bonjour le monde, bonjour tout le monde, bonsoir] [0.9, 0.7, 0.5], niveau 10.0
+dictée : puis la deuxième : prêt, début, fin, résultats [bonjour le monde, bonjour tout le monde, bonsoir] [0.9, 0.7, 0.5], niveau 10.0
+dictée : langue absente : erreur LANGUAGE_NOT_SUPPORTED
+dictée : autre région : erreur LANGUAGE_NOT_SUPPORTED
+dictée : langue en panne : erreur LANGUAGE_UNAVAILABLE
+dictée : rien de compris : prêt, début, fin, erreur NO_MATCH, niveau 10.0
+dictée : son donné, 8 kHz : prêt, début, fin, résultats [bonjour le monde, bonjour tout le monde, bonsoir] [0.9, 0.7, 0.5], niveau 9.32584
+dictée : son donné, silence : prêt, erreur SPEECH_TIMEOUT, niveau -2.0
+dictée : son donné, stéréo : erreur AUDIO
+cycle : MainActivity.onPause
+cycle : RecognizeActivity.onCreate
+cycle : RecognizeActivity.onStart
+cycle : RecognizeActivity.onResume
+activité au premier plan
+cycle : RecognizeActivity.onPause
+dictée : écran : code -1, [bonjour le monde, bonjour tout le monde] [0.9, 0.7]
+cycle : MainActivity.onResume
+activité au premier plan
+boucle principale quittée
+cycle : RecognizeActivity.onStop
