@@ -21,7 +21,7 @@ build=$(cygpath -m "$(realpath "${AA_BUILD:-build}")")
 inputs=$(cygpath -m "${AA_INPUTS:?AA_INPUTS: dossier produit par tools/fetch-android-inputs.sh}")
 data=$(mktemp -d)
 trap 'rm -rf "$data"' EXIT
-AA_HOST_MICROPHONE=none AA_HOST_SENSORS=none AA_HOST_VOICES=none AA_HOST_PRINTERS=none AA_HOST_RECOGNIZERS=none AA_HOST_LOCATION=none AA_HOST_CAMERA="webcam $facing" "$build/apps/cli/anyandroid.exe" exec --window \
+AA_HOST_MICROPHONE=none AA_HOST_SENSORS=none AA_HOST_VOICES=none AA_HOST_PRINTERS=none AA_HOST_RECOGNIZERS=none AA_HOST_HELLO=none AA_HOST_LOCATION=none AA_HOST_CAMERA="webcam $facing" "$build/apps/cli/anyandroid.exe" exec --window \
   --bootclasspath "$inputs/libcore17" --system-image "$inputs/aosp17/system.img" \
   --host-dex "$build/apps/cli/anyandroid-host.dex" --data-dir "$(cygpath -m "$data")" \
   "$build/samples/camera-demo.apk" aa.host.ProcessLauncher com.anyandroid.samples.camera

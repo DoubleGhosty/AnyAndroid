@@ -17,7 +17,7 @@ data=$(mktemp -d)
 trap 'rm -rf "$data"' EXIT
 mkdir -p "$out"
 unset AA_HOST_VOICES AA_HOST_RECOGNIZERS  # Windows' own
-AA_HOST_MICROPHONE=none AA_HOST_LOCATION=none AA_HOST_CAMERA=none AA_HOST_SENSORS=none AA_HOST_PRINTERS=none "$build/apps/cli/anyandroid.exe" exec \
+AA_HOST_MICROPHONE=none AA_HOST_LOCATION=none AA_HOST_CAMERA=none AA_HOST_SENSORS=none AA_HOST_PRINTERS=none AA_HOST_HELLO=none "$build/apps/cli/anyandroid.exe" exec \
   --bootclasspath "$inputs/libcore17" --system-image "$inputs/aosp17/system.img" \
   --host-dex "$build/apps/cli/anyandroid-host.dex" --data-dir "$(cygpath -m "$data")" --audio-summary \
   "$build/samples/recognition-demo.apk" aa.host.ProcessLauncher com.anyandroid.samples.recognition \

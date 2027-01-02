@@ -49,6 +49,7 @@
 #endif
 #include "framework-bridge/audio_flinger.h"
 #include "framework-bridge/bridge.h"
+#include "framework-bridge/host_hello.h"
 #include "headless/headless_backend.h"
 #include "headless/input_script.h"
 #include "image/aosp.h"
@@ -1113,6 +1114,12 @@ int cmd_exec(const Args& a) {
     });
     bridge::set_host_input_method([weak = std::weak_ptr(screen)](const bridge::HostEditor& editor) {
       if (auto window = weak.lock()) window->set_editor(editor);
+    });
+  }
+  if (screen) {
+    bridge::hello::set_owner_window([weak = std::weak_ptr(screen)]() -> void* {
+      auto window = weak.lock();
+      return window ? window->handle() : nullptr;
     });
   }
   if (input_steps && !screen && backend::uses_mouse(*input_steps)) {

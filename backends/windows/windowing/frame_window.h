@@ -61,6 +61,8 @@ class FrameWindow {
 
   // False when the window could not be created (no desktop).
   bool ok() const { return hwnd_ != nullptr; }
+  // Its HWND, for a question Windows asks in front of it (host_hello.h).
+  void* handle() const { return hwnd_; }
   // Shows a frame of width x height pixels (rows packed); the last one stays.
   void present(int32_t width, int32_t height, const uint32_t* rgba);
   // Called on the window's thread when the user closes the window; without
