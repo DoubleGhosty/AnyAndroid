@@ -236,7 +236,8 @@ public final class PackageService extends IPackageManager.Stub {
 
   private boolean uidSees(int uid, PackageParser.Package target) {
     int seen = target.applicationInfo.uid % 100000;
-    if (uid < SystemServer.APP_UID || uid == seen || visibility.hasImplicitAccess(uid, seen)) return true;
+    if (uid < SystemServer.APP_UID || uid == seen || visibility.hasImplicitAccess(uid, seen)
+        || HostApps.queryable(target.packageName)) return true;
     for (PackageParser.Package p : packagesOfUid(uid)) if (visibility.sees(p, target)) return true;
     return false;
   }
@@ -1321,6 +1322,8 @@ public final class PackageService extends IPackageManager.Stub {
    * the application's state and its android:enabled.
    */
   private synchronized boolean isEnabled(android.content.pm.ComponentInfo info, String className, long flags) {
+    // It answers "confirmed" when it finds no PIN of Android's: only Windows Hello may (apps/credential).
+    if (info.packageName.equals("com.android.settings") && className.endsWith(".ConfirmDeviceCredentialActivity")) return false;
     if ((flags & MATCH_DISABLED_COMPONENTS) != 0) return true;
     // First the package, as its state and its manifest have it: a disabled one has no component, whatever their states.
     int applicationState = applicationStates.getOrDefault(info.packageName, STATE_DEFAULT);

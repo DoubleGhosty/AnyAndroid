@@ -1,0 +1,31 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.vault (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+hello : peut-on, f : 12
+hello : peut-on, ff : 12
+hello : peut-on, 8000 : 11
+hello : peut-on, 800f : 11
+hello : peut-on, 80ff : 11
+hello : peut-on, 10000 : 20
+hello : peut-on, 0 : 12
+hello : peut-on, 1 : SecurityException
+hello : peut-on, 7fff : SecurityException
+hello : dernière fois : -1
+hello : dernière fois, biométrie : -1
+hello : textes : Use screen lock, Enter your screen lock to continue, Use screen lock
+hello : appareil sûr : false, écran sûr : false, verrouillé : false, false
+hello : verrouillage d'écran annoncé : false
+hello : empreintes : lecteur false, enregistrées false
+hello : demande : erreur 14
+hello : confirmation : rien
+hello : par Settings : ActivityNotFoundException
+hello : par Settings, nommée : ActivityNotFoundException
+hello : par Settings, nommée : ActivityNotFoundException
+hello : sans code : ActivityNotFoundException
+hello : clé : InvalidAlgorithmParameterException < IllegalStateException
+boucle principale quittée

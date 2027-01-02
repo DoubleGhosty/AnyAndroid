@@ -1,5 +1,6 @@
 package aa.host.services;
 
+import aa.host.HostHello;
 import aa.host.HostPrinters;
 import aa.host.HostRecognizers;
 import aa.host.HostVoices;
@@ -31,6 +32,14 @@ final class HostApps {
     }
   }
 
+  /** In place of the activity of Settings, which every application sees (config_forceQueryablePackages). */
+  private static final String CREDENTIAL = "com.anyandroid.credential";
+
+  /** Seen by every application, whatever its manifest says. */
+  static boolean queryable(String packageName) {
+    return CREDENTIAL.equals(packageName);
+  }
+
   private static final App[] ALL = {
       new App("com.anyandroid.tts", 19990, "SpeechEngine", "android.speech.tts.engine.CHECK_TTS_DATA",
           "android.intent.action.TTS_SERVICE", () -> HostVoices.list().length > 0),
@@ -38,6 +47,7 @@ final class HostApps {
           () -> HostPrinters.list().length > 0),
       new App("com.anyandroid.stt", 19992, "SpeechRecognition", "android.speech.action.RECOGNIZE_SPEECH",
           "android.speech.RecognitionService", () -> HostRecognizers.list().length > 0),
+      new App(CREDENTIAL, 19993, "ScreenLock", "android.app.action.CONFIRM_DEVICE_CREDENTIAL", "", HostHello::exists),
   };
 
   private HostApps() {}

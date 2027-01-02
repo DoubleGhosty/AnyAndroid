@@ -1259,20 +1259,27 @@ if(AA_LIBCORE_DIR)
       set_tests_properties(e2e-process-recognition-silence PROPERTIES
         ENVIRONMENT "AA_HOST_RECOGNIZERS=fr-FR:bonjour le monde;AA_HOST_MICROPHONE=tone 0")
       # G5: BiometricPrompt and the screen lock credential, by answers always made up (AA_HOST_HELLO, never Windows Hello itself):
-      # what the device says it has and each end of a request; a request taken back
-      # by the application, replaced by another, of an application that dies, then goes behind; keys that need the person, for a time or at each use. No success but for an "ok".
+      # what the device says it has and each end of a request; the same where Windows Hello is not set up; a request taken back
+      # by the application, replaced by another, of an application that dies, then goes behind; the activity of KeyguardManager,
+      # which Settings does not answer; keys that need the person, for a time or at each use. No success but for an "ok".
       set(asks exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
                ${S}/hello-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.vault --probe)
       aa_e2e(process-hello CODE 0 GOLDEN process-hello.txt UNORDERED "(cycle : |activité au|tâche passée)"
         ERROR_MATCH "Windows Hello simulé : « Coffre.Un.Sous-titre.Description »" ARGS ${asks} aa.host.HelloProbe)
+      aa_e2e(process-hello-none CODE 0 GOLDEN process-hello-none.txt UNORDERED "(cycle : |activité au|tâche passée)"
+        ARGS ${asks} "aa.host.HelloProbe$None")
       aa_e2e(process-hello-interrupted CODE 0 GOLDEN process-hello-interrupted.txt
         UNORDERED "(cycle : |activité au|tâche passée)" IGNORE "(processus attaché|application) : "  # of the one that dies
         ARGS ${asks} "aa.host.HelloProbe$Interrupted")
+      aa_e2e(process-hello-confirm CODE 0 GOLDEN process-hello-confirm.txt UNORDERED "(cycle : Main|activité au|tâche passée)"
+        IGNORE "cycle : Confirm"  # its own process: at its own moment
+        ERROR_MATCH "« Windows Hello.Ouvrir le coffre.Coffre.Pour voir les notes »" ARGS ${asks} "aa.host.HelloProbe$Confirmation")
       aa_e2e(process-hello-keys CODE 0 GOLDEN process-hello-keys.txt UNORDERED "(cycle : |activité au|tâche passée)"
         ARGS ${asks} "aa.host.HelloProbe$Keys")
       set_tests_properties(e2e-process-hello PROPERTIES ENVIRONMENT "AA_HOST_HELLO=ok,refus,ok,annule,epuise,occupe")
       set_tests_properties(e2e-process-hello-interrupted PROPERTIES
         ENVIRONMENT "AA_HOST_HELLO=ok@60000,ok@60000,ok,ok@60000,ok,ok@60000,ok")
+      set_tests_properties(e2e-process-hello-confirm PROPERTIES ENVIRONMENT "AA_HOST_HELLO=ok,annule,refus,annule")
       set_tests_properties(e2e-process-hello-keys PROPERTIES ENVIRONMENT "AA_HOST_HELLO=ok,refus,ok")
       # G5: to share, by the image's own sheet (IntentResolver). A text; an application installed while the sheet is open comes into
       # its list, is chosen and given the text; then a picture of a provider that is not exported, which the sheet shows and the

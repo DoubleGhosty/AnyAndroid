@@ -757,7 +757,8 @@ struct HostApp {
 };
 const HostApp kHostApps[] = {{"SpeechEngine", "anyandroid-speech.apk"},
                              {"Printers", "anyandroid-print.apk"},
-                             {"SpeechRecognition", "anyandroid-recognition.apk"}};
+                             {"SpeechRecognition", "anyandroid-recognition.apk"},
+                             {"ScreenLock", "anyandroid-credential.apk"}};
 // Empty when this build has not made it.
 fs::path host_app_file(const Args& a, const HostApp& app) {
   const fs::path dex = host_dex_file(a), apk = dex.parent_path() / app.file;
