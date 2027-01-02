@@ -1598,7 +1598,7 @@ if(AA_LIBCORE_DIR)
       # through its PendingIntent, sees the new package and starts it: basic-activity runs in its
       # own process, its APK read from the shared /data/app.
       aa_e2e(process-install CODE 0
-        MATCH "installation : statut 0 \\(INSTALL_SUCCEEDED\\), paquet com.anyandroid.samples.basic.*installation : com.anyandroid.samples.basic version 1.0, uid [0-9]+, système false, /data/app/com.anyandroid.samples.basic-1/base.apk.*installation : lancement trouvé.*processus attaché : com.anyandroid.samples.basic \\(un autre processus Windows : true\\).*cycle : MainActivity.onResume\nactivité au premier plan"
+        MATCH "installation : statut 0 \\(INSTALL_SUCCEEDED\\), paquet com.anyandroid.samples.basic.*installation : com.anyandroid.samples.basic version 1.0, uid [0-9]+, système false, /data/app/com.anyandroid.samples.basic-1/base.apk.*installation : faite pour Android 34.*installation : lancement trouvé.*processus attaché : com.anyandroid.samples.basic \\(un autre processus Windows : true\\).*cycle : MainActivity.onResume\nactivité au premier plan"
         ERROR_MATCH "I/PackageManager: \\[AnyAndroid\\] installé : com.anyandroid.samples.basic \\(uid [0-9]+\\).*I/ActivityManager: Start proc com.anyandroid.samples.basic"
         ARGS exec --push ${S}/basic-activity.apk=/sdcard/install-me.apk
              --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

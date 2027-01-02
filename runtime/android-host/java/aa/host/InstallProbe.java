@@ -178,6 +178,7 @@ public final class InstallProbe {
     System.out.println("installation : " + pkg + " version " + info.getClass().getField("versionName").get(info) + ", uid "
         + ai.getClass().getField("uid").get(ai) + ", système " + ((flags & 1) != 0) + ", "
         + ai.getClass().getField("sourceDir").get(ai));
+    System.out.println("installation : faite pour Android " + Reflect.call(pm, "getTargetSdkVersion", pkg));
     String[] splits = (String[]) info.getClass().getField("splitNames").get(info);
     java.util.List<File> more = apks("/sdcard/install-more");
     if (splits != null || !more.isEmpty()) {

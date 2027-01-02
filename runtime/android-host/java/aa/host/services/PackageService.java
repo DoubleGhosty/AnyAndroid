@@ -2154,7 +2154,8 @@ public final class PackageService extends IPackageManager.Stub {
 
   @Override
   public int getTargetSdkVersion(String packageName) {
-    return ours(packageName) ? pkg().applicationInfo.targetSdkVersion : -1;
+    PackageParser.Package p = anyPackage(packageName);
+    return p == null ? -1 : p.applicationInfo.targetSdkVersion;
   }
 
   @Override
