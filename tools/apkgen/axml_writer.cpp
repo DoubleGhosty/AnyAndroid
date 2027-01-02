@@ -132,6 +132,8 @@ Attr make_attr(const std::map<std::string, std::string>& ns_by_prefix, const std
   a.value = value;
   bool android = a.ns_uri == apk::kAndroidNs;
   if (android) a.res_id = apk::android_attr_id(a.name);
+  // Written without its number, the framework would not find it: it reads the attributes by number.
+  if (android && a.res_id == 0) throw std::runtime_error("attribut android: inconnu d'apkgen : " + a.name);
   if (!android) {
     // aapt also resolves references of attributes without namespace
     // (<include layout="@layout/x"/>).

@@ -36,6 +36,10 @@ constexpr AttrId kAndroidAttrs[] = {
     {"isAlwaysSyncable", 0x01010333}, {"allowParallelSyncs", 0x01010332}, {"settingsActivity", 0x01010225},
     {"customTokens", 0x0101033b}, {"launchMode", 0x0101001d},   {"noHistory", 0x0101022d}, {"screenOrientation", 0x0101001e}, {"configChanges", 0x0101001f}, {"taskAffinity", 0x01010012},
     {"foregroundServiceType", 0x01010599}, {"excludeFromRecents", 0x01010017}, {"supportsRtl", 0x010103af},
+    {"grantUriPermissions", 0x0101001b}, {"priority", 0x0101001c}, {"isSplitRequired", 0x01010591},
+    {"mimeType", 0x01010026},    {"scheme", 0x01010027},         {"host", 0x01010028},
+    {"port", 0x01010029},        {"path", 0x0101002a},           {"pathPrefix", 0x0101002b},
+    {"pathPattern", 0x0101002c}, {"autoVerify", 0x010104ee},
 };
 
 }  // namespace
