@@ -215,6 +215,11 @@ public final class UserService extends IUserManager.Stub {
     return false;
   }
 
+  /** isSameProfileGroup: each user with itself; no other exists. */
+  public boolean isSameProfileGroup(int userId, int otherUserId) {
+    return userId == otherUserId;
+  }
+
   /** getProfileParent: user 0 is not a profile, it has no parent. */
   public android.content.pm.UserInfo getProfileParent(int userId) {
     return null;
