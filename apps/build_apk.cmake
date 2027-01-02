@@ -1,4 +1,4 @@
-# javac, D8 then apkgen; see CMakeLists.txt. HOST: the classes that runtime/android-host/build_host_dex.cmake left, only
+# javac, D8 then apkgen; see host_app.cmake. HOST: the classes that runtime/android-host/build_host_dex.cmake left, only
 # compiled against.
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}/classes" "${WORK}/dex")

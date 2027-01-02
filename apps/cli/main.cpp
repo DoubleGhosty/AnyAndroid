@@ -747,11 +747,17 @@ std::shared_ptr<const image::ApexCache> apex_cache(const Args& a) {
 
 fs::path host_dex_file(const Args& a);
 
-// The speech engine (apps/speech), a system application that is not in the image: where the device has it (PackageService
-// knows it there), and its file beside the host's DEX, which not every build makes (empty then).
-constexpr char kSpeechEngineDir[] = "/vendor/app/SpeechEngine", kSpeechEngineFile[] = "SpeechEngine.apk";
-fs::path speech_engine(const Args& a) {
-  const fs::path dex = host_dex_file(a), apk = dex.parent_path() / "anyandroid-speech.apk";
+// The system applications that come with the host instead of the image (apps/, HostApps.java), each in the directory of the
+// device that has its name, /vendor/app/<name>/<name>.apk, and in a file beside the host's DEX.
+struct HostApp {
+  std::string name, file;
+  std::string directory() const { return "/vendor/app/" + name; }
+  std::string apk() const { return directory() + "/" + name + ".apk"; }
+};
+const HostApp kHostApps[] = {{"SpeechEngine", "anyandroid-speech.apk"}};
+// Empty when this build has not made it.
+fs::path host_app_file(const Args& a, const HostApp& app) {
+  const fs::path dex = host_dex_file(a), apk = dex.parent_path() / app.file;
   return !dex.empty() && fs::exists(apk) ? apk : fs::path();
 }
 
@@ -759,7 +765,9 @@ fs::path speech_engine(const Args& a) {
 // application of --system-image, ADR-012) or "data:/data/app/..." (an application installed at
 // run time, in the shared /data/app of --data-dir). Throws.
 std::vector<uint8_t> read_app_file(const Args& a, const std::string& file) {
-  if (file == "image:" + std::string(kSpeechEngineDir) + "/" + kSpeechEngineFile) return read_file(speech_engine(a), 64u << 20);
+  for (const HostApp& app : kHostApps) {
+    if (file == "image:" + app.apk()) return read_file(host_app_file(a, app), 64u << 20);
+  }
   if (text::starts_with(file, "image:")) {
     if (!a.has("--system-image")) throw std::runtime_error("image: demande --system-image");
     image::OpenedImage img = image::open_image(path_from_utf8(a.get("--system-image")));
@@ -1211,8 +1219,9 @@ int cmd_exec(const Args& a) {
         v = vfs::make_android_vfs(lo);
         log::info("vfs", "données de l'application : " + path_utf8(lo.data_root));
       }
-      if (const fs::path engine = speech_engine(a); !engine.empty()) {
-        v->mount(kSpeechEngineDir, vfs::host_files_mount({{kSpeechEngineFile, engine}}));
+      for (const HostApp& own : kHostApps) {
+        const fs::path apk = host_app_file(a, own);
+        if (!apk.empty()) v->mount(own.directory(), vfs::host_files_mount({{own.name + ".apk", apk}}));
       }
       // --push <host file>=<device path>: a file put on the device before the start, as
       // `adb push` (a document for the application to open, in /sdcard).

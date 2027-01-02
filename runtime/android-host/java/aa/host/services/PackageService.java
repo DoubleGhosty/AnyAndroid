@@ -194,7 +194,7 @@ public final class PackageService extends IPackageManager.Stub {
     if (systemIndex == null) {
       String[] lines = nativeSystemPackages();
       List<String> installed = new ArrayList<>(readInstalled());
-      if (hasSpeechEngine(lines)) installed.add(SPEECH_ENGINE_LINE);  // the last: no uid changes with it
+      for (HostApps.App app : HostApps.present(lines)) installed.add(app.line);  // the last: no uid changes with them
       systemIndex = new String[lines.length + installed.size()][];
       for (int i = 0; i < lines.length; i++) systemIndex[i] = lines[i].split("\t", -1);
       for (int i = 0; i < installed.size(); i++) systemIndex[lines.length + i] = installed.get(i).split("\t", -1);
@@ -202,30 +202,18 @@ public final class PackageService extends IPackageManager.Stub {
     return systemIndex;
   }
 
-  // --- The speech engine (apps/speech) -------------------------------------------------------------
+  // --- Who sees whom -------------------------------------------------------------------------------
 
-  /** Its package, its uid, which depends neither on the image nor on the applications installed, and its APK (the CLI's mount). */
-  private static final String SPEECH_ENGINE = "com.anyandroid.tts";
-  private static final int SPEECH_ENGINE_UID = 19990;
-  private static final String SPEECH_ENGINE_APK = "/vendor/app/SpeechEngine/SpeechEngine.apk";
-  private static final String SPEECH_ENGINE_LINE = SPEECH_ENGINE + "\t" + SPEECH_ENGINE_APK
-      + "\t\tandroid.speech.tts.engine.CHECK_TTS_DATA\tandroid.intent.action.TTS_SERVICE\t";
-
-  /** With a voice on the PC when the device starts, and a process for it; none without, as on a phone without an engine. */
-  private static boolean hasSpeechEngine(String[] image) {
-    for (String line : image) if (line.startsWith(SPEECH_ENGINE + "\t")) return false;
-    return aa.host.Processes.enabled() && new File(SPEECH_ENGINE_APK).isFile() && aa.host.HostVoices.list().length > 0;
-  }
-
-  private boolean isSpeechEngine(int i) {
-    return systemIndex()[i][1].equals(SPEECH_ENGINE_APK);
+  /** Of the index's package `i`: null for those of the image and those installed. */
+  private HostApps.App hostApp(int i) {
+    return HostApps.of(systemIndex()[i][1]);
   }
 
   private final PackageVisibility visibility = new PackageVisibility(this::isProtectedBroadcast);
 
   /**
-   * AppsFilter.shouldFilterApplication: whether the caller does not see that package. Only asked of the speech engine and, in an
-   * implicit queryIntentServices, of the applications installed at run time; the other packages are seen by all.
+   * AppsFilter.shouldFilterApplication: whether the caller does not see that package. Only asked of the host's applications and,
+   * in an implicit queryIntentServices, of those installed at run time; the other packages are seen by all.
    */
   private boolean isHidden(PackageParser.Package target) {
     int caller = android.os.Binder.getCallingUid() % 100000;
@@ -235,7 +223,7 @@ public final class PackageService extends IPackageManager.Stub {
   }
 
   private boolean isHidden(String packageName) {
-    if (!SPEECH_ENGINE.equals(packageName) || ours(packageName)) return false;
+    if (HostApps.of(packageName) == null || ours(packageName)) return false;
     PackageParser.Package p = systemPackage(packageName);
     return p != null && isHidden(p);
   }
@@ -606,7 +594,8 @@ public final class PackageService extends IPackageManager.Stub {
 
   /** The uid of the index's package `i`: that of its shared user, whose first package gives it, or its own. */
   private int uidAt(int i) {
-    if (isSpeechEngine(i)) return SPEECH_ENGINE_UID;
+    HostApps.App app = hostApp(i);
+    if (app != null) return app.uid;
     String shared = sharedUserAt(i);
     if (shared == null) return FIRST_SYSTEM_PACKAGE_UID + i;
     int known = sharedUid(shared);
@@ -709,7 +698,8 @@ public final class PackageService extends IPackageManager.Stub {
 
   /** The index's package that gives its uid, or -1. */
   private int indexOfUid(int appId) {
-    int i = appId == SPEECH_ENGINE_UID ? systemIndexOf(SPEECH_ENGINE) : appId - FIRST_SYSTEM_PACKAGE_UID;
+    HostApps.App app = HostApps.ofUid(appId);
+    int i = app != null ? systemIndexOf(app.name) : appId - FIRST_SYSTEM_PACKAGE_UID;
     return i < systemIndex().length ? i : -1;
   }
 
@@ -1343,8 +1333,8 @@ public final class PackageService extends IPackageManager.Stub {
 
   /**
    * queryIntentServices: the service of an explicit intent, else those of the package the intent names, or of the
-   * application, then the exported ones of the applications installed at run time and of the speech engine, which the
-   * caller sees. Not done: those of the image's packages for an intent without a package.
+   * application, then the exported ones of the applications installed at run time and of the host's, which the caller
+   * sees. Not done: those of the image's packages for an intent without a package.
    */
   public ParceledListSlice queryIntentServices(Intent intent, String resolvedType, long flags, int userId) {
     List<ResolveInfo> out = new ArrayList<>();
@@ -1369,7 +1359,7 @@ public final class PackageService extends IPackageManager.Stub {
       String[][] index = systemIndex();
       for (int i = 0; i < index.length; i++) {
         String[] e = index[i];
-        if (ours(e[0]) || !(isSpeechEngine(i) || e[1].startsWith("/data/app/")) || e.length < 5) continue;
+        if (ours(e[0]) || !(hostApp(i) != null || e[1].startsWith("/data/app/")) || e.length < 5) continue;
         if (!java.util.Arrays.asList(e[4].split(";")).contains(intent.getAction())) continue;
         PackageParser.Package p = systemPackage(e[0]);
         if (p != null && !isHidden(p)) matchServices(p, intent, type, flags, userId, true, out);
