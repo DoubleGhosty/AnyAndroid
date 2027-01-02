@@ -19,8 +19,8 @@ qu'il doit accepter, ou une décision qui lui revient.
 | G2 libcore AOSP | 100 % | fait (0 native manquante) |
 | G3 framework.jar, application AOSP | 100 % | fait (DeskClock, Calendar, Settings…) |
 | G4 Couche native ELF | 95 % | le reste de `libandroid` et de `libmediandk`, un vrai `dlclose`, un espace de noms par chargeur de classes |
-| G5 microG puis GApps | 76 % | critère de l'ADR-002 rempli le 28 décembre (**notification FCM reçue**) ; restent la solidité (Gemini, Maps et YouTube avec un compte, mises à jour et désinstallation), les services incomplets, les écarts entre processus |
-| **Total pondéré** | **≈ 93 %** | |
+| G5 microG puis GApps | 77 % | critère de l'ADR-002 rempli le 28 décembre (**notification FCM reçue**) ; restent la solidité (Gemini, Maps et YouTube avec un compte, mises à jour et désinstallation depuis le magasin), les services incomplets, les écarts entre processus |
+| **Total pondéré** | **≈ 94 %** | |
 
 Le but (README, STATUS) : un APK s'ouvre comme un programme Windows ordinaire, dans sa fenêtre,
 sans machine virtuelle ni émulateur, Google Play Services compris. Les pourcentages mesurent le
@@ -142,7 +142,7 @@ périmètre.
 **Performance de la traduction** : de l'ordre de ×2 à ×5 (ADR-013). Rien n'a été mesuré ni
 optimisé. *Effort* : L.
 
-### 2.2 G5 : services Google (76 %)
+### 2.2 G5 : services Google (77 %)
 
 **Le Play Store installe des applications.**
 - *État* : connecté à un compte le 22 décembre, à la main (M3 de l'ADR-012). Le 27 décembre, avec le
@@ -216,6 +216,14 @@ Heure et fuseau : seulement ceux de Windows. `blob_store` absent. *Effort* : M.
 
 ### 2.3 Hors des étapes, mais nécessaire à l'objectif
 
+**Le dessin accéléré.** Android dessine aujourd'hui par le chemin logiciel de `ViewRootImpl` (ADR-006), comme un appareil sans carte
+graphique : `View.draw` y ignore la découpe au contour (`clipToOutline`), les ombres d'élévation, les révélations circulaires et
+`RenderEffect`. Cela se voit partout : tout dialogue Material 3 a des coins carrés (trouvé le 2 janvier sur celui de `PackageInstaller`),
+les cartes et boutons flottants n'ont pas d'ombre ; `TextureView` ne montre rien. *Comment* : donner au framework son `HardwareRenderer`
+(`nCreateProxy`, `nSyncAndDrawFrame`…) sur les images que `RenderNode` et `RecordingCanvas` enregistrent déjà, avec les règles de HWUI
+(`RenderNodeDrawable::setViewProperties`, `RenderNodeAnimator`, ombres de `SkShadowUtils`, déjà dans `runtime/third_party/skia`), toujours
+en logiciel. Les images de référence des e2e changent : les relire une à une. *Effort* : L. *Utilisateur* : non.
+
 **Créer un PDF.** Lire et modifier un PDF marche depuis le 2 janvier (`PdfRenderer`, `PdfEditor`), imprimer aussi. `PdfDocument`, « exporter
 en PDF », lève `UnsatisfiedLinkError`. *Comment* : reprendre `src/pdf` de Skia à l'étiquette du dépôt (48 fichiers, 450 Ko, même
 licence) ; `SkPicture` enregistre déjà chaque page. Une application qui imprime ce qu'elle dessine elle-même (`PrintedPdfDocument`) en a
@@ -245,10 +253,20 @@ côté l'assembleur de libvpx (nasm : toutes les fonctions rapides de VP8, la pr
 8 bits), la sortie P010 et les métadonnées HDR. *Effort* : S pour nasm, M pour P010 et HDR. *Utilisateur* : accepter
 nasm comme outil de construction.
 
-**Partager et ouvrir avec.** La feuille de partage de l'image marche depuis le 2 janvier (e2e `process-share*`). Restent : « Ouvrir
-avec » (`ResolveIntentHelper.chooseBestActivity`, la `ResolverActivity` du paquet `android`, dont `PackageService` ne lit pas les
-activités, les choix retenus et la vérification des domaines pour les liens web), *M* ; partager vers les applications de Windows,
-*M* ; les contacts suggérés (`ShortcutManager` rend une liste vide), *S* ; dire qu'un composant a changé (`ACTION_PACKAGE_CHANGED`), *S*.
+**Partager et ouvrir avec.** La feuille de partage de l'image et « Ouvrir avec » marchent depuis le 2 janvier (e2e `process-share*`,
+`process-open-with*`). Restent : la vérification des domaines pour les liens web (`DomainVerificationService` et le `StatementService` de
+l'image, qui lit `assetlinks.json`), *M* ; partager vers les applications de Windows, *M* ; les contacts suggérés (`ShortcutManager` rend une liste vide), *S* ; dire qu'un composant a changé (`ACTION_PACKAGE_CHANGED`), *S*.
+
+**Installer et désinstaller, la suite.** Désinstaller et mettre à jour marchent depuis le 2 janvier (e2e `process-uninstall*`,
+`process-update*`). Restent : les applications de l'image, l'archivage, *M*. *Utilisateur* : désinstaller et mettre à jour depuis le
+Play Store. *S*.
+
+**Garder les réglages de notification.** Les canaux qu'une application a créés sont perdus quand AnyAndroid redémarre ; Android les
+garde, avec les réglages par application, dans `notification_policy.xml` (`PreferencesHelper`). *S*.
+
+**Windows Hello.** `BiometricPrompt`, le code de l'appareil et les clés qui l'exigent marchent depuis le 2 janvier sur des réponses simulées
+(e2e `process-hello*`). *Utilisateur* : configurer Windows Hello, puis `tools/dev/try-hello.sh`, `confirm` et `keys`. *S*. Reste à chiffrer
+le fichier du Keystore (DPAPI, ou une clé de Windows Hello), *M*, et les clés d'accès (`CredentialManager`, WebAuthn), *M*.
 
 **Reconnaître la parole.** Fait le 2 janvier sur les reconnaisseurs de Windows (`com.anyandroid.stt`), jamais avec un vrai micro.
 Restent : sessions segmentées, mots favorisés et détection de la langue si une application les demande (*M*) ; passer par le Binder

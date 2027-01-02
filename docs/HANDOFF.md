@@ -167,7 +167,7 @@ Sous Windows, dans l'arbre principal (`build-aa` est déjà configuré avec tout
 ```bash
 cd /c/AnyAndroid/build-aa && export PATH="/c/msys64/ucrt64/bin:$PATH"
 cmake . && cmake --build . -j4
-ctest -j6                               # 343 suites, environ 25 min ; rien d'autre sur la machine
+ctest -j6                               # 359 suites, environ 25 min ; rien d'autre sur la machine
 ctest -R "process-gl-" --repeat until-fail:3 --output-on-failure
 ./tests/aa_unit_tests gl_               # tests unitaires filtrés par nom
 ```
@@ -255,7 +255,18 @@ Pièges connus :
   les noms et n'imprime que sur elle.
 - **Applications système de l'hôte** (`apps/host_app.cmake`, `kHostApps`, `HostApps.java`), montées en `/vendor/app`, uid réservés :
   `com.anyandroid.tts` (`apps/speech`) 19990, `com.anyandroid.print` (`apps/print`) 19991, `com.anyandroid.stt` (`apps/recognition`)
-  19992.
+  19992, `com.anyandroid.credential` (`apps/credential`) 19993, que toutes les applications voient. Le prochain est 19994.
+- **Aucun test n'ouvre Windows Hello.** `AA_HOST_HELLO` vaut `none` pour `unit` et par défaut dans les e2e, ou une suite de réponses (`ok`,
+  `refus`, `annule`, `epuise`, `occupe`, chacune avec `@ms`), une par demande. **Absent, c'est Windows** : le mettre dans tout lancement à
+  la main avec `--window`. Seul `tools/dev/try-hello.sh`, pour le propriétaire, l'ouvre.
+- **Une seule réussite possible** pour « est-ce bien vous ? » : `hello::Result::kVerified`, lu dans `AuthService.answered`, seul endroit qui
+  appelle `DeviceCredential.verified`. Ne jamais l'appeler ailleurs. `DeviceCredential` est la seule source de « l'appareil a un code ». Une
+  méthode de service absente de l'hôte répond une valeur neutre (`null`, 0) : pour tout ce qui vérifie quelqu'un, l'écrire et la faire
+  échouer.
+- **Un service qui garde quelque chose d'une application** s'inscrit à `packages.changes.onRemoval` dans son constructeur, et l'ôte. Son état
+  (`/data/system`) est propre à chaque application lancée par AnyAndroid, les applications installées sont communes : une désinstallation
+  faite par un autre lancement est rattrapée au démarrage (`PackageChanges.catchUp`). Un uid n'est jamais rendu : `/data/app/packages.list`
+  garde la ligne du paquet parti (« - »).
 - **Aucun test ne se sert des vrais reconnaisseurs.** `AA_HOST_RECOGNIZERS` vaut `none` pour `unit` et par défaut dans les e2e, ou des
   reconnaisseurs `LANGUE:PHRASE[|AUTRE...]` séparés par des virgules (`host_recognizers.h`) ; phrase vide : rien de compris ; `!` : en
   panne. **Absent, c'est Windows** : le mettre dans tout lancement à la main. Seul `tools/dev/try-recognition.sh` s'en sert, sans micro
@@ -361,7 +372,9 @@ test automatique.
 | Maps, YouTube | sans compte : carte, recherche, fiche d'un lieu ; accueil, recherche, vidéo lue sur sa page | **à la main** le 28 décembre |
 | Sessions multimédias, routes audio | `MediaSession`, contrôleurs, touches ; `MediaRouter`, lecteurs actifs | e2e `process-media-session`, `process-media-router` |
 | Octrois d'URI | fichier d'un fournisseur non exporté donné à une autre application, puis repris | e2e `process-providers`, `-refused` |
-| Installation | sessions de `PackageInstaller`, APK **local** installé puis lancé | e2e `process-install` |
+| Installation | sessions de `PackageInstaller`, APK **local** installé puis lancé ; mis à jour ; désinstallé, avec ou sans ses données | e2e `process-install*`, `process-update*`, `process-uninstall*` |
+| Choix d'une application | feuille de partage et « Ouvrir avec » de l'image et du framework | e2e `process-share*`, `process-open-with*` |
+| « Est-ce bien vous ? » | `BiometricPrompt`, code de l'appareil, clés qui l'exigent, par Windows Hello | e2e `process-hello*` ; vraie invite jamais ouverte |
 | Permissions | vrai dialogue du `PermissionController`, accord gardé au redémarrage, refus | e2e `process-permission-*` |
 | Code natif x86_64 | ELF, bionic, JNI, TLS, fils, sockets, signaux nés des fautes, `setjmp` | tests `elf_*`, `bionic_*`, e2e `process-native-lib` |
 | Code natif ARM64 (ADR-013) | traduction par dynarmic ; MuPDF, Vanilla, Square Chess, CrossWords, GoDroid jouables | e2e `process-*-arm64` |
@@ -397,10 +410,13 @@ test automatique.
 
 ### 8.2 État exact des tests
 
-- `main` compte **343 suites** en configuration complète (335 e2e) et **629 tests unitaires**. La CI
+- `main` compte **359 suites** en configuration complète (351 e2e) et **634 tests unitaires**. La CI
   Windows en voit **34** : ni le vrai framework, ni le GPU, ni le code Java d'hôte.
   Quand un test y plante, son étape « Crash » (`tools/ci-crash.sh`) nomme les fonctions de la pile.
-- **Dernière campagne** (`ctest -j6`) : 341 sur 343 le 2 janvier 2027, 1318,21 s ; les deux échecs venaient des tests : `e2e-process-shared-user`, qui supposait l'ordre des lignes de deux processus, et `e2e-gaps-gms-profile`, dont la référence donnait la taille d'un exemple que `apkgen` écrit maintenant en entier (corrigés, trois passages chacun). Avant : 340 sur 341 le même jour (1386,62 s) : `e2e-net-gmscore-fcm`, un vrai défaut, arrivé avec l'attente sur les tubes de Java (une bibliothèque native qui demandait à ne pas attendre attendait quand même ; corrigé, trois passages). Avant : 330 sur 330 le même jour, 1399,91 s. Avant : 327 sur 327 le même jour, 1400,09 s. Avant : 326 sur 326 le même jour, 1555,49 s. Avant : 321 sur 323 le même jour, 1502,75 s (deux références de test, corrigées et rejouées : la liste des services de `e2e-host-probe`, et le port de `DnsServer`, `tests/unit/network_process.h` : Windows réserve des blocs de ports par protocole, `netsh int ipv4 show excludedportrange`). Avant : 311 sur 313 le même jour, 1320,15 s (`process-job-network`, référence corrigée ; `process-gmscore-add-account-single-process`, voir plus bas). Avant : 303 sur 303 le 29 décembre, et le même jour 300 sur 300, 281 sur 281, 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
+  Pas de campagne complète sur GitHub : il y faudrait l'image d'Android, dont la licence interdit de donner une partie à d'autres, et
+  le cache d'Actions se lit depuis les pull requests de n'importe qui (vérifié le 2 janvier 2027 ; le propriétaire décide de la suite).
+  Seul ce que ce dépôt compile y est gardé d'une passe à l'autre (ccache).
+- **Dernière campagne** (`ctest -j6`) : 359 sur 359 le 2 janvier 2027, 1368,36 s. Avant : 357 sur 359 le même jour (1340,31 s) : `e2e-process-device-answers`, un vrai défaut (`AuthService.getAuthenticatorIds` refusait avec un autre message que celui d'Android), et `e2e-process-uninstall-back`, qui supposait l'ordre des lignes de deux processus (corrigés, trois passages chacun). Avant : 341 sur 343 le même jour, 1318,21 s ; les deux échecs venaient des tests : `e2e-process-shared-user`, qui supposait l'ordre des lignes de deux processus, et `e2e-gaps-gms-profile`, dont la référence donnait la taille d'un exemple que `apkgen` écrit maintenant en entier (corrigés, trois passages chacun). Avant : 340 sur 341 le même jour (1386,62 s) : `e2e-net-gmscore-fcm`, un vrai défaut, arrivé avec l'attente sur les tubes de Java (une bibliothèque native qui demandait à ne pas attendre attendait quand même ; corrigé, trois passages). Avant : 330 sur 330 le même jour, 1399,91 s. Avant : 327 sur 327 le même jour, 1400,09 s. Avant : 326 sur 326 le même jour, 1555,49 s. Avant : 321 sur 323 le même jour, 1502,75 s (deux références de test, corrigées et rejouées : la liste des services de `e2e-host-probe`, et le port de `DnsServer`, `tests/unit/network_process.h` : Windows réserve des blocs de ports par protocole, `netsh int ipv4 show excludedportrange`). Avant : 311 sur 313 le même jour, 1320,15 s (`process-job-network`, référence corrigée ; `process-gmscore-add-account-single-process`, voir plus bas). Avant : 303 sur 303 le 29 décembre, et le même jour 300 sur 300, 281 sur 281, 279 et 280 sur 281, 274 sur 274, 268 sur 272 ; la veille : 260 sur 260, 258 sur 260, 246 sur 246, 236 sur 236, 232 sur 232, puis en remontant 228 sur 230, `process-playstore-add-account` et `process-gmscore-add-account`, dont la cause (la mort d'un processus jamais annoncée à celui qui l'appelle) est réparée. Un service ajouté à `SystemServer` change trois
   références : `host-services`, `host-platform` s'il y est sondé, et `host-probe`, qui les liste tous.
 - `net-gmscore-fcm` (vrai serveur de Google) échoue parfois : 2 fois sur 17 le 28 décembre, « No service » au lieu de
   « Server: Connected ». Dans l'échec dont la trace est gardée, le processus principal de GmsCore plante quatre fois, une
@@ -437,7 +453,9 @@ test automatique.
 Rien ici ne doit être annoncé comme « fait » sans un essai.
 
 - **Play Store** : deux applications installées à la main le 27 décembre (Gemini, Google Tasks). Pas essayés :
-  une mise à jour, une désinstallation, un achat. Aucun e2e : il faudrait un compte.
+  une mise à jour, une désinstallation (elle marche hors du magasin, e2e `process-uninstall*`), un achat. Aucun e2e : il faudrait un compte.
+- **Windows Hello** : la vraie invite n'a jamais été ouverte (`tools/dev/try-hello.sh`, puis `confirm` et `keys`, après l'avoir configuré
+  dans Windows).
 - **Gemini** : charge son contenu, mais un lancement a vu toutes ses requêtes expirer. Le défaut qui le bloquait est
   corrigé le 28 décembre (e2e `process-accounts-questions`), pas encore revu avec lui. Pas vérifié : une réponse à un message. La voix ne peut pas marcher (pas de micro).
 - **Message FCM** : reçu le 28 décembre, une fois, application ouverte. Jamais essayés : application fermée, connexion tenue
@@ -512,7 +530,7 @@ Rien ici ne doit être annoncé comme « fait » sans un essai.
 | Dossier | Branche | Contenu | Que faire |
 |---|---|---|---|
 | `C:\AnyAndroid` | `main` | l'arbre principal (jonction vers `Downloads\AnyAndroid-main (1)\AnyAndroid-main`), construction `build-aa` | travailler ici |
-| `C:\aa-cli` | `dev-cli` | le deuxième agent (§3), sa construction dans `C:\aa-cli\build` ; arrêté le 25 décembre, ses commits repris dans `main` | garder ; y écrire seulement quand il est arrêté |
+| `C:\aa-cli` | `dev-cli` | le deuxième agent (§3), sa construction dans `C:\aa-cli\build` ; ses commits sont repris dans `main` par lot, après relecture | garder ; y écrire seulement quand il est arrêté |
 | `C:\aa-perf` | `dev-perf` | fusionné dans `main` le 24 décembre (`dev-perf-avant-rebase` garde l'original) | supprimable |
 | `C:\aa-gl3` | `dev-gl3` | rien : l'agent a été arrêté pendant la première construction ; GL3 a été fait dans `main` | supprimable |
 | `C:\aa-dev` | `dev-egl14` | déjà dans `main` | supprimable |
@@ -690,7 +708,8 @@ ensembles d'animateurs d'`AnimatedVectorDrawable`, 0x112F `PropertyValuesHolder`
    et un espace de noms par chargeur de classes (il y en a un par application et par module de l'image), état AF_UNIX entre processus.
 7. **Média** : extracteur MPEG-2 TS (MP4, MP3, Ogg, WAV, FLAC, Matroska et WebM sont faits), pistes et fragments chiffrés, encodeurs AMR WB et Opus, écriture Ogg et WebM ; dans `MediaPlayer`, décodage au fil de l'eau, vitesse de lecture,
    sous-titres et flux réseau.
-8. **Intégration** : actions et icônes des notifications, plusieurs fenêtres.
+8. **Dessin** : le chemin accéléré d'Android en logiciel (coins arrondis, ombres, révélations, effets ; RESTE-A-FAIRE §2.3), qui se voit dans
+   toute application récente. **Intégration** : actions et icônes des notifications, plusieurs fenêtres.
 9. **Permissions** : défaut 9 du §8.5, rôles et octrois par défaut des paquets de l'image, écran de
    réglage des permissions d'une application.
 10. **Vitesse de fond** : mesurer d'abord le débit de l'interpréteur et la mémoire sur une application
@@ -710,7 +729,7 @@ compte. Le message FCM, critère de sortie de G5, est reçu depuis le 28 décemb
 **Décisions du propriétaire** : licence du projet, lanceur et installateur, isolation par AppContainer,
 rendu matériel des vues (`TextureView`), ARM 32 bits, téléchargement d'ANGLE.
 
-Pourcentages : G0 à G3 100 %, G4 95 %, G5 76 %, total ≈ 93 % (93,95 calculés, arrondis vers le bas). OpenGL, le média et la vitesse ne comptent dans
+Pourcentages : G0 à G3 100 %, G4 95 %, G5 77 %, total ≈ 94 % (94,15 calculés, arrondis vers le bas). OpenGL, le média et la vitesse ne comptent dans
 aucune étape.
 
 ### 9.1 Historique détaillé des étapes (jusqu'au 23 décembre)

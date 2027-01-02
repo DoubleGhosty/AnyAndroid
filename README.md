@@ -192,8 +192,8 @@ le code d'un APK, `run` demande une confirmation.
   rencontrent encore un manque.
 - **Vrais Google Play Services à leurs débuts** : microG fonctionne (connexion à un compte Google,
   Cloud Messaging) ; avec le GmsCore de Google tiré d'une image GMS, le vrai Play Store se
-  connecte à un compte Google et installe des applications ; mises à jour, désinstallation et
-  achats n'ont pas été essayés.
+  connecte à un compte Google et installe des applications ; mises à jour, désinstallation depuis le
+  magasin et achats n'ont pas été essayés.
 - **Plus lent qu'un téléphone** : le bytecode est interprété (pas de compilation à la volée).
 
 ## Avancement
@@ -205,7 +205,7 @@ le code d'un APK, `run` demande une confirmation.
 | G2 | La vraie bibliothèque Java d'Android (libcore) | terminée |
 | G3 | Le vrai framework : activités, fenêtres, dessin, texte, son | terminée |
 | G4 | Le code natif des applications (`.so`) | 95 % |
-| G5 | Les services Google : microG, puis les GApps | 76 % |
+| G5 | Les services Google : microG, puis les GApps | 77 % |
 
 Chaque avancée est prouvée par des tests automatiques sur les vraies applications d'Android ; le
 détail, jour après jour, est dans [docs/STATUS.md](docs/STATUS.md).
