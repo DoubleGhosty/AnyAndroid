@@ -907,6 +907,8 @@ void set_child_command(const Args& a, const std::string& file, const std::string
   }
   if (fs::path host_dex = host_dex_file(a); !host_dex.empty()) option("--host-dex", path_utf8(host_dex));
   if (a.has("--log-level")) option("--log-level", a.get("--log-level"));
+  // Silent for all of them: another process may be the one that plays (the speech engine).
+  if (a.has("--audio-summary")) cfg.child_options.push_back("--audio-summary");
   // --wall-clock: the children share the first process's clock (the application's main
   // process is one of them with a system_server of its own, ADR-012 M2e).
   if (aa::clock::wall_clock_offset() != 0) {
