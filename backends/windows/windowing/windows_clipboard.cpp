@@ -1,8 +1,15 @@
 #include "windows/windowing/windows_clipboard.h"
 
 #include <charconv>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include <shellapi.h>
 
 #include "common/text.h"
 
@@ -27,6 +34,12 @@ UINT history_format() {
 }
 UINT cloud_format() {
   static const UINT f = RegisterClipboardFormatW(L"CanUploadToCloudClipboard");
+  return f;
+}
+
+// What Chrome, Office and the image editors add to a bitmap, whose transparency it keeps.
+UINT png_format() {
+  static const UINT f = RegisterClipboardFormatW(L"PNG");
   return f;
 }
 
@@ -76,6 +89,117 @@ bool put(UINT format, const void* data, size_t size) {
   return false;
 }
 
+// The PNG file at the start of the memory, which Windows may have made longer; empty when it is none.
+std::vector<uint8_t> png_at_start(std::string_view data) {
+  constexpr std::string_view kSignature = "\x89PNG\r\n\x1a\n";
+  if (!data.starts_with(kSignature)) return {};
+  for (size_t at = kSignature.size(); data.size() - at >= 12;) {
+    const auto byte = [&](size_t i) { return size_t(uint8_t(data[at + i])); };
+    const size_t length = byte(0) << 24 | byte(1) << 16 | byte(2) << 8 | byte(3);
+    if (length > data.size() - at - 12) return {};
+    const bool end = data.substr(at + 4, 4) == "IEND";
+    at += length + 12;
+    if (end) return {data.begin(), data.begin() + ptrdiff_t(at)};
+  }
+  return {};
+}
+
+// CF_DIB or CF_DIBV5, a bitmap file without its first header, as a PNG.
+std::vector<uint8_t> png_of_bitmap(std::string_view dib) {
+  BITMAPINFOHEADER h;
+  if (dib.size() < sizeof h) return {};
+  std::memcpy(&h, dib.data(), sizeof h);
+  if (h.biSize < sizeof h || h.biSize > dib.size() || h.biBitCount > 32) return {};
+  size_t pixels = h.biSize;
+  if (h.biSize == sizeof h && h.biCompression == BI_BITFIELDS) pixels += 3 * sizeof(DWORD);
+  const size_t palette = h.biClrUsed ? h.biClrUsed : h.biBitCount && h.biBitCount <= 8 ? size_t(1) << h.biBitCount : 0;
+  pixels += palette * sizeof(RGBQUAD);
+  if (palette > 256 || pixels > dib.size()) return {};
+  BITMAPFILEHEADER file{};
+  file.bfType = 0x4D42;  // "BM"
+  file.bfSize = DWORD(sizeof file + dib.size());
+  file.bfOffBits = DWORD(sizeof file + pixels);
+  std::vector<uint8_t> bmp(sizeof file + dib.size());
+  std::memcpy(bmp.data(), &file, sizeof file);
+  std::memcpy(bmp.data() + sizeof file, dib.data(), dib.size());
+  bridge::DecodedImage image;
+  if (!bridge::decode_with_platform_codec(bmp.data(), bmp.size(), image)) return {};
+  // A program that leaves the fourth byte at 0 has no transparency in mind.
+  bool opaque = true;
+  for (const uint32_t p : image.pixels) opaque = opaque && p >> 24 == 0;
+  if (opaque) {
+    for (uint32_t& p : image.pixels) p |= 0xFF000000u;
+  }
+  return bridge::encode_with_platform_codec(bridge::EncodedFormat::kPng, 100, image.width, image.height, image.pixels.data());
+}
+
+// The files copied in Explorer, folders included.
+std::vector<std::filesystem::path> copied_paths() {
+  const HDROP drop = IsClipboardFormatAvailable(CF_HDROP) ? static_cast<HDROP>(GetClipboardData(CF_HDROP)) : nullptr;
+  const UINT count = drop ? DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0) : 0;
+  std::vector<std::filesystem::path> paths;
+  for (UINT i = 0; i < count; ++i) {
+    std::wstring name(DragQueryFileW(drop, i, nullptr, 0) + 1, L'\0');
+    name.resize(DragQueryFileW(drop, i, name.data(), UINT(name.size())));
+    paths.emplace_back(std::move(name));
+  }
+  return paths;
+}
+
+std::vector<bridge::HostClipFile> files_of(const std::vector<std::filesystem::path>& paths) {
+  constexpr size_t kMost = 100;
+  std::vector<bridge::HostClipFile> files;
+  for (const std::filesystem::path& path : paths) {
+    std::error_code ec;
+    if (files.size() < kMost && std::filesystem::is_regular_file(path, ec)) {
+      files.push_back({path.filename().u16string(), {}, path, {}});
+    }
+  }
+  return files;
+}
+
+// The bitmap that its program gave, not the one that Windows makes of it: the first one.
+std::string copied_bitmap() {
+  for (UINT format = 0; (format = EnumClipboardFormats(format)) != 0;) {
+    if (format == CF_DIB || format == CF_DIBV5) return bytes_of(format).value_or(std::string());
+  }
+  return {};
+}
+
+// A picture as the programs of Windows take it: PNG, and a bitmap with its transparency (CF_DIBV5).
+struct WindowsPicture {
+  std::vector<uint8_t> png, dib;
+};
+std::optional<WindowsPicture> windows_picture(const std::vector<uint8_t>& bytes) {
+  WindowsPicture out;
+  bridge::DecodedPng png;
+  if (bridge::decode_png_pixels(bytes.data(), bytes.size(), png)) {
+    out.png = bytes;
+  } else {
+    bridge::DecodedImage image;
+    if (!bridge::decode_with_platform_codec(bytes.data(), bytes.size(), image)) return std::nullopt;
+    png = {image.width, image.height, std::move(image.pixels)};
+    out.png = bridge::encode_with_platform_codec(bridge::EncodedFormat::kPng, 100, png.width, png.height, png.pixels.data());
+  }
+  BITMAPV5HEADER h{};
+  h.bV5Size = sizeof h;
+  h.bV5Width = LONG(png.width);
+  h.bV5Height = LONG(png.height);  // from the bottom up
+  h.bV5Planes = 1;
+  h.bV5BitCount = 32;
+  h.bV5Compression = BI_BITFIELDS;
+  h.bV5RedMask = 0xFF0000, h.bV5GreenMask = 0xFF00, h.bV5BlueMask = 0xFF, h.bV5AlphaMask = 0xFF000000;
+  h.bV5CSType = 0x73524742;  // LCS_sRGB
+  h.bV5Intent = LCS_GM_IMAGES;
+  const size_t row = size_t(png.width) * 4;
+  out.dib.resize(sizeof h + row * png.height);
+  std::memcpy(out.dib.data(), &h, sizeof h);
+  for (uint32_t y = 0; y < png.height; ++y) {
+    std::memcpy(out.dib.data() + sizeof h + row * (png.height - 1 - y), png.pixels.data() + size_t(png.width) * y, row);
+  }
+  return out;
+}
+
 // The offset after `name` in the header of "HTML Format".
 std::optional<size_t> header_offset(std::string_view data, std::string_view name) {
   size_t at = data.find(name);
@@ -110,44 +234,64 @@ uint32_t windows_clipboard_sequence() {
 
 std::optional<bridge::HostClip> read_windows_clipboard(HWND owner) {
   bridge::HostClip clip;
-  if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return clip;  // ANSI text has it too: Windows converts it
-  const OpenedClipboard clipboard(owner);
-  if (!clipboard) return std::nullopt;
-  const std::optional<std::string> text = bytes_of(CF_UNICODETEXT);
-  if (!text) return clip;
-  for (size_t i = 0; i + 1 < text->size(); i += 2) {
-    char16_t c;
-    std::memcpy(&c, text->data() + i, 2);
-    if (c == 0) break;
-    if (c == u'\n' && !clip.text.empty() && clip.text.back() == u'\r') clip.text.pop_back();
-    clip.text.push_back(c);
-  }
-  if (clip.text.empty()) return clip;
-  if (auto html = bytes_of(html_format())) {
-    if (const auto fragment = html_clipboard_fragment(std::string_view(*html).substr(0, html->find('\0')))) {
-      clip.html = text::utf8_to_utf16(*fragment);
+  if (CountClipboardFormats() == 0) return clip;
+  std::vector<std::filesystem::path> paths;
+  std::string png, bitmap;
+  {
+    const OpenedClipboard clipboard(owner);
+    if (!clipboard) return std::nullopt;
+    const auto refused = [](UINT format) {
+      const auto value = bytes_of(format);
+      return value && value->size() >= 4 && value->compare(0, 4, std::string(4, '\0')) == 0;
+    };
+    clip.sensitive = IsClipboardFormatAvailable(excluded_format()) || refused(history_format());
+    const std::optional<std::string> text = bytes_of(CF_UNICODETEXT);  // ANSI text has it too: Windows converts it
+    for (size_t i = 0; text && i + 1 < text->size(); i += 2) {
+      char16_t c;
+      std::memcpy(&c, text->data() + i, 2);
+      if (c == 0) break;
+      if (c == u'\n' && !clip.text.empty() && clip.text.back() == u'\r') clip.text.pop_back();
+      clip.text.push_back(c);
     }
+    if (!clip.text.empty()) {
+      if (auto html = bytes_of(html_format())) {
+        if (const auto fragment = html_clipboard_fragment(std::string_view(*html).substr(0, html->find('\0')))) {
+          clip.html = text::utf8_to_utf16(*fragment);
+        }
+      }
+      return clip;
+    }
+    paths = copied_paths();
+    if (paths.empty()) png = bytes_of(png_format()).value_or(std::string());
+    if (paths.empty() && png.empty()) bitmap = copied_bitmap();
   }
-  const auto refused = [](UINT format) {
-    const auto value = bytes_of(format);
-    return value && value->size() >= 4 && value->compare(0, 4, std::string(4, '\0')) == 0;
-  };
-  clip.sensitive = IsClipboardFormatAvailable(excluded_format()) || refused(history_format());
+  clip.files = files_of(paths);
+  std::vector<uint8_t> picture = png_at_start(png);
+  if (picture.empty() && !bitmap.empty()) picture = png_of_bitmap(bitmap);
+  if (!picture.empty()) clip.files.push_back({u"image.png", "image/png", {}, std::move(picture)});
   return clip;
 }
 
 uint32_t write_windows_clipboard(HWND owner, const bridge::HostClip& clip) {
+  std::optional<WindowsPicture> picture;
+  if (!clip.files.empty() && !(picture = windows_picture(clip.files[0].bytes))) return 0;
   uint32_t written = 0;
   {
     const OpenedClipboard clipboard(owner);
     if (!clipboard || !EmptyClipboard()) return 0;
-    if (!clip.text.empty()) {
-      // The marks first: no program sees the text without them.
+    if (!clip.text.empty() || picture) {
+      // The marks first: no program sees the clip without them.
       const DWORD no = 0;
       if (clip.sensitive && !(put(excluded_format(), &no, sizeof no) && put(history_format(), &no, sizeof no) &&
                               put(cloud_format(), &no, sizeof no))) {
         return windows_clipboard_sequence();
       }
+    }
+    if (picture) {
+      if (!picture->png.empty()) put(png_format(), picture->png.data(), picture->png.size());
+      put(CF_DIBV5, picture->dib.data(), picture->dib.size());
+    }
+    if (!clip.text.empty()) {
       std::u16string lines;
       for (size_t i = 0; i < clip.text.size(); ++i) {
         if (clip.text[i] == u'\n' && (i == 0 || clip.text[i - 1] != u'\r')) lines.push_back(u'\r');

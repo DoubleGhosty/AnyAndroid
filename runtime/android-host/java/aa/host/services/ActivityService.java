@@ -937,6 +937,7 @@ public final class ActivityService extends IActivityManager.Stub {
   }
 
   private ContentProviderHolder applicationProvider(String name, boolean stable) {
+    if (HostFiles.AUTHORITY.equals(name)) return HostFiles.holder();
     ProviderInfo info = packages.providerForAuthority(name, 0x400 | 0x800);  // STOCK_PM_FLAGS | GET_URI_PERMISSION_PATTERNS
     if (info == null) return null;
     String first = info.applicationInfo == null ? packages.processName() : info.applicationInfo.processName;

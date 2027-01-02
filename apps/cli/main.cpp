@@ -132,7 +132,8 @@ void usage() {
       "        keys [SHIFT+|CTRL+|ALT+|ALTGR+]NOM [MS] (clavier du PC), keyboard <fichier.kcm> (sa disposition),\n"
       "        pinch X Y DE À [MS] (deux doigts, leur écart), mouse X Y [left|right|middle[+…]] (souris du PC et\n"
       "        boutons tenus), mouse-leave, wheel X Y CRANS [HORIZONTAL], zoom X Y ÉCHELLE (pavé tactile),\n"
-      "        copy <caractères> (un autre programme du PC les copie),\n"
+      "        copy <caractères>, copy-file <fichier>, copy-image <fichier.png> (un autre programme du PC les copie),\n"
+      "        wait-copy MS (attend qu'une application copie vers le PC, MS ms au plus),\n"
       "        sleep MS, settle MS (attend la fin des événements puis MS ms sans nouvelle image),\n"
       "        wait-pixel X Y #RRVVBB MS (attend cette couleur sur l'écran, MS ms au plus),\n"
       "        rotate 0|90|180|270 (tourne l'appareil ; touchers suivants dans l'écran tourné), quit.\n"
@@ -1089,8 +1090,14 @@ int cmd_exec(const Args& a) {
   if (input_steps && std::any_of(input_steps->begin(), input_steps->end(), [](const backend::InputStep& s) {
         return s.kind == backend::InputStep::Kind::kCopy;
       })) {
-    backend::share_script_clipboard(
-        [](const std::u16string& copied) { err("presse-papiers du PC : « " + text::utf16_to_utf8(copied) + " »"); });
+    backend::share_script_clipboard([](const bridge::HostClip& copied) {
+      if (copied.files.empty()) return err("presse-papiers du PC : « " + text::utf16_to_utf8(copied.text) + " »");
+      const std::vector<uint8_t>& picture = copied.files[0].bytes;
+      bridge::DecodedPng png;
+      err("presse-papiers du PC : " + (bridge::decode_png_pixels(picture.data(), picture.size(), png)
+              ? "image PNG de " + std::to_string(png.width) + "x" + std::to_string(png.height)
+              : "image de " + std::to_string(picture.size()) + " octets"));
+    });
   } else if (screen) {
     bridge::set_host_clipboard(screen->share_clipboard(bridge::host_clipboard_changed));
   }

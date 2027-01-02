@@ -7,6 +7,8 @@
 #include <string_view>
 #include <vector>
 
+#include "framework-bridge/bridge.h"
+
 namespace aa::backend {
 
 // A deterministic input script (J8 of ADR-006, `exec --input`): what a user
@@ -22,6 +24,10 @@ namespace aa::backend {
 //   keyboard FILE    the user chooses another layout of that keyboard: a .kcm overlay (up to the next ';' or line break)
 //   copy <chars>     another program of the PC copies this text (UTF-8, up to the next ';' or line break): a script
 //                    with this step has a PC's clipboard of its own (share_script_clipboard), never that of Windows
+//   copy-file FILE   it copies this file, as Explorer does (up to the next ';' or line break)
+//   copy-image FILE  it copies the picture that this PNG file holds
+//   wait-copy MS     wait until an application has copied something to the PC since the script's last copy, at most MS
+//                    milliseconds (then the script fails)
 //   text <chars>     typed text (UTF-8, up to the next ';' or line break)
 //   press X Y MS     a touch held MS milliseconds at (X, Y) (a long press: the shell's
 //                    `input swipe X Y X Y MS`)
@@ -51,9 +57,9 @@ namespace aa::backend {
 //   quit             wait for the events sent to be finished, flush the
 //                    standard streams and end the process (code 0)
 struct InputStep {
-  enum class Kind { kAfterFrames, kTap, kPress, kSwipe, kKey, kKeys, kKeyboard, kCopy, kText, kPinch, kMouse, kMouseLeave, kWheel, kZoom, kSleep, kSettle, kWaitPixel, kRotate, kQuit };
+  enum class Kind { kAfterFrames, kTap, kPress, kSwipe, kKey, kKeys, kKeyboard, kCopy, kWaitCopy, kText, kPinch, kMouse, kMouseLeave, kWheel, kZoom, kSleep, kSettle, kWaitPixel, kRotate, kQuit };
   Kind kind = Kind::kQuit;
-  uint64_t count = 0;    // after-frames: frames; press, swipe, pinch, keys, sleep, settle, wait-pixel: milliseconds; rotate: Surface.ROTATION_*
+  uint64_t count = 0;    // after-frames: frames; press, swipe, pinch, keys, sleep, settle, wait-pixel, wait-copy: milliseconds; rotate: Surface.ROTATION_*
   float x = 0, y = 0;    // tap, press, swipe, pinch, mouse, wheel, zoom, wait-pixel
   float to_x = 0, to_y = 0;  // swipe; pinch: the distances between the fingers; wheel: horizontal, vertical; zoom: scale
   int32_t buttons = 0;       // mouse: MotionEvent.BUTTON_* held
@@ -62,6 +68,7 @@ struct InputStep {
   std::vector<int32_t> modifiers;  // keys: their key codes
   std::u16string text;   // text, copy
   std::string layout;    // keyboard: the file's contents
+  std::vector<bridge::HostClipFile> files;  // copy-file, copy-image
   bool operator==(const InputStep&) const = default;
 };
 
@@ -88,7 +95,7 @@ struct InputScriptHooks {
 };
 
 // The PC's clipboard of a script's `copy` steps, for the device; `written` gets what the applications copy there.
-void share_script_clipboard(std::function<void(const std::u16string& text)> written);
+void share_script_clipboard(std::function<void(const bridge::HostClip& clip)> written);
 
 // Runs the steps on the calling thread; taps, keys and text go to the
 // bridge's inject functions.

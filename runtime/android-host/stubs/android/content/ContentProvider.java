@@ -30,6 +30,8 @@ public abstract class ContentProvider {
   public abstract Cursor query(
       Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder);
 
+  public native String[] getStreamTypes(Uri uri, String mimeTypeFilter);
+
   public abstract String getType(Uri uri);
 
   public abstract Uri insert(Uri uri, ContentValues values);

@@ -14,15 +14,16 @@
 
 namespace aa::backend {
 
-// The clipboard of Windows as the one of the device (bridge::HostClipboard): text, and HTML ("HTML Format"). Lines end
+// The clipboard of Windows as the one of the device (bridge::HostClipboard): text and HTML ("HTML Format"), else files
+// (CF_HDROP, without the folders), else a picture ("PNG", or a bitmap made one; written as both). Lines end
 // with CR LF on Windows, with LF on Android. A text that a password manager marked (kept out of the history and of the
 // cloud) is a sensitive clip, and the reverse. `owner` is the window the clipboard belongs to after a write.
 
 // Another number after each change, never 0.
 uint32_t windows_clipboard_sequence();
-// nullopt: another program keeps the clipboard; an empty text: it has none.
+// nullopt: another program keeps the clipboard.
 std::optional<bridge::HostClip> read_windows_clipboard(HWND owner);
-// An empty text empties the clipboard. The sequence after the write, 0 when the clipboard is busy.
+// An empty clip empties the clipboard. The sequence after the write, 0 when the clipboard is busy or the picture unreadable.
 uint32_t write_windows_clipboard(HWND owner, const bridge::HostClip& clip);
 
 // "HTML Format": a fragment of a page in UTF-8, after the byte offsets of its parts.

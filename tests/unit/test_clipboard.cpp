@@ -2,11 +2,19 @@
 // station of its own, whose clipboard is not the user's.
 #include "test.h"
 #ifdef _WIN32
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <exception>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "windows/windowing/windows_clipboard.h"
+
+#include <shlobj.h>
 
 using namespace aa;
 
@@ -30,6 +38,101 @@ void put_text(UINT format, const std::string& bytes) {
   p[bytes.size()] = p[bytes.size() + 1] = 0;
   GlobalUnlock(h);
   CHECK(SetClipboardData(format, h) != nullptr);
+}
+
+// The pixels of the picture that the device gets, one file named image.png; empty when it gets none.
+std::vector<uint32_t> picture_read(HWND owner) {
+  const auto read = backend::read_windows_clipboard(owner);
+  CHECK(read.has_value() && read->text.empty());
+  if (read->files.size() != 1) return {};
+  const bridge::HostClipFile& f = read->files[0];
+  CHECK(f.name == u"image.png" && f.type == "image/png" && f.path.empty());
+  bridge::DecodedPng png;
+  CHECK(bridge::decode_png_pixels(f.bytes.data(), f.bytes.size(), png));
+  CHECK(png.width == 2 && png.height == 2);
+  return png.pixels;
+}
+
+void check_pictures(HWND owner) {
+  // Copied by an application: PNG, and a bitmap for the programs that know nothing else.
+  const std::vector<uint32_t> pixels = {0xFFFF0000, 0x8000FF00, 0xFF0000FF, 0xFF102030};
+  const auto encoded = bridge::encode_with_platform_codec(bridge::EncodedFormat::kPng, 100, 2, 2, pixels.data());
+  CHECK(!encoded.empty());
+  bridge::HostClip clip;
+  clip.files.push_back({u"image", {}, {}, encoded});
+  CHECK(backend::write_windows_clipboard(owner, clip) != 0);
+  CHECK(IsClipboardFormatAvailable(RegisterClipboardFormatW(L"PNG")) && IsClipboardFormatAvailable(CF_BITMAP));
+  CHECK(picture_read(owner) == pixels);
+  CHECK(OpenClipboard(owner));
+  const HANDLE h = GetClipboardData(CF_DIBV5);
+  CHECK(h != nullptr);
+  BITMAPV5HEADER header;
+  uint32_t below[2];  // the last line comes first
+  const auto* dib = static_cast<const uint8_t*>(GlobalLock(h));
+  std::memcpy(&header, dib, sizeof header);
+  std::memcpy(below, dib + sizeof header, sizeof below);
+  GlobalUnlock(h);
+  CloseClipboard();
+  CHECK(header.bV5Width == 2 && header.bV5Height == 2 && below[0] == pixels[2] && below[1] == pixels[3]);
+  // What is no picture leaves the clipboard as it is.
+  clip.files[0].bytes = {1, 2, 3};
+  CHECK_EQ(backend::write_windows_clipboard(owner, clip), 0u);
+  CHECK(picture_read(owner) == pixels);
+
+  // Another program's bitmap, without PNG: 24 bits, then 32 bits whose fourth byte means nothing, then with colours of
+  // a palette, then masks after its header.
+  const auto bitmap = [&](WORD bits, DWORD compression, std::vector<uint32_t> words) {
+    BITMAPINFOHEADER info{};
+    info.biSize = sizeof info;
+    info.biWidth = info.biHeight = 2;
+    info.biPlanes = 1;
+    info.biBitCount = bits;
+    info.biCompression = compression;
+    if (bits == 8) info.biClrUsed = 2;
+    std::string bytes(sizeof info + words.size() * 4, '\0');
+    std::memcpy(bytes.data(), &info, sizeof info);
+    std::memcpy(bytes.data() + sizeof info, words.data(), words.size() * 4);
+    CHECK(OpenClipboard(owner) && EmptyClipboard());
+    put_text(CF_DIB, bytes);
+    CloseClipboard();
+  };
+  const std::vector<uint32_t> opaque = {0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0xFF102030};
+  bitmap(24, BI_RGB, {0x300000FF, 0x00001020, 0x00FF0000, 0x000000FF});
+  CHECK(picture_read(owner) == opaque);
+  bitmap(32, BI_RGB, {0x0000FF, 0x102030, 0xFF0000, 0x00FF00});
+  CHECK(picture_read(owner) == opaque);
+  bitmap(8, BI_RGB, {0x00FF0000, 0x000000FF, 0x00000100, 0x00000001});
+  CHECK(picture_read(owner) == (std::vector<uint32_t>{0xFF0000FF, 0xFFFF0000, 0xFFFF0000, 0xFF0000FF}));
+  bitmap(32, BI_BITFIELDS, {0x0000FF, 0x00FF00, 0xFF0000, 0xFF0000, 0x302010, 0x0000FF, 0x00FF00});
+  CHECK(picture_read(owner) == opaque);
+  // A bitmap cut short, and a palette longer than it.
+  bitmap(32, BI_RGB, {});
+  CHECK(picture_read(owner).empty());
+  bitmap(8, BI_RGB, {0x00FF0000});
+  CHECK(picture_read(owner).empty());
+}
+
+void check_files(HWND owner) {
+  const std::filesystem::path folder =
+      std::filesystem::temp_directory_path() / ("aa-clipboard-" + std::to_string(GetCurrentProcessId()));
+  std::filesystem::create_directories(folder / "dossier");
+  const std::filesystem::path file = folder / u8"été.txt";
+  std::ofstream(file, std::ios::binary) << "pain";
+  DROPFILES drop{};
+  drop.pFiles = sizeof drop;
+  drop.fWide = TRUE;
+  std::wstring names = (folder / "dossier").wstring() + L'\0' + file.wstring() + L'\0' + (folder / "absent").wstring() + L'\0';
+  std::string bytes(reinterpret_cast<const char*>(&drop), sizeof drop);
+  bytes.append(reinterpret_cast<const char*>(names.c_str()), (names.size() + 1) * sizeof(wchar_t));
+  CHECK(OpenClipboard(owner) && EmptyClipboard());
+  put_text(CF_HDROP, bytes);
+  CloseClipboard();
+  const auto read = backend::read_windows_clipboard(owner);
+  std::error_code ec;
+  std::filesystem::remove_all(folder, ec);
+  // Neither the folder nor what is not there.
+  CHECK(read.has_value() && read->text.empty() && read->files.size() == 1);
+  CHECK(read->files[0].name == u"été.txt" && read->files[0].type.empty() && read->files[0].path == file);
 }
 
 void check_clipboard() {
@@ -68,7 +171,9 @@ void check_clipboard() {
   put_text(RegisterClipboardFormatW(L"AnyAndroidTest"), "données");
   CloseClipboard();
   read = backend::read_windows_clipboard(owner);
-  CHECK(read.has_value() && read->text.empty());
+  CHECK(read.has_value() && read->text.empty() && read->files.empty());
+  check_pictures(owner);
+  check_files(owner);
   // Emptied by an application.
   backend::write_windows_clipboard(owner, clip);
   CHECK(backend::write_windows_clipboard(owner, {}) != 0);

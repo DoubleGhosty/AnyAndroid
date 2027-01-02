@@ -5,6 +5,10 @@ public class ClipData {
     throw new RuntimeException("stub");
   }
 
+  public void addItem(Item item) {
+    throw new RuntimeException("stub");
+  }
+
   public ClipDescription getDescription() {
     throw new RuntimeException("stub");
   }
@@ -19,6 +23,10 @@ public class ClipData {
 
   public static class Item {
     public Item(CharSequence text) {
+      throw new RuntimeException("stub");
+    }
+
+    public Item(android.net.Uri uri) {
       throw new RuntimeException("stub");
     }
 

@@ -1058,6 +1058,16 @@ if(AA_LIBCORE_DIR)
              ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.KeyboardProbe)
       set_tests_properties(e2e-process-clipboard-pc PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]"
         ENVIRONMENT "AA_HOST_KEYBOARD=${CMAKE_CURRENT_SOURCE_DIR}/e2e/data/keyboards/french.kcm")
+      # The same with a picture then a file of the PC, pasted in a field that takes them, then a picture that another
+      # application copies (ClipboardFilesProbe).
+      aa_e2e(process-clipboard-files CODE 0
+        MATCH "collage : image/png : image.png, [0-9]+ octets, image de 4x3, premier pixel #80ff0000, type du fournisseur image/png, écriture SecurityException\ncollage : text/plain : liste d'été.txt, 14 octets, « pain, fromage », type du fournisseur text/plain, écriture SecurityException\n"
+        ERROR_MATCH "presse-papiers du PC : image PNG de 5x2\n"
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             --input "after-frames 1\nwait-pixel 540 1800 #2E7D32 60000\ncopy-image ${CMAKE_CURRENT_SOURCE_DIR}/e2e/data/clipboard/image.png\nkeys CTRL+V\nwait-pixel 540 1800 #1565C0 30000\ncopy-file ${CMAKE_CURRENT_SOURCE_DIR}/e2e/data/clipboard/liste d'été.txt\nkeys CTRL+V\nwait-pixel 540 1800 #6A1B9A 30000\nwait-copy 60000\nquit"
+             ${S}/platform-demo.apk aa.host.ProcessLauncher com.anyandroid.samples.platform --probe aa.host.ClipboardFilesProbe)
+      set_tests_properties(e2e-process-clipboard-files PROPERTIES SKIP_REGULAR_EXPRESSION "\\[SKIP\\]"
+        ENVIRONMENT "AA_HOST_KEYBOARD=${CMAKE_CURRENT_SOURCE_DIR}/e2e/data/keyboards/french.kcm")
       # G5: the operation of a runtime permission (AppOpsProbe): the camera's follows the permission granted and
       # revoked, is allowed in front only, five seconds after the application has left; its watcher is told.
       aa_e2e(process-app-ops CODE 0 GOLDEN process-app-ops.txt UNORDERED "(cycle : |activité au|tâche passée)"
@@ -1828,6 +1838,11 @@ if(AA_LIBCORE_DIR)
              ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --probe aa.host.UriGrantsProbe)
       set_tests_properties(e2e-process-uri-grants PROPERTIES FIXTURES_SETUP uri-grants)
       set_tests_properties(e2e-process-uri-grants-restart PROPERTIES FIXTURES_REQUIRED uri-grants)
+      # A file that an application copies may be read by the one that reads the clipboard, while it is there.
+      aa_e2e(process-clipboard-uri CODE 0 GOLDEN process-clipboard-uri.txt
+        UNORDERED "(processus attaché|application) : "
+        ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
+             ${S}/basic-activity.apk aa.host.ProcessLauncher com.anyandroid.samples.basic --probe aa.host.ClipboardUriProbe)
       aa_e2e(process-providers-refused CODE 0
         MATCH "observateur : SecurityException : Permission Denial: registerUidObserver from pid=N, uid=N requires android\\.permission\\.PACKAGE_USAGE_STATS"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}

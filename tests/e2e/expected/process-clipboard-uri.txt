@@ -1,0 +1,17 @@
+démarrage : ActivityThread.main
+processus attaché : system (system_server seul)
+processus attaché : com.anyandroid.samples.basic (un autre processus Windows : true)
+application : android.app.Application
+cycle : MainActivity.onCreate
+cycle : MainActivity.onStart
+cycle : MainActivity.onResume
+activité au premier plan
+processus attaché : com.android.contacts (un autre processus Windows : true)
+application : com.android.contacts.ContactsApplication
+copie : avant de lire le presse-papiers : SecurityException (Permission Denial: reading androidx.core.content.FileProvider uri content://com.android.contacts.files/my_cache/photo.png from pid=N, uid=N requires the provider be exported, or grantUriPermission())
+copie : presse-papiers : content://com.android.contacts.files/my_cache/photo.png, image/png
+copie : après : « contenu de photo.png », un autre fichier : SecurityException (Permission Denial: reading androidx.core.content.FileProvider uri content://com.android.contacts.files/my_cache/autre.png from pid=N, uid=N requires the provider be exported, or grantUriPermission())
+copie : copier un fichier d'autrui : SecurityException (UID N does not have permission to content://com.android.contacts.files/my_cache/autre.png [user 0])
+copie : ce qui a été lu peut être recopié : fait, rien
+copie : après une autre copie : SecurityException (Permission Denial: reading androidx.core.content.FileProvider uri content://com.android.contacts.files/my_cache/photo.png from pid=N, uid=N requires the provider be exported, or grantUriPermission())
+boucle principale quittée

@@ -6,6 +6,10 @@ public class ParcelFileDescriptor {
     throw new RuntimeException("stub");
   }
 
+  public static ParcelFileDescriptor adoptFd(int fd) {
+    throw new RuntimeException("stub");
+  }
+
   public static class AutoCloseInputStream extends java.io.InputStream {
     public AutoCloseInputStream(ParcelFileDescriptor pfd) {}
 

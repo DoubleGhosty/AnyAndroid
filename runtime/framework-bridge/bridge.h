@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -211,18 +212,26 @@ void simulate_notification_click(const std::string& key);
 
 // --- The host's clipboard --------------------------------------------------------
 //
-// Text copied on the PC is pasted in the applications, and the reverse: ClipboardService keeps no clip of its own that
+// What is copied on the PC is pasted in the applications, and the reverse: ClipboardService keeps no clip of its own that
 // the host's clipboard does not have. Without a HostClipboard (by default), the device has its own clipboard.
+struct HostClipFile {
+  std::u16string name;
+  std::string type;            // its MIME type; empty: that of its name
+  std::filesystem::path path;  // empty: `bytes`
+  std::vector<uint8_t> bytes;
+};
 struct HostClip {
   std::u16string text;
   std::u16string html;     // the same with its formatting, or empty
   bool sensitive = false;  // a password: ClipDescription.EXTRA_IS_SENSITIVE
+  // Without a text: the files copied on the PC, or a picture (PNG). From an application: a picture, in its own format.
+  std::vector<HostClipFile> files;
 };
 // Called from any thread.
 struct HostClipboard {
   std::function<bool()> focused;                        // the window has the keyboard: else no application reads
   std::function<uint32_t()> sequence;                   // never 0, another one after each change
-  std::function<std::optional<HostClip>()> read;        // nullopt: another program keeps it; an empty text: no text
+  std::function<std::optional<HostClip>()> read;        // nullopt: another program keeps it
   std::function<uint32_t(const HostClip& clip)> write;  // the sequence after it, 0 when refused
 };
 void set_host_clipboard(HostClipboard clipboard);

@@ -298,6 +298,7 @@ final class UriGrants {
   }
 
   private ProviderInfo provider(GrantUri grantUri) {
+    if (HostFiles.AUTHORITY.equals(grantUri.uri.getAuthority())) return HostFiles.info();
     return grantUri.sourceUserId != 0 ? null : packages.providerForAuthority(grantUri.uri.getAuthority(), PROVIDER_FLAGS);
   }
 
@@ -346,7 +347,8 @@ final class UriGrants {
   /**
    * checkGrantUriPermissionUnlocked: the uid to give the permission to; -1 when there is nothing
    * to give (no access flag, not a content URI, the target needs none). A provider that does not
-   * let its URIs be granted, a caller without access itself: SecurityException.
+   * let its URIs be granted, a caller without access itself: SecurityException. Without a target
+   * (null), only whether the caller may give it to someone.
    */
   private int checkGrant(int callingUid, String targetPkg, GrantUri grantUri, int modeFlags, int targetUid) {
     if (!isContentUriWithAccessModeFlags(grantUri, modeFlags)) return -1;
@@ -363,7 +365,9 @@ final class UriGrants {
       warn("No content provider found for permission check: " + grantUri.uri.toSafeString());
       return -1;
     }
-    boolean targetHoldsPermission = checkHoldingPermissions(pi, grantUri, targetUid, modeFlags);
+    if (targetPkg != null && targetUid < 0) return -1;
+    boolean targetHoldsPermission = targetPkg != null ? checkHoldingPermissions(pi, grantUri, targetUid, modeFlags)
+        : isPublic(pi, grantUri, modeFlags);
     // A provider that checks each item itself: each one is granted, no general access is assumed.
     if (pi.forceUriPermissions) targetHoldsPermission = false;
     boolean basicGrant = (modeFlags & (PERSISTABLE | PREFIX)) == 0;
@@ -388,6 +392,28 @@ final class UriGrants {
               ? "; you could obtain access using ACTION_OPEN_DOCUMENT or related APIs" : ""));
     }
     return targetUid;
+  }
+
+  /** Without a target package: whether any application may use the URI, without any permission. */
+  private static boolean isPublic(ProviderInfo pi, GrantUri grantUri, int modeFlags) {
+    boolean read = (modeFlags & READ) != 0, write = (modeFlags & WRITE) != 0;
+    if (!pi.exported || (read && pi.readPermission != null) || (write && pi.writePermission != null)) return false;
+    if (pi.pathPermissions == null) return true;
+    for (PathPermission pp : pi.pathPermissions) {
+      if (pp == null || !pp.match(grantUri.uri.getPath())) continue;
+      return !(read && pp.getReadPermission() != null) && !(write && pp.getWritePermission() != null);
+    }
+    return true;
+  }
+
+  /** checkGrantUriPermission without a target: SecurityException when the uid may not give what the URI names. */
+  void checkMayGrant(int uid, Uri uri, int modeFlags) {
+    checkGrant(uid, null, GrantUri.resolve(0, uri, modeFlags), modeFlags, -1);
+  }
+
+  /** grantUriPermissionFromOwner: the package may use the URI that `fromUid` gives it, while the owner keeps it. */
+  void grantFromOwner(Owner owner, int fromUid, String targetPkg, Uri uri, int modeFlags) {
+    grant(add(fromUid, targetPkg, uri, 0, modeFlags, packages.getPackageUid(targetPkg, 0, 0), null), owner);
   }
 
   /**

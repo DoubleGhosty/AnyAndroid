@@ -4,6 +4,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -13,7 +14,6 @@
 #include <utility>
 
 #include "common/text.h"
-#include "framework-bridge/bridge.h"
 #include "framework-bridge/input_routing.h"
 
 namespace aa::backend {
@@ -210,6 +210,19 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     if (!in) return "fichier illisible : " + std::string(file);
     out.kind = InputStep::Kind::kKeyboard;
     out.layout.assign(std::istreambuf_iterator<char>(in), {});
+  } else if (command == "copy-file" || command == "copy-image") {
+    if (w.size() < 2) return "attendu « " + std::string(command) + " FICHIER »";
+    const std::string_view file = step.substr(size_t(w[1].data() - step.data()));
+    bridge::HostClipFile copied;
+    copied.path = std::filesystem::path(std::u8string(file.begin(), file.end()));
+    std::ifstream in(copied.path, std::ios::binary);
+    if (!in) return "fichier illisible : " + std::string(file);
+    copied.name = copied.path.filename().u16string();
+    if (command == "copy-image") {
+      copied = {u"image.png", "image/png", {}, std::vector<uint8_t>(std::istreambuf_iterator<char>(in), {})};
+    }
+    out.kind = InputStep::Kind::kCopy;
+    out.files.push_back(std::move(copied));
   } else if (command == "text" || command == "copy") {
     std::string_view rest = step.substr(command.size());
     if (rest.empty() || (rest[0] != ' ' && rest[0] != '\t') || rest.find_first_not_of(" \t") == std::string_view::npos) {
@@ -217,6 +230,12 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     }
     out.kind = command == "copy" ? InputStep::Kind::kCopy : InputStep::Kind::kText;
     out.text = text::utf8_to_utf16(rest.substr(1));
+  } else if (command == "wait-copy") {
+    if (!expect_args(1)) return "attendu « wait-copy MS »";
+    auto n = parse_count(w[1], kMaxSleepMs);
+    if (!n) return "durée invalide : " + std::string(w[1]);
+    out.kind = InputStep::Kind::kWaitCopy;
+    out.count = *n;
   } else if (command == "sleep") {
     if (!expect_args(1)) return "attendu « sleep MS »";
     auto n = parse_count(w[1], kMaxSleepMs);
@@ -262,7 +281,7 @@ std::string parse_step(std::string_view step, int32_t width, int32_t height, Inp
     out.kind = InputStep::Kind::kQuit;
   } else {
     return "étape inconnue « " + std::string(command) +
-           " » (attendu after-frames, tap, press, swipe, key, keys, keyboard, copy, text, pinch, mouse, mouse-leave, wheel, zoom, sleep, settle, wait-pixel, rotate ou quit)";
+           " » (attendu after-frames, tap, press, swipe, key, keys, keyboard, copy, copy-file, copy-image, wait-copy, text, pinch, mouse, mouse-leave, wheel, zoom, sleep, settle, wait-pixel, rotate ou quit)";
   }
   return {};
 }
@@ -324,6 +343,8 @@ struct ScriptClipboard {
   std::mutex lock;
   bridge::HostClip clip;
   uint32_t sequence = 1;
+  bool from_application = false;  // who copied last
+  std::condition_variable copied;
 };
 ScriptClipboard& script_clipboard() {
   static auto* c = new ScriptClipboard;  // never destroyed: services may outlive main
@@ -332,7 +353,7 @@ ScriptClipboard& script_clipboard() {
 
 }  // namespace
 
-void share_script_clipboard(std::function<void(const std::u16string& text)> written) {
+void share_script_clipboard(std::function<void(const bridge::HostClip& clip)> written) {
   bridge::HostClipboard host;
   host.focused = [] { return true; };
   host.sequence = [] {
@@ -346,10 +367,12 @@ void share_script_clipboard(std::function<void(const std::u16string& text)> writ
     return c.clip;
   };
   host.write = [written = std::move(written)](const bridge::HostClip& clip) {
-    written(clip.text);
+    written(clip);
     ScriptClipboard& c = script_clipboard();
     std::lock_guard<std::mutex> guard(c.lock);
     c.clip = clip;
+    c.from_application = true;
+    c.copied.notify_all();
     return ++c.sequence;
   };
   bridge::set_host_clipboard(std::move(host));
@@ -447,10 +470,22 @@ void run_input_script(const std::vector<InputStep>& steps, const InputScriptHook
         {
           ScriptClipboard& c = script_clipboard();
           std::lock_guard<std::mutex> guard(c.lock);
-          c.clip = {s.text, {}, false};
+          c.clip = {s.text, {}, false, s.files};
           c.sequence++;
+          c.from_application = false;
         }
         bridge::host_clipboard_changed();
+        break;
+      }
+      case InputStep::Kind::kWaitCopy: {
+        ScriptClipboard& c = script_clipboard();
+        std::unique_lock<std::mutex> guard(c.lock);
+        if (!c.copied.wait_for(guard, std::chrono::milliseconds(s.count), [&c] { return c.from_application; })) {
+          guard.unlock();
+          hooks.error("script d'entrée : délai dépassé en attendant une copie de l'application");
+          hooks.quit(1);
+          return;
+        }
         break;
       }
       case InputStep::Kind::kText:

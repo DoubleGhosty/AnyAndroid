@@ -2,6 +2,7 @@ package aa.host.services;
 
 import android.content.ClipData;
 import android.content.ClipDescription;
+import android.content.Intent;
 import android.content.IOnPrimaryClipChangedListener;
 import android.os.Binder;
 import android.os.Handler;
@@ -9,6 +10,8 @@ import android.os.HandlerThread;
 import android.os.PersistableBundle;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * The "clipboard" service (ClipboardService of android-17.0.0_r1, its ClipboardImpl): the primary
@@ -31,23 +34,25 @@ import android.os.RemoteException;
  *       .isUidFocused); otherwise null or false, as on a device;
  *   <li>the auto-clear after DEFAULT_CLIPBOARD_TIMEOUT_MILLIS (one hour, auto_clear_enabled is
  *       true by default), rescheduled by every write and every read of the clip;
+ *   <li>the content URIs of a clip (checkDataOwner, addActiveOwnerLocked, revokeUris): only who may
+ *       give them copies them (SecurityException otherwise); a package that reads the clip may read
+ *       them while it is the clip, granted by who copied it; when that fails the clip is cleared;
  *   <li>areClipboardAccessNotificationsEnabledForUser and its setter need
  *       MANAGE_CLIPBOARD_ACCESS_NOTIFICATION; the default is
  *       ClipboardManager.DEVICE_CONFIG_DEFAULT_SHOW_ACCESS_NOTIFICATIONS (true).
  * </ul>
  *
  * <p>Not done: the default IME's access (no IME here), content capture and augmented autofill
- * services, virtual devices and related profiles (none here), the URI grants of clip items
- * (checkDataOwner, addActiveOwnerLocked: content URIs are passed as they are, without
- * permission granted to the reader), the "pasted from your clipboard" toast, the text
- * classification of the clip, its statistics, and the keyguard (no lock screen: never locked).
+ * services, virtual devices and related profiles (none here), the "pasted from your clipboard"
+ * toast, the text classification of the clip, its statistics, and the keyguard (no lock screen: never locked).
  * The access-notification setting is kept in memory, not in Settings.Secure.
  *
  * <p>The PC's clipboard (bridge.h, HostClipboard), when there is one, is the device's, as the emulator's is
  * (EmulatorClipboardMonitor: a "host clipboard" clip set by the system): what is copied on one side is pasted on the
- * other. Unlike there, its text is read only once an application that may read the clipboard asks, and only while the
- * window has the keyboard; with its formatting (HTML), and whether it is a secret (EXTRA_IS_SENSITIVE). No auto-clear
- * then: the clip is the PC's.
+ * other. Unlike there, it is read only once an application that may read the clipboard asks, and only while the
+ * window has the keyboard; with its formatting (HTML), and whether it is a secret (EXTRA_IS_SENSITIVE). Without a text,
+ * the files and the picture copied on the PC are URIs of {@link HostFiles}; a picture that an application copies is
+ * read as its reader would, and goes to the PC. No auto-clear then: the clip is the PC's.
  */
 public final class ClipboardService extends android.content.IClipboard.Stub {
   /** ClipboardService.DEFAULT_CLIPBOARD_TIMEOUT_MILLIS. */
@@ -57,10 +62,13 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
   private static final int SYSTEM_UID = 1000;        // Process.SYSTEM_UID
   private static final String EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE";  // ClipDescription
   private static final int PERMISSION_GRANTED = 0;
+  private static final int FLAG_GRANT_READ_URI_PERMISSION = 1;  // Intent
+  private static final int MAX_PICTURE_BYTES = 128 << 20;  // EmulatorClipboardMonitor.MAX_CLIPBOARD_BYTES
   /** ClipboardService.ACCESS_NOTIFICATION_SUPPRESSION_TIMEOUT_MILLIS. */
   private static final long ACCESS_NOTIFICATION_SUPPRESSION_TIMEOUT_MILLIS = 1000;
 
   private final PackageService packages;
+  private final UriGrants grants;
   private final Object lock = new Object();
 
   /** ClipboardService.Clipboard of user 0 on the default device. */
@@ -68,6 +76,9 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
   private ClipData primaryClip;
   private int primaryClipUid = NOBODY_UID;
   private String primaryClipPackage;
+  /** mPermissionOwner: holds what the readers of primaryClip may read, and those readers. */
+  private final UriGrants.Owner permissionOwner;
+  private final Set<String> activePermissionOwners = new HashSet<>();
 
   private boolean showAccessNotifications = true;
   /** mUserAuthorizedClipAccesses: uid -> end of the suppression (elapsedRealtime). */
@@ -93,9 +104,11 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
     }
   }
 
-  public ClipboardService(PackageService packages) {
+  public ClipboardService(PackageService packages, ActivityService activity) {
     super(LocalPermissionEnforcer.INSTANCE);
     this.packages = packages;
+    this.grants = activity.uriGrants();
+    this.permissionOwner = grants.newOwner();
     instance = this;
   }
 
@@ -107,11 +120,17 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
   /** Another number after each change of the PC's clipboard; 0 without one. */
   private static native int nativeHostSequence();
 
-  /** Its text ("" without one), its HTML or null, "" when it is a secret or null; null while a program keeps it. */
+  /**
+   * Its text ("" without one), its HTML or null, "" when it is a secret or null, then the files it has when it has no
+   * text, four strings each (HostFiles.clip); null while a program keeps it.
+   */
   private static native String[] nativeReadHostClip();
 
   /** The clipboard's number after this change, 0 when the PC refused it. */
   private static native int nativeWriteHostClip(String text, String html, boolean sensitive);
+
+  /** The same with a picture, in a format that Android reads. */
+  private static native int nativeWriteHostPicture(byte[] picture, boolean sensitive);
 
   /** From the host: another program changed the PC's clipboard, or the window got the keyboard back. */
   private static void hostClipboardChanged() {
@@ -133,15 +152,20 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
     if (!host[0].isEmpty()) {
       clip = host[1] == null ? new ClipData("host clipboard", new String[] {"text/plain"}, new ClipData.Item(host[0]))
           : new ClipData("host clipboard", new String[] {"text/html"}, new ClipData.Item(host[0], host[1]));
+    } else if (host.length > 3) {
+      clip = HostFiles.clip("host clipboard", host, 3);
+    }
+    if (clip != null) {
       PersistableBundle extras = new PersistableBundle();
       extras.putBoolean("com.android.systemui.SUPPRESS_CLIPBOARD_OVERLAY", true);
       if (host[2] != null) extras.putBoolean(EXTRA_IS_SENSITIVE, true);
       clip.getDescription().setExtras(extras);
     }
-    setPrimaryClipLocked(clip, SYSTEM_UID, null);
+    // The system may not give a URI permission, the owner of the files does.
+    setPrimaryClipLocked(clip, host.length > 3 ? HostFiles.UID : SYSTEM_UID, null);
   }
 
-  /** EmulatorClipboardMonitor.accept: the text of the first item, "" without one. */
+  /** EmulatorClipboardMonitor.accept: the text of the first item, "" without one; here, a picture too. */
   private void writeToHostLocked(ClipData clip) {
     int sequence = nativeHostSequence();
     if (sequence == 0) return;
@@ -149,11 +173,35 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
     if (clip == null && sequence != hostSequence) return;
     ClipData.Item item = clip == null ? null : clip.getItemAt(0);
     CharSequence text = item == null ? null : item.getText();
-    PersistableBundle extras = clip == null || clip.getDescription() == null ? null : clip.getDescription().getExtras();
-    int written = nativeWriteHostClip(text == null ? "" : text.toString(), item == null ? null : item.getHtmlText(),
-        extras != null && extras.getBoolean(EXTRA_IS_SENSITIVE));
+    ClipDescription description = clip == null ? null : clip.getDescription();
+    PersistableBundle extras = description == null ? null : description.getExtras();
+    boolean sensitive = extras != null && extras.getBoolean(EXTRA_IS_SENSITIVE);
+    if (text == null && description != null && item.getUri() != null && description.hasMimeType("image/*")) {
+      // Its provider answers, whenever it does: the PC keeps what it has meanwhile.
+      hostSequence = sequence;
+      new Thread(() -> copyPicture(clip, item.getUri(), sequence, sensitive), "ClipboardPicture").start();
+      return;
+    }
+    int written = nativeWriteHostClip(text == null ? "" : text.toString(), item == null ? null : item.getHtmlText(), sensitive);
     // Refused (another program keeps the clipboard): the device's clip stays until the PC's next change.
     hostSequence = written != 0 ? written : sequence;
+  }
+
+  /** The picture of a clip goes to the PC, unless one of the two has changed meanwhile. */
+  private void copyPicture(ClipData clip, android.net.Uri uri, int sequence, boolean sensitive) {
+    byte[] picture;
+    try (java.io.InputStream in = android.app.ActivityThread.currentSystemContext().getContentResolver().openInputStream(uri)) {
+      picture = in.readNBytes(MAX_PICTURE_BYTES + 1);
+    } catch (Exception e) {
+      System.err.println("W/ClipboardService: [AnyAndroid] image non copiée sur le PC : " + e);
+      return;
+    }
+    if (picture.length > MAX_PICTURE_BYTES) return;
+    synchronized (lock) {
+      if (primaryClip != clip || nativeHostSequence() != sequence) return;
+      int written = nativeWriteHostPicture(picture, sensitive);
+      if (written != 0) hostSequence = written;
+    }
   }
 
   /**
@@ -191,6 +239,13 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
     if (!accessAllowed(true, pkg, uid)) return null;
     synchronized (lock) {
       syncFromHostLocked();
+      try {
+        addActiveOwnerLocked(pkg);
+      } catch (SecurityException e) {
+        System.err.println("I/ClipboardService: Could not grant permission to primary clip. Clearing clipboard.");
+        setPrimaryClipLocked(null, uid, pkg);
+        return null;
+      }
       if (primaryClip != null) scheduleAutoClearLocked();
       return primaryClip;
     }
@@ -282,6 +337,7 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
     if (clip == null || clip.getItemCount() <= 0) throw new IllegalArgumentException("No items");
     int uid = intendingUid();
     if (!accessAllowed(false, callingPackage, uid)) return;
+    forEachUri(clip, uri -> grants.checkMayGrant(uid, uri, FLAG_GRANT_READ_URI_PERMISSION));  // checkDataOwner
     synchronized (lock) {
       scheduleAutoClearLocked();
       writeToHostLocked(clip);
@@ -291,6 +347,8 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
 
   /** setPrimaryClipInternalNoClassifyLocked. */
   private void setPrimaryClipLocked(ClipData clip, int uid, String sourcePackage) {
+    permissionOwner.removeUriPermissions();  // revokeUris
+    activePermissionOwners.clear();
     if (clip == null && primaryClip == null) return;
     primaryClip = clip;
     if (clip != null) {
@@ -303,6 +361,24 @@ public final class ClipboardService extends android.content.IClipboard.Stub {
       primaryClipPackage = null;
     }
     sendClipChangedBroadcastLocked();
+  }
+
+  /** The content URIs that an item of the clip names, or its intent. */
+  private static void forEachUri(ClipData clip, java.util.function.Consumer<android.net.Uri> action) {
+    for (int i = 0; i < clip.getItemCount(); i++) {
+      ClipData.Item item = clip.getItemAt(i);
+      Intent intent = item.getIntent();
+      for (android.net.Uri uri : new android.net.Uri[] {item.getUri(), intent == null ? null : intent.getData()}) {
+        if (uri != null && "content".equals(uri.getScheme())) action.accept(uri);
+      }
+    }
+  }
+
+  /** addActiveOwnerLocked: the package that reads the clip may read what it names, on behalf of who copied it. */
+  private void addActiveOwnerLocked(String pkg) {
+    if (primaryClip == null || activePermissionOwners.contains(pkg)) return;
+    forEachUri(primaryClip, uri -> grants.grantFromOwner(permissionOwner, primaryClipUid, pkg, uri, FLAG_GRANT_READ_URI_PERMISSION));
+    activePermissionOwners.add(pkg);
   }
 
   /** sendClipChangedBroadcast: each listener whose package may read the clipboard. */
