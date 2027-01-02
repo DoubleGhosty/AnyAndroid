@@ -2407,18 +2407,15 @@ quit"
              --input "after-frames 1\nsettle 6000\ntap 930 1805\nwait-pixel 700 290 #FFFFFF 90000\nwait-pixel 300 290 #689F38 90000\nwait-pixel 650 1150 #D8D8D8 90000\nsleep 2000\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/messaging.apk aa.host.ProcessLauncher com.android.messaging)
       set_tests_properties(e2e-process-messaging-new PROPERTIES FIXTURES_REQUIRED gsi-apps)
-      # DocumentsUI: LauncherActivity (getAppTasks) then FilesActivity on the providers of
-      # DownloadProvider and MediaProvider (an APEX's package) run in the process, with the
-      # "overlay" and "mount" services, FileObserver on the emulated inotify and no DRM engine.
-      # No crash of the provider of DownloadProvider, whose MtpDocumentsProvider lists the URI
-      # permissions it gave ("uri_grants"). Probes: the icons of the Images, Audio, Videos and
-      # Documents filters, the white list, on "Recent". At a first start the application chooses
-      # its root twice, Recent and Downloads, and the last loaded stays: always Recent on an idle
-      # PC, sometimes Downloads (filters lower) on a busy one. Hence alone (RUN_SERIAL).
+      # DocumentsUI: LauncherActivity (getAppTasks) then FilesActivity on the DocumentsProviders of the other packages, that
+      # PackageManager.queryIntentContentProviders finds (DownloadProvider, MediaProvider, an APEX's, ExternalStorageProvider on the
+      # volumes of the "mount" service), each in its process, with the "overlay" service and FileObserver on the emulated inotify.
+      # It opens on the Downloads; then the menu of its places. Probes: the icons of Images, Audio, Documents, of the Downloads,
+      # selected, and of the storage of the device, the line above it, the veil over the rest.
       aa_e2e(process-documentsui CODE 0 MATCH "activité au premier plan" REJECT "plantage : "
-        FRAME 1080x1920 "116,175,#DB4437" "393,190,#DB4437" "645,190,#DB4437" "913,190,#737373" "540,260,#FFFFFF"
+        FRAME 1080x1920 "95,350,#5D5F68" "75,645,#5D5F68" "80,800,#5D5F68" "95,945,#1E88E5" "400,920,#E3F2FD" "367,1062,#E3E3E4" "80,1150,#5D5F68" "650,1500,#FFFFFF" "900,1500,#666666"
         ARGS exec --bootclasspath ${AA_LIBCORE_DIR} --system-image ${AA_SYSTEM_IMAGE} --host-dex ${AA_HOST_DEX}
-             --input "after-frames 1\nsettle 6000\nquit"
+             --input "after-frames 1\nwait-pixel 73 63 #5D5F68 240000\nsettle 4000\ntap 73 63\nwait-pixel 80 1150 #5D5F68 60000\nsleep 1500\nquit"
              ${CMAKE_CURRENT_BINARY_DIR}/gsi/DocumentsUI.apk aa.host.ProcessLauncher com.android.documentsui)
       set_tests_properties(e2e-process-documentsui PROPERTIES FIXTURES_REQUIRED gsi-apps RUN_SERIAL TRUE)
       add_test(NAME e2e-gsi-Settings COMMAND ${CLI} image cat ${AA_SYSTEM_IMAGE}

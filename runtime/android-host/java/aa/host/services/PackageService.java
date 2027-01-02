@@ -159,8 +159,8 @@ public final class PackageService extends IPackageManager.Stub {
   // --- Packages of the system image ------------------------------------------------------
 
   /**
-   * "package\tAPK path\tauthorities\tactivity actions\tservice actions\tshared user" for each package of
-   * the image (framework_packages.cpp).
+   * "package\tAPK path\tauthorities\tactivity actions\tservice actions\tshared user\tprovider actions" for each
+   * package of the image (framework_packages.cpp).
    */
   private static native String[] nativeSystemPackages();
 
@@ -237,7 +237,7 @@ public final class PackageService extends IPackageManager.Stub {
 
   /**
    * The applications installed after the image's, one line each in the shared /data/app, in the
-   * index's format ("package\tAPK\tauthorities\tactivity actions\tservice actions\tshared user"): they follow
+   * index's format, without the last ones for those installed before the lines had them: they follow
    * the image's packages in the index, so their uids (10001 + position) stay the same from one run
    * to the next, and every query of the image's packages sees them.
    */
@@ -322,7 +322,7 @@ public final class PackageService extends IPackageManager.Stub {
     try (java.io.FileWriter w = new java.io.FileWriter(new File(dir, TIMES_FILE))) {
       w.write(first + "\t" + now);
     }
-    writeInstalled(name, indexLine(parsed, new File(dir, "base.apk")) + (sharedUser == null ? "" : "\t" + sharedUser));
+    writeInstalled(name, indexLine(parsed, new File(dir, "base.apk")) + (sharedUser == null ? "" : "\t" + sharedUser + "\t" + providerActions(parsed)));
     systemIndex = null;  // read again with the new line
     systemPackages.remove(name);
     parsedEarly.remove(name);
@@ -382,6 +382,14 @@ public final class PackageService extends IPackageManager.Stub {
     }
     return parsed.packageName + "\t" + base.getPath() + "\t" + authorities + "\t" + String.join(";", actions) + "\t"
         + String.join(";", serviceActions);
+  }
+
+  private static String providerActions(PackageParser.Package parsed) {
+    java.util.Set<String> actions = new java.util.LinkedHashSet<>();
+    for (PackageParser.Provider pr : parsed.providers) {
+      for (PackageParser.ProviderIntentInfo f : pr.intents) for (int i = 0; i < f.countActions(); i++) actions.add(f.getAction(i));
+    }
+    return String.join(";", actions);
   }
 
   /** The list with this package's line, at its place when it had one: the others' uids do not move. */
@@ -848,7 +856,10 @@ public final class PackageService extends IPackageManager.Stub {
       for (PackageParser.ServiceIntentInfo filter : s.intents) {
         if (filter.match(intent.getAction(), type, intent.getScheme(), intent.getData(), intent.getCategories(),
             "AnyAndroid") >= 0) {
-          return PackageParser.generateServiceInfo(s, (int) flags, FrameworkPackageUserState.DEFAULT, 0);
+          ServiceInfo info = visible(PackageParser.generateServiceInfo(s, (int) flags, FrameworkPackageUserState.DEFAULT, 0),
+              s.className, flags);
+          if (info == null) break;
+          return info;
         }
       }
     }
@@ -1058,14 +1069,15 @@ public final class PackageService extends IPackageManager.Stub {
    */
   private synchronized boolean isEnabled(android.content.pm.ComponentInfo info, String className, long flags) {
     if ((flags & MATCH_DISABLED_COMPONENTS) != 0) return true;
+    // First the package, as its state and its manifest have it: a disabled one has no component, whatever their states.
+    int applicationState = applicationStates.getOrDefault(info.packageName, STATE_DEFAULT);
+    if (applicationState == STATE_DISABLED || applicationState == STATE_DISABLED_USER) return false;
+    if (applicationState == STATE_DISABLED_UNTIL_USED && (flags & MATCH_DISABLED_UNTIL_USED_COMPONENTS) == 0) return false;
+    if (applicationState != STATE_ENABLED && !(Boolean) Reflect.get(info.applicationInfo, "enabled")) return false;
     int state = componentStates.getOrDefault(info.packageName + "/" + className, STATE_DEFAULT);
     if (state == STATE_ENABLED) return true;
     if (state == STATE_DISABLED_UNTIL_USED) return (flags & MATCH_DISABLED_UNTIL_USED_COMPONENTS) != 0;
-    if (state != STATE_DEFAULT) return false;
-    int applicationState = applicationStates.getOrDefault(info.packageName, STATE_DEFAULT);
-    if (applicationState == STATE_DISABLED || applicationState == STATE_DISABLED_USER) return false;
-    if (applicationState == STATE_DISABLED_UNTIL_USED) return (flags & MATCH_DISABLED_UNTIL_USED_COMPONENTS) != 0;
-    return (Boolean) Reflect.get(info, "enabled");
+    return state == STATE_DEFAULT && (Boolean) Reflect.get(info, "enabled");
   }
 
   private <T extends android.content.pm.ComponentInfo> T visible(T info, String className, long flags) {
@@ -1182,10 +1194,14 @@ public final class PackageService extends IPackageManager.Stub {
     }
   }
 
-  /** ComputerEngine.queryIntentContentProviders: the providers whose intent filters match. */
+  /**
+   * ResolveIntentHelper.queryIntentContentProvidersInternal: the providers whose intent filters match, those of the packages the
+   * caller sees (the file picker's places are the DocumentsProviders it finds).
+   */
   public ParceledListSlice queryIntentContentProviders(Intent intent, String resolvedType, long flags, int userId) {
     List<ResolveInfo> out = new ArrayList<>();
     if (intent == null) return new ParceledListSlice<>(out);
+    if (intent.getComponent() == null && intent.getSelector() != null) intent = intent.getSelector();
     ComponentName component = intent.getComponent();
     if (component != null) {
       ProviderInfo info = getProviderInfo(component, flags, userId);
@@ -1196,9 +1212,25 @@ public final class PackageService extends IPackageManager.Stub {
       }
       return new ParceledListSlice<>(out);
     }
-    if (intent.getPackage() != null && !ours(intent.getPackage())) return new ParceledListSlice<>(out);
-    String type = resolvedType != null ? resolvedType : intent.getType();
-    for (PackageParser.Provider p : pkg().providers) {
+    String type = resolvedType != null ? resolvedType : intent.getType(), only = intent.getPackage();
+    if (only != null) {
+      PackageParser.Package owner = anyPackage(only);
+      if (owner != null) matchProviders(owner, intent, type, flags, userId, out);
+      return new ParceledListSlice<>(out);
+    }
+    matchProviders(pkg(), intent, type, flags, userId, out);
+    for (String[] e : systemIndex()) {
+      // A line without them is that of a package installed before they were kept: its manifest says.
+      if (ours(e[0]) || (e.length > 6 && !java.util.Arrays.asList(e[6].split(";")).contains(intent.getAction()))) continue;
+      PackageParser.Package owner = systemPackage(e[0]);
+      if (owner != null && !isHidden(owner)) matchProviders(owner, intent, type, flags, userId, out);
+    }
+    return new ParceledListSlice<>(out);
+  }
+
+  private void matchProviders(PackageParser.Package owner, Intent intent, String type, long flags, int userId,
+      List<ResolveInfo> out) {
+    for (PackageParser.Provider p : owner.providers) {
       if (p.intents == null) continue;
       for (PackageParser.ProviderIntentInfo filter : p.intents) {
         int match = filter.match(
@@ -1216,7 +1248,6 @@ public final class PackageService extends IPackageManager.Stub {
         break;
       }
     }
-    return new ParceledListSlice<>(out);
   }
 
   /**
@@ -1375,8 +1406,11 @@ public final class PackageService extends IPackageManager.Stub {
       for (PackageParser.ServiceIntentInfo filter : s.intents) {
         int match = filter.match(intent.getAction(), type, intent.getScheme(), intent.getData(), intent.getCategories(), "AnyAndroid");
         if (match < 0) continue;
+        ServiceInfo info = visible(PackageParser.generateServiceInfo(s, (int) flags, FrameworkPackageUserState.DEFAULT, userId),
+            s.className, flags);
+        if (info == null) break;
         ResolveInfo ri = new ResolveInfo();
-        ri.serviceInfo = PackageParser.generateServiceInfo(s, (int) flags, FrameworkPackageUserState.DEFAULT, userId);
+        ri.serviceInfo = info;
         ri.filter = filter;
         ri.match = match;
         ri.priority = filter.getPriority();

@@ -110,6 +110,10 @@ public class Intent {
     return null;
   }
 
+  public Intent getSelector() {
+    throw new RuntimeException("stub");
+  }
+
   public ComponentName getComponent() {
     return null;
   }

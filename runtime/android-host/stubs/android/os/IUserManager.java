@@ -20,4 +20,6 @@ public interface IUserManager {
   boolean isDemoUser(int userId);
 
   boolean isRestricted(int userId);
+
+  boolean isQuietModeEnabled(int userId);
 }

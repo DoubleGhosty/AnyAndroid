@@ -146,7 +146,8 @@ public final class StorageService extends android.os.storage.IStorageManager.Stu
   /**
    * getVolumes: the volumes StorageManagerService knows, as vold reports them for a device
    * with internal storage only: the private internal volume ("private", /data) and the
-   * emulated shared one ("emulated;0", /storage/emulated), both mounted (VolumeInfo.STATE_MOUNTED).
+   * emulated shared one ("emulated;0", /storage/emulated, the primary storage of user 0), both mounted
+   * (VolumeInfo.STATE_MOUNTED).
    */
   public android.os.storage.VolumeInfo[] getVolumes(int flags) {
     try {
@@ -161,7 +162,8 @@ public final class StorageService extends android.os.storage.IStorageManager.Stu
       aa.host.Reflect.set(emulated, "state", 2);
       aa.host.Reflect.set(emulated, "path", "/storage/emulated");
       aa.host.Reflect.set(emulated, "internalPath", "/data/media");
-      aa.host.Reflect.set(emulated, "mountFlags", 1 | 2);  // MOUNT_FLAG_PRIMARY | MOUNT_FLAG_VISIBLE_FOR_READ
+      aa.host.Reflect.set(emulated, "mountUserId", 0);
+      aa.host.Reflect.set(emulated, "mountFlags", 1 | 4);  // onVolumeCreatedLocked: MOUNT_FLAG_PRIMARY | MOUNT_FLAG_VISIBLE_FOR_WRITE
       android.os.storage.VolumeInfo[] out = (android.os.storage.VolumeInfo[]) java.lang.reflect.Array.newInstance(type, 2);
       out[0] = (android.os.storage.VolumeInfo) priv;
       out[1] = (android.os.storage.VolumeInfo) emulated;

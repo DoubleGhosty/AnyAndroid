@@ -209,6 +209,12 @@ public final class UserService extends IUserManager.Stub {
     return false;
   }
 
+  /** UserManagerService.isQuietModeEnabled: a managed profile put to rest; the device has its one user. */
+  @Override
+  public boolean isQuietModeEnabled(int userId) {
+    return false;
+  }
+
   /** getProfileParent: user 0 is not a profile, it has no parent. */
   public android.content.pm.UserInfo getProfileParent(int userId) {
     return null;

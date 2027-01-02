@@ -24,7 +24,7 @@ final class HostApps {
       this.name = name;
       this.uid = uid;
       this.apk = "/vendor/app/" + directory + "/" + directory + ".apk";
-      this.line = name + "\t" + apk + "\t\t" + activityActions + "\t" + serviceActions + "\t";
+      this.line = name + "\t" + apk + "\t\t" + activityActions + "\t" + serviceActions + "\t\t";
       this.useful = useful;
     }
   }
