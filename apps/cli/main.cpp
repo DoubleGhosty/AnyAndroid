@@ -1242,9 +1242,13 @@ int cmd_exec(const Args& a) {
     bool framework = std::find(boot.device_paths.begin(), boot.device_paths.end(),
                                "/system/framework/framework.jar") != boot.device_paths.end();
     // What app_process does before any main (RuntimeInit.main, and zygoteInit in an application):
-    // the time zone from the properties, http.agent, java.util.logging to the log, the handler of
-    // uncaught exceptions, the tags of sockets.
-    if (framework) runtime.call_static("Lcom/android/internal/os/RuntimeInit;", "commonInit", "()V");
+    // the types of files by their extension (MimeMap), then the time zone from the properties, http.agent,
+    // java.util.logging to the log, the handler of uncaught exceptions, the tags of sockets.
+    if (framework) {
+      for (const char* init : {"preForkInit", "commonInit"}) {
+        runtime.call_static("Lcom/android/internal/os/RuntimeInit;", init, "()V");
+      }
+    }
     // AnyAndroid's local system services (ADR-006), for the application at
     // the class path; they need the framework (not with --libcore-only).
     // A child process (ADR-011) uses the system services of its parent, the first process.

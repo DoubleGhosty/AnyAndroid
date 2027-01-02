@@ -19,4 +19,5 @@ réglages : premier jour : 2
 réglages : nombre : 1 234 567,89
 réglages : http.agent : Dalvik/2.1.0 (Linux; U; Android 17; AnyAndroid (Windows) Build/CP3A.260905.010)
 réglages : journal : com.android.internal.logging.AndroidHandler
+réglages : types de fichiers : png = image/png, mp4 = video/mp4, apk = application/vnd.android.package-archive, docx = application/vnd.openxmlformats-officedocument.wordprocessingml.document, inconnu = null, image/webp = webp
 boucle principale quittée

@@ -13,7 +13,7 @@ import java.util.logging.Logger;
  * process of platform-demo once its activity is in the foreground (ProcessLauncher --probe):
  * Locale and TimeZone's defaults, the configuration of its resources and a string of the framework
  * in that language, dates of java.text, of java.time and of android.text.format, and what
- * RuntimeInit.commonInit gives every process (http.agent, java.util.logging in the log).
+ * RuntimeInit gives every process (http.agent, java.util.logging in the log, the types of files).
  */
 public final class RegionProbe {
   private RegionProbe() {}
@@ -43,5 +43,11 @@ public final class RegionProbe {
     say("nombre", String.format("%,.2f", 1234567.891));
     say("http.agent", System.getProperty("http.agent"));
     for (Handler h : Logger.getLogger("").getHandlers()) say("journal", h.getClass().getName());
+    Object types = Reflect.callStatic(Reflect.type("android.webkit.MimeTypeMap"), "getSingleton");
+    StringBuilder line = new StringBuilder();
+    for (String extension : new String[] {"png", "mp4", "apk", "docx", "inconnu"}) {
+      line.append(extension).append(" = ").append(Reflect.call(types, "getMimeTypeFromExtension", extension)).append(", ");
+    }
+    say("types de fichiers", line.append("image/webp = ").append(Reflect.call(types, "getExtensionFromMimeType", "image/webp")));
   }
 }
